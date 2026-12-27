@@ -4,7 +4,8 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fieldTarget } from "../InlineProperties";
-import { PERSON_KEY, SEEN_FILTER_KEY, personActor, readPersonName, rememberPersonName } from "./person";
+import { saveMe } from "@/components/filters/presets";
+import { PERSON_KEY, SEEN_FILTER_KEY, personActor, readPersonName, rememberPersonName, subscribePersonName } from "./person";
 
 function fakeStore(initial: Record<string, string> = {}) {
   const data = new Map(Object.entries(initial));
@@ -19,6 +20,18 @@ function fakeStore(initial: Record<string, string> = {}) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the person's own name", () => {
+  it("refreshes the current tab when either the detail or the filter changes the viewer", () => {
+    vi.stubGlobal("window", new EventTarget());
+    const store = fakeStore();
+    const names: (string | undefined)[] = [];
+    const stop = subscribePersonName(() => names.push(personActor(store)));
+    rememberPersonName("Kim", store);
+    saveMe("Sam", store);
+    stop();
+    rememberPersonName("Alex", store);
+    expect(names).toEqual(["Kim", "Sam"]);
+  });
+
   it("uses the detail's name, or the My tasks filter's when the detail has none", () => {
     expect(readPersonName(fakeStore({ [PERSON_KEY]: "VP" }))).toBe("VP");
     expect(readPersonName(fakeStore({ "staple:me:v1": "vp-filter" }))).toBe("vp-filter");

@@ -1,55 +1,30 @@
 /**
- * The Inbox: the work waiting on a person.
- *
- * The pickup queue answers what an agent may take; this page answers what only a person can
- * move — gates, resubmitted gates, blockers a person owns, reviews, tickets made ready again
- * by closed cross-workspace blockers, stopped autopilot runs, silent claims and sync
- * conflicts. The rows are `/api/attention`'s, which are `core/attention.ts`'s: the same rows
- * `staple attention` prints and the `attention` MCP tool returns, in the same order. Nothing
- * here decides membership or order.
- *
- * ALL WORKSPACES. Unlike the queue, this list is meaningful across workspaces — each row is
- * one fact about one workspace — so "All workspaces" lists every workspace's rows, each with
- * its workspace pill, and a workspace page lists that workspace's.
- *
- * THE PAGE is one dense list, the full width of the content card and its one scroller, cut
- * into sections with sticky headers that fold. A row says what it is, why it waits, how long,
- * and offers ONE action named by its verb (InboxParts.tsx). Opening a ticket, a gate or a
- * review goes to the ticket's detail, where Approve and Request changes already live; a
- * stopped run opens that run; a conflict opens in place and asks which value to keep. A
- * silent claim only opens the ticket: taking work over is never offered from here.
- *
- * READ AND UNREAD. A person clears a row, a section or the whole list once they have dealt with
- * it, and it moves to the Cleared list, where it can be marked unread again. It is this
- * browser's own mark (lib/inbox-cleared.ts); a row that leaves the Inbox and comes back is
- * unread again. The strip over the list switches between the two and acts on all of the one on
- * screen, always within the page's workspace. Undo takes the last change back.
- *
- * THE KEYBOARD. The rows are one tab stop (`useRovingFocus`) across sections: Up and Down
- * (and k, j) move, Home and End jump, Enter or Space acts, e dismisses, r marks as read
- * or unread, Right and Left open and close a conflict or a row that stands for several tickets (one per source revision). The focused row's buttons follow it in the tab order.
+ * Rows arrive scoped but otherwise raw. The browser uses the same decision groups as its
+ * badge. Only updates have read controls, and a snooze stays visible under Waiting.
+ * Arrow keys walk the open groups as one list. Enter follows the labelled next step.
  */
 import { useIncomingPreview } from "./IncomingPreview";
-import { Inbox } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Clock, Inbox, TriangleAlert } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { EmptyState, EmptyStateAction, StaleLine } from "@/components/plain/States";
 import { useRovingFocus } from "@/components/task-list/roving";
 import { WrappedInboxCard } from "@/components/wrapped/WrappedCue";
+import { canSnooze, triageInbox, type InboxView } from "@/lib/inbox-triage";
 import type { AuthError } from "@/lib/api";
 import { type Selection, useSession } from "@/lib/session";
 import type { AttentionList, AttentionRow } from "@/lib/types";
 import { ErrorState } from "@/views/ViewChrome";
 import { attentionSections } from "./attention-model";
-import { type InboxView, drawnRows, inboxKey, splitCleared, takesPlaceOf, unfolds } from "./inbox-model";
+import { type UpdateView, canDismissNotice, drawnRows, inboxKey, loadInboxFolds, saveInboxFolds, splitCleared, takesPlaceOf, unfolds } from "./inbox-model";
 import { ElsewhereLine, FailedBanner, InboxRow, InboxSection, InboxSkeleton, InboxToolbar, UndoBar, actOnRow } from "./InboxParts";
-import { type AttentionHandlers, useAttention } from "./use-attention";
+import { type AttentionHandlers, useAttention, useVisibleInbox } from "./use-attention";
 import "@/components/task-list/task-list.css";
 
 // `onAuthError` is every view's prop; the Inbox's read is the root's (lib/attention.ts), which reports auth itself.
 export function AttentionView(_props: { onAuthError: (error: AuthError) => void }) {
   // The rows, what each action does and the writes: use-attention.ts. This component renders.
-  const { resource, elsewhere, fresh, cleared, view, setView, change, undo, clearChange, busy, refusal, clearRefusal, handlers } = useAttention();
+  const { resource, elsewhere, cleared, view, setView, updateView, setUpdateView, snoozed, change, undo, clearChange, busy, refusal, clearRefusal, handlers } = useAttention();
   const session = useSession();
   const incoming = useIncomingPreview();
   const scroller = useRef<HTMLDivElement>(null);
@@ -57,7 +32,7 @@ export function AttentionView(_props: { onAuthError: (error: AuthError) => void 
   return (
     // The scroll padding keeps a row the keyboard focuses clear of the sticky strip and section header.
     // Focusable from code only: a workspace switch made from inside the list lands here, not on the page.
-    <div ref={scroller} tabIndex={-1} role="region" aria-label="Inbox" className="@container/inbox h-full scroll-pt-18 overflow-y-auto outline-none focus-ring-inset" data-attention-view="">
+    <div ref={scroller} tabIndex={-1} role="region" aria-label="Inbox" className="@container/inbox h-full scroll-pt-12 has-[[data-attention-toolbar]]:scroll-pt-24 overflow-y-auto outline-none focus-ring-inset" data-attention-view="">
       {incoming.content}
       {refusal ? <GuardRefusal refusal={refusal} onDismiss={clearRefusal} className="m-3" /> : null}
       {resource.error ? (
@@ -80,10 +55,13 @@ export function AttentionView(_props: { onAuthError: (error: AuthError) => void 
           handlers={{ ...handlers, act: row => row.incoming ? incoming.show(row) : handlers.act(row), link: row => incoming.show(row, true) }}
           allWorkspaces={session.ws === ""}
           selected={session.selection}
-          isNew={(row) => fresh.has(row.key)}
           cleared={cleared}
           view={view}
           onView={setView}
+          stale={!!resource.error}
+          snoozed={snoozed}
+          updateView={updateView}
+          onUpdateView={setUpdateView}
           elsewhere={elsewhere}
           notice={<WrappedInboxCard />}
           onShowAll={() => {
@@ -123,7 +101,11 @@ export function AttentionLists({
   selected = null,
   isNew,
   cleared = NONE,
-  view = "unread",
+  view = "needs",
+  stale = false,
+  snoozed,
+  updateView = "unread",
+  onUpdateView = () => {},
   onView = () => {},
   elsewhere = 0,
   notice,
@@ -140,22 +122,39 @@ export function AttentionLists({
   isNew?: (row: AttentionRow) => boolean;
   /** Keys of the rows this browser marked as read. */
   cleared?: ReadonlySet<string>;
-  /** Which of the two lists is drawn. */
+  stale?: boolean;
+  snoozed?: ReadonlyMap<string, number>;
+  updateView?: UpdateView;
+  onUpdateView?: (view: UpdateView) => void;
   view?: InboxView;
   onView?: (view: InboxView) => void;
-  /** Unread rows waiting in the other workspaces, for a one-workspace page. */
+  /** Decisions in other workspaces, for a one-workspace page. */
   elsewhere?: number;
   /** Drawn between the toolbar and the rows. Not a row: outside the counts, the sections and the keyboard order. */
   notice?: ReactNode;
   onShowAll?: () => void;
 }) {
-  const split = splitCleared(list.rows, cleared);
-  const rows = split[view];
-  const sections = attentionSections(rows);
-  const [folded, setFolded] = useState<Record<string, boolean>>({});
-  // One conflict is open at most.
+  const groups = useMemo(() => triageInbox(list.rows, snoozed), [list.rows, snoozed]);
+  const split = useMemo(() => splitCleared(groups.updates, cleared), [groups, cleared]);
+  const rows = view === "updates" ? split[updateView] : groups[view];
+  const sections = useMemo(() => attentionSections(rows), [rows]);
+  const incomplete = stale || list.failed.length > 0;
+  const workspace = allWorkspaces ? "" : list.workspaces[0] ?? "";
+  const [folds, setFolds] = useState(() => ({
+    needs: loadInboxFolds(workspace, "needs"),
+    waiting: loadInboxFolds(workspace, "waiting"),
+    updates: loadInboxFolds(workspace, "updates"),
+  }));
+  const folded = folds[view];
+  const toggle = (key: string) => {
+    const next = { ...folded, [key]: !folded[key] };
+    saveInboxFolds(workspace, view, next);
+    setFolds({ ...folds, [view]: next });
+  };
+  // One decision panel is open at most.
   const [expanded, setExpanded] = useState<string | null>(null);
-  const drawn = drawnRows(sections, folded);
+  const drawn = useMemo(() => drawnRows(sections, folded), [sections, folded]);
+  const fresh = useVisibleInbox(drawn, list.failed, view, updateView);
   const keys = drawn.map((row) => row.key);
   const roving = useRovingFocus(keys);
 
@@ -184,12 +183,11 @@ export function AttentionLists({
     else focusPage();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order, listed]);
-  const { clear, restore } = handlers;
+  const { clear, restore, snooze } = handlers;
   /** Clear or restore `moved`; the row that takes the first one's place gets the focus. */
-  const moving = (move: (rows: readonly AttentionRow[]) => void) => (moved: readonly AttentionRow[]) => {
+  const moving = (moved: readonly AttentionRow[]) => {
     leaving.current = moved[0]?.key ?? null;
     setExpanded(null);
-    move(moved);
   };
   const rowHandlers: AttentionHandlers = {
     act: row => {
@@ -205,11 +203,24 @@ export function AttentionLists({
       leaving.current = row.key;
       handlers.dismiss(row);
     },
-    answered: handlers.answered,
-    ...(clear ? { clear: moving(clear) } : {}),
-    ...(restore ? { restore: moving(restore) } : {}),
+    acknowledge: handlers.acknowledge && (row => {
+      leaving.current = row.key;
+      handlers.acknowledge?.(row);
+    }),
+    answered: () => {
+      leaving.current = expanded;
+      handlers.answered?.();
+    },
+    snooze: snooze && ((moved, until) => { moving(moved); snooze(moved, until); }),
+    clear: view === "updates" && clear ? moved => { moving(moved); clear(moved); } : undefined,
+    restore: view === "updates" && restore ? moved => { moving(moved); restore(moved); } : undefined,
   };
-  const moveView = view === "cleared" ? rowHandlers.restore : rowHandlers.clear;
+  const read = updateView === "cleared";
+  const moveView = read ? rowHandlers.restore : rowHandlers.clear;
+  const switchList = () => {
+    setExpanded(null);
+    root.current?.closest("[data-attention-view]")?.scrollTo(0, 0);
+  };
 
   const expand = (key: string) => (open: boolean) => setExpanded(open ? key : null);
 
@@ -224,135 +235,161 @@ export function AttentionLists({
       keys,
       key,
       event.key,
-      { dismissible: row.dismissible && !isBusy, resolve: (row.action.verb === "resolve" || unfolds(row)) && !isBusy, expanded: expanded === key, readable: moveView !== undefined && !isBusy },
+      { dismissible: canDismissNotice(row) && !isBusy, resolve: (row.action.verb === "resolve" || unfolds(row)) && !isBusy, expanded: expanded === key, readable: moveView !== undefined && !isBusy },
     );
     if (move === null) return;
     event.preventDefault();
     if ("dismiss" in move) {
-      handlers.dismiss(row);
+      rowHandlers.dismiss(row);
       if (move.focus) roving.go(move.focus);
     } else if ("focus" in move) roving.go(move.focus);
     else if ("toggleRead" in move) moveView?.([row]);
-    else if ("act" in move) actOnRow(row, { busy: isBusy, expanded: expanded === key }, handlers, expand(key));
+    else if ("act" in move) actOnRow(row, { busy: isBusy, expanded: expanded === key }, rowHandlers, expand(key));
     else if ("expand" in move) setExpanded(key);
     else setExpanded(null);
   };
 
   return (
-    <div ref={root} className="empty-host flex min-h-full flex-col">
-      {(clear || restore) && list.rows.length > 0 ? (
-        <InboxToolbar
-          view={view}
-          unread={split.unread.length}
-          cleared={split.cleared.length}
-          onView={onView}
-          onClearAll={() => rowHandlers.clear?.(split.unread)}
-          onRestoreAll={() => rowHandlers.restore?.(split.cleared)}
-        />
-      ) : null}
-      {notice}
-      {list.failed.map((failure) => (
-        <FailedBanner key={failure.workspace} workspace={failure.workspace} message={failure.message} />
-      ))}
-      {sections.length === 0 && list.rows.length > 0 ? (
-        <ReadEmpty
-          view={view}
-          other={list.rows.length}
-          elsewhere={elsewhere}
-          onShowAll={onShowAll}
-          onView={(next) => {
-            // The button goes with the empty list.
-            focusPage();
-            onView(next);
-          }}
-        />
-      ) : sections.length === 0 ? (
-        <EmptyState
-          kind="empty"
-          icon={Inbox}
-          title="Nothing is waiting on you"
-          action={elsewhere > 0 ? <EmptyStateAction onClick={onShowAll}>{`${elsewhere} waiting in other workspaces`}</EmptyStateAction> : undefined}
-          data-attention-empty=""
-        >
-          Approvals, reviews, blockers you own, stopped runs, silent claims and sync conflicts land here. The queue is the agents'
-          plan and is not repeated.
-        </EmptyState>
-      ) : (
-        <div
-          onKeyDown={onKeyDown}
-          onFocus={(event) => {
-            const row = (event.target as HTMLElement).closest<HTMLElement>("[data-attention-row]");
-            if (row?.dataset.attentionRow) roving.set(row.dataset.attentionRow);
-          }}
-        >
-          {sections.map((section) => (
-            <InboxSection
-              key={section.kind}
-              section={section}
-              folded={folded[section.kind] === true}
-              onToggle={() => setFolded((current) => ({ ...current, [section.kind]: !current[section.kind] }))}
-              onClear={view === "unread" && rowHandlers.clear ? () => rowHandlers.clear?.(section.rows) : undefined}
-              onRestore={view === "cleared" && rowHandlers.restore ? () => rowHandlers.restore?.(section.rows) : undefined}
-            >
-              {section.rows.map((row) => (
-                <InboxRow
-                  key={row.key}
-                  row={row}
-                  allWorkspaces={allWorkspaces}
-                  isNew={isNew?.(row) ?? false}
-                  isCleared={view === "cleared"}
-                  selected={selected !== null && selected.workspace === row.workspace && selected.ref === row.ref}
-                  busy={busy === row.key}
-                  expanded={expanded === row.key}
-                  active={roving.activeKey === row.key}
-                  handlers={rowHandlers}
-                  onExpand={expand(row.key)}
-                  rowRef={roving.register(row.key)}
-                />
-              ))}
-            </InboxSection>
-          ))}
-          {elsewhere > 0 && !allWorkspaces && view === "unread" ? <ElsewhereLine count={elsewhere} onShowAll={onShowAll} /> : null}
-        </div>
-      )}
+    <div ref={root} className="flex min-h-full flex-col">
+      <InboxToolbar
+        view={view}
+        counts={{ needs: groups.needs.length, waiting: groups.waiting.length, updates: split.unread.length }}
+        incomplete={incomplete}
+        onView={(next) => { switchList(); onView(next); }}
+        read={split.cleared.length}
+        updateView={updateView}
+        onUpdateView={(next) => { switchList(); onUpdateView(next); }}
+        onMarkAll={moveView && rows.length ? () => moveView(rows) : undefined}
+      >
+        {view === "needs" ? notice : null}
+        {list.failed.map((failure) => (
+          <FailedBanner key={failure.workspace} workspace={failure.workspace} message={failure.message} />
+        ))}
+        {sections.length === 0 ? (
+          <InboxEmpty
+            view={view}
+            incomplete={incomplete}
+            waiting={groups.waiting.length}
+            nextReminder={Math.min(...groups.waiting.map(row => row.snoozedUntil ?? Infinity))}
+            updates={split.unread.length}
+            read={read}
+            readCount={split.cleared.length}
+            elsewhere={allWorkspaces ? 0 : elsewhere}
+            onShowAll={onShowAll}
+            onUpdateView={next => { focusPage(); switchList(); onUpdateView(next); }}
+          />
+        ) : (
+          <div
+            onKeyDown={onKeyDown}
+            onFocus={(event) => {
+              const row = (event.target as HTMLElement).closest<HTMLElement>("[data-attention-row]");
+              if (row?.dataset.attentionRow) roving.set(row.dataset.attentionRow);
+            }}
+          >
+            {sections.map((section) => (
+              <InboxSection
+                key={section.label}
+                section={section}
+                folded={folded[section.label] === true}
+                onToggle={() => toggle(section.label)}
+                onClear={!read && rowHandlers.clear ? () => rowHandlers.clear?.(section.rows) : undefined}
+                onRestore={read && rowHandlers.restore ? () => rowHandlers.restore?.(section.rows) : undefined}
+                onSnooze={!busy && view === "needs" && rowHandlers.snooze && section.rows.length > 1 && section.rows.every(canSnooze)
+                  ? until => rowHandlers.snooze?.(section.rows, until) : undefined}
+              >
+                {section.rows.map((row) => (
+                  <InboxRow
+                    key={row.key}
+                    row={row}
+                    allWorkspaces={allWorkspaces}
+                    isNew={isNew?.(row) ?? fresh.has(row.key)}
+                    isCleared={view === "updates" && read}
+                    selected={selected !== null && selected.workspace === row.workspace && selected.ref === row.ref}
+                    busy={busy === row.key}
+                    expanded={expanded === row.key}
+                    active={roving.activeKey === row.key}
+                    handlers={rowHandlers}
+                    onExpand={expand(row.key)}
+                    rowRef={roving.register(row.key)}
+                  />
+                ))}
+              </InboxSection>
+            ))}
+            {elsewhere > 0 && !allWorkspaces && view === "needs" ? <ElsewhereLine count={elsewhere} onShowAll={onShowAll} /> : null}
+          </div>
+        )}
+      </InboxToolbar>
     </div>
   );
 }
 
-/** One of the two lists is empty while the other (`other` rows) is not: everything is read, or nothing is cleared. */
-function ReadEmpty({
+function InboxEmpty({
   view,
-  other,
+  incomplete,
+  waiting,
+  nextReminder,
+  updates,
+  read,
+  readCount,
   elsewhere,
   onShowAll,
-  onView,
+  onUpdateView,
 }: {
   view: InboxView;
-  other: number;
+  incomplete: boolean;
+  waiting: number;
+  nextReminder: number;
+  updates: number;
+  read: boolean;
+  readCount: number;
   elsewhere: number;
   onShowAll?: () => void;
-  onView: (view: InboxView) => void;
+  onUpdateView: (next: UpdateView) => void;
 }) {
-  if (view === "cleared") {
+  if (incomplete) {
     return (
-      <EmptyState icon={Inbox} title="Nothing cleared" action={<EmptyStateAction onClick={() => onView("unread")}>{`Show ${other} unread`}</EmptyStateAction>} data-attention-empty="cleared">
-        Items you mark as read are kept here until they leave the Inbox.
+      <EmptyState icon={TriangleAlert} title="Inbox incomplete" data-attention-empty="incomplete">
+        Some work could not be checked. Items may be missing until the next successful refresh.
+      </EmptyState>
+    );
+  }
+  if (view === "updates") {
+    const other = read ? updates : readCount;
+    return (
+      <EmptyState
+        icon={Inbox}
+        title={read ? "No read updates" : "No unread updates"}
+        action={other > 0 ? (
+          <EmptyStateAction onClick={() => onUpdateView(read ? "unread" : "cleared")}>
+            {`Show ${other} ${read ? "unread" : "read"}`}
+          </EmptyStateAction>
+        ) : undefined}
+        data-attention-empty="updates"
+      >
+        Updates stay available here until the underlying activity ends.
+      </EmptyState>
+    );
+  }
+  if (view === "waiting") {
+    return (
+      <EmptyState icon={Clock} title="Nothing on hold" data-attention-empty="waiting">
+        Work with others, pending checks and snoozed decisions appear here.
       </EmptyState>
     );
   }
   return (
     <EmptyState
-      kind="done"
-      title="All caught up"
-      action={
-        <>
-          <EmptyStateAction data-attention-show-cleared="" onClick={() => onView("cleared")}>{`Show ${other} cleared`}</EmptyStateAction>
-          {elsewhere > 0 ? <EmptyStateAction onClick={onShowAll}>{`${elsewhere} waiting in other workspaces`}</EmptyStateAction> : null}
-        </>
-      }
-      data-attention-empty="unread"
+      icon={Inbox}
+      title="Nothing needs you right now"
+      action={elsewhere > 0 ? <EmptyStateAction onClick={onShowAll}>{`${elsewhere} waiting in other workspaces`}</EmptyStateAction> : undefined}
+      data-attention-empty="needs"
     >
-      You marked everything here as read. An item that leaves and comes back is unread again.
+      {waiting || updates ? `${waiting} waiting · ${updates} unread ${updates === 1 ? "update" : "updates"}` : "Approvals, reviews and other decisions appear here."}
+      {Number.isFinite(nextReminder) && (
+        <time dateTime={new Date(nextReminder).toISOString()} className="block">
+          Next reminder {new Date(nextReminder).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+        </time>
+      )}
     </EmptyState>
   );
 }
