@@ -18,6 +18,7 @@ import { rowFlows, stapleTrail, type RowFlow } from "../src/core/flow-rows.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { migrateWorkspace } from "../src/core/schema.js";
+import { FLOWS_ROW_CUE } from "../src/core/settings-registry.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer } from "../src/ui/server.js";
@@ -78,6 +79,12 @@ describe("which rows wear a cue", () => {
     expect(at(early, "every")).toMatchObject({ id: "staple-default", name: "Staple default", stages: ["Work", "In review"], stage: { name: "Work" }, place: { index: 1, count: 2 }, state: "working", heldBy: "claude" });
     expect(at(review, "every")).toMatchObject({ stage: { name: "In review" }, place: { index: 2, count: 2 } });
     expect(rowFlows(store, "never").size).toBe(0);
+    // The workspace asks by its setting.
+    const counts = (["never", "every", "made"] as const).map((choice) => {
+      store.setSetting(FLOWS_ROW_CUE, choice, "sam", { via: "settings" });
+      return rowFlows(store).size;
+    });
+    expect(counts).toEqual([0, 4, 1]);
   });
 
   it("opens a ticket on Staple's own flow only where its row wears a cue", () => {

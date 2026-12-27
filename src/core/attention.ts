@@ -7,6 +7,9 @@
  * The pickup queue is separate. A ready ticket enters this feed only when
  * something specific warrants attention, such as a dependency clearing.
  *
+ * A ticket on a flow that waits on a person is one row, At your stage, whatever its status, its
+ * blocker or its pull request would list it as besides (`flow-attention.ts`).
+ *
  * ## Who is a person
  *
  * A gate owner is a person by definition (`staple gate --owner` names who must act). For an
@@ -45,6 +48,7 @@ import { stapleHome } from "../config/home.js";
 import { listConflicts } from "./cloud/conflicts.js";
 import { currentMembers } from "./cloud/members-cache.js";
 import { insertEvent } from "./event-log.js";
+import { proposalsWaiting, SOMEBODY, stagesReached, type AttentionProposal, type AttentionStage } from "./flow-attention.js";
 import { taskSession } from "./hook-pairing.js";
 import { Hub } from "./hub.js";
 import { criterionMarkPosition } from "./milestone-goal.js";
@@ -65,7 +69,7 @@ export const ATTENTION_DISMISSED_EVENT = "attention_dismissed";
 /** Who a stop was recorded by when `staple run drive` itself stopped the run (not a person). */
 const DRIVER_ACTOR = "staple run drive";
 
-export type AttentionVerb = "review" | "open" | "unblock" | "inspect" | "resolve" | "assess" | "view_run";
+export type AttentionVerb = "decide" | "review" | "open" | "unblock" | "inspect" | "resolve" | "assess" | "view_run";
 
 /** The one thing a person does with a row: what it is called, and the command that does it. */
 export interface AttentionAction {
@@ -131,6 +135,10 @@ export interface AttentionRow {
   group?: string;
   /** The tickets a grouped row is about, each with its own revision pill. */
   children?: AttentionChild[];
+  /** On a ticket that waits on a person at its stage: what they decide by, and what they can record. */
+  stage?: AttentionStage;
+  /** On a proposed version of a flow: what it would change. */
+  proposal?: AttentionProposal;
 }
 
 /** One ticket under a grouped row: a ticket behind its source, or one whose contract was revoked. */
@@ -263,7 +271,9 @@ function pendingGates(context: AttentionContext): PendingGate[] {
 }
 
 function readPendingGates(context: AttentionContext): PendingGate[] {
-  const gates = context.store.gateFor(context.issues.map((issue) => issue.id));
+  // One left over on a ticket that waits at a person's stage is not what they answer there.
+  const issues = elsewhere(context);
+  const gates = context.store.gateFor(issues.map((issue) => issue.id));
   // A goal run's gate holds its milestone while the run works; it is the person's once the run ends.
   const liveRunScopes = new Set(
     (
@@ -273,7 +283,7 @@ function readPendingGates(context: AttentionContext): PendingGate[] {
     ).map((row) => row.scope_issue_id),
   );
   const pending: PendingGate[] = [];
-  for (const issue of context.issues) {
+  for (const issue of issues) {
     const gate = gates.get(issue.id);
     if (gate?.state !== "pending") continue;
     if (isGoalRunGate(gate.requestedBy) && liveRunScopes.has(issue.id)) continue;
@@ -389,12 +399,34 @@ function findingNotices(context: AttentionContext, urgent: boolean): RowDraft[] 
   return rows;
 }
 
+/** The tickets that wait on a person at their stage. Every other kind leaves them to that one row. */
+const atStage = (context: AttentionContext) => once(context, "stages", () => stagesReached(context.store));
+const elsewhere = (context: AttentionContext): Issue[] => context.issues.filter((issue) => !atStage(context).has(issue.id));
+
 const scopeKey = (run: Run): string => ("issueId" in run.scope ? run.scope.issueId : run.scope.kind);
 
 /**
- * THE KINDS, in presentation order. Gates and blockers owned by a person come first.
+ * THE KINDS, in presentation order. A person's stage, gates and blockers owned by a person come first.
  */
 export const ATTENTION_KINDS = [
+  {
+    // The key names the entry into the stage: a ticket sent back and returned is a new row.
+    kind: "stage_reached",
+    label: "At your stage",
+    dismissible: false,
+    collect: (context) => context.issues.flatMap(({ id, priority }) => {
+      const row = atStage(context).get(id);
+      if (!row) return [];
+      const { decisions, owner } = row.stage;
+      const approve = decisions.find(({ approves }) => approves);
+      const command = approve ? `staple flow record ${row.ref} ${approve.outcome} --person` : decisions.length ? `staple flow show ${row.ref}` : `staple flow allow-round ${row.ref} --person`;
+      return [{
+        ...row, action: { verb: "decide" as const, label: "Decide", command: `${command} ${ws(context)}` },
+        // No revision: the key names the entry into the stage, and a round allowed there asks nothing new.
+        triage: { priority, ...(owner === SOMEBODY ? {} : { owner }) },
+      }];
+    }),
+  },
   {
     kind: "external_issue",
     label: "New external issues",
@@ -417,6 +449,16 @@ export const ATTENTION_KINDS = [
     label: "Gates resubmitted",
     dismissible: false,
     collect: (context) => gateRows(context, true),
+  },
+  {
+    kind: "flow_proposal",
+    label: "Flow versions proposed",
+    // Its own Dismiss answers the agent and says who and why, which taking the row off would not.
+    dismissible: false,
+    collect: (context) => proposalsWaiting(context.store).map((row) => ({
+      ...row, ref: null,
+      action: { verb: "review" as const, label: "Review", command: `staple flow diff ${row.proposal.flowId} current ${row.proposal.proposalId} ${ws(context)}` },
+    })),
   },
   {
     kind: "behind_source",
@@ -443,7 +485,7 @@ export const ATTENTION_KINDS = [
     collect: context => context.issues.flatMap(issue => {
       const rows: RowDraft[] = [];
       const owner = issue.unblockOwner?.trim();
-      if (context.store.categoryOf(issue.status) === "blocked" && owner && context.isPerson(owner)) {
+      if (context.store.categoryOf(issue.status) === "blocked" && owner && !atStage(context).has(issue.id) && context.isPerson(owner)) {
         rows.push({
           id: issue.identifier, ref: issue.identifier, title: issue.title,
           detail: `waiting on ${owner}`, since: issue.blockedTransitionAt ?? issue.updatedAt,
@@ -481,7 +523,7 @@ export const ATTENTION_KINDS = [
     label: "In review",
     dismissible: false,
     collect: (context) => {
-      const inReview = context.issues.filter((issue) => context.store.categoryOf(issue.status) === "review");
+      const inReview = elsewhere(context).filter((issue) => context.store.categoryOf(issue.status) === "review");
       const since = enteredStatusAt(context, inReview);
       const links = allPullRequests(context);
       return inReview.map((issue) => {
@@ -517,7 +559,7 @@ export const ATTENTION_KINDS = [
     dismissible: false,
     collect: (context) => {
       const pullRequests = allPullRequests(context);
-      return context.issues.flatMap((issue) =>
+      return elsewhere(context).flatMap((issue) =>
         (pullRequests.get(issue.id) ?? [])
           .filter((pr) => pr.checks?.state === "failing" && (pr.state === "open" || pr.state === "draft"))
           .map((pr) => ({
@@ -551,7 +593,7 @@ export const ATTENTION_KINDS = [
     collect: (context) => {
       const pullRequests = allPullRequests(context);
       const rows: RowDraft[] = [];
-      for (const issue of context.issues) {
+      for (const issue of elsewhere(context)) {
         const linked = pullRequests.get(issue.id) ?? [];
         const merged = linked.filter((pr) => pr.state === "merged");
         if (merged.length === 0) continue;
@@ -1032,15 +1074,20 @@ function workspaceAttentionInScope(
   return sortAttention(rows, options.position);
 }
 
-/** Kind order first; within a kind the longest waiting first. */
+/** Kind order first; within a kind the longest waiting first, and of two that came together the one with the lower ticket number. */
 export function sortAttention(rows: AttentionRow[], position: AttentionOptions["position"] = "first"): AttentionRow[] {
   const rank = (kind: AttentionKind) => kind !== "external_issue" ? KIND_RANK.get(kind)! :
-    position === "last" ? ATTENTION_KINDS.length : position === "checks" ? KIND_RANK.get("pr_checks_failing")! + 0.5 : 0;
+    position === "last" ? ATTENTION_KINDS.length : position === "checks" ? KIND_RANK.get("pr_checks_failing")! + 0.5 : KIND_RANK.get(kind)!;
+  // By the instant and not by the age, whose whole seconds two rows a moment apart share on one read and not on the next.
+  const since = (row: AttentionRow) => Date.parse(row.since) || Infinity;
   return [...rows].sort(
     (a, b) =>
       rank(a.kind) - rank(b.kind) ||
-      b.ageSeconds - a.ageSeconds ||
+      (since(a) === since(b) ? 0 : since(a) - since(b)) ||
       a.workspace.localeCompare(b.workspace) ||
+      // What a person can see of them. A key can hold a random id, so it settles only what these leave equal.
+      (a.ref ?? "").localeCompare(b.ref ?? "", "en", { numeric: true }) ||
+      a.title.localeCompare(b.title, "en", { numeric: true }) ||
       a.key.localeCompare(b.key),
   );
 }

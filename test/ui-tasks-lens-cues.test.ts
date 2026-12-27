@@ -165,8 +165,10 @@ describe.skipIf(Boolean(reason))("Tasks with the unified workflow on", () => {
     await page.waitForTimeout(300);
     await page.keyboard.press("Enter");
     await expect.poll(() => param(page, "lens")).toBe("graph");
-    await expect.poll(() => param(page, "issue")).toBe(ref.task);
-    expect(await page.getByRole("heading", { name: "Card form", exact: true }).count()).toBe(1);
+    // The address names the ticket again a moment before its drawer is drawn, over a second on a busy
+    // machine. Looked for in the drawer: the graph behind it has a heading of the same name.
+    await expect.poll(() => param(page, "issue"), { timeout: 10_000 }).toBe(ref.task);
+    await expect.poll(() => page.getByRole("dialog").getByRole("heading", { name: "Card form", exact: true }).count(), { timeout: 10_000 }).toBe(1);
     // Back closes it on the graph, then returns to the list.
     await page.goBack();
     await expect.poll(() => param(page, "issue")).toBeNull();

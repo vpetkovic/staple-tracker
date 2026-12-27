@@ -172,7 +172,7 @@ run stays stopped; start a new one to carry on.
 | `budget` | It reached `--max-tickets`, `--until` or `--ceiling` |
 | `failure_streak` | Two tickets in a row failed; read their comments and logs |
 | `gate_pending` | What is left waits on an [approval gate](approval-gates.md) |
-| `vp_blocked` | A ticket is blocked on a person |
+| `vp_blocked` | A ticket is blocked on a person, or its flow begins with one: the run puts it in their Inbox and works the rest |
 | `touched_main_line` | A session moved `master` or `main` |
 | `scope_gone` | The epic or milestone was deleted, or holds nothing any more |
 | `goal_met` | A goal run's criteria are all met (below) |

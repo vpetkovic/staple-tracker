@@ -3,7 +3,7 @@
  * switches at, so a figure reads the same on a tile, an axis, a tooltip and a table.
  */
 import { describe, expect, it } from "vitest";
-import { changeRatio, formatCount, formatDay, formatDayRange, formatEffortHours, formatHours, formatMoney, formatMultiple, formatNumber, formatPercent, niceTicks } from "./format";
+import { changeRatio, formatCount, formatDay, formatDayRange, formatEffortHours, formatHours, formatMoney, formatMultiple, formatNumber, formatPercent, formatSpan, niceTicks } from "./format";
 
 describe("formatCount", () => {
   it("says a count whole, with separators, under ten thousand", () => {
@@ -36,6 +36,12 @@ describe("formatNumber", () => {
     expect(formatNumber(2)).toBe("2");
     expect(formatNumber(12.345, 2)).toBe("12.35");
     expect(formatNumber(3.7, 0)).toBe("4");
+  });
+});
+
+describe("formatSpan", () => {
+  it("says hours to the minute, then days to the hour, and leaves out a zero", () => {
+    expect([0, 0.1, 59.6 / 60, 3.67, 9, 23.995, 26.4, 47.7, 72].map(formatSpan)).toEqual(["under 1m", "6m", "1h", "3h 40m", "9h", "1d", "1d 2h", "2d", "3d"]);
   });
 });
 

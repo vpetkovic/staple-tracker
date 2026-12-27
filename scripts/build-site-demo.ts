@@ -92,6 +92,7 @@ try {
               }
             }
           }
+          await capture('/api/flow-settings');
           // Include every fictional record, including the rows opened from Analytics.
           const records = session.store.listIssues({includeResolved: true});
           const refs = new Set(records.flatMap(issue => [issue.id, ...(issue.identifier ? [issue.identifier] : [])]));
@@ -141,7 +142,7 @@ try {
           }
           const periods = ['', ...[7, 30, 90].map(days => `&from=${new Date(Date.parse(today) - (days - 1) * 86_400_000).toISOString().slice(0, 10)}&to=${today}`), `&from=${today.slice(0, 4)}-01-01&to=${today}`];
           for (const period of periods) {
-            for (const route of ['/api/analytics', '/api/analytics/roi']) await capture(`${route}?scope=launchpad&tz=UTC${period}`);
+            for (const route of ['/api/analytics', '/api/analytics/flows', '/api/analytics/roi']) await capture(`${route}?scope=launchpad&tz=UTC${period}`);
             for (const roleId of ['software-engineer', 'design-engineer', 'technical-writer']) await capture(`/api/analytics/roi/tickets?scope=launchpad&roleId=${roleId}&tz=UTC${period}`);
           }
           const connected = session.scenario.mockGitHubConnected;

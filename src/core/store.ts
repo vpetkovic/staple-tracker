@@ -2813,32 +2813,37 @@ export class WorkspaceStore {
   }
 
   /**
-   * Who last changed each `labs.<id>` key here, and when: its newest `setting_changed` event, but
-   * only while that event still explains what is stored. A change that arrived by sync, or a
-   * conflict resolution, writes no event on this device, so the newest local one can describe a
-   * value that has since been replaced; then nothing is reported rather than the wrong person.
+   * Who last changed each setting under `prefix` here, and when: its newest `setting_changed`
+   * event, but only while that event still explains what is stored. A change that arrived by sync,
+   * or a conflict resolution, writes no event on this device, so the newest local one can describe
+   * a value that has since been replaced; then nothing is reported rather than the wrong person.
    */
-  private labFlagProvenance(): Map<string, FlagProvenance> {
+  settingChanges(prefix: string): Map<string, { by: string | null; at: string }> {
     const { values, unreadable } = this.settings();
-    const out = new Map<string, FlagProvenance>();
+    const out = new Map<string, { by: string | null; at: string }>();
     const decided = new Set<string>();
-    const rows = this.stmt(`SELECT json_extract(payload, '$.key') AS key, json_extract(payload, '$.action') AS action,
-           json_extract(payload, '$.to') AS "to", actor, created_at FROM events
-         WHERE kind = 'setting_changed' AND json_extract(payload, '$.key') LIKE '${LAB_KEY_PREFIX}%'
+    const rows = this.stmt(`SELECT payload, actor, created_at FROM events
+         WHERE kind = 'setting_changed' AND substr(json_extract(payload, '$.key'), 1, ?) = ?
          ORDER BY seq DESC`)
-      .all() as Array<{ key: string; action: string | null; to: unknown; actor: string | null; created_at: string }>;
+      .all(prefix.length, prefix) as Array<{ payload: string; actor: string | null; created_at: string }>;
     for (const row of rows) {
-      const id = labFlagIdFromKey(row.key);
-      if (id === null || decided.has(id)) continue;
-      decided.add(id);
+      const { key, action, to } = JSON.parse(row.payload) as { key: string; action?: string; to?: unknown };
+      if (decided.has(key)) continue;
+      decided.add(key);
       // A row this build cannot read was written by nobody it can name: no event explains it.
-      if (unreadable.has(row.key)) continue;
-      const stored = values.get(row.key);
-      // json_extract answers a JSON boolean as 1 or 0.
-      const explains = row.action === "reset" ? stored === undefined : stored !== undefined && (row.to === 1) === stored.value && (row.to === 0 || row.to === 1);
-      if (explains) out.set(id, { by: row.actor, at: row.created_at });
+      if (unreadable.has(key)) continue;
+      const stored = values.get(key);
+      const explains = action === "reset" ? stored === undefined : stored !== undefined && canonicalJson(to) === canonicalJson(stored.value);
+      if (explains) out.set(key, { by: row.actor, at: row.created_at });
     }
     return out;
+  }
+
+  private labFlagProvenance(): Map<string, FlagProvenance> {
+    return new Map([...this.settingChanges(LAB_KEY_PREFIX)].flatMap(([key, change]) => {
+      const id = labFlagIdFromKey(key);
+      return id === null ? [] : [[id, change] as const];
+    }));
   }
 
   /**
@@ -3771,11 +3776,11 @@ export class WorkspaceStore {
       if (statusCategory === "active") {
         this.attempts().statusMoved(row, { exists: true, active: false, checkoutAgent: null }, null, "active", input.createdBy ?? null);
       }
-      watchStart(this, null, status)(id, input.createdBy ?? null);
+      const onFlow = watchStart(this, null, status)(id, input.createdBy ?? null);
       if (parent) {
         this.recomputeAncestorStatuses(row, input.createdBy ?? null);
       }
-      return { issue: this.toIssue(row), replayed: false };
+      return { issue: this.toIssue(onFlow ? this.requireRow(id) : row), replayed: false };
     });
   }
 
@@ -5094,7 +5099,7 @@ export class WorkspaceStore {
   }
 
   private readGateWalkIndex(): GateWalkIndex {
-    const rows = this.stmt(`SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released, gate_recalled_by, started_at, checkout_agent, ${voidedSql(this.db)} AS hidden FROM issues`)
+    const rows = this.stmt(`SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released, gate_recalled_by, started_at, checkout_agent, flow_id, ${voidedSql(this.db)} AS hidden FROM issues`)
       .all() as Array<{
       id: string;
       parent_id: string | null;
@@ -5108,6 +5113,7 @@ export class WorkspaceStore {
       gate_recalled_by: string | null;
       started_at: string | null;
       checkout_agent: string | null;
+      flow_id: string | null;
       kind: string;
       hidden: number;
     }>;
@@ -5120,7 +5126,8 @@ export class WorkspaceStore {
           identifier: row.identifier,
           title: row.title,
           status: row.status as IssueStatus,
-          gateState: row.gate_state,
+          // One left over on a ticket its flow has finished holds nothing: nobody could settle it (`assertGateHasSay`).
+          gateState: isActiveGate(row.gate_state) && row.flow_id && this.isResolvedStatus(row.status) ? null : row.gate_state,
           gateOwner: row.gate_owner ?? "?",
           // Only on a milestone: that is the one row the run path gates (`RunStore.ensureGoalGate`).
           runGate: row.kind === MILESTONE_KIND && isGoalRunGate(row.gate_requested_by),
@@ -5658,9 +5665,9 @@ export class WorkspaceStore {
     const commentAuthorType = opts.person ? "user" : actor ? "agent" : "system";
     return this.journaled(() => {
       const row = this.requireTarget(ref);
+      this.assertGateHasSay(row, opts);
       assertExpectedGate(row, opts.expectGateState, opts.expectGateRequestedAt);
       if (!isActiveGate(row.gate_state)) {
-        if (onFlow(this, row)) throw flowDecidesRefusal(row);
         throw new StapleError(
           "conflict",
           row.gate_state === "approved"
@@ -5821,6 +5828,19 @@ export class WorkspaceStore {
   }
 
   /**
+   * A ticket on a flow is approved and sent back by its outcomes. A gate it was behind before the flow
+   * took it on answers for it only while it still parks it (`gated`); once the ticket is worked, the gate
+   * is left over and settles nothing. What it does do until the ticket is finished is hold the tickets
+   * under it, and a person lets those through by name.
+   */
+  private assertGateHasSay(row: IssueRow, { children, person }: { children?: readonly string[]; person?: PersonDecision } = {}): void {
+    if (!onFlow(this, row) || (isActiveGate(row.gate_state) && this.categoryOf(row.status) === "gated")) return;
+    if (!isActiveGate(row.gate_state) || !children?.length) throw flowDecidesRefusal(row);
+    if (person) return;
+    throw new StapleError("validation", `Only a person lets tickets through the gate ${row.identifier} was behind before its flow took it on: staple approve ${row.identifier} --children ${children.join(",")} --person`, { ref: row.identifier });
+  }
+
+  /**
    * Resolve a gate by sending it back with a comment.
    *
    * The comment is MANDATORY, and it is stored as a real comment rather than
@@ -5847,9 +5867,9 @@ export class WorkspaceStore {
     }
     return this.journaled(() => {
       const row = this.requireTarget(ref);
+      this.assertGateHasSay(row);
       assertExpectedGate(row, opts.expectGateState, opts.expectGateRequestedAt);
       if (!isActiveGate(row.gate_state)) {
-        if (onFlow(this, row)) throw flowDecidesRefusal(row);
         throw new StapleError(
           "conflict",
           `${row.identifier} has no gate awaiting a decision. Park it first with \`staple gate ${row.identifier} --owner <who>\`.`,
@@ -8473,7 +8493,8 @@ export class WorkspaceStore {
      */
     expectedStatuses?: readonly IssueStatus[],
     opts: { stealIfIdleSeconds?: number; override?: boolean; overrideReason?: string; attempt?: AttemptOptions; stamp?: () => SessionStamp } = {},
-  ): Issue & PickupFeedback {
+    /** `waitsOnPerson`: why whoever claimed it does not hold it, in a flow that begins with a person. */
+  ): Issue & PickupFeedback & { waitsOnPerson?: string } {
     if (!agent?.trim()) throw new StapleError("validation", "agent is required for checkout");
     assertAttemptOptions(opts.attempt);
     if (opts.attempt?.outcome !== undefined) {
@@ -8872,13 +8893,18 @@ export class WorkspaceStore {
        */
       pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
       this.attempts().checkedOut(claimed, agent, opts.attempt, this.factsOf(row));
-      if (!start(row.id, agent, opts.stamp)) noteClaim(this, row, activeStatus, agent, opts.stamp);
+      const started = start(row.id, agent, opts.stamp);
+      if (!started) noteClaim(this, row, activeStatus, agent, opts.stamp);
       // Transition site 3 of 5, and the one that matters most in practice: a
       // plain `staple checkout` IS how work starts, and its UPDATE above sets
       // status = 'in_progress' directly. Hooking only `updateIssue` would have
       // missed the common case entirely.
       this.recomputeAncestorStatuses(claimed, agent);
-      return { ...this.toIssue(claimed), ...feedback };
+      if (!started) return { ...this.toIssue(claimed), ...feedback };
+      // A flow that begins with a person took the claim it was started by, and says so.
+      const left = this.requireRow(row.id);
+      const words = left.checkout_agent === null ? personStageWords(this, left) : null;
+      return { ...this.toIssue(left), ...feedback, ...(words ? { waitsOnPerson: `${words} Its flow begins there, so you do not hold it. Pick a different task.` } : {}) };
     });
   }
 
