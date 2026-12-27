@@ -12,12 +12,11 @@ import type { StageBlock } from "./flows/model.js";
 import { STAPLE_DEFAULT_FLOW, STAPLE_DEFAULT_FLOW_ID } from "./flows/staple-default.js";
 import { serializeFlow } from "./flows/stored-form.js";
 import { stageRole } from "./flows/validate.js";
-import { settingDefinition } from "./settings-registry.js";
+import { FLOWS_ROW_CUE, type FLOW_ROW_CUES } from "./settings-registry.js";
 import type { WorkspaceStore } from "./store.js";
 import { visibleSql } from "./visibility.js";
 
-/** `made`: every flow but Staple's own. */
-export type FlowRowCue = "made" | "every" | "never";
+export type FlowRowCue = (typeof FLOW_ROW_CUES)[number];
 
 /** What a cue draws of a ticket. */
 export type FlowPlace = Pick<FlowTicket, "state" | "stage" | "place" | "round" | "cap" | "version" | "newer" | "heldBy" | "waitsOn">;
@@ -30,15 +29,16 @@ export interface RowFlow extends FlowPlace {
   readonly stages: readonly string[];
 }
 
-const ROW_CUE = "flows.rowCue";
-export const flowRowCue = (store: WorkspaceStore): FlowRowCue => (settingDefinition(ROW_CUE) ? (store.getSetting(ROW_CUE) as FlowRowCue) : "made");
+const flowRowCue = (store: WorkspaceStore): FlowRowCue => store.getSetting(FLOWS_ROW_CUE) as FlowRowCue;
 
 const workedStages = (stages: readonly StageBlock[]): StageBlock[] => stages.filter((stage) => stageRole(stage) === undefined);
 
-/** By ticket id. One that wears no cue is not in it. */
-export function rowFlows(store: WorkspaceStore, shown: FlowRowCue = flowRowCue(store)): ReadonlyMap<string, RowFlow> {
-  if (shown === "never") return new Map();
+/** By ticket id. One that wears no cue is not in it. `asked` in place of what the workspace's setting says. */
+export function rowFlows(store: WorkspaceStore, asked?: FlowRowCue): ReadonlyMap<string, RowFlow> {
+  // The setting is read with the rows, so the settings are looked at once for both.
   return store.readScope(() => {
+    const shown = asked ?? flowRowCue(store);
+    if (shown === "never") return new Map();
     const rows = rowsOf(store, {});
     const flows = flowReads(store, rows);
     const versions = new Map(rows.map((row) => [row.id, flows.get(row.flow_id)!.version(row.flow_version_id)?.flow ?? null]));
