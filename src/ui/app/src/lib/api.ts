@@ -1273,7 +1273,8 @@ export const discardFlowDraft = (body: { ws: string; flow: string; baseRevision:
 export const removeFlow = (body: { ws: string; flow: string; baseRevision: string; note?: string }) => writeFlow("remove", body);
 export const restoreFlowVersion = (body: { ws: string; flow: string; version: string; baseRevision: string; replace?: boolean }) => writeFlow("restore", body);
 export const adoptFlowProposal = (body: { ws: string; flow: string; proposal: string; baseRevision: string; replace?: boolean }) => writeFlow("adopt", body);
-export const dismissFlowProposal = (body: { ws: string; flow: string; proposal: string; note?: string }) => writeFlow("dismiss", body);
+/** A proposed version of a flow is not taken. */
+export const dismissFlowProposal = (body: { ws: string; flow: string; proposal: string; note?: string; actor?: string }) => writeFlow("dismiss", body);
 /** Where a published flow applies: `none`, `workspace`, `kind:<task type>`, or a ticket, epic or milestone by its ref. */
 export const scopeFlow = (body: { ws: string; flow: string; scope: string; replace?: boolean }) => writeFlow("scope", body);
 /** The draft, or a proposal, becomes the version agents follow, and the tickets named move to it: all of it, or none. */
@@ -1538,6 +1539,7 @@ export const dismissAttention = (body: { ws: string; target: string; actor?: str
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
+
 /** A person's decision at a stage that waits on one. `allowRound`: sent back at the round cap, with the round that takes. */
 export const recordDecision = (body: { ws: string; ref: string; outcome: string; note?: string; allowRound?: boolean; stateVersion: number; actor?: string }) =>
   postJson<unknown>("/api/flow/record", { ...body, person: true });
@@ -1829,6 +1831,10 @@ export const integrationConfigure = <T>(command: Record<string, unknown>, ws?: s
  * auth broadcast as every call in this file.
  */
 export { request as apiRequest, qs as queryString };
+
+/** What Settings → Flows offers for a workspace's `flows.*` settings, and who last changed each. */
+export const getFlowSettings = (ws: string | undefined, signal?: AbortSignal) =>
+  request<import("../../../../core/flow-settings").FlowSettingChoices>(`/api/flow-settings${qs({ ws })}`, signal ? { signal } : undefined);
 
 // ---------- Labs (Settings → Labs) ----------
 

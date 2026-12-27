@@ -115,6 +115,8 @@ Columns over an ordered axis: time buckets stacked by series, or the bins of a d
 | `totalLabel` | `string` | The total row's name for two or more series. Default "Total". |
 | `height` | `number` | Plot height in px. Default 168. |
 | `legend` | `boolean` | Draw the legend (two or more series only). Default true. |
+| `onOpen` | `(point) => void` | A column above zero opens what is behind it: a click, a second tap, or Enter on the active slot. |
+| `openHint` | `string` | How a keyboard opens one, said with how it reads one. |
 | `className` | `string` | Classes for the chart. |
 
 Stacks are proportional to their total against the top clean tick; a series at zero draws no
@@ -138,10 +140,11 @@ ratios.
 
 | Prop | Type | Meaning |
 |---|---|---|
-| `items` | `readonly BarListItem[]` | In the order to draw (the caller ranks). Each has `id`, `label`, `value`, the `text` that says the value, an optional quiet `detail`, an optional `color` and `muted` for a caveat row ("No model logged"). |
+| `items` | `readonly BarListItem[]` | In the order to draw (the caller ranks). Each has `id`, `label`, `value`, the `text` that says the value, an optional quiet `detail`, an optional `color` and `muted` for a caveat row ("No model logged"). `part` draws that much of the value solid and the rest faint. `onOpen` makes the row a button, and `openLabel` says what it opens. |
 | `ariaLabel` | `string` | The list's accessible name. |
 | `max` | `number` | The value a full bar stands for. Default the largest value. |
 | `labelWidth` | `string` | Width of the label column. Default `9rem`. |
+| `valueWidth` | `string` | Width of the figures' column, so every bar ends at one place. Default as wide as each row's figure. |
 | `className` | `string` | Classes for the list. |
 
 A bar above zero is at least 1.5% wide so it shows; zero draws nothing. A row's `color` paints its
