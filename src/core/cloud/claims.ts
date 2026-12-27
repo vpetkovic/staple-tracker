@@ -236,6 +236,18 @@ export function unplacedRevisions(db: DatabaseSync, issueId: string, key: string
 }
 
 /**
+ * Every document this device wrote a revision of whose place in the log it may not know, as
+ * `<issue id>/<key>`: one read, for a caller with many documents. {@link unplacedRevisions} decides
+ * for one of them.
+ */
+export function unplacedDocuments(db: DatabaseSync): Set<string> {
+  const rows = db.prepare("SELECT entity_id AS id, acknowledged_seq AS seq FROM sync_outbox WHERE entity = 'documentRevision' AND verb = 'create'").all() as Array<{ id: string; seq: number | null }>;
+  if (rows.length === 0) return new Set();
+  const through = readThrough(db);
+  return new Set(rows.filter((row) => (row.seq ?? Number.POSITIVE_INFINITY) > through).map((row) => row.id.slice(0, row.id.lastIndexOf("/"))));
+}
+
+/**
  * True when the local holder of a value made the LATER claim and so must yield it.
  *
  * `incoming` is where the arriving claim sits in the log; null for a local apply (a

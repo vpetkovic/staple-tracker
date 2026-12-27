@@ -1,10 +1,17 @@
 /**
  * What the attention list costs in statements. With no flow, the two that find there is none; with
  * tickets that wait on a person, the same few for one of them as for forty.
+ *
+ * The list also looks at this computer's hub, which costs a statement where there is one, and three with
+ * coordination on. The test home is shared by a whole run, so another file may leave a hub in it: this
+ * one has its own home, with an empty hub, and the numbers are the same whatever ran before.
  */
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import { StatementSync } from "node:sqlite";
-import { expect, it } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { workspaceAttention } from "../src/core/attention.js";
 import { writeCheckpoint } from "../src/core/checkpoint.js";
 import { markCriterion } from "../src/core/criterion-marks.js";
@@ -13,6 +20,7 @@ import { writeFlows, type FlowActor } from "../src/core/flow-actions.js";
 import { recordReview } from "../src/core/flow-evidence-store.js";
 import { recordOutcome } from "../src/core/flow-outcomes.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
+import { Hub } from "../src/core/hub.js";
 import type { ExternalItem } from "../src/core/integrations/contracts.js";
 import { writeStoredRepositoryId } from "../src/core/repo-identity.js";
 import { migrateWorkspace } from "../src/core/schema.js";
@@ -21,6 +29,19 @@ import { setTicketBranch } from "../src/core/ticket-branch.js";
 import { buildAndReview, withStage } from "./flow-fixtures.js";
 
 const SAM: FlowActor = { actor: "sam", person: { via: "cli" } };
+
+const shared = process.env.STAPLE_HOME;
+let home: string;
+beforeAll(() => {
+  home = mkdtempSync(join(tmpdir(), "staple-attention-cost-"));
+  process.env.STAPLE_HOME = home;
+  Hub.open().close();
+});
+afterAll(() => {
+  if (shared === undefined) delete process.env.STAPLE_HOME;
+  else process.env.STAPLE_HOME = shared;
+  rmSync(home, { recursive: true, force: true });
+});
 
 function workspace(): WorkspaceStore {
   const db = openDb(":memory:");
@@ -48,7 +69,7 @@ const everyGate = withStage("approval", {
 it("is what it was and two more, in a workspace with no flow", () => {
   const store = workspace();
   for (const title of ["One", "Two", "Three"]) store.createIssue({ title });
-  expect(cost(() => workspaceAttention(store))).toBe(18);
+  expect(cost(() => workspaceAttention(store))).toBe(19);
 });
 
 it.each([false, true])("does not grow with the tickets that wait on a person (coordination on: %s)", async (coordination) => {
@@ -97,5 +118,5 @@ it.each([false, true])("does not grow with the tickets that wait on a person (co
     ["findings-classified", "missing"], ["pr-linked", "met"], ["checks-passing", "met"], ["criteria-marked", "met"], ["sources-current", "met"], ["verified-current", "met"], ["checkpoints-met", "met"],
   ]);
   expect(cost(rows)).toBe(one);
-  expect(one).toBeLessThan(50);
+  expect(one).toBe(coordination ? 49 : 38);
 }, 60_000);

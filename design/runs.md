@@ -581,10 +581,16 @@ staple run hook bind                       # this session now works that run
 ```
 
 **Binding.** A hook fires for every session of the CLI it is installed in, so
-it acts only for a session bound to a run. `bind` writes
-`<staple home>/run-sessions/<provider>-<session>.json` (the run, its workspace
-database, the actor): the session may `cd` into a worktree the workspace cannot
-be found from, and a file needs no migration. The session id is `--session`,
+it acts only for a session bound to a run. `bind` writes the run, its workspace
+database and the actor to `<staple home>/run-sessions/<provider>@<sessionRef>.json`.
+This lets the session move into a worktree where the workspace cannot be found.
+The filename and JSON use the same harness-scoped hash as an attempt. An existing
+binding with a raw session id remains readable. The next binding write replaces
+it and removes the old file. If cleanup is interrupted, the new file takes
+precedence and unbinding removes both copies. Use the same updated Staple
+version for binding and running hooks. Older versions cannot see hashed bindings.
+
+The session id is `--session`,
 else the variable the CLI exports to the agent's shell commands (Claude Code:
 `CLAUDE_CODE_SESSION_ID`, which the docs say "matches the session_id field in
 the hook JSON input and is updated on /clear"; Codex: `CODEX_THREAD_ID`, or
