@@ -149,7 +149,6 @@ describe("Settings › Navigation", () => {
       await page.locator('[data-nav-rail][data-rail-mode="narrow"]').waitFor();
       expect(await rail(page)).toEqual(order);
       await page.keyboard.press("ControlOrMeta+k");
-      await page.getByPlaceholder(/./).last().fill("Go to");
       const names = ["Flows", "Graph", "Plan", "Milestones", "Autopilot", "Queue"];
       const goTo = async () => (await page.getByRole("option").allTextContents()).map((text) => /Go to (\w+)/.exec(text)?.[1] ?? "").filter((name) => names.includes(name));
       await expect.poll(goTo).toEqual(names);

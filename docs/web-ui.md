@@ -113,7 +113,7 @@ tap it to switch. The tab bar holds *Inbox*, *Tasks*, *Plan* (or *Features*),
 with how much is live and what it is doing, *Queue* with how much is ready and what is next,
 *Flows*, your projects (and *New project*), then a row of icons for *Workspaces*, *Usage*,
 *Integrations*, *Analytics* and *Settings*. With one agent running, *Autopilot* there opens its
-run. The dark-mode switch is at the top. Pull a sheet down by its handle to close it. With the
+run. *Edit*, which [reorders the pages](#11-settings), and the dark-mode switch are at the top. Pull a sheet down by its handle to close it. With the
 unified workflow on it starts with the features in progress and lists no projects. The address
 always describes the page, filters included, so you can bookmark or share a view.
 
@@ -569,8 +569,15 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   to check delivery on this computer, change a client between Observe, Assist and
   Autopilot, and expand it for setup and recovery. [Budget capture](budget-and-estimates.md) has separate controls.
   On a desk Settings opens here, on *General*; a phone opens on the list.
+  - *Navigation* puts the pages of the menu in your own order: drag a row by its handle, or
+    use its arrows (Alt-↑ and Alt-↓ also work). The rail, the phone's tabs and *More*, and
+    the palette's *Go to* list follow at once. *Inbox* is always first, the next three pages
+    are a phone's tabs, and nothing can be hidden. On a phone the same list is under
+    *More → Edit*, and `⌘K` finds it as *Customize navigation*. The order is saved for this
+    computer, so every browser and phone that opens its staple shows it; another computer
+    keeps its own. *Reset to default* undoes it.
 - **Workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
-  milestones here), *Queue* (the queue's advisory or strict policy) and *Flows*, for
+  milestones here), *Projects* (add, rename, re-point or remove one), *Queue* (the queue's advisory or strict policy) and *Flows*, for
   the workspace you pick in the row under the heading. [Planning](plan.md) has no
   switch: every workspace has it.
   - *Flows* holds the [`flows.*` settings](configuration.md#workspace-settings): the

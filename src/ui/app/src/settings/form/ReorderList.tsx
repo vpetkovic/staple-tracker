@@ -256,8 +256,8 @@ export function ReorderList<T>({
   const root = useRef<HTMLDivElement>(null);
   /** Where focus goes once the move has re-rendered. Null when the move was a drag. */
   const pendingFocus = useRef<{ id: string; control: ReorderControl } | null>(null);
-  /** The row whose move is said once it is drawn. */
-  const pendingWords = useRef<string | null>(null);
+  /** The row whose move is said once it is drawn, and where it stood: a render in between does not say the old place. */
+  const pendingWords = useRef<{ id: string; from: number } | null>(null);
   const [spoken, setSpoken] = useState("");
 
   const sensors = useSensors(
@@ -275,7 +275,7 @@ export function ReorderList<T>({
       const from = ids.indexOf(String(event.active.id));
       const to = ids.indexOf(String(over));
       if (from === -1 || to === -1) return;
-      pendingWords.current = ids[from]!;
+      pendingWords.current = { id: ids[from]!, from };
       onMove(from, to);
     },
     [ids, onMove],
@@ -286,7 +286,7 @@ export function ReorderList<T>({
       const to = control === "up" ? index - 1 : index + 1;
       if (to < 0 || to >= items.length) return;
       pendingFocus.current = reorderFocusTarget({ id, index: to, count: items.length, control });
-      pendingWords.current = id;
+      pendingWords.current = { id, from: index };
       onMove(index, to);
     },
     [items.length, onMove],
@@ -305,8 +305,9 @@ export function ReorderList<T>({
 
   useEffect(() => {
     const moved = pendingWords.current;
+    if (moved === null || ids.indexOf(moved.id) === moved.from) return;
     pendingWords.current = null;
-    if (moved !== null && announce) setSpoken(announce(moved));
+    if (announce) setSpoken(announce(moved.id));
   });
 
   return (

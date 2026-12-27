@@ -580,7 +580,7 @@ export function MoreThemeSwitch() {
 /** The controls in More's title row: Edit, for the order of the pages, and the theme. */
 export function MoreActions({ onEdit }: { onEdit: () => void }) {
   return (
-    <div className="flex shrink-0 items-center gap-1">
+    <div className="flex shrink-0 items-center gap-1.5">
       <button type="button" data-more-edit aria-label="Edit navigation" aria-haspopup="dialog" onClick={onEdit} className={SHEET_TEXT_BUTTON_CLASS}>
         Edit
       </button>
@@ -594,7 +594,7 @@ const NavOrderEditor = lazyNamed(() => import("./NavOrderEditor"), "NavOrderEdit
 
 /** A text button in a sheet's title row: 32px high, its 44px of touch an invisible area round it. */
 const SHEET_TEXT_BUTTON_CLASS =
-  "relative inline-flex h-8 min-h-0 shrink-0 items-center rounded-lg px-2 text-[13px] font-medium text-text-secondary focus-ring before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-[''] hover:bg-surface-hover hover:text-foreground active:bg-surface-hover aria-disabled:pointer-events-none aria-disabled:opacity-50";
+  "relative inline-flex h-8 min-h-0 min-w-11 shrink-0 items-center justify-center rounded-lg px-2 text-[13px] font-medium text-text-secondary focus-ring before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-[''] hover:bg-surface-hover hover:text-foreground active:bg-surface-hover aria-disabled:pointer-events-none aria-disabled:opacity-50";
 
 /** Edit navigation: the order of the pages, on the phone. The bar and More follow each move. */
 function EditNavigationSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {

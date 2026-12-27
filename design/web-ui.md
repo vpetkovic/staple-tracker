@@ -114,7 +114,9 @@ The zones have no visible labels (a screen reader hears "Inbox and work" and
 `lib/session.ts`: `first` is the work, `second` what agents do, and Inbox leads
 both. The full and the narrow rail, the phone's tabs, *More* and the command
 palette all read it (`navGroups` in `components/nav/nav-model.ts`), and the rail
-draws each row by its view, so moving a view is an edit to the order alone.
+draws each row by its view, so moving a view is an edit to the order alone. It is the
+default (`DEFAULT_NAV_ORDER` in `lib/nav-order.ts`) until a person puts the pages in
+[an order of their own](#the-order-of-the-pages).
 
 Rows are 28px (44px on a touch screen) with 8px corners; a row with a second line
 (*Autopilot*, *Queue*) is 44px (52px), its icon and first line where a plain row has
@@ -375,7 +377,8 @@ or **52px** for a row that says its state on a second line. A group's label is 2
 
 *More* is a sheet with the rest of the rail. It is as tall with ten live runs as with one (385px
 with the experiment off) and fits a 320x568 phone without scrolling until projects lengthen it. The
-theme switch (`role="switch"`, *Dark mode*) is a 32px icon in its title row. Under it:
+theme switch (`role="switch"`, *Dark mode*) is a 32px icon in its title row, after **Edit**, which
+closes the sheet and opens *Edit navigation* ([the order of the pages](#the-order-of-the-pages)). Under it:
 
 - with the unified workflow on, **Features in progress**: up to three, each with its
   percent done, and its workspace before it on *All workspaces*;
@@ -522,7 +525,7 @@ no control drawn 40px or taller, and a 44px tap for every button on touch.
 | `s` | a focused task row (desk) | opens the row's status menu |
 | `j` / `k`, Alt-↓ / Alt-↑ | task detail | next or previous task in the list on screen |
 | Escape | an open surface | closes it (the palette, a dialog, the detail, the workspace list, the More sheet) |
-| Alt-↑ / Alt-↓ | Queue and Milestones rows, settings lists | move the row up or down |
+| Alt-↑ / Alt-↓ | Queue and Milestones rows, settings lists, the pages in Settings › Navigation | move the row up or down |
 | Alt-Home / Alt-End | Queue rows | move the row to the top or bottom |
 
 The palette's first group lists the views, all but the current one. Recently
@@ -531,8 +534,8 @@ order: "Go to Inbox", "Go to Tasks", "Go to Plan", "Go to Milestones", "Go to
 Graph", "Go to Autopilot", "Go to Queue", "Go to Flows", "Go to Estimates"
 (which opens Analytics on its Estimates lens), "Go to Usage" and "Go to
 Analytics". Then "Settings", "Settings: Usage", "Settings: Sync
-overview" and "Settings: Statuses", and in hub mode "Switch to All workspaces" and "Switch to"
-followed by each workspace's name.
+overview", "Settings: Statuses" and "Customize navigation" (Settings › Navigation), and in hub mode
+"Switch to All workspaces" and "Switch to" followed by each workspace's name.
 
 ## Tasks
 
@@ -2296,10 +2299,12 @@ the parameters in place.
 `settings/settings-shell.ts`), each under a plain heading that labels it. *This
 computer* is first: *General* (the machine's `config.json` preferences,
 `openScope` aside, which it hides because it only decides what the next
-`staple open` serves), *Updates*, *Integrations* and *Usage*. A bare `?settings` lands on
+`staple open` serves), *Navigation* ([the order of the pages](#the-order-of-the-pages), which is
+also a machine preference, hidden from *General*), *Updates*, *Integrations* and *Usage*. A bare `?settings` lands on
 *General* whether or not a workspace is chosen (`landingCategory`). *Workspace*,
 with its workspace picker on a row of its own under the heading: *Statuses*,
-*Task types*, *Queue* and *Flows*. *Sync & sharing*, directly under it so the picker is
+*Task types*, *Projects* (each opens the project dialog; offered with the unified workflow on or
+off), *Queue* and *Flows*. *Sync & sharing*, directly under it so the picker is
 above every row it governs: *Workspace sync*, *Members*, *Sync overview* (how
 each workspace on this computer syncs; it lists no removal, and links to the
 [Workspaces](#workspaces) view, which links back), *Workspace list backup* and
@@ -2316,6 +2321,36 @@ workspaces* with no workspace remembered, a per-workspace section shows a
 *Which workspace?* card (`settings/WorkspaceChooser.tsx`) instead of editing
 the first one. Scroll position is kept per section, and selecting one does not
 move focus off the list.
+
+### The order of the pages
+
+A person puts the workspace's pages in their own order once, for this computer; the rail, its narrow
+form, the phone's tabs and *More*, and the palette's "Go to" all follow. Inbox is always first, the
+computer's pages stay in the foot, *More* stays last, and nothing can be hidden.
+
+**One editor, two places** (`components/nav/NavOrderEditor.tsx`): *Settings › Navigation*
+(`settings/NavigationSection.tsx`), with 36px rows, and on a phone *More › Edit*, a bottom sheet with
+44px rows that does not scroll at 375x667. One list holds Tasks, Plan (or Features), Milestones, Graph,
+Autopilot, Queue and Flows with a fixed divider where the rail's second group starts. A row has a handle
+(mouse, finger or pen), its icon and name, a pill while it is one of the phone's tabs, and *Move up* and
+*Move down*, which cross the divider as a step; Alt with the arrows does the same. After a move the focus
+stays on the button, or goes to the row's other one at an end, and a live region says where the row is
+("Milestones, 2 of 7, first group"). While Graph is a lens of Tasks it is not listed, a note says so, and
+it keeps its place.
+
+**Stored** as `machine.navigation` in this computer's `config.json`
+([configuration.md](configuration.md)): page ids with one `/` between the groups,
+`tree,plan,milestones,graph/autopilot,queue,flows`. Not stored, or empty (what Reset stores, for a page
+cannot remove a key), is the default. `lib/nav-order.ts` repairs what it reads, so no stored value can
+take a page out of the menu: an id it does not know is not drawn and stays in the value, a repeated one
+counts once, a missing page goes after the one it follows by default, and an unreadable value is the
+default.
+
+**Saved once the moves stop** (`lib/navigation-store.ts`): 600ms after the last one, and as the editor
+closes, because each save makes every open page read its data again. The page itself follows each move at
+once. The order comes with `/api/bootstrap`, so it is known before the first paint, and a page open on
+another device follows with its next read. The last save wins. A refused save puts the saved order back
+and says why.
 
 **Narrow screens** (below 768px) stack the panes: the list first, then the
 section, with *Back to categories* in the header (and the phone's Back) that
