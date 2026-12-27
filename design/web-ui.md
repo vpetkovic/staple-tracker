@@ -235,9 +235,9 @@ look and get 44px through an invisible hit area.
 the `short:` variant in `styles/theme-tokens.css`) the rail scrolls as one column,
 head to foot, instead of holding the foot over a strip of rows. The row of the page
 you are on is brought into view when the page or the window's size changes and when
-the lists above it first arrive (unless the person has scrolled the rail on that page),
-and at no other time: a change in the data, or the
-current line leaving its list, leaves the rail where a person scrolled it. The frame, and the notices in
+the lists above it, or *Queue*'s second line, first arrive (unless the person has scrolled the
+rail on that page), and at no other time: a change in the data, the current line leaving its
+list, or a list opened by hand leaves the rail where a person scrolled it. The frame, and the notices in
 its corner, keep clear of a phone's notch and rounded corners
 (`safe-area-inset-left`, `-right`).
 

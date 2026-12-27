@@ -64,7 +64,7 @@ import type { LucideIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useInboxBadge, type InboxBadge } from "@/lib/attention";
-import { autopilotHint, autopilotStatus, liveScopes, queueHint, scopeTone, type AutopilotStatus, type LiveScope, type QueueStatus } from "@/lib/nav-status";
+import { NO_QUEUE_STATUS, autopilotHint, autopilotStatus, liveScopes, queueHint, scopeTone, type AutopilotStatus, type LiveScope, type QueueStatus } from "@/lib/nav-status";
 import { useQueueStatus } from "@/lib/queue-status";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { useRuns } from "@/lib/runs";
@@ -306,8 +306,8 @@ function useCurrentRowInView(nav: RefObject<HTMLElement | null>, mode: RailMode,
   const { run, ws, projects } = useSessionNav();
   const view = useRailView();
   const record = useRecordPage()?.crumb ?? null;
-  // Until each first answer the rail is without that list's rows, which push down what is under them.
-  const waiting = [useRuns().loading, projects.loading, useStartedFeatures() === NO_RAIL_FEATURES];
+  // Until each first answer the rail is without that list's rows, or Queue's second line, which push down what is under them.
+  const waiting = [useRuns().loading, projects.loading, useStartedFeatures() === NO_RAIL_FEATURES, reads.queue === NO_QUEUE_STATUS];
   const byPerson = usePersonScrolled(nav);
   useLayoutEffect(() => {
     byPerson.current = "no";

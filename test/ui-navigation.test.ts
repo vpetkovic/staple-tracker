@@ -577,6 +577,40 @@ describe("the rail in a short window", () => {
     });
   }, 40_000);
 
+  it("shows it once the next pick, read after the page is up, has given Queue its second line", async () => {
+    // Flows' row ends where the window does while Queue is one line.
+    await withPage({ viewport: { width: 1280, height: 420 } }, async (page) => {
+      const row = page.locator('[data-nav-item="view:flows"]');
+      let answer = () => {};
+      const held = new Promise<void>((resolve) => { answer = resolve; });
+      await page.route("**/api/queues?*", async (route) => {
+        await held;
+        await route.continue();
+      });
+      await page.reload();
+      await page.locator('[data-nav-item="view:flows"][aria-current="page"]').waitFor();
+      expect(await page.locator("[data-nav-status]").count()).toBe(0);
+      const { y, height } = (await row.boundingBox())!;
+      await page.setViewportSize({ width: 1280, height: Math.ceil(y + height) });
+      expect((await rail(page)).current).toBe(true);
+      answer();
+      await page.locator("[data-nav-status]").waitFor();
+      expect((await rail(page)).current).toBe(true);
+    }, flows);
+  }, 30_000);
+
+  it("stays where it is when a person opens the live runs by hand, though they push the current row down", async () => {
+    await withRuns(3, async () => {
+      await withPage({ viewport: { width: 1280, height: 420 } }, async (page) => {
+        await page.locator("[data-nav-list-toggle]").waitFor();
+        const { scrolled } = await rail(page);
+        await page.locator("[data-nav-list-toggle]").click();
+        await page.locator("[data-nav-run]").nth(2).waitFor();
+        expect(await rail(page)).toMatchObject({ scrolled, current: false });
+      }, flows);
+    });
+  }, 30_000);
+
   it("stays where a person scrolled it while the data changes, even when the current line leaves the list", async () => {
     await withRuns(3, async ([first], store) => {
       const at = { stored, search: `&view=autopilot&run=${first!.id}`, ready: (page: Page) => page.locator(`[data-nav-run="${first!.id}"][aria-current="true"]`).waitFor() };
