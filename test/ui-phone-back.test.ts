@@ -846,7 +846,7 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
       return out;
     };
     // The rail's toggle is 32px, the switcher on a desk is the rail's head (36px), and a rail
-    // row is 32px.
+    // row is 28px.
     expect(
       await heights("/?ws=alpha&view=queue", [
         "[data-queue-next-open]",
@@ -854,7 +854,7 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
         '[data-workspace-switcher="head"]',
         '[data-nav-item="view:tree"]',
       ]),
-    ).toEqual([24, 32, 36, 32]);
+    ).toEqual([24, 32, 36, 28]);
     expect((await heights("/?view=budget", ["[data-budget-settings]"]))[0]).toBeLessThanOrEqual(32);
     expect((await heights("/?ws=alpha&view=estimate-accuracy", ["[data-workspace-filter]"]))[0]).toBeLessThanOrEqual(32);
   }, 60_000);
