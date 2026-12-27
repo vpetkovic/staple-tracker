@@ -51,6 +51,7 @@ export function stopAttention(run: Pick<Run, "scope" | "stop">): StopAttention |
     case "goal_met":
       return at(milestone, "review");
     case "budget":
+      if (detail.budget === "sessions" && typeof detail.ticket === "string") return at(detail.ticket, "open");
       return detail.budget === "goal_children" ? at(milestone, "review") : at(scope, "open");
     case "gate_pending":
       return at(refIn(detail.gates) ?? scope, "review");

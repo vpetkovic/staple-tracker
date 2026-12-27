@@ -99,6 +99,7 @@ describe("the stop reasons", () => {
     expect(stopReasonText({ reason: "budget", detail: { budget: "tickets", maxTickets: 5, taken: 5 } })).toBe("Reached its limit of 5 tickets");
     expect(stopReasonText({ reason: "budget", detail: { budget: "time" } })).toBe("Its time ran out");
     expect(stopReasonText({ reason: "budget", detail: { budget: "ceiling", ceilingPercent: 80 } })).toBe("Usage reached its 80% limit");
+    expect(stopReasonText({ reason: "budget", detail: { budget: "sessions", ticket: "ABC-7", handed: 5, limit: 4 } })).toBe("ABC-7 went to a fresh session for review 5 times without finishing");
     expect(stopReasonText({ reason: "budget", detail: {} })).toBe("Reached its limit");
     expect(stopReasonText({ reason: "budget", detail: { budget: "goal_children", childCap: 5, created: 5, milestone: "ABC-40" } })).toBe(
       "ABC-40's goal is not met and it created all 5 tickets it may",

@@ -16,6 +16,7 @@ import { flowsWaiting, flowTickets, flowTrail } from "../core/flow-tickets.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
 import { primeReviewContext } from "../core/coordination/review-tasks.js";
+import { stageBlock } from "../core/flow-stage-block.js";
 import { bumpSource, editSource, sourceView } from "../core/sources.js";
 import { dataVersion, stmt } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
@@ -8158,7 +8159,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
 
       if (url.pathname === "/api/queue/next") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
-        const { revision, scope, next, skipped } = handle.store.queue().effectiveQueue({
+        const { revision, scope, next, skipped, nextOnFlow } = handle.store.queue().effectiveQueue({
           actor: queryActor(url.searchParams.get("actor")),
           scope: url.searchParams.get("scope") ?? undefined,
           // The member rule, as `queue next` applies it; `anyAssignee=1` turns it off.
@@ -8168,7 +8169,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         // with planning on the plan steps of the horizons it concerns.
         const instructions = next ? handle.store.instructions(next.issueId) : [];
         const steps = handle.store.queue().pickupSteps(scope, next?.issueId ?? null);
-        json(res, 200, scope ? { revision, scope, next, skipped, instructions, ...steps } : { revision, next, skipped, instructions, ...steps });
+        const stage = nextOnFlow ? stageBlock(handle.store, next!.issueId) : null;
+        json(res, 200, scope ? { revision, scope, next, skipped, instructions, ...stage, ...steps } : { revision, next, skipped, instructions, ...stage, ...steps });
         return;
       }
 

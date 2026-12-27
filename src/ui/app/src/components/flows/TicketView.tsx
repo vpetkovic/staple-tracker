@@ -112,8 +112,8 @@ export function Told({ ticket, text }: { ticket: FlowTicket; text: string }) {
         {ticket.state === "working" ? `What ${ticket.heldBy} is told now` : ticket.state === "waiting" ? "What the next agent is told" : "What the ticket says now"}
       </button>
       {open ? (
-        // A line that wraps goes on under its own words, past the column of labels.
-        <pre className="m-0 border-t px-3 py-2.5 font-mono text-[11px] leading-[17px] text-text-secondary">{text.split("\n").map((line, index) => <span key={index} className="block pl-[11ch] -indent-[11ch] whitespace-pre-wrap wrap-anywhere">{line}</span>)}</pre>
+        // A line that wraps goes on under its own words: past the column of labels, and past the two spaces more a condition is set in by.
+        <pre className="m-0 border-t px-3 py-2.5 font-mono text-[11px] leading-[17px] text-text-secondary">{text.split("\n").map((line, index) => <span key={index} className={cn("block whitespace-pre-wrap wrap-anywhere", /^ {13}/.test(line) ? "pl-[13ch] -indent-[13ch]" : "pl-[11ch] -indent-[11ch]")}>{line}</span>)}</pre>
       ) : null}
     </div>
   );

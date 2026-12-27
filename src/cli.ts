@@ -32,6 +32,7 @@ import type { AttemptOptions } from "./core/telemetry/attempts.js";
 import { checksPhrase, subtreePullRequests, subtreePullRequestsField } from "./core/subtree-pull-requests.js";
 import { setTicketBranch, ticketBranch } from "./core/ticket-branch.js";
 import { versionWords } from "./core/ticket-flow.js";
+import { blockText, changedWords, stageBlock, stageBlockText, stageLines } from "./core/flow-stage-block.js";
 import { EXIT_CODES, exitCodeFor } from "./commands/exit-codes.js";
 import { assertFeatureGate, featureGate } from "./core/labs-gates.js";
 import { CLI_COMMAND_TRIGGERS, runCommandTrigger } from "./core/cloud/auto-triggers.js";
@@ -2378,7 +2379,7 @@ async function main() {
         const { ticketFlowLines } = await import("./commands/flow.js");
         const [place, ...notices] = ticketFlowLines({ ...ctx, flow: ctx.flow });
         console.log(`flow   ${versionWords(ctx.flow)} · ${place}`);
-        for (const notice of notices) console.log(`       ${notice}`);
+        for (const line of [...notices, ...stageLines({ ...ctx, flow: ctx.flow, stage: ctx.stage! })]) console.log(`       ${line}`);
       }
       const branch = ticketBranch(store, i.id);
       if (branch) console.log(`branch ${branch.name}${branch.base ? ` · base ${branch.base}` : ""}${branch.source === "comment" ? " (from a comment)" : ""}`);
@@ -2567,7 +2568,9 @@ async function main() {
       await primeReviewContext(store, ref);
       const stale = values["steal-if-stale"];
       const before = stale === undefined ? null : store.claimActivity(ref);
+      let onFlow = false;
       const issue = store.checkoutIssue(ref, agentName(values.agent), undefined, {
+        onFlow: () => { onFlow = true; },
         stealIfIdleSeconds:
           stale === undefined ? undefined : parseDuration(stale, "steal-if-stale"),
         /**
@@ -2582,8 +2585,9 @@ async function main() {
       });
       const instructions = store.instructions(issue.id);
       const nudge = worklogNudge(store, issue.identifier, issue.checkoutAgent);
+      const stage = onFlow ? stageBlock(store, issue.id) : null;
       if (values.json) {
-        outJson({ ...withAttempt(store, issue), instructions, ...nudge });
+        outJson({ ...withAttempt(store, issue), instructions, ...stage, ...nudge });
         break;
       }
       printWorklogNudge(nudge);
@@ -2599,6 +2603,7 @@ async function main() {
         console.log("\ninstructions (follow these while you work it):");
         console.log(indentBlock(renderInstructions(instructions), "  "));
       }
+      if (stage && !issue.waitsOnPerson) console.log(`\nits flow (do what the stage asks, then record what came of it):\n${indentBlock(blockText(stage), "  ")}`);
       break;
     }
 
@@ -3033,7 +3038,7 @@ async function main() {
       console.log(line(issue, change.changed ? `  parent ${said(change.from)} -> ${said(change.to)}` : `  parent ${said(change.to)} (unchanged)`));
       const { flowChanged, flowChangedBelow = [], flowChangedBelowTotal = 0 } = issue;
       if (flowChanged || flowChangedBelowTotal) {
-        const { changedLines, changedWords } = await import("./commands/flow.js");
+        const { changedLines } = await import("./commands/flow.js");
         if (flowChanged) console.log(`  ${changedWords(flowChanged)}`);
         for (const line of changedLines(flowChangedBelow, flowChangedBelowTotal)) console.log(`  ${line}`);
       }
@@ -4253,6 +4258,8 @@ async function main() {
       console.log(`next     ${next.identifier} (position ${next.position}) ${next.title}`);
       if (next.reviewSummary) console.log(next.reviewSummary);
       printPickup(next);
+      const stage = result.nextOnFlow ? stageBlockText(store, next.issueId) : null;
+      if (stage) console.log(indentBlock(stage, "  "));
       break;
     }
 
