@@ -19,6 +19,8 @@ import {
   RotateCcw,
   ShieldCheck,
   TriangleAlert,
+  UserCheck,
+  Workflow,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -41,13 +43,15 @@ import { formatAgo } from "@/lib/claim";
 import type { AttentionRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { type AttentionSection, ageText, attentionGo, rowSubject } from "./attention-model";
-import { type AttentionVerb, type UpdateView, type ReadChange, actionWord, canDismissNotice, conflictValue, oldestAge, readChangeText, stageWords, subRows, subjectCell, unblockTodo, unfolds } from "./inbox-model";
+import { ProposalInPlace, StageInPlace } from "./FlowInPlace";
+import { type AttentionVerb, type UpdateView, type ReadChange, actionWord, canDismissNotice, conflictValue, oldestAge, readChangeText, subRows, subjectCell, unblockTodo, unfolds } from "./inbox-model";
 import { OverlapDetails } from "./OverlapDetails";
 import { ResolveHold } from "./ResolveHold";
 import { ConfirmDialog } from "@/settings/form/ConfirmDialog";
 import type { AttentionHandlers } from "./use-attention";
 
 const SECTION_GLYPH: Record<AttentionVerb, LucideIcon> = {
+  decide: UserCheck,
   review: ShieldCheck,
   unblock: TriangleAlert,
   open: ArrowUpRight,
@@ -63,6 +67,7 @@ const KIND_GLYPH: Record<string, LucideIcon> = {
   agreement_revoked: FileX,
   // Two live tickets changing the same files: never the sync-conflict glyph.
   overlap: Files,
+  flow_proposal: Workflow,
 };
 
 /** A quiet word button in the page's strips: drawn at the strip's height, 44px under a finger through an invisible area. */
@@ -340,7 +345,7 @@ export function InboxRow({
   selected: boolean;
   /** A write is running for it. */
   busy: boolean;
-  /** A conflict open in place. */
+  /** Its panel is open. */
   expanded: boolean;
   /** It holds the list's one tab stop: it and its buttons are in the tab order. */
   active: boolean;
@@ -414,7 +419,7 @@ export function InboxRow({
       onClick={(event) => {
         if (!event.currentTarget.contains(event.target as Node)) return;
         // The buttons and the conflict's own buttons do their own thing.
-        if ((event.target as HTMLElement).closest("button, a, input, form, [data-attention-conflict], [data-attention-children], [data-inbox-panel]")) return;
+        if ((event.target as HTMLElement).closest("button, a, input, form, [data-attention-conflict], [data-attention-children], [data-attention-flow], [data-inbox-panel]")) return;
         actOnRow(row, { busy, expanded }, handlers, onExpand);
       }}
       className={cn(
@@ -435,7 +440,7 @@ export function InboxRow({
           </span>
         ) : null}
       </span>
-      <span className="hidden truncate font-mono text-label text-text-tertiary @min-[860px]/inbox:block" title={subject ?? undefined}>
+      <span className={cn("hidden truncate text-label text-text-tertiary @min-[860px]/inbox:block", !row.proposal && "font-mono")} title={subject ?? row.proposal?.flow}>
         {incoming ? <span className="flex items-center gap-1.5 text-foreground">
           <ProviderMark providerId={incoming.ref.providerId} className="size-4 shrink-0" />
           <span className="truncate">{incoming.ref.providerId === "github" ? "#" : ""}{subject}</span>
@@ -464,13 +469,6 @@ export function InboxRow({
           <>
             <span className="font-medium text-foreground">{row.conflict.field}</span> differs between two devices
           </>
-        ) : row.stage ? (
-          // A ticket that reached a person's stage (reserved for Flows): it reads like a gate row.
-          <span data-attention-stage={row.stage.name}>
-            {stageWords(row.stage).lead}
-            <span className="font-medium text-foreground">{row.stage.name}</span>
-            {stageWords(row.stage).rest}
-          </span>
         ) : todo ? (
           <>
             {row.detail} · <span className="font-medium text-foreground">{todo}</span>
@@ -484,6 +482,12 @@ export function InboxRow({
         {subject ? (
           <>
             <span className="shrink-0 font-mono">{incoming?.ref.providerId === "github" ? "#" : ""}{subject}</span>
+            <span aria-hidden>·</span>
+          </>
+        ) : null}
+        {row.proposal ? (
+          <>
+            <span className="min-w-0 truncate">{row.proposal.flow}</span>
             <span aria-hidden>·</span>
           </>
         ) : null}
@@ -586,6 +590,10 @@ export function InboxRow({
             <ResolveHold row={row} onOpen={() => handlers.act(row)} onChanged={() => handlers.answered?.()} />
           )}
         </div>
+      ) : expanded && row.stage ? (
+        <StageInPlace id={conflictId} row={row} stage={row.stage} busy={busy} tabIndex={tabIndex} handlers={handlers} />
+      ) : expanded && row.proposal ? (
+        <ProposalInPlace id={conflictId} row={row} proposal={row.proposal} allWorkspaces={allWorkspaces} busy={busy} tabIndex={tabIndex} handlers={handlers} />
       ) : grouped && expanded ? (
         <ChildrenInPlace id={conflictId} row={row} tabIndex={tabIndex} handlers={handlers} />
       ) : null}

@@ -17,7 +17,7 @@ import { writeFileAtomic } from "../config/atomic.js";
 import { stapleHome } from "../config/home.js";
 import { openReadOnlyDb } from "./db.js";
 import { floorGates } from "./flow-floor.js";
-import { flowRecordsOf, flowVersions, readFlow, stageHistories, type FlowView } from "./flow-records.js";
+import { flowRecordsOf, flowVersions, grouped, readFlow, stageHistories, type FlowView } from "./flow-records.js";
 import { replayTicket, untestable, type PastTicket, type Replay, type ReplayResult } from "./flow-replay.js";
 import type { CheckFact, ReviewFact } from "./flows/gates.js";
 import type { Flow } from "./flows/model.js";
@@ -141,17 +141,11 @@ function named(store: WorkspaceStore, refs: readonly string[]): PastRow[] {
 
 // ------------------------------------------------------------------------ what is read of them
 
-function byTicket<T extends { readonly issueId: string }>(rows: readonly T[]): Map<string, T[]> {
-  const own = new Map<string, T[]>();
-  for (const row of rows) own.set(row.issueId, [...(own.get(row.issueId) ?? []), row]);
-  return own;
-}
-
 function replayAll(store: WorkspaceStore, flowId: string, draft: Flow, rows: readonly PastRow[]): TestedTicket[] {
   if (rows.length === 0) return [];
   const { db } = store;
   const ids = rows.map(({ id }) => id);
-  const lines = byTicket(stageHistories(db, ids));
+  const lines = stageHistories(db, ids);
   const reviews = new Map<string, ReviewFact>();
   const checks = new Map<string, CheckFact>();
   for (const { id, type, actor, session, provider, data } of flowRecordsOf(db, ids)) {
@@ -164,8 +158,8 @@ function replayAll(store: WorkspaceStore, flowId: string, draft: Flow, rows: rea
   for (const { id, author } of store.stmt("SELECT id, author FROM comments WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(written)) as Array<{ id: string; author: string }>) {
     reviews.set(id, { id, reviewer: author, verdict: null, session: null, sharedSession: false, process: null, provider: null });
   }
-  const plans = byTicket(store.stmt(`SELECT issue_id AS issueId, created_at AS at, (trim(body, ' ' || char(9, 10, 13)) = '' OR NOT ${standingSql(db, "document_revisions")}) AS none FROM document_revisions
-      WHERE key = 'plan' AND issue_id IN (SELECT value FROM json_each(?)) ORDER BY revision`).all(JSON.stringify(ids)) as Array<{ issueId: string; at: string; none: number }>);
+  const plans = grouped(store.stmt(`SELECT issue_id AS issueId, created_at AS at, (trim(body, ' ' || char(9, 10, 13)) = '' OR NOT ${standingSql(db, "document_revisions")}) AS none FROM document_revisions
+      WHERE key = 'plan' AND issue_id IN (SELECT value FROM json_each(?)) ORDER BY revision`).all(JSON.stringify(ids)) as Array<{ issueId: string; at: string; none: number }>, ({ issueId }) => issueId);
   const branchAt = branchesAt(store, ids);
   const versions = new Map(flowVersions(db, flowId).map((version) => [version.versionId, { number: version.number, flow: readableFlow(version.stored) }]));
   const floors = new Map(draft.stages.map((stage) => [stage.id, floorGates(store, stage)]));

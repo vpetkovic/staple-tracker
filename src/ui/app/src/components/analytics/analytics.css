@@ -21,6 +21,8 @@
   /* A lone series, and the heat ramp's dark end. */
   --viz-accent: var(--viz-likely);
   --viz-muted-mark: #c7d7f5;
+  /* Beside the accent: a wait on a person, where the accent is an agent. Never without words saying so. */
+  --viz-person: #7a1fa2;
 }
 .dark {
   --viz-series-1: #3987e5;
@@ -33,6 +35,7 @@
   --viz-grid: #1c1c1c;
   --viz-baseline: #3d3d3d;
   --viz-muted-mark: #1d3a6b;
+  --viz-person: #a855f7;
 }
 
 /* The heat ramp: one hue, from the track (nothing) to the accent (the busiest cell). */

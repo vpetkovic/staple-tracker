@@ -12,7 +12,7 @@
  *   of that stage, and is walked no further.
  * - **What a person did past the flow stands**: a move, or a reopening, puts it where they put it.
  */
-import { leads, holdsIt, type Led } from "./flow-outcomes.js";
+import { gatesHolding, leads, type Led } from "./flow-outcomes.js";
 import type { FlowPayload } from "./flow-records.js";
 import { gateLabel } from "./flow-tickets.js";
 import type { TicketFacts } from "./flows/conditions.js";
@@ -196,9 +196,8 @@ export function replayTicket(draft: Flow, past: PastTicket, floor: (stage: Stage
 
   /** What holds an outcome at a stage: its gates, the workspace's, and what the outcome asks itself. */
   const gatesOf = (stage: StageBlock, led: Led, person: boolean): GateBlock[] => {
-    const holds = holdsIt(stage, led.kind, led.target);
     const plain = (kind: string): GateBlock => ({ kind, fields: {} });
-    return [...stage.gates, ...floor(stage).map(plain), ...outcomeChecks(led.kind, stage.kind, person).map(({ id }) => plain(id))].filter(({ kind }) => holds(kind));
+    return [...stage.gates, ...floor(stage).map(plain), ...outcomeChecks(led.kind, stage.kind, person).map(({ id }) => plain(id))].filter(({ kind }) => holds(kind, stage, led));
   };
 
   interface Assessed { readonly led: Led | null; readonly name: string; readonly refusal: string | null; readonly missing: readonly ReplayGate[]; readonly untested: readonly UntestedGate[] }
@@ -216,7 +215,7 @@ export function replayTicket(draft: Flow, past: PastTicket, floor: (stage: Stage
       : led.dead === "unread" ? `Where ${name} leads from ${stage.name} in the draft cannot be told.` : null;
     const notMet = those(false);
     // As it would refuse the outcome: one that says the work is not done asks for none of what cannot be read.
-    const unread: UntestedGate[] = isWhole(stage) || !holdsIt(stage, led.kind, led.target)(UNREAD_STAGE) ? []
+    const unread: UntestedGate[] = isWhole(stage) || !holds(UNREAD_STAGE, stage, led) ? []
       : [{ gate: null, label: null, stage: nameOf(stage), round, message: unreadWords(stage) }];
     const verb = found.some(({ state }) => state === "unverifiable") ? "not met" : "missing";
     return {
@@ -309,6 +308,8 @@ export function replayTicket(draft: Flow, past: PastTicket, floor: (stage: Stage
   const result = refused !== null ? "refused" : different !== null ? "different" : untested.length ? "not_testable" : "same";
   return { result, why: refused ?? different ?? (untested.length ? untoldWords(untested) : null), path, missing, untested, because, currentValues };
 }
+
+const holds = (gate: string, stage: StageBlock, { kind, target }: Led): boolean => gatesHolding(kind, stage.kind, target, [{ gate }]).length > 0;
 
 const unreadWords = ({ name }: StageBlock): string => judge(UNREAD_STAGE, { unread: "stage" }, { ref: "", stageName: name, round: 1 }).message;
 

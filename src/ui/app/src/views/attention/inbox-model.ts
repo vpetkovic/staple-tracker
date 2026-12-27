@@ -2,13 +2,14 @@
  * The Inbox's presentation model. Classification and ordering live in lib/inbox-triage.
  */
 import type { InboxRow, InboxView } from "@/lib/inbox-triage";
-import type { AttentionRow, AttentionStage } from "@/lib/types";
+import type { AttentionProposal, AttentionRow } from "@/lib/types";
 import { browserStorage } from "@/views/plan/plan-memory";
 import type { AttentionSection } from "./attention-model";
 
 export type AttentionVerb = AttentionRow["action"]["verb"];
 
 const ACTION_WORDS: Record<AttentionVerb, string> = {
+  decide: "Decide",
   review: "Review",
   unblock: "Open",
   open: "Open",
@@ -28,31 +29,28 @@ export function unblockTodo(row: Pick<AttentionRow, "action">): string | null {
   return row.action.verb === "unblock" && row.action.label !== "Unblock" ? row.action.label : null;
 }
 
-/**
- * A ticket that reached a person's stage (DESIGN-SPEC §10 C6), around the stage's name: "reached ",
- * "Approval", ", your stage in Build and review · Review passed in round 1, by agent-a".
- */
-export function stageWords(stage: AttentionStage): { lead: string; rest: string } {
-  return { lead: "reached ", rest: `, your stage in ${stage.flow}${stage.passed ? ` · ${stage.passed}` : ""}` };
-}
-
 /** A conflicting field's value: a string as it is, anything else as JSON. */
 export function conflictValue(value: unknown): string {
   return typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
 }
 
-/** The narrow subject column: the ticket, or "run" for a run with no ticket (the full run id is in the meta line). */
-export function subjectCell(row: Pick<AttentionRow, "ref" | "runId">): string {
-  return row.ref ?? (row.runId ? "run" : "");
+/** The narrow subject column: the ticket, the flow a version is proposed of, or "run" for a run with no ticket (the full run id is in the meta line). */
+export function subjectCell(row: Pick<AttentionRow, "ref" | "runId" | "proposal">): string {
+  return row.ref ?? row.proposal?.flow ?? (row.runId ? "run" : "");
 }
 
 /**
  * A row that stands for several tickets (one row per source revision, I-STA-9 §4.13) opens in
  * place, as a sync conflict does: Right arrow or a click outside its button unfolds its sub-rows.
+ * So does a ticket at a person's stage and a proposed version, on the buttons that decide it.
  */
-export function unfolds(row: Pick<AttentionRow, "children" | "kind" | "triage">): boolean {
-  return row.kind === "overlap" || (row.triage?.hold === true && row.triage.mine !== false) || (row.children?.length ?? 0) > 0;
+export function unfolds(row: Pick<AttentionRow, "children" | "kind" | "triage" | "stage" | "proposal">): boolean {
+  return row.stage !== undefined || row.proposal !== undefined || row.kind === "overlap" || (row.triage?.hold === true && row.triage.mine !== false) || (row.children?.length ?? 0) > 0;
 }
+
+/** The Flows page, on the proposal, in the scope the Inbox is in: `workspace` says whose flow it is on All workspaces. */
+export const proposalHref = (workspace: string, { flowId, proposalId }: AttentionProposal, allWorkspaces: boolean): string =>
+  `?${new URLSearchParams({ ...(allWorkspaces ? {} : { ws: workspace }), view: "flows", workspace, flow: flowId, proposal: proposalId }).toString()}`;
 
 /** Read controls are personal. Dismiss removes a notice on the server. */
 export function canDismissNotice(row: Pick<AttentionRow, "kind" | "dismissible"> & Partial<Pick<InboxRow, "lane">>): boolean {
@@ -129,6 +127,8 @@ export type InboxMove =
   | { dismiss: string; focus: string | null }
   | { expand: string }
   | { collapse: string }
+  /** The button of an open row that the key stands for. */
+  | { press: "approve" | "back" }
   | { toggleRead: string }
   | null;
 
@@ -136,7 +136,7 @@ export function inboxKey(
   keys: readonly string[],
   current: string,
   key: string,
-  row: { dismissible: boolean; resolve: boolean; expanded: boolean; readable?: boolean },
+  row: { dismissible: boolean; resolve: boolean; expanded: boolean; stage?: boolean; readable?: boolean },
 ): InboxMove {
   const index = keys.indexOf(current);
   if (index === -1) return null;
@@ -157,6 +157,10 @@ export function inboxKey(
     case "e":
       // The row that takes its place is the next one; at the end of the list, the one before.
       return row.dismissible ? { dismiss: current, focus: keys[index + 1] ?? keys[index - 1] ?? null } : null;
+    case "a":
+      return row.stage && row.expanded ? { press: "approve" } : null;
+    case "s":
+      return row.stage && row.expanded ? { press: "back" } : null;
     case "r":
       // Read or unread, whichever it is not. Not `c`: that is New task everywhere.
       return row.readable ? { toggleRead: current } : null;

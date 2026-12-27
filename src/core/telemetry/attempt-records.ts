@@ -259,6 +259,13 @@ export function transitionsOf(db: DatabaseSync, attemptId: string): AttemptTrans
   );
 }
 
+/** Every attempt on the tickets `issues` selects, and every transition of each, in {@link attemptsOfIssue}'s and {@link transitionsOf}'s order. */
+export function attemptsOfIssues(db: DatabaseSync, issues: string): { attempts: AttemptRecord[]; transitions: AttemptTransition[] } {
+  const attempts = stmt(db, `SELECT * FROM attempts WHERE issue_id IN (${issues}) ORDER BY started_at, id`).all() as unknown as AttemptRow[];
+  const transitions = stmt(db, `SELECT * FROM attempt_transitions WHERE attempt_id IN (SELECT id FROM attempts WHERE issue_id IN (${issues})) ORDER BY at, id`).all() as unknown as TransitionRow[];
+  return { attempts: attempts.map(toRecord), transitions: transitions.map(toTransition) };
+}
+
 /** The session an attempt runs in now: the one named last, by a later re-claim or attachment, else at checkout. */
 export function latestSessionOf(
   harness: AttemptRecord["harness"],

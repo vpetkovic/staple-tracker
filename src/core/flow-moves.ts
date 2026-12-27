@@ -6,9 +6,12 @@
  * Where it has none, the person says which stage it goes to: nothing is guessed. A ticket that is
  * finished keeps its version for good, and one nobody has started gets its version when it is
  * claimed. Work that began before any flow applied is on none, and a move is how it gets on one.
+ * One moved to a stage that waits on a person waits there as one an outcome took there does: nobody
+ * holds it, and its status says so. One in review that is moved to an agent's stage is ready to claim.
  */
 import { insertEvent } from "./event-log.js";
 import { ticketFlowState } from "./flow-records.js";
+import { categoryAt } from "./flow-outcomes.js";
 import { FLOWLESS_KINDS, resolveFlow, type FlowTrial, type PublishedFlow } from "./flow-resolution.js";
 import type { Flow } from "./flows/model.js";
 import { stageRole } from "./flows/validate.js";
@@ -101,7 +104,8 @@ export function moveTicket(store: WorkspaceStore, { ref, stage, stateVersion }: 
   }
   if (at.flowId === target.flowId && at.flowVersionId === target.versionId) throw new StapleError("validation", `${identifier} is already on ${versionWords(target)}.`, { ref: identifier });
 
-  const stages = stagesOf(readableFlow(target.stored));
+  const flow = readableFlow(target.stored);
+  const stages = stagesOf(flow);
   const kept = stages.find((each) => each.id === at.flowStage);
   if (kept && stage !== undefined && stage !== kept.id) {
     throw new StapleError("validation", `${identifier} stays at ${kept.name}, which ${versionWords(target)} has too. A stage is only chosen for a ticket whose own is gone.`, { ref: identifier, stage: kept.id });
@@ -112,8 +116,13 @@ export function moveTicket(store: WorkspaceStore, { ref, stage, stateVersion }: 
     throw new StapleError("validation", `${gone}. Choose its stage: ${stages.map((each) => `${each.id} (${each.name})`).join(", ")}. Nothing was changed.`, { ref: identifier, field: "stage", stages });
   }
 
+  const category = categoryAt(flow!.stages.find(({ id }) => id === to.id)!);
+  const held = store.categoryOf(row.status);
+  // Away from the person it is work again, for anybody: no agent takes a ticket in review.
+  const next = category ?? (held === "review" && row.checkout_agent === null ? "ready" : held);
+  if (next !== held) store.updateIssue(id, { status: store.primaryStatusFor(next!) }, actor, undefined, { flowOutcome: true });
   const now = movePlace(store, row, { flowId: target.flowId, versionId: target.versionId, stage: to.id }, actor);
   const place: FlowPlaceName = { flowId: target.flowId, name: target.name, versionId: target.versionId, number: target.number, stage: to.id, stageName: to.name };
   insertEvent(store.db, { kind: "flow_moved", issueId: id, actor, payload: { identifier, from, to: place } });
-  return { ref: identifier, heldBy: row.checkout_agent, from, to: place, round: now.flowRound!, stateVersion: now.flowStateVersion! };
+  return { ref: identifier, heldBy: flowRow(store.db, id).checkout_agent, from, to: place, round: now.flowRound!, stateVersion: now.flowStateVersion! };
 }
