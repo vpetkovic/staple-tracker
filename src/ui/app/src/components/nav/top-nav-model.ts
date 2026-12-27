@@ -5,7 +5,7 @@
  * file only decides how the navigation words and marks them, so it is tested without a DOM.
  */
 import { liveStateText, type RunTone } from "@/lib/run-text";
-import { FOOT_VIEWS, TAB_VIEWS, UNLISTED_VIEWS, VIEWS, isMachineView, type ViewName } from "@/lib/session";
+import { FOOT_VIEWS, TAB_VIEWS, UNLISTED_VIEWS, VIEWS, WORKSPACE_FOOT_VIEWS, isMachineView, type ViewName } from "@/lib/session";
 import type { InboxBadge } from "@/lib/attention";
 import { WORK_VIEWS, featuresOffered, navOwnerOf } from "@/lib/unified-views";
 import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
@@ -132,7 +132,7 @@ export function moreIsCurrent(view: ViewName, unified = false): boolean {
  * only while planning is on; a view behind a Labs experiment only while it is on in at least one
  * workspace in scope (`hidden`, `lib/labs.ts`). While the unified workflow is on (`unified`), the
  * first group is the two kinds of work not on the bar, Features and Milestones (Graph is a lens of
- * Tasks), and Features is listed on All workspaces too.
+ * Tasks), then Flows, and Features is listed on All workspaces too.
  */
 export function moreSheetViews(
   planningEnabled: boolean | undefined,
@@ -145,12 +145,12 @@ export function moreSheetViews(
       !TAB_VIEWS.includes(view) &&
       !UNLISTED_VIEWS.includes(view) &&
       (view !== "plan" || plan) &&
-      (unified === null || isMachineView(view) || WORK_VIEWS.includes(view)) &&
+      (unified === null || isMachineView(view) || WORK_VIEWS.includes(view) || WORKSPACE_FOOT_VIEWS.includes(view)) &&
       !hidden.has(view),
   );
   const machine = rest.filter(isMachineView);
   // As on the rail: the machine's views, Integrations, then what reads every workspace (`FOOT_VIEWS`).
   // The kinds of work in the rail's order (Features, then Milestones) while the unified workflow is on.
-  const views = unified === null ? rest.filter((view) => !isMachineView(view)) : WORK_VIEWS.filter((view) => rest.includes(view));
+  const views = unified === null ? rest.filter((view) => !isMachineView(view)) : [...WORK_VIEWS, ...WORKSPACE_FOOT_VIEWS].filter((view) => rest.includes(view));
   return { views, machine: machine.filter((view) => !FOOT_VIEWS.includes(view)), foot: machine.filter((view) => FOOT_VIEWS.includes(view)) };
 }

@@ -103,7 +103,7 @@ export function stagesReached(store: WorkspaceStore): Map<string, StageAttention
   return new Map(waiting.flatMap((row) => {
     const flow = versions.flow(row.flow_id, row.flow_version_id)!;
     const stage = stageOf(row)!;
-    const capped = store.categoryOf(row.status) === "blocked" ? capBlockIn(flowStateIn(row), reads.history(row.id)) : null;
+    const capped = store.categoryOf(row.status) === "blocked" ? capBlockIn({ stage: row.flow_stage, stateVersion: row.flow_state_version }, reads.history(row.id)) : null;
     if (stage.unknown || (stage.kind !== "person" && !capped)) return [];
     return [[row.id, stageReached(store, row, reads, { row, flow, stage, facts: factsOf(row), capped }, versions.version(row.flow_id, row.flow_version_id)!.number)] as const];
   }));
