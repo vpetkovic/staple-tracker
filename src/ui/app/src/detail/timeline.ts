@@ -189,6 +189,10 @@ export function describeEvent(
       const reason = asString(payload.reason);
       return { kind: "lifecycle", summary: reason ? `voided it: ${reason}` : "voided it" };
     }
+    case "idea_unscaffolded": {
+      const reason = asString(payload.reason);
+      return { kind: "lifecycle", summary: reason ? `undid its scaffold: ${reason}` : "undid its scaffold" };
+    }
 
     case "issue_created":
       return { kind: "lifecycle", summary: noun === "idea" ? "captured this idea" : "created this task" };

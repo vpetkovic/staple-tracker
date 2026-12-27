@@ -349,7 +349,10 @@ describe("tool inventory", () => {
   // Taking a document back added revert_document, retract_document and the app-only restore_document: 125 -> 128.
   // Agent flows added flow_read and flow_write: 128 -> 130.
   // Reviews, checks and findings added record_flow_evidence: 130 -> 131.
-  it("exposes exactly these 131 tools with these annotations and output schemas", async () => {
+  // Recording what came of a stage added record_flow_outcome: 131 -> 132.
+  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 132 -> 134.
+  // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 134 -> 136.
+  it("exposes exactly these 136 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -605,6 +608,28 @@ describe("tool inventory", () => {
       {
         name: "restore_from_view",
         annotations: { title: "Restore (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      // Undoing a scaffold: the agent's proposal reads; the undo card's button is the person's, app-only.
+      {
+        name: "unscaffold_idea",
+        annotations: { title: "Propose undoing a scaffold", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "unscaffold_from_view",
+        annotations: { title: "Undo a scaffold (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      // Taking back everything one actor wrote: the agent's proposal reads; the card's button is the person's, app-only.
+      {
+        name: "retract_actor",
+        annotations: { title: "Propose taking an actor's work back", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "retract_actor_from_view",
+        annotations: { title: "Take an actor's work back (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
         hasOutputSchema: true,
       },
       /**
@@ -1385,8 +1410,10 @@ describe("tool inventory", () => {
       "forecast",
       "source_change",
       "check_flow_gate",
-      // What a void would take: a read.
+      // What a void, undoing a scaffold, and taking an actor's work back would take: reads.
       "void_issue",
+      "unscaffold_idea",
+      "retract_actor",
       "list_comments",
       "get_document",
       "list_document_revisions",
@@ -2331,6 +2358,12 @@ describe("tool response shapes (31/31)", () => {
       "void_issue",
       "void_from_view",
       "restore_from_view",
+      // Undoing a scaffold: pinned in test/unscaffold-surfaces.test.ts.
+      "unscaffold_idea",
+      "unscaffold_from_view",
+      // Taking back everything one actor wrote: pinned in test/actor-retraction-surfaces.test.ts.
+      "retract_actor",
+      "retract_actor_from_view",
       // A person's comment and edit from the In this thread card: pinned in
       // test/mcp-view-thread-actions.test.ts (actor, retry, stale base, visibility).
       "comment_from_view",
