@@ -22,6 +22,7 @@ import { aKind } from "../core/plan.js";
 import { percentText } from "../core/plan-accounting.js";
 import { sparkedIdeaWords } from "../core/plan-provenance-words.js";
 import { unifiedWorkflowOn } from "../core/unified-workflow.js";
+import { unscaffoldPreviewText, unscaffoldedText } from "../core/unscaffold-words.js";
 import { voidedCues, voidedLine } from "../core/void-words.js";
 import type { WorkspaceStore } from "../core/store.js";
 
@@ -236,6 +237,8 @@ export function runIdeaCommand(rest: string[]): void {
       "dismiss-proposal": { type: "boolean" },
       classified: { type: "boolean" },
       voided: { type: "boolean" },
+      reason: { type: "string" },
+      expect: { type: "string" },
     },
   });
   const [sub = "ls", first, ...others] = positionals;
@@ -247,7 +250,10 @@ export function runIdeaCommand(rest: string[]): void {
     throw new StapleError("validation", "--sparked-by goes with staple idea new: an idea names the ticket that sparked it when it is captured.");
   }
   if (values.voided && sub !== "ls") throw new StapleError("validation", "--voided goes with staple idea ls: it lists the voided ideas instead of the rest.");
+  if ((values.reason !== undefined || values.expect !== undefined) && sub !== "unscaffold") throw new StapleError("validation", "--reason and --expect go with staple idea unscaffold.");
   const { store, plan, root } = planAndRootFor(values);
+  // Asked before the name: with the experiment off, setting a name first would be for nothing.
+  if (sub === "unscaffold") store.assertLabFlag("retraction");
   const { actor, options } = writer(values.person);
   const show = (ref: string) => {
     const detail = plan.detail(ref);
@@ -438,6 +444,17 @@ export function runIdeaCommand(rest: string[]): void {
       }
       return;
     }
+    case "unscaffold": {
+      const ref = need(first, "an idea or epic reference");
+      if (!values.person) {
+        const preview = store.unscaffolds().preview(ref);
+        console.log(values.json ? JSON.stringify({ unscaffolded: false, ...preview }) : unscaffoldPreviewText(preview));
+        process.exitCode = 2;
+        return;
+      }
+      const result = store.unscaffolds().unscaffold(ref, { reason: values.reason ?? "", expect: values.expect }, actor, options);
+      return console.log(values.json ? JSON.stringify({ unscaffolded: true, ...result }) : unscaffoldedText(result));
+    }
     case "import": {
       const path = need(first, "a file to import (.md, .html or .jsx)");
       const result = plan.importPlan(
@@ -478,7 +495,7 @@ export function runIdeaCommand(rest: string[]): void {
       throw new StapleError("validation", `Unknown idea files verb "${verb}". Use: ls, import, ignore, unignore`);
     }
     default:
-      throw new StapleError("validation", `Unknown idea verb "${sub}". Use: ls, new, show, set, propose, plan, task, promote, scaffold, import, files, convert, adopt, unlink, block, unblock, ask, resolve, defer, decide, reset-baseline`);
+      throw new StapleError("validation", `Unknown idea verb "${sub}". Use: ls, new, show, set, propose, plan, task, promote, scaffold, unscaffold, import, files, convert, adopt, unlink, block, unblock, ask, resolve, defer, decide, reset-baseline`);
   }
 }
 
