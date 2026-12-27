@@ -70,7 +70,7 @@ it("keeps the Plan URL and remembered lens aligned without a workspace parameter
 async function goView(page: Page, view: string, width: number) {
   if (view === "tasks") view = "tree";
   // A phone reaches a view outside its four tabs through More and the sheet's row.
-  const viaMore = width < 768 && !["attention", "autopilot", "tree", "queue"].includes(view);
+  const viaMore = width < 768 && !["attention", "tree", "plan", "milestones"].includes(view);
   const target = page.locator(width >= 768 ? `[data-nav-item="view:${view}"]` : viaMore ? '[data-view-tab="more"]' : `[data-view-tab="${view}"]`);
   // Invoke shell navigation with an open modal too: on phones its sheet covers the rail.
   if (await page.locator('[aria-label="Issue detail"]').count()) await target.evaluate((el: HTMLElement) => el.click());

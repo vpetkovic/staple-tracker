@@ -284,22 +284,24 @@ describe("the top bar", () => {
 });
 
 describe("the rail", () => {
-  it("reads top to bottom: the head, then now, then the workspace's records, then this computer at the foot", () => {
+  it("reads top to bottom: the head, then Inbox and the work, then what agents do, then this computer at the foot", () => {
     const markup = rail(HUB);
     expect(
       ascending(
         positions(markup, [
           'data-workspace-switcher="head"',
-          'data-nav-group="top"',
+          'data-nav-group="work"',
           'data-nav-item="view:attention"',
+          'data-nav-item="view:tree"',
+          'data-nav-item="view:plan"',
+          'data-nav-item="view:milestones"',
+          'data-nav-item="view:graph"',
+          'data-nav-group="agents"',
           'data-nav-item="view:autopilot"',
           'data-nav-item="view:queue"',
-          'data-nav-group="views"',
-          'data-nav-item="view:tree"',
-          'data-nav-item="view:graph"',
-          'data-nav-item="view:milestones"',
-          'data-nav-item="view:plan"',
+          'data-nav-item="view:flows"',
           'data-nav-group="machine"',
+          'data-nav-item="view:workspaces"',
           'data-nav-item="view:budget"',
           "data-nav-integrations",
           // Analytics reads every workspace on this computer: under Integrations, above Settings.
@@ -309,6 +311,8 @@ describe("the rail", () => {
         ]),
       ),
     ).toBe(true);
+    expect(tag(markup, 'data-nav-group="work"')).toContain('aria-label="Inbox and work"');
+    expect(tag(markup, 'data-nav-group="agents"')).toContain('aria-label="Agents"');
     // The global verbs live in the top bar: the rail is only where you are.
     expect(markup).not.toContain("data-nav-new-task");
     expect(markup).not.toContain("data-nav-search");
@@ -321,8 +325,9 @@ describe("the rail", () => {
     expect(markup).not.toContain(">Views<");
     expect(markup).not.toContain("data-nav-workspace");
     expect(markup).not.toContain("data-nav-brand");
-    // The records zone stands 12px below now; the foot sits above one hairline.
-    expect(tag(markup, 'data-nav-group="views"')).toContain("mt-3");
+    // What agents do stands 12px below the work; the foot sits above one hairline.
+    expect(tag(markup, 'data-nav-group="work"')).not.toContain("mt-3");
+    expect(tag(markup, 'data-nav-group="agents"')).toContain("mt-3");
     expect(markup).toMatch(/<div class="[^"]*border-t border-sidebar-border\/70[^"]*"><ul role="list" data-nav-group="machine"/);
   });
 
@@ -340,10 +345,11 @@ describe("the rail", () => {
     expect(inboxRow("idle")).not.toContain("waiting");
   });
 
-  it("lists Plan only while planning is on", () => {
-    expect(rail()).toContain('data-nav-item="view:plan"');
-    expect(rail({ planningEnabled: false })).not.toContain('data-nav-item="view:plan"');
-    expect(inSession(<NavRail mode="narrow" />, { planningEnabled: false })).not.toContain('data-nav-item="view:plan"');
+  it("always lists Plan: with planning not set up, and on All workspaces", () => {
+    for (const over of [{}, { planningEnabled: false }, { ...HUB, planningEnabled: false }]) {
+      expect(rail(over)).toContain('data-nav-item="view:plan"');
+      expect(inSession(<NavRail mode="narrow" />, over)).toContain('data-nav-item="view:plan"');
+    }
   });
 
   it("sets every row at 32px on the type scale, filled only when it is the place", () => {
@@ -377,8 +383,8 @@ describe("the rail", () => {
 
   it("draws every item in the model as a button, wearing its label", () => {
     const markup = rail();
-    for (const id of ["top", "views", "machine"]) expect(markup).toContain(`data-nav-group="${id}"`);
-    for (const label of ["Inbox", "Autopilot", "Queue", "Tasks", "Graph", "Milestones", "Plan", "Usage", "Analytics"]) {
+    for (const id of ["work", "agents", "machine"]) expect(markup).toContain(`data-nav-group="${id}"`);
+    for (const label of ["Inbox", "Tasks", "Plan", "Milestones", "Graph", "Autopilot", "Queue", "Flows", "Usage", "Analytics"]) {
       expect(markup).toContain(`>${label}</span>`);
     }
     expect(markup).toMatch(/<button type="button" data-nav-item="view:budget"/);

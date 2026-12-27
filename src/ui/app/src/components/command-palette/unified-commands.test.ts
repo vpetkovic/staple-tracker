@@ -23,10 +23,9 @@ const goTo = (commands: readonly PaletteCommand[]) => commands.filter((command) 
 const top = (query: string, over: Partial<PaletteContext> = {}) => filterCommands(buildCommands(context(over)), query)[0];
 
 describe("Go to, with the unified workflow on", () => {
-  it("lists the rail in its order, then the lenses, and no Graph or Plan of their own", () => {
+  it("lists the rail in its order, the lenses after the work, and no Graph or Plan of their own", () => {
     expect(goTo(buildCommands(context({ view: "queue" })))).toEqual([
       "Go to Inbox",
-      "Go to Autopilot",
       "Go to Tasks",
       "Go to Features",
       "Go to Milestones",
@@ -34,21 +33,22 @@ describe("Go to, with the unified workflow on", () => {
       "Go to Features › Ideas",
       "Go to Features › Roadmap",
       "Go to Features › Timeline",
+      "Go to Autopilot",
+      "Go to Flows",
       "Go to Estimates",
       "Go to Usage",
-      "Go to Flows",
       "Go to Analytics",
     ]);
   });
 
-  it("leaves out the page on screen but keeps its lenses, and offers Features on All workspaces", () => {
+  it("leaves out the page on screen but keeps its lenses, and offers Features everywhere", () => {
     const onFeatures = goTo(buildCommands(context({ view: "plan" })));
     expect(onFeatures).not.toContain("Go to Features");
     expect(onFeatures).toContain("Go to Features › Roadmap");
     expect(goTo(buildCommands(context({ view: "graph" })))).not.toContain("Go to Tasks › Graph");
     const all = goTo(buildCommands(context({ hub: true, ws: "", planningEnabled: false })));
     expect(all).toContain("Go to Features");
-    expect(goTo(buildCommands(context({ planningEnabled: false })))).not.toContain("Go to Features");
+    expect(goTo(buildCommands(context({ planningEnabled: false })))).toContain("Go to Features");
   });
 
   it("opens Features on its lens and the graph by its view id", () => {

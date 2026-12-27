@@ -11,7 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MilestoneRunGroup } from "@/lib/types";
 import { buildRunsState, liveRunItems, RunsContext } from "@/lib/runs";
 import { groupRunTarget } from "@/lib/run-link";
-import { RailTopRows } from "@/components/nav/NavRail";
+import { RailAutopilotRow } from "@/components/nav/NavRail";
+import { navGroup } from "@/components/nav/nav-model";
 import { AutopilotLayout, shownItem, type AutopilotPageProps } from "./AutopilotPage";
 import { entry, NOW, run, workingEntry } from "./fixtures";
 import { GroupUpNext, RunGroup, stopAllCopy } from "./RunGroup";
@@ -392,7 +393,7 @@ describe("one item per group in the run list and the rail", () => {
 
   it("the rail lists the group once, linked to the group, and counts it as one live item", () => {
     const html = renderToStaticMarkup(
-      <RailTopRows view="autopilot" run={groupRunTarget(g.groupKey)} badge={{ waiting: 0, unseen: 0 }} live={[...grouped, standalone]} groups={[g]}
+      <RailAutopilotRow entry={navGroup("agents").items.find((entry) => entry.view === "autopilot")!} view="autopilot" run={groupRunTarget(g.groupKey)} live={[...grouped, standalone]} groups={[g]}
         showWorkspace={false} hrefFor={(id) => `/?view=autopilot&run=${encodeURIComponent(id)}`} onSelect={() => {}} onOpenRun={() => {}} />,
     );
     expect(html.match(/data-nav-run-group=/g)).toHaveLength(1);

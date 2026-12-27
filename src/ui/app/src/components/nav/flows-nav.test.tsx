@@ -1,4 +1,4 @@
-/** Flows in the navigation: a workspace's page in the rail's foot, its mark, and the crumb that says whose it is. */
+/** Flows in the navigation: its place with what agents do, its mark, and the crumb that chooses its workspace on All workspaces. */
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
@@ -28,10 +28,14 @@ const bar = (over: Partial<StapleSession> = {}, railMode: "full" | "narrow" = "f
 const row = (markup: string) => /<button[^>]*data-nav-item="view:flows"[\s\S]*?<\/button>/.exec(markup)![0];
 
 describe("the rail's row", () => {
-  it("sits directly under Usage and counts what waits in the page's scope", () => {
+  it("sits under Queue at either width, not in the foot, and counts what waits in the page's scope", () => {
+    for (const mode of ["full", "narrow"] as const) {
+      const markup = render(<NavRail mode={mode} />, HUB);
+      const zone = (from: string, to?: string) => [...markup.slice(markup.indexOf(from), to ? markup.indexOf(to) : undefined).matchAll(/data-nav-(?:item="view:(\w+)"|(integrations|settings))/g)].map((match) => match[1] ?? match[2]);
+      expect(zone('data-nav-group="agents"', 'data-nav-group="machine"')).toEqual(["autopilot", "queue", "flows"]);
+      expect(zone('data-nav-group="machine"')).toEqual(["workspaces", "budget", "integrations", "analytics", "settings"]);
+    }
     const markup = render(<NavRail mode="full" />, HUB);
-    const foot = [...markup.slice(markup.indexOf('data-nav-group="machine"')).matchAll(/data-nav-(?:item="view:(\w+)"|(integrations|settings))/g)].map((match) => match[1] ?? match[2]);
-    expect(foot).toEqual(["workspaces", "budget", "flows", "integrations", "analytics", "settings"]);
     expect(row(markup)).toMatch(/data-flows-waiting="3"[\s\S]*--status-task-in_review[\s\S]*, 3 need you/);
     expect(row(render(<NavRail mode="full" />, { ...HUB, ws: "acme" }))).toContain('data-flows-waiting="1"');
   });
@@ -57,14 +61,15 @@ describe("the rail's row", () => {
 });
 
 describe("the top bar", () => {
-  it("names the workspace at either width of the rail, and never this computer", () => {
-    for (const mode of ["full", "narrow"] as const) {
-      const markup = bar({ ...HUB, ws: "acme" }, mode);
-      expect(markup).toMatch(/data-workspace-switcher="crumb"[\s\S]*data-scope-tile[\s\S]*>acme<[\s\S]*lucide-chevron-right[\s\S]*<h1[^>]*>Flows<\/h1>/);
-      expect(markup).not.toContain("This computer");
-    }
+  it("names the workspace as every page does: only while the rail is narrow, and never this computer", () => {
+    expect(bar({ ...HUB, ws: "acme" })).not.toContain("data-scope-name");
+    const markup = bar({ ...HUB, ws: "acme" }, "narrow");
+    expect(markup).toMatch(/data-workspace-switcher="crumb"[\s\S]*data-scope-tile[\s\S]*>acme<[\s\S]*lucide-chevron-right[\s\S]*<h1[^>]*>Flows<\/h1>/);
+    expect(markup).not.toContain("This computer");
     // One workspace: its name as words.
-    expect(bar({ mode: "workspace", workspaces: [{ slug: "acme", prefix: "APP" }] })).toMatch(/<span data-scope-name="true"[^>]*><span[^>]*data-scope-tile[\s\S]*?acme<\/span>/);
+    const single: Partial<StapleSession> = { mode: "workspace", workspaces: [{ slug: "acme", prefix: "APP" }] };
+    expect(bar(single, "narrow")).toMatch(/<span data-scope-name="true"[^>]*><span[^>]*data-scope-tile[\s\S]*?acme<\/span>/);
+    expect(bar(single)).not.toContain("data-scope-name");
   });
 
   it("chooses the page's own workspace on All workspaces, and not the scope", () => {

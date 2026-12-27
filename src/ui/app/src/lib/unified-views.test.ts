@@ -8,7 +8,7 @@ import { VIEWS, VIEW_LABELS } from "./session";
 import { readShellUrl, withShellState, type ShellUrlState } from "./session-url";
 import { featuresInProgressWords, railFeatures } from "./started-features";
 import type { StartedFeatureData, StartedFeaturesData } from "./plan-types";
-import { asksForGraphLens, featuresOffered, navOwnerOf, pageTitle, tasksLensOf, viewLabelFor } from "./unified-views";
+import { asksForGraphLens, navOwnerOf, pageTitle, tasksLensOf, viewLabelFor } from "./unified-views";
 
 describe("the view registry", () => {
   it("names every view as before while the workflow is off", () => {
@@ -29,13 +29,6 @@ describe("the view registry", () => {
     expect(navOwnerOf("plan", true)).toBe("plan");
     expect(pageTitle("graph", true)).toEqual({ name: "Tasks", lens: "Graph" });
     expect(pageTitle("plan", true)).toEqual({ name: "Features", lens: null });
-  });
-
-  it("offers Features where planning is on, and on All workspaces only while the workflow is on", () => {
-    expect(featuresOffered({ planningEnabled: true, allWorkspaces: false }, false)).toBe(true);
-    expect(featuresOffered({ planningEnabled: false, allWorkspaces: true }, false)).toBe(false);
-    expect(featuresOffered({ planningEnabled: undefined, allWorkspaces: true }, true)).toBe(true);
-    expect(featuresOffered({ planningEnabled: false, allWorkspaces: false }, true)).toBe(false);
   });
 });
 

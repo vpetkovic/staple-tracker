@@ -21,7 +21,7 @@ import { SEED_SETTINGS } from "../../lib/settings";
 import { hasRecordPage } from "../../lib/record-page";
 import { navGroups } from "../nav/nav-model";
 import type { ProjectDialogRequest, WorkspaceDialogRequest } from "../../lib/shell-events";
-import { FEATURE_LENSES, FORMER_NAMES, featuresOffered, pageName, viewLabelFor, type FormerName } from "../../lib/unified-views";
+import { FEATURE_LENSES, FORMER_NAMES, pageName, viewLabelFor, type FormerName } from "../../lib/unified-views";
 import {
   type IssueRow,
   type IssueStatus,
@@ -337,20 +337,17 @@ function issueCount(count: number): string {
  * concern — see `orderCommands`.
  */
 /**
- * Every view in the navigation's order: the rail's zones, top to bottom (`NAV_GROUPS`). A view with
- * no row of its own (`UNLISTED_VIEWS`: Estimates, a lens of Analytics) keeps its command, after the
- * workspace's records.
+ * Every view in the navigation's order: the rail's zones, top to bottom (`navGroups`). A view with
+ * no row of its own keeps its command after the workspace's pages: Graph while it is a lens of Tasks
+ * (the unified workflow), after the work, and Estimates, a lens of Analytics (`UNLISTED_VIEWS`).
  */
-function navOrder(unified: boolean): readonly ViewName[] {
-  return navGroups(unified).flatMap((group) => [...group.items.map((entry) => entry.view), ...(group.id === "views" ? UNLISTED_VIEWS : [])]);
+function goToOrder(unified: boolean): readonly ViewName[] {
+  return navGroups(unified).flatMap((group) => [
+    ...group.items.map((entry) => entry.view),
+    ...(group.id === "work" && unified ? (["graph"] as const) : []),
+    ...(group.id === "agents" ? UNLISTED_VIEWS : []),
+  ]);
 }
-const NAV_ORDER = navOrder(false);
-/** While the unified workflow is on, Graph is a lens of Tasks, listed after the three kinds of work. */
-const UNIFIED_NAV_ORDER: readonly ViewName[] = (() => {
-  const order = [...navOrder(true)];
-  order.splice(order.indexOf("milestones") + 1, 0, "graph");
-  return order;
-})();
 
 /** Words the pages were once called, so muscle memory still finds them in the palette. */
 const FORMER_VIEW_NAMES: Partial<Record<ViewName, string>> = {
@@ -466,8 +463,8 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
   } else
   // In the navigation's order (the rail top to bottom), so the palette lists the views where
   // the reader already finds them.
-  for (const view of NAV_ORDER) {
-    if (view === context.view || (view === "plan" && context.planningEnabled !== true) || context.hiddenViews?.has(view)) continue;
+  for (const view of goToOrder(false)) {
+    if (view === context.view || context.hiddenViews?.has(view)) continue;
     // Workspaces is "Manage workspaces", in the Workspaces group below.
     if (view === "workspaces") continue;
     // The label is the rail's word for the view ("Tasks"); the internal value stays in
@@ -548,15 +545,13 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
 }
 
 /**
- * "Go to" while the unified workflow is on: the rail's places in its order (Inbox, Autopilot,
- * Queue, Tasks, Features, Milestones), then the lenses as "Tasks › Graph" and "Features › Roadmap",
- * then the rest as before. The old names find their new place: "plan" finds Features, "graph" the
+ * "Go to" while the unified workflow is on: the rail's places in its order, the lenses after the
+ * work they are of ("Tasks › Graph", "Features › Roadmap"). The old names find their new place: "plan" finds Features, "graph" the
  * Graph lens, "horizons" Features › Roadmap, "initiative" Milestones (`FORMER_NAMES`).
  */
 function pushUnifiedViews(commands: PaletteCommand[], context: PaletteContext): void {
-  const features = featuresOffered({ planningEnabled: context.planningEnabled, allWorkspaces: context.hub && context.ws === "" }, true);
-  for (const view of UNIFIED_NAV_ORDER) {
-    const skip = view === context.view || (view === "plan" && !features) || context.hiddenViews?.has(view) || view === "workspaces";
+  for (const view of goToOrder(true)) {
+    const skip = view === context.view || context.hiddenViews?.has(view) || view === "workspaces";
     if (!skip) {
       const label = view === "graph" ? `${viewLabelFor("tree", true)} › ${viewLabelFor("graph", true)}` : viewLabelFor(view, true);
       const former = FORMER_NAMES[view];
@@ -570,7 +565,7 @@ function pushUnifiedViews(commands: PaletteCommand[], context: PaletteContext): 
       });
     }
     // The lenses of Features follow Tasks › Graph, listed on Features too: a lens is elsewhere on the same page.
-    if (view === "graph" && features && !context.hiddenViews?.has("plan")) pushFeatureLenses(commands);
+    if (view === "graph" && !context.hiddenViews?.has("plan")) pushFeatureLenses(commands);
   }
 }
 

@@ -26,7 +26,7 @@ const { NavRail, RAIL_ROW_CLASS } = await import("./NavRail");
 const { ViewTabs } = await import("./ViewTabBar");
 const { STALE_MARKS_CLASS } = await import("./nav-shared");
 const { resetUpdateStore } = await import("@/lib/update");
-import type { StapleSession } from "@/lib/session";
+import type { StapleSession, ViewName } from "@/lib/session";
 import type { AttentionRow, ProjectRow, RunEntry } from "@/lib/types";
 
 const noop = () => {};
@@ -133,7 +133,7 @@ describe("the full rail while reconnecting", () => {
     expect(status).toMatch(/bg-\[var\(--plain-tight-fg\)\][^"]*motion-safe:animate-\[staple-breathe/);
     expect(status).toMatch(/bg-\[var\(--plain-tight-fg\)\][^"]*forced-color-adjust-none/);
     // In its own slot after the scrolling body, before the foot's hairline: never scrolled out of sight.
-    expect(markup.indexOf("data-nav-connection")).toBeGreaterThan(markup.indexOf('data-nav-group="views"'));
+    expect(markup.indexOf("data-nav-connection")).toBeGreaterThan(markup.indexOf('data-nav-group="agents"'));
     expect(markup.indexOf("data-nav-connection")).toBeLessThan(markup.indexOf('data-nav-group="machine"'));
     expect(markup).toMatch(/<\/ul><\/div><div role="status" aria-live="polite" class="shrink-0 [^"]*px-3">/);
   });
@@ -192,17 +192,21 @@ describe("the narrow rail while reconnecting", () => {
 });
 
 describe("the phone's tab bar while reconnecting", () => {
+  // Nothing in the first group is offered here, so Autopilot and Flows are tabs and wear their dots.
+  const hidden = new Set<ViewName>(["tree", "plan", "milestones", "graph"]);
   const tabs = (stale: boolean) =>
-    renderToStaticMarkup(<ViewTabs view="tree" waiting={3} live={1} liveTone="ok" stale={stale} moreOpen={false} onSelect={noop} onMore={noop} />);
+    renderToStaticMarkup(<ViewTabs view="attention" waiting={3} live={1} liveTone="ok" flows="1 needs you" moreMarked hidden={hidden} stale={stale} moreOpen={false} onSelect={noop} onMore={noop} />);
 
-  it("dims the Inbox badge and the Autopilot dot, and says nothing else", () => {
+  it("dims the Inbox badge and every tab's dot, and says nothing else", () => {
     expect(tag(tabs(false), "data-view-tabs")).not.toContain('data-stale=""');
     const markup = tabs(true);
     expect(tag(markup, "data-view-tabs")).toContain('data-stale=""');
     expect(tag(markup, "data-view-tabs")).toContain(STALE_MARKS_CLASS.replaceAll("&", "&amp;"));
     expect(tag(markup, "data-view-tab-badge")).toContain('data-nav-mark="true"');
     expect(tag(markup, "data-view-tab-live")).toContain('data-nav-mark="true"');
-    expect(marks(markup)).toHaveLength(2);
+    expect(tag(markup, "data-view-tab-flows")).toContain('data-nav-mark="true"');
+    // The badge, Autopilot's and Flows' dots, and More's.
+    expect(marks(markup)).toHaveLength(4);
     expect(markup).not.toContain("Reconnecting");
   });
 });

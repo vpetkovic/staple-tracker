@@ -163,6 +163,16 @@ describe("the rail's Tasks row", () => {
   });
 });
 
+describe("Plan where the page for every workspace has only one", () => {
+  it("is that workspace's plan: there is nothing to choose", async () => {
+    await withPage(DESK, async (page) => {
+      await page.locator("[data-nav-item='view:plan']").click();
+      await page.locator('[data-plan-view="navfocus"]').waitFor();
+      expect(new URL(page.url()).searchParams.get("view")).toBe("plan");
+    }, { server: hubUi });
+  }, 30_000);
+});
+
 describe("Tasks from the phone's tab bar and the palette", () => {
   const projectOf = (page: Page) => new URL(page.url()).searchParams.getAll("project");
   const narrowed = () => `&view=tasks&project=${projectId}`;
@@ -172,8 +182,8 @@ describe("Tasks from the phone's tab bar and the palette", () => {
       PHONE,
       async (page) => {
         expect(projectOf(page)).toEqual([projectId]);
-        await page.locator('[data-view-tab="queue"]').click();
-        await expect.poll(() => new URL(page.url()).searchParams.get("view")).toBe("queue");
+        await page.locator('[data-view-tab="milestones"]').click();
+        await expect.poll(() => new URL(page.url()).searchParams.get("view")).toBe("milestones");
         await page.locator('[data-view-tab="tree"]').click();
         await expect.poll(() => new URL(page.url()).searchParams.get("view")).toBe("tasks");
         expect(projectOf(page)).toEqual([]);

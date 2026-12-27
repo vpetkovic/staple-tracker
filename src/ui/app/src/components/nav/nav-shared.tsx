@@ -11,14 +11,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { integrationRead } from "@/lib/api";
 import { useFlowsAttention } from "@/lib/flows-waiting";
+import type { RunTone } from "@/lib/run-text";
+import { liveRunItems } from "@/lib/runs";
 import { projectsForWorkspace } from "@/lib/projects";
 import { useSession, useSessionNav } from "@/lib/session";
 import { attentionWorkspaces, attentionWords, useWorkspaceList, type ListedWorkspace } from "@/lib/workspace-list";
 import { isResolvedStatus } from "@/lib/settings";
-import type { ProjectRow } from "@/lib/types";
+import type { MilestoneRunGroup, ProjectRow, RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { CONNECTIONS_CHANGED, type ConnectionView } from "@/integrations/connection-status";
 import { needsAttention } from "@/settings/integrations/integrations-model";
+import { autopilotLiveText, liveDotTone } from "./top-nav-model";
 
 /**
  * The connections' last known health. The list never probes, so it is read on mount, again
@@ -294,6 +297,34 @@ export function WorkspaceAttentionMark({ attention, words = false, className }: 
       <WarnDot />
       <span aria-hidden>{words ? attention.words : attention.count}</span>
       <span className="sr-only">, {attention.words}</span>
+    </span>
+  );
+}
+
+/** A run's state as a dot: its tone's colour, breathing only while it works, never under reduced motion. */
+export function RunDot({ tone }: { tone: RunTone }) {
+  return (
+    <span
+      aria-hidden
+      data-run-dot={tone}
+      className={cn(
+        "size-2 shrink-0 rounded-full forced-color-adjust-none",
+        tone === "ok" && "motion-safe:animate-[staple-breathe_var(--motion-working-pulse)_var(--motion-ease-standard)_infinite]",
+      )}
+      style={{ backgroundColor: `var(--plain-${tone}-fg)` }}
+    />
+  );
+}
+
+/** Autopilot's mark, on the rail and in the More sheet: the runs' state dot and "n live". Nothing while no run is live. */
+export function AutopilotLiveMark({ live, groups }: { live: readonly RunEntry[]; groups: readonly MilestoneRunGroup[] }) {
+  const text = autopilotLiveText(liveRunItems(live, groups).length);
+  const tone = liveDotTone(live);
+  if (text === null) return null;
+  return (
+    <span data-nav-autopilot-live data-nav-mark className={MARK_CLASS}>
+      {tone ? <RunDot tone={tone} /> : null}
+      {text}
     </span>
   );
 }

@@ -106,9 +106,9 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     expect(await current(page)).toBe("view:tree");
     expect(await page.locator('[data-top-bar-lens-slot] [data-lens="graph"][data-state="active"]').innerText()).toContain("Graph");
     await page.locator("[data-graph-mode]").first().waitFor();
-    // The Work zone is the three kinds of work, in order.
-    const work = await page.locator('[data-nav-group="views"] [data-nav-item]').evaluateAll((rows) => rows.map((row) => row.getAttribute("data-nav-item")));
-    expect(work).toEqual(["view:tree", "view:plan", "view:milestones"]);
+    // Inbox and the three kinds of work, in order.
+    const work = await page.locator('[data-nav-group="work"] [data-nav-item]').evaluateAll((rows) => rows.map((row) => row.getAttribute("data-nav-item")));
+    expect(work).toEqual(["view:attention", "view:tree", "view:plan", "view:milestones"]);
     await page.reload();
     await page.locator('[data-top-bar-lens-slot] [data-lens="graph"][data-state="active"]').waitFor();
     expect(param(page, "lens")).toBe("graph");
@@ -235,26 +235,23 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     await close();
   }, 60_000);
 
-  it("stays on Tasks when Plan is not offered: a workspace switch and the experiment turned on do not bring Plan back", async () => {
+  it("stays on Plan through a workspace switch and the experiment turned on and off", async () => {
     setUnified(false);
     const { page, errors, close } = await open(hub, "/?ws=acme&view=plan");
     const title = () => page.locator("[data-top-bar] h1").innerText();
-    expect(await title()).toBe("Plan");
+    await page.locator('[data-plan-view="acme"]').waitFor();
     await chooseWorkspace(page, "");
-    await expect.poll(title).toBe("Tasks");
-    // What is searched on that page is Tasks' own, and going to Tasks keeps it.
-    await page.getByPlaceholder("Search this list").fill("Card");
-    await expect.poll(() => param(page, "q")).toBe("Card");
-    await page.locator('[data-nav-item="view:tree"]').click();
-    expect(param(page, "q")).toBe("Card");
+    await page.locator("[data-plan-choose]").waitFor();
+    expect(await title()).toBe("Plan");
     setUnified(true);
-    await page.locator("[data-create-split]").waitFor();
-    expect(await title()).toBe("Tasks");
+    await page.locator("[data-plan-all]").waitFor();
+    expect(await title()).toBe("Features");
     setUnified(false);
-    await page.locator("[data-create-split]").waitFor({ state: "detached" });
+    await page.locator("[data-plan-choose]").waitFor();
     await chooseWorkspace(page, "globex");
-    expect(await title()).toBe("Tasks");
-    expect(param(page, "view")).toBe("tasks");
+    await page.locator('[data-plan-view="globex"]').waitFor();
+    expect(await title()).toBe("Plan");
+    expect(param(page, "view")).toBe("plan");
     expect(errors).toEqual([]);
     await close();
   }, 60_000);
@@ -295,7 +292,7 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     await close();
   }, 60_000);
 
-  it("marks Features in the phone's More sheet while a feature's page is open over another page", async () => {
+  it("makes Features the phone's tab while a feature's page is open over another page", async () => {
     setUnified(true);
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     const page = await context.newPage();
@@ -303,9 +300,35 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     await page.locator('[data-view-tab="more"]').tap();
     await page.locator("[data-more-feature]").first().tap();
     await page.locator("[data-record-phone-header]").waitFor();
+    await expect.poll(() => page.locator('[data-view-tab][aria-current="page"]').evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute("data-view-tab")))).toEqual(["plan"]);
     await page.locator('[data-view-tab="more"]').tap();
     await page.locator("[data-more-view]").first().waitFor();
-    expect(await page.locator('[data-more-view][aria-current="page"]').evaluateAll((rows) => rows.map((row) => row.getAttribute("data-more-view")))).toEqual(["plan"]);
+    expect(await page.locator('[data-more-view][aria-current="page"]').count()).toBe(0);
+    await context.close();
+  }, 30_000);
+
+  it.each([
+    ["a desk", { viewport: { width: 1280, height: 800 } }, '[data-nav-item="view:plan"]'],
+    ["a phone", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }, '[data-view-tab="plan"]'],
+  ])("with it off, Plan on All workspaces lists them and asks for no plan; a choice opens that workspace's: %s", async (_name, options, plan) => {
+    setUnified(false);
+    const context = await browser.newContext(options);
+    const page = await context.newPage();
+    const asked: string[] = [];
+    page.on("request", (request) => { if (new URL(request.url()).pathname === "/api/plan") asked.push(request.url()); });
+    await page.goto(`${at(hub)}/?view=tasks&token=${hub.token}`);
+    await page.locator(plan).click();
+    await page.locator("[data-plan-choose]").waitFor();
+    expect(await page.locator("[data-plan-workspace]").evaluateAll((rows) => rows.map((row) => row.textContent))).toEqual(["Aacme", "Gglobex"]);
+    // A poll later the page still stands there, and still asked for nothing.
+    await page.waitForResponse((response) => response.url().includes("/api/poll"));
+    expect(param(page, "view")).toBe("plan");
+    expect(asked).toEqual([]);
+    await page.locator('[data-plan-workspace="globex"]').click();
+    await page.locator('[data-plan-view="globex"]').waitFor();
+    expect(param(page, "ws")).toBe("globex");
+    expect(param(page, "view")).toBe("plan");
+    expect(asked.every((url) => new URL(url).searchParams.get("ws") === "globex")).toBe(true);
     await context.close();
   }, 30_000);
 });

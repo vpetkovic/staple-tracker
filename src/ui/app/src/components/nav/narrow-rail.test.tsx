@@ -105,20 +105,22 @@ describe("the narrow rail", () => {
     expect(order).toEqual([
       "Workspace: All workspaces. Switch workspace",
       "Inbox",
+      "Tasks",
+      "Plan",
+      "Milestones",
+      "Graph",
       "Autopilot",
       "Queue",
-      "Tasks",
-      "Graph",
-      "Milestones",
-      "Plan",
+      "Flows",
       "Workspaces",
       "Usage",
-      "Flows",
       "Integrations",
       "Analytics",
       "Settings",
       "Dark mode",
     ]);
+    // 12px between what a person does and what agents do.
+    expect(tag(markup, 'data-nav-group="agents"')).toContain("mt-3");
     expect(button(markup, "tree")).toContain("size-9");
     expect(markup).not.toContain(">Tasks</span>");
   });

@@ -11,12 +11,14 @@
  *            the workspace switcher (`WorkspaceSwitcher variant="head"`); with one workspace
  *            it is the name as words. On a view about this computer it steps back to the
  *            secondary tone, because the page is not in the scope.
- *   NOW      Inbox (how much waits on a person, a dot when some is new), Autopilot (how many
- *            groups are live, then one link per worker) and Queue (what agents
- *            take next). The Inbox count and the runs follow the scope, as the Inbox and
- *            Autopilot pages do: the chosen workspace's, or every one's on All workspaces.
- *   RECORDS  12px below: the scope's work by shape. Tasks (with the scope's projects under
- *            it, and a `+` for a new one), Graph, Milestones, Plan (planning on), Estimates.
+ *   WORK     what a person works in: Inbox (how much waits on them, a dot when some is new),
+ *            Tasks (with the scope's projects under it, and a `+` for a new one), Plan,
+ *            Milestones and Graph. With the unified workflow on the same rows in the same places:
+ *            Plan is Features, with the features in progress under it, and Graph is in Tasks.
+ *   AGENTS   12px below: Autopilot (how many groups are live, then one link per worker), Queue
+ *            (what agents take next) and Flows (how many tickets wait on a person). The Inbox
+ *            count and the runs follow the scope, as those pages do: the chosen workspace's, or
+ *            every one's on All workspaces.
  *   FOOT     above a hairline, at the bottom: what reads the same whichever workspace is
  *            chosen. An update of this computer's Staple, only while there is one
  *            (`components/update/UpdateRailRow.tsx`): the foot hangs from the bottom, so nothing
@@ -24,7 +26,7 @@
  *            attention; a page for every workspace only), Usage, Integrations, Analytics,
  *            Settings and the theme.
  *
- * The zones are `NAV_GROUPS` (nav-model.ts) and are set apart by space, with no labels and
+ * The zones are `navGroups()` (nav-model.ts) and are set apart by space, with no labels and
  * nothing to fold: with eleven rows there is nothing to put away. The global verbs (find
  * anything, New task) and the rail's own toggle are in the top bar (see AppShell).
  *
@@ -69,7 +71,7 @@ import { isAllWorkspaces, navigateTo, useSessionNav, type ViewName } from "@/lib
 import { useLabs } from "@/lib/labs";
 import { openFeaturesLens } from "@/lib/features-lens";
 import { featuresInProgressWords, useStartedFeatures, type RailFeatures } from "@/lib/started-features";
-import { featuresOffered, navOwnerOf } from "@/lib/unified-views";
+import { navOwnerOf } from "@/lib/unified-views";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useTheme } from "@/lib/theme";
 import { runHref } from "@/lib/session-url";
@@ -78,10 +80,11 @@ import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import type { ConnectionView } from "@/integrations/connection-status";
 import { needsAttention } from "@/settings/integrations/integrations-model";
-import { loadFeaturesFolded, navGroup, projectCaption, saveFeaturesFolded, type NavItem } from "./nav-model";
+import { loadFeaturesFolded, navGroup, projectCaption, saveFeaturesFolded, type NavGroup, type NavItem } from "./nav-model";
 import {
   AccentDot,
   AttentionMark,
+  AutopilotLiveMark,
   ConnectionDot,
   CornerDot,
   FlowsWaitingMark,
@@ -92,6 +95,7 @@ import {
   MARK_CLASS,
   PendingMark,
   pendingWords,
+  RunDot,
   useConnections,
   useScopeProjects,
   useWorkspaceAttention,
@@ -101,7 +105,7 @@ import {
 import type { RailMode } from "./rail-mode";
 import {
   autopilotLiveText,
-  currentTopRow,
+  currentRunRow,
   groupAtWork,
   inboxMarkWords,
   inboxRowMark,
@@ -178,21 +182,6 @@ const ICON_BUTTON_CLASS = cn(
   FORCED_CURRENT_CLASS,
 );
 
-/** A run's state as a dot: its tone's colour, breathing only while it works, never under reduced motion. */
-function RunDot({ tone }: { tone: ReturnType<typeof liveStateText>["tone"] }) {
-  return (
-    <span
-      aria-hidden
-      data-run-dot={tone}
-      className={cn(
-        "size-2 shrink-0 rounded-full forced-color-adjust-none",
-        tone === "ok" && "motion-safe:animate-[staple-breathe_var(--motion-working-pulse)_var(--motion-ease-standard)_infinite]",
-      )}
-      style={{ backgroundColor: `var(--plain-${tone}-fg)` }}
-    />
-  );
-}
-
 /**
  * RECONNECTING, said once, quietly: a row-shaped status in its own slot between the rail's
  * scrolling body and the foot, so however long the rail it is never scrolled out of sight,
@@ -258,34 +247,21 @@ function useRailReads(): RailReads {
   };
 }
 
-/** What decides which of a zone's rows are shown: planning, the Labs experiments, the scope. */
+/** What decides which of a zone's rows are shown: the Labs experiments and the scope (`hidden`, `lib/labs.ts`), and the unified workflow. */
 interface ZoneScope {
-  planningEnabled: boolean | undefined;
   hidden: ReadonlySet<ViewName>;
-  /** The unified workflow is on: the records zone is Tasks, Features and Milestones. */
   unified: boolean;
-  allWorkspaces: boolean;
 }
 
-/**
- * The rail's rows of a zone: Plan only while planning is on (Features, while the unified workflow
- * is on, on All workspaces too), and a view behind a Labs experiment only while it is on in at
- * least one workspace in scope (`hidden`, `lib/labs.ts`).
- */
-function zoneItems(id: "views" | "machine" | "foot", scope: ZoneScope): readonly NavItem[] {
-  const plan = featuresOffered(scope, scope.unified);
-  return navGroup(id, scope.unified).items.filter((entry) => (entry.view !== "plan" || plan) && !scope.hidden.has(entry.view));
+/** The rail's rows of a zone. */
+function zoneItems(id: NavGroup["id"], scope: ZoneScope): readonly NavItem[] {
+  return navGroup(id, scope.unified).items.filter((entry) => !scope.hidden.has(entry.view));
 }
 
-/** The zone scope from the page's session and reads, once per rail. */
+/** The zone scope from the page's session, once per rail. */
 function useZoneScope(): ZoneScope {
-  const session = useSessionNav();
-  const hidden = useLabs().hiddenViews;
-  const unified = useUnifiedWorkflow();
-  return { planningEnabled: session.planningEnabled, hidden, unified, allWorkspaces: isAllWorkspaces(session) };
+  return { hidden: useLabs().hiddenViews, unified: useUnifiedWorkflow() };
 }
-
-
 
 export function NavRail({ mode }: { mode: RailMode }) {
   const reads = useRailReads();
@@ -390,6 +366,15 @@ function FullRail({ reads }: { reads: RailReads }) {
   const scope = useZoneScope();
   // The features in progress, read once by App while the unified workflow is on (lib/started-features.ts).
   const features = useStartedFeatures();
+  // Each row is drawn by its view, wherever the order puts it.
+  const rows = (id: NavGroup["id"]) =>
+    zoneItems(id, scope).map((entry) =>
+      entry.view === "autopilot" ? (
+        <AutopilotRow key={entry.id} entry={entry} live={reads.live} groups={reads.groups} />
+      ) : (
+        <NavItemRow key={entry.id} entry={entry} badge={reads.badge} projects={reads.projects} features={features} />
+      ),
+    );
   return (
     <>
       {/* The head is level with the top bar: the content card starts one gutter down, so this row does too. */}
@@ -398,11 +383,11 @@ function FullRail({ reads }: { reads: RailReads }) {
       </div>
 
       <div className="staple-momentum flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-2 pb-3 short:min-h-fit short:shrink-0 short:overflow-visible">
-        <TopRows badge={reads.badge} live={reads.live} groups={reads.groups} />
-        <ul role="list" data-nav-group="views" aria-label="Records" className="mt-3 flex flex-col gap-px">
-          {zoneItems("views", scope).map((entry) => (
-            <NavItemRow key={entry.id} entry={entry} projects={reads.projects} features={features} />
-          ))}
+        <ul role="list" data-nav-group="work" aria-label={navGroup("work").label} className="flex flex-col gap-px">
+          {rows("work")}
+        </ul>
+        <ul role="list" data-nav-group="agents" aria-label={navGroup("agents").label} className="mt-3 flex flex-col gap-px">
+          {rows("agents")}
         </ul>
       </div>
       <ConnectionStatus connection={reads.connection} narrow={false} />
@@ -412,16 +397,12 @@ function FullRail({ reads }: { reads: RailReads }) {
         <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col gap-px">
           <UpdateRailRow />
           <WrappedRailRow />
-          {zoneItems("machine", scope).map((entry) => (
-            <NavItemRow key={entry.id} entry={entry} projects={reads.projects} />
-          ))}
+          {rows("machine")}
           <li>
             <IntegrationsRailRow connections={reads.connections} onClick={() => openSettings({ section: "integrations" })} />
           </li>
           {/* Under Integrations: what reads every workspace on this computer (`FOOT_VIEWS`). */}
-          {zoneItems("foot", scope).map((entry) => (
-            <NavItemRow key={entry.id} entry={entry} projects={reads.projects} />
-          ))}
+          {rows("foot")}
           {/* Under a finger the theme's hit area reaches 6px past its box: 8px apart, it never covers Settings. */}
           <li className="flex items-center gap-1 pointer-coarse:gap-2">
             <button
@@ -510,7 +491,7 @@ function ProjectSubItems({ projects }: { projects: ScopeProjects }) {
   );
 }
 
-function NavItemRow({ entry, projects, features }: { entry: NavItem; projects: ScopeProjects; features?: RailFeatures }) {
+function NavItemRow({ entry, badge, projects, features }: { entry: NavItem; badge: InboxBadge; projects: ScopeProjects; features: RailFeatures }) {
   const session = useSessionNav();
   const unified = useUnifiedWorkflow();
   const Icon = entry.icon;
@@ -518,11 +499,11 @@ function NavItemRow({ entry, projects, features }: { entry: NavItem; projects: S
   const railView = useRailView();
   const active = entry.view === navOwnerOf(railView, unified);
   const hostsProjects = entry.subItems === "projects";
-  const hostsFeatures = entry.subItems === "features" && features !== undefined && features.features.length > 0;
+  const hostsFeatures = entry.subItems === "features" && features.features.length > 0;
   const [folded, setFolded] = useState(loadFeaturesFolded);
   // A feature sub-row is the current row while its page is open: Features is then its parent.
   const page = useRecordPage();
-  const featureCurrent = hostsFeatures && !folded && features!.features.some((feature) => isRecordPageOf(page, feature.workspace, feature.ref));
+  const featureCurrent = hostsFeatures && !folded && features.features.some((feature) => isRecordPageOf(page, feature.workspace, feature.ref));
   const fold = () => {
     setFolded(!folded);
     saveFeaturesFolded(!folded);
@@ -540,6 +521,7 @@ function NavItemRow({ entry, projects, features }: { entry: NavItem; projects: S
         >
           <Icon aria-hidden />
           <span className="truncate">{entry.label}</span>
+          {entry.view === "attention" ? <InboxRowMark badge={badge} /> : null}
           {entry.view === "workspaces" ? <WorkspacesRowMark /> : null}
           {entry.view === "flows" ? <FlowsWaitingMark /> : null}
         </button>
@@ -572,7 +554,7 @@ function NavItemRow({ entry, projects, features }: { entry: NavItem; projects: S
         ) : null}
       </div>
       {hostsProjects ? <ProjectSubItems projects={projects} /> : null}
-      {hostsFeatures && !folded ? <FeatureSubItems features={features!} /> : null}
+      {hostsFeatures && !folded ? <FeatureSubItems features={features} /> : null}
     </li>
   );
 }
@@ -645,19 +627,33 @@ function WorkspacesRowMark() {
   return <WorkspaceAttentionMark attention={useWorkspaceAttention()} />;
 }
 
+/** The Inbox row's mark: how much waits on a person in the scope, with a dot when some of it is new to this browser. */
+export function InboxRowMark({ badge }: { badge: InboxBadge }) {
+  const mark = inboxRowMark(badge);
+  if (mark.count === null) return null;
+  return (
+    <>
+      <span data-nav-mark className={MARK_CLASS}>
+        {mark.fresh ? <AccentDot data-nav-inbox-new /> : null}
+        <span aria-hidden data-nav-inbox-count>
+          {mark.count}
+        </span>
+      </span>
+      <span className="sr-only">{mark.spoken}</span>
+    </>
+  );
+}
+
 /**
- * NOW: Inbox, Autopilot and Queue, the full rail's first rows, a plain list with no heading.
- * Presentational: everything it shows arrives as props, so a test renders it to markup.
- *
- * The Inbox row says how much waits on a person in the scope, with a dot when some of it is
- * new to this browser. The Autopilot row counts live groups. The first four show each worker
+ * The Autopilot row and its live runs. Presentational: everything it shows arrives as props, so a
+ * test renders it to markup. The row counts live groups. The first four show each worker
  * as a link to its own run, with parallel workers under one initiative title. A milestone worked
  * by several runs across workspaces is one line (`<milestone> · 3 at work`), linking the group.
  */
-export function RailTopRows({
+export function RailAutopilotRow({
+  entry: { id, label, view: own, icon: Icon },
   view,
   run,
-  badge,
   live,
   groups = [],
   showWorkspace,
@@ -665,9 +661,9 @@ export function RailTopRows({
   onSelect,
   onOpenRun,
 }: {
+  entry: NavItem;
   view: ViewName;
   run: string | null;
-  badge: InboxBadge;
   live: readonly RunEntry[];
   groups?: readonly MilestoneRunGroup[];
   showWorkspace: boolean;
@@ -675,163 +671,114 @@ export function RailTopRows({
   onSelect: (view: ViewName) => void;
   onOpenRun: (runId: string | null) => void;
 }) {
-  const [inbox, autopilot, queue] = navGroup("top").items as [NavItem, NavItem, NavItem];
-  const items = liveRunItems(live, groups);
-  const { shown, more } = runSubRows(items);
-  const current = currentTopRow(view, run, shown.flatMap((item) => (item.kind === "group" ? [groupRunTarget(item.group.groupKey)] : item.workers.map((entry) => entry.run.id))));
-  const mark = inboxRowMark(badge);
-  const liveText = autopilotLiveText(items.length);
-  const liveTone = liveDotTone(live);
-  const runIsCurrent = current?.startsWith("run:") ?? false;
-  const InboxIcon = inbox.icon;
-  const AutopilotIcon = autopilot.icon;
-  const QueueIcon = queue.icon;
+  const { shown, more } = runSubRows(liveRunItems(live, groups));
+  const currentRun = currentRunRow(view, run, shown.flatMap((item) => (item.kind === "group" ? [groupRunTarget(item.group.groupKey)] : item.workers.map((entry) => entry.run.id))));
   return (
-    <ul role="list" data-nav-group="top" aria-label="Inbox, Autopilot and Queue" className="flex flex-col gap-px">
-      <li>
-        <button
-          type="button"
-          data-nav-item={inbox.id}
-          aria-current={current === inbox.id ? "page" : undefined}
-          onClick={() => onSelect(inbox.view)}
-          className={RAIL_ROW_CLASS}
-        >
-          <InboxIcon aria-hidden />
-          <span className="truncate">{inbox.label}</span>
-          {mark.count ? (
-            <span data-nav-mark className={MARK_CLASS}>
-              {mark.fresh ? <AccentDot data-nav-inbox-new /> : null}
-              <span aria-hidden data-nav-inbox-count>
-                {mark.count}
-              </span>
-            </span>
-          ) : null}
-          {mark.spoken ? <span className="sr-only">{mark.spoken}</span> : null}
-        </button>
-      </li>
-      <li>
-        <button
-          type="button"
-          data-nav-item={autopilot.id}
-          // The run list, or a run open on it: the page is Autopilot either way. When the run is one
-          // of the lines below, that line is the place and fills; this row only keeps its tone.
-          aria-current={view === autopilot.view ? "page" : undefined}
-          data-child-current={runIsCurrent ? "" : undefined}
-          onClick={() => onSelect(autopilot.view)}
-          className={RAIL_ROW_CLASS}
-        >
-          <AutopilotIcon aria-hidden />
-          <span className="truncate">{autopilot.label}</span>
-          {liveText ? (
-            <span data-nav-autopilot-live data-nav-mark className={MARK_CLASS}>
-              {liveTone ? <RunDot tone={liveTone} /> : null}
-              {liveText}
-            </span>
-          ) : null}
-        </button>
-        {shown.length > 0 ? (
-          <ul role="list" aria-label="Live runs" className={SPINE_CLASS}>
-            {shown.map((item) => {
-              if (item.kind === "group") {
-                const target = groupRunTarget(item.group.groupKey);
-                const working = item.group.state === "active";
-                const aside = working ? groupAtWork(item.group) : "Paused";
-                const title = item.group.milestone.title ?? item.group.milestone.identifier ?? "Milestone";
-                return (
-                  <li key={item.key}>
-                    <a
-                      href={hrefFor(target)}
-                      data-nav-run={target}
-                      data-nav-run-group={item.group.groupKey}
-                      aria-current={current === `run:${target}` ? "true" : undefined}
-                      aria-label={`${title}, ${aside}`}
-                      title={`${title} · ${item.group.scopeSummary}`}
-                      onClick={(event) => openRunOnPlainClick(event, () => onOpenRun(target))}
-                      className={cn(SUBROW_CLASS, "text-label")}
-                    >
-                      <LeadSlot mark>
-                        <RunDot tone={working ? "ok" : "tight"} />
-                      </LeadSlot>
-                      <span className="min-w-0 flex-1 truncate">{title}</span>
-                      <span data-nav-mark className="max-w-[45%] shrink-0 truncate text-caption text-text-tertiary">{aside}</span>
-                    </a>
-                  </li>
-                );
-              }
-              const { key, workers } = item;
-              const first = workers[0];
-              const grouped = workers.length > 1;
-              const links = workers.map((entry) => {
-                const id = entry.run.id;
-                const state = liveStateText(entry);
-                return (
-                  <li key={`${entry.workspace}/${id}`}>
-                    <a
-                      href={hrefFor(id)}
-                      data-nav-run={id}
-                      aria-current={current === `run:${id}` ? "true" : undefined}
-                      aria-label={grouped ? `${entry.run.actor}, ${runSubRowLabel(entry, showWorkspace)}` : runSubRowLabel(entry, showWorkspace)}
-                      title={bannerLine(entry)}
-                      onClick={(event) => openRunOnPlainClick(event, () => onOpenRun(id))}
-                      className={cn(SUBROW_CLASS, "text-label")}
-                    >
-                      <LeadSlot mark>
-                        <RunDot tone={state.tone} />
-                      </LeadSlot>
-                      <span className="min-w-0 flex-1 truncate">{grouped ? entry.run.actor : entry.title}</span>
-                      <span data-nav-mark className="max-w-[45%] shrink-0 truncate text-caption text-text-tertiary">{runSubRowAside(entry)}</span>
-                    </a>
-                  </li>
-                );
-              });
-              // Keep the focused link mounted as workers join or leave the scope.
+    <li>
+      <button
+        type="button"
+        data-nav-item={id}
+        // The run list, or a run open on it: the page is Autopilot either way. When the run is one
+        // of the lines below, that line is the place and fills; this row only keeps its tone.
+        aria-current={view === own ? "page" : undefined}
+        data-child-current={currentRun !== null ? "" : undefined}
+        onClick={() => onSelect(own)}
+        className={RAIL_ROW_CLASS}
+      >
+        <Icon aria-hidden />
+        <span className="truncate">{label}</span>
+        <AutopilotLiveMark live={live} groups={groups} />
+      </button>
+      {shown.length > 0 ? (
+        <ul role="list" aria-label="Live runs" className={SPINE_CLASS}>
+          {shown.map((item) => {
+            if (item.kind === "group") {
+              const target = groupRunTarget(item.group.groupKey);
+              const working = item.group.state === "active";
+              const aside = working ? groupAtWork(item.group) : "Paused";
+              const title = item.group.milestone.title ?? item.group.milestone.identifier ?? "Milestone";
               return (
-                <li key={key} role={grouped ? undefined : "none"}>
-                  {grouped ? (
-                    <span className="block truncate px-2 pt-1.5 pb-1 text-label font-medium" title={first.title}>{first.title}</span>
-                  ) : null}
-                  <ul role={grouped ? "list" : "none"} aria-label={grouped ? first.title : undefined} className={grouped ? SPINE_CLASS : "m-0 list-none p-0"}>
-                    {links}
-                  </ul>
+                <li key={item.key}>
+                  <a
+                    href={hrefFor(target)}
+                    data-nav-run={target}
+                    data-nav-run-group={item.group.groupKey}
+                    aria-current={currentRun === target ? "true" : undefined}
+                    aria-label={`${title}, ${aside}`}
+                    title={`${title} · ${item.group.scopeSummary}`}
+                    onClick={(event) => openRunOnPlainClick(event, () => onOpenRun(target))}
+                    className={cn(SUBROW_CLASS, "text-label")}
+                  >
+                    <LeadSlot mark>
+                      <RunDot tone={working ? "ok" : "tight"} />
+                    </LeadSlot>
+                    <span className="min-w-0 flex-1 truncate">{title}</span>
+                    <span data-nav-mark className="max-w-[45%] shrink-0 truncate text-caption text-text-tertiary">{aside}</span>
+                  </a>
                 </li>
               );
-            })}
-            {more > 0 ? (
-              <li>
-                <button type="button" data-nav-run-more onClick={() => onOpenRun(null)} className={cn(SUBROW_CLASS, "text-label")}>
-                  <LeadSlot />
-                  <span className="truncate">{more} more</span>
-                </button>
+            }
+            const { key, workers } = item;
+            const first = workers[0];
+            const grouped = workers.length > 1;
+            const links = workers.map((entry) => {
+              const id = entry.run.id;
+              const state = liveStateText(entry);
+              return (
+                <li key={`${entry.workspace}/${id}`}>
+                  <a
+                    href={hrefFor(id)}
+                    data-nav-run={id}
+                    aria-current={currentRun === id ? "true" : undefined}
+                    aria-label={grouped ? `${entry.run.actor}, ${runSubRowLabel(entry, showWorkspace)}` : runSubRowLabel(entry, showWorkspace)}
+                    title={bannerLine(entry)}
+                    onClick={(event) => openRunOnPlainClick(event, () => onOpenRun(id))}
+                    className={cn(SUBROW_CLASS, "text-label")}
+                  >
+                    <LeadSlot mark>
+                      <RunDot tone={state.tone} />
+                    </LeadSlot>
+                    <span className="min-w-0 flex-1 truncate">{grouped ? entry.run.actor : entry.title}</span>
+                    <span data-nav-mark className="max-w-[45%] shrink-0 truncate text-caption text-text-tertiary">{runSubRowAside(entry)}</span>
+                  </a>
+                </li>
+              );
+            });
+            // Keep the focused link mounted as workers join or leave the scope.
+            return (
+              <li key={key} role={grouped ? undefined : "none"}>
+                {grouped ? (
+                  <span className="block truncate px-2 pt-1.5 pb-1 text-label font-medium" title={first.title}>{first.title}</span>
+                ) : null}
+                <ul role={grouped ? "list" : "none"} aria-label={grouped ? first.title : undefined} className={grouped ? SPINE_CLASS : "m-0 list-none p-0"}>
+                  {links}
+                </ul>
               </li>
-            ) : null}
-          </ul>
-        ) : null}
-      </li>
-      <li>
-        <button
-          type="button"
-          data-nav-item={queue.id}
-          aria-current={view === queue.view ? "page" : undefined}
-          onClick={() => onSelect(queue.view)}
-          className={RAIL_ROW_CLASS}
-        >
-          <QueueIcon aria-hidden />
-          <span className="truncate">{queue.label}</span>
-        </button>
-      </li>
-    </ul>
+            );
+          })}
+          {more > 0 ? (
+            <li>
+              <button type="button" data-nav-run-more onClick={() => onOpenRun(null)} className={cn(SUBROW_CLASS, "text-label")}>
+                <LeadSlot />
+                <span className="truncate">{more} more</span>
+              </button>
+            </li>
+          ) : null}
+        </ul>
+      ) : null}
+    </li>
   );
 }
 
-/** The top rows from the page's reads: the Inbox badge, the live runs, and where the page is. */
-function TopRows({ badge, live, groups }: { badge: InboxBadge; live: readonly RunEntry[]; groups: readonly MilestoneRunGroup[] }) {
+/** The Autopilot row from the page's reads: the live runs, and where the page is. */
+function AutopilotRow({ entry, live, groups }: { entry: NavItem; live: readonly RunEntry[]; groups: readonly MilestoneRunGroup[] }) {
   const session = useSessionNav();
   const railView = useRailView();
   return (
-    <RailTopRows
+    <RailAutopilotRow
+      entry={entry}
       view={railView}
       run={session.run}
-      badge={badge}
       live={live}
       groups={groups}
       showWorkspace={isAllWorkspaces(session)}
@@ -943,7 +890,6 @@ function NarrowRail({ reads }: { reads: RailReads }) {
   const railView = useRailView();
   const scope = useZoneScope();
   const features = useStartedFeatures();
-  const [inbox, autopilot, queue] = navGroup("top").items as [NavItem, NavItem, NavItem];
   const badgeText = tabBadgeText(reads.badge.waiting);
   const liveText = autopilotLiveText(liveRunItems(reads.live, reads.groups).length);
   const liveTone = liveDotTone(reads.live);
@@ -952,9 +898,12 @@ function NarrowRail({ reads }: { reads: RailReads }) {
   const attention = needsAttention(reads.connections);
   const workspaces = useWorkspaceAttention();
   const flows = useFlowsAttention();
-  // What waits behind an icon, in words and as a dot on its corner: "Workspaces · 2 need attention",
-  // "Flows · 1 needs you", and in words alone "Features · 3 in progress" (unified workflow).
+  // What waits behind an icon, in words and as a mark on its corner: "Inbox · 23 waiting, 4 new",
+  // "Autopilot · 2 live", "Workspaces · 2 need attention", "Flows · 1 needs you", and in words
+  // alone "Features · 3 in progress" (unified workflow).
   const markOf = (entry: NavItem): { hint?: string | null; corner?: ReactNode } => {
+    if (entry.view === "attention") return { hint: inboxMarkWords(reads.badge), corner: badgeText ? <CountBadge text={badgeText} fresh={reads.badge.unseen > 0} data-nav-inbox-count /> : undefined };
+    if (entry.view === "autopilot") return { hint: liveText, corner: liveTone ? <CornerDot color={`var(--plain-${liveTone}-fg)`} data-nav-autopilot-live={liveTone} /> : undefined };
     if (entry.view === "workspaces") return { hint: workspaces.words, corner: workspaces.count > 0 ? <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> : undefined };
     if (entry.view === "flows") return { hint: flows.words, corner: flows.count > 0 ? <CornerDot color="var(--status-task-in_review)" data-flows-waiting={String(flows.count)} /> : undefined };
     return { hint: entry.subItems === "features" ? featuresInProgressWords(features.features.length + features.more) : undefined };
@@ -977,29 +926,11 @@ function NarrowRail({ reads }: { reads: RailReads }) {
       </div>
 
       <div className="staple-momentum flex min-h-0 flex-1 flex-col items-center overflow-y-auto pt-2 pb-3 short:min-h-fit short:shrink-0 short:overflow-visible">
-        <ul role="list" data-nav-group="top" aria-label="Inbox, Autopilot and Queue" className="flex flex-col items-center gap-1 pointer-coarse:gap-2">
-          <IconRow
-            icon={inbox.icon}
-            label={inbox.label}
-            hint={inboxMarkWords(reads.badge)}
-            current={railView === inbox.view}
-            corner={badgeText ? <CountBadge text={badgeText} fresh={reads.badge.unseen > 0} data-nav-inbox-count /> : null}
-            onClick={() => navigateTo(session, inbox.view)}
-            data-nav-item={inbox.id}
-          />
-          <IconRow
-            icon={autopilot.icon}
-            label={autopilot.label}
-            hint={liveText}
-            current={railView === autopilot.view}
-            corner={liveTone ? <CornerDot color={`var(--plain-${liveTone}-fg)`} data-nav-autopilot-live={liveTone} /> : null}
-            onClick={() => navigateTo(session, autopilot.view)}
-            data-nav-item={autopilot.id}
-          />
-          {viewRow(queue)}
+        <ul role="list" data-nav-group="work" aria-label={navGroup("work").label} className="flex flex-col items-center gap-1 pointer-coarse:gap-2">
+          {zoneItems("work", scope).map(viewRow)}
         </ul>
-        <ul role="list" data-nav-group="views" aria-label="Records" className="mt-3 flex flex-col items-center gap-1 pointer-coarse:gap-2">
-          {zoneItems("views", scope).map(viewRow)}
+        <ul role="list" data-nav-group="agents" aria-label={navGroup("agents").label} className="mt-3 flex flex-col items-center gap-1 pointer-coarse:gap-2">
+          {zoneItems("agents", scope).map(viewRow)}
         </ul>
       </div>
       <ConnectionStatus connection={reads.connection} narrow />

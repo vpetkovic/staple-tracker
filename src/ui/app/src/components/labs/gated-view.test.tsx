@@ -252,9 +252,9 @@ describe("the navigation follows the experiment", () => {
 
   it("lists it in the More sheet and the palette on the same rule", () => {
     const scope = { mode: "hub" as const, workspaces: WORKSPACES };
-    expect(moreSheetViews(true, hiddenViews(LABS, { ...scope, ws: "beta" })).views).not.toContain("graph");
-    expect(moreSheetViews(true, hiddenViews(LABS, { ...scope, ws: "" })).views).toContain("graph");
-    const sheet = renderToStaticMarkup(<MoreSheetRows view="tree" planningEnabled hidden={hiddenViews(LABS, { ...scope, ws: "beta" })} onChoose={noop} />);
+    expect(moreSheetViews(hiddenViews(LABS, { ...scope, ws: "beta" })).views).not.toContain("graph");
+    expect(moreSheetViews(hiddenViews(LABS, { ...scope, ws: "" })).views).toContain("graph");
+    const sheet = renderToStaticMarkup(<MoreSheetRows view="tree" hidden={hiddenViews(LABS, { ...scope, ws: "beta" })} onChoose={noop} />);
     expect(sheet).not.toContain('data-more-view="graph"');
     const goTo = (ws: string) =>
       buildCommands({ selection: null, view: "tree", ws, assignee: "", workspaces: WORKSPACES, hub: true, planningEnabled: true, hiddenViews: hiddenViews(LABS, { ...scope, ws }) }).map((c) => c.id);
@@ -271,7 +271,7 @@ describe("the navigation follows the experiment", () => {
       render(<SwitcherList phone={false} onChosen={noop} />, hub({ ws: "alpha" })),
       render(<SwitcherList phone onChosen={noop} />, hub()),
       renderToStaticMarkup(<ViewTabs view="graph" waiting={0} live={0} liveTone={null} moreOpen={false} onSelect={noop} onMore={noop} />),
-      renderToStaticMarkup(<MoreSheetRows view="graph" planningEnabled onChoose={noop} />),
+      renderToStaticMarkup(<MoreSheetRows view="graph" onChoose={noop} />),
     ]) {
       expect(part).not.toContain("data-stage-tag");
       expect(part).not.toMatch(/Experimental|Beta|Labs|lucide-flask/);

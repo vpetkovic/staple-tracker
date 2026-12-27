@@ -3,11 +3,10 @@
  *
  * ── Groups are an array, not JSX ──────────────────────────────────────────────────────
  *
- * The rail's zones are `NAV_GROUPS`: a list of groups, each a list of items, each item a
- * view. Moving a view between zones, or reordering one, is an edit to this array and
- * nothing else: `NavRail.tsx` iterates it and has no opinion about what is in it, and the
- * command palette lists the views in the same order. The grouping is expected to keep
- * changing, and a rail laid out by hand would have to be re-laid every time.
+ * The rail's zones are `navGroups()`: a list of groups, each a list of items, each item a
+ * view, built from the one order (`navOrder` in lib/session.ts). Moving a view is an edit to
+ * that order and nothing else: `NavRail.tsx` draws each row by its view and has no opinion
+ * about where it stands, and the phone and the command palette read the same groups.
  *
  * ── Why the shortcut lives here ───────────────────────────────────────────────────────
  *
@@ -17,8 +16,8 @@
  */
 import type { LucideIcon } from "lucide-react";
 import { BatteryMedium, Bot, Box, ChartNoAxesColumn, Gauge, GitFork, Inbox, LayoutGrid, Layers, Lightbulb, ListOrdered, Milestone, Workflow } from "lucide-react";
-import { FOOT_VIEWS, TOP_VIEWS, UNLISTED_VIEWS, VIEWS, VIEW_LABELS, WORKSPACE_FOOT_VIEWS, isMachineView, isTopView, type ViewName } from "@/lib/session";
-import { WORK_VIEWS, viewLabelFor } from "@/lib/unified-views";
+import { FOOT_VIEWS, MACHINE_VIEWS, navOrder, type ViewName } from "@/lib/session";
+import { tasksLensOf, viewLabelFor } from "@/lib/unified-views";
 
 export interface NavItem {
   /** Stable id; the DOM key and the test hook. */
@@ -42,8 +41,8 @@ export interface NavItem {
 }
 
 export interface NavGroup {
-  id: string;
-  /** The zone's name. The rail draws no labels (zones are set apart by space); it names the group in code and tests. */
+  id: "work" | "agents" | "machine" | "foot";
+  /** The zone's name. The rail draws no labels (zones are set apart by space); a screen reader hears it. */
   label: string;
   items: readonly NavItem[];
 }
@@ -69,71 +68,43 @@ export function viewIcon(view: ViewName, unified = false): LucideIcon {
   return unified && view === "plan" ? Box : ICONS[view];
 }
 
-function item(view: ViewName): NavItem {
-  const base: NavItem = { id: `view:${view}`, label: VIEW_LABELS[view], view, icon: ICONS[view] };
-  // Projects hang off Tasks: the `+` makes one, and each one is a sub-row that narrows
-  // the list to its issues. They are a property of the Tasks row, not of the group.
-  if (view === "tree") {
-    return { ...base, action: { id: "new-project", label: "New project" }, subItems: "projects" };
-  }
+function item(view: ViewName, unified: boolean): NavItem {
+  const base: NavItem = { id: `view:${view}`, label: viewLabelFor(view, unified), view, icon: viewIcon(view, unified) };
+  // Projects hang off Tasks: the `+` makes one, and each one is a sub-row that narrows the list to
+  // its issues. While the unified workflow is on they are a filter of Tasks, and have no rows.
+  if (view === "tree" && !unified) return { ...base, action: { id: "new-project", label: "New project" }, subItems: "projects" };
+  if (view === "plan" && unified) return { ...base, subItems: "features" };
   return base;
 }
 
 /**
  * The rail's zones of VIEWS, top to bottom, under the scope at the rail's head:
  *
- *   top      now (`TOP_VIEWS`): Inbox, Autopilot and Queue, what waits on a person, what
- *            agents are doing and what they take next.
- *   views    the workspace's records: every other view in `VIEWS` order. The tuple is the
- *            registry and the rail must not keep a second copy of it.
- *   machine  the machine's views, at the foot of the rail with Integrations and Settings:
- *            the provider budget is this computer's and reads the same whichever workspace
- *            is chosen, so filing it among the workspace's views would say otherwise. Flows is
- *            listed under them and is the workspace's (`WORKSPACE_FOOT_VIEWS`).
+ *   work     Inbox, then the pages a person works in: Tasks, Plan, Milestones and Graph.
+ *   agents   what agents do and take next: Autopilot, Queue and Flows.
+ *   machine  the machine's views, at the foot of the rail with Integrations and Settings: the
+ *            provider budget is this computer's and reads the same whichever workspace is
+ *            chosen, so filing it among the workspace's views would say otherwise.
+ *   foot     under Integrations, at the very foot: what reads every workspace on this computer.
+ *
+ * The first two are the order (`navOrder`). While the unified workflow is on (`unified`) the rows
+ * stand where they stood: Plan is Features, with the features in progress under it, and Graph is a
+ * lens of Tasks, so it has no row.
  */
-export const NAV_GROUPS: readonly NavGroup[] = [
-  { id: "top", label: "", items: TOP_VIEWS.map(item) },
-  {
-    id: "views",
-    label: "Views",
-    items: VIEWS.filter((view) => !isTopView(view) && !isMachineView(view) && !UNLISTED_VIEWS.includes(view) && !WORKSPACE_FOOT_VIEWS.includes(view)).map(item),
-  },
-  {
-    id: "machine",
-    // The same words Settings uses for its computer-wide half.
-    label: "This computer",
-    items: [...VIEWS.filter((view) => isMachineView(view) && !FOOT_VIEWS.includes(view)), ...WORKSPACE_FOOT_VIEWS].map(item),
-  },
-  // Under Integrations, at the very foot: what reads every workspace on this computer.
-  { id: "foot", label: "", items: FOOT_VIEWS.map(item) },
-];
-
-/**
- * THE RAIL WHILE THE UNIFIED WORKFLOW IS ON: the same zones, with the records zone the three kinds
- * of work (`WORK_VIEWS`): Tasks, Features and Milestones. Graph is a lens of Tasks and Plan is
- * Features, so neither has a row; projects are a filter of Tasks (and its grouping, and Settings),
- * so Tasks carries no `+` and no project sub-rows. Features lists the features in progress under it.
- * Now and the foot are the very same rows.
- */
-export const UNIFIED_NAV_GROUPS: readonly NavGroup[] = NAV_GROUPS.map((group) =>
-  group.id !== "views"
-    ? group
-    : {
-        ...group,
-        items: WORK_VIEWS.map((view): NavItem => {
-          const base: NavItem = { id: `view:${view}`, label: viewLabelFor(view, true), view, icon: viewIcon(view, true) };
-          return view === "plan" ? { ...base, subItems: "features" } : base;
-        }),
-      },
-);
-
-/** The rail's zones: `NAV_GROUPS`, or `UNIFIED_NAV_GROUPS` while the unified workflow is on. */
 export function navGroups(unified = false): readonly NavGroup[] {
-  return unified ? UNIFIED_NAV_GROUPS : NAV_GROUPS;
+  const { first, second } = navOrder();
+  const items = (views: readonly ViewName[]) => views.filter((view) => tasksLensOf(view, unified) === null).map((view) => item(view, unified));
+  return [
+    { id: "work", label: "Inbox and work", items: items(["attention", ...first]) },
+    { id: "agents", label: "Agents", items: items(second) },
+    // The same words Settings uses for its computer-wide half.
+    { id: "machine", label: "This computer", items: items(MACHINE_VIEWS.filter((view) => !FOOT_VIEWS.includes(view))) },
+    { id: "foot", label: "", items: items(FOOT_VIEWS) },
+  ];
 }
 
-/** A group of `NAV_GROUPS` (or, with `unified`, of `UNIFIED_NAV_GROUPS`) by its id. */
-export function navGroup(id: "top" | "views" | "machine" | "foot", unified = false): NavGroup {
+/** A group of `navGroups` by its id. */
+export function navGroup(id: NavGroup["id"], unified = false): NavGroup {
   return navGroups(unified).find((group) => group.id === id)!;
 }
 
@@ -145,15 +116,6 @@ export function navGroup(id: "top" | "views" | "machine" | "foot", unified = fal
  */
 export function projectCaption(workspace: string, workspaces: ReadonlySet<string>): string | null {
   return workspaces.size > 1 ? workspace : null;
-}
-
-/** The rail item for a view, or undefined if no group lists it. */
-export function navItemForView(view: ViewName): NavItem | undefined {
-  for (const group of NAV_GROUPS) {
-    const found = group.items.find((entry) => entry.view === view);
-    if (found) return found;
-  }
-  return undefined;
 }
 
 // ---------------------------------------------------------------- the toggle shortcut

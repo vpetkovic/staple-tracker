@@ -1,5 +1,5 @@
 /**
- * THE PHONE'S NAVIGATION: a bottom tab bar of five (Inbox, Autopilot, Queue, Tasks, More) and
+ * THE PHONE'S NAVIGATION: a bottom tab bar of five (Inbox, Tasks, Plan, Milestones, More) and
  * the More sheet, which is the rest of the desk's rail. A phone has no rail and no drawer:
  * these two are its one menu.
  *
@@ -8,17 +8,17 @@
  * header. It is the pattern both iOS (UITabBar) and Android (Material navigation bar) teach
  * for this job, and both cap it at five: past five, each tab is too narrow to name and to hit.
  *
- * Why these four (`TAB_VIEWS` in lib/session.ts): the Inbox is what waits on a person and
- * Autopilot is what agents are doing, the two things a phone is opened to check, so they lead
- * and wear their marks (what waits, a dot while a run is live). Queue is what they take next,
- * and Tasks is the work itself.
+ * Why these four (`phoneTabs` in top-nav-model.ts): Inbox, then the first three pages of the one
+ * order the rail reads (`navOrder` in lib/session.ts), so the phone and the desk lead with the same
+ * work. Each tab wears the mark its view has.
  *
- * The fifth tab is More, a sheet in the rail's order: the scope's other views (Graph,
- * Milestones, Plan with planning on); its projects (each narrows Tasks to itself, each with its
- * settings, then New project); and This computer (an update while there is one, Usage,
- * Integrations, Analytics, Settings, Dark mode). More wears a dot while any row in it is marked,
- * and is drawn as current while one of its views is on screen. The sheet closes before any dialog
- * it opens, so a dialog never stacks on it.
+ * The fifth tab is More, a sheet in the rail's order: the features in progress (unified workflow);
+ * the scope's pages that are not tabs (Graph, Autopilot with how many groups are live, Queue,
+ * Flows); its projects (each narrows Tasks to itself, each with its settings, then New project);
+ * and This computer (an update while there is one, Usage, Integrations, Analytics, Settings, Dark
+ * mode). More wears a dot while a row in it needs a person, which a live run does not, and is drawn
+ * as current while one of its views is on screen. The sheet closes before any dialog it opens, so a
+ * dialog never stacks on it.
  *
  * The bar sits on the home-indicator safe area and never covers content: it is a flex item
  * below `<main>`, not an overlay, so every view's own scroll container ends above it.
@@ -28,10 +28,10 @@ import { type ReactNode, useRef, useState } from "react";
 import { useInboxBadge } from "@/lib/attention";
 import { useBackToClose } from "@/lib/back-to-close";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
-import { useRuns } from "@/lib/runs";
+import { liveRunItems, useRuns } from "@/lib/runs";
 import { useConnection } from "@/lib/useStaple";
 import { useFlowsAttention } from "@/lib/flows-waiting";
-import { TAB_VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, isAllWorkspaces, machineName, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
+import { isAllWorkspaces, machineName, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
 import { SHEET_FEATURE_LIMIT, useStartedFeatures, type RailFeature } from "@/lib/started-features";
 import { navOwnerOf, viewLabelFor } from "@/lib/unified-views";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
@@ -41,13 +41,13 @@ import { openProjectDialog, openSettings, openUpdate } from "@/lib/shell-events"
 import { cn } from "@/lib/utils";
 import { BottomSheet } from "./BottomSheet";
 import { projectCaption, viewIcon } from "./nav-model";
-import { AccentDot, AttentionMark, countBadgeClass, FlowsWaitingMark, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
+import { AccentDot, AttentionMark, AutopilotLiveMark, countBadgeClass, FlowsWaitingMark, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
 import { openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
 import { UpdateAnnouncer, UpdateRowContent } from "@/components/update/UpdateRailRow";
 import { WrappedSheetRow } from "@/components/wrapped/WrappedCue";
 import { useUpdateState } from "@/lib/update";
 import { railRow } from "@/lib/update-text";
-import { autopilotTabLabel, inboxTabLabel, liveDotTone, moreIsCurrent, moreSheetViews, tabBadgeText } from "./top-nav-model";
+import { autopilotTabLabel, inboxTabLabel, liveDotTone, moreIsCurrent, moreSheetViews, phoneTabs, tabBadgeText } from "./top-nav-model";
 
 const TAB_CLASS = cn(
   "flex min-h-[3.25rem] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 pt-1.5 pb-1 outline-none",
@@ -102,10 +102,15 @@ function Tab({
   );
 }
 
+/** The dot a tab's icon wears at its top right: a run is live, a ticket waits on a person. */
+function TabDot({ color, ...rest }: { color: string } & Record<`data-${string}`, string | boolean>) {
+  return <span data-nav-mark className="absolute top-0.5 left-[1.875rem] size-2 rounded-full ring-2 ring-card forced-color-adjust-none" style={{ backgroundColor: color }} {...rest} />;
+}
+
 /**
  * The bar, from what it is given — presentational, so a test renders it to markup. `waiting`
- * is the Inbox badge's count in the page's scope, `live` how many runs are live and `liveTone`
- * their dot's tone.
+ * is the Inbox badge's count in the page's scope, `live` how many groups of runs are live (the
+ * rail's "n live"), `liveTone` their dot's tone and `flows` what waits on a person in Flows.
  */
 export function ViewTabs({
   view,
@@ -114,10 +119,12 @@ export function ViewTabs({
   stale = false,
   live,
   liveTone,
+  flows = null,
   moreOpen,
   onSelect,
   onMore,
   moreMarked = false,
+  hidden,
   unified = false,
 }: {
   view: ViewName;
@@ -128,16 +135,21 @@ export function ViewTabs({
   stale?: boolean;
   live: number;
   liveTone: "ok" | "tight" | null;
+  /** "1 needs you", or null while no ticket in Flows waits on a person. */
+  flows?: string | null;
   moreOpen: boolean;
   onSelect: (view: ViewName) => void;
   onMore: () => void;
   /** Some row inside More wears a mark, so its tab wears a dot: a phone sees that something waits there. */
   moreMarked?: boolean;
-  /** The unified workflow is on: the Graph lens of Tasks is the Tasks tab. */
+  /** Views not offered in this scope (`lib/labs.ts`): never a tab. */
+  hidden?: ReadonlySet<ViewName>;
+  /** The unified workflow is on: Plan is Features, and the Graph lens of Tasks is the Tasks tab. */
   unified?: boolean;
 }) {
   const badge = tabBadgeText(waiting);
-  const more = moreIsCurrent(view, unified);
+  const tabs = phoneTabs(hidden, unified);
+  const more = moreIsCurrent(view, tabs, unified);
   return (
     <nav
       aria-label="Views"
@@ -145,11 +157,12 @@ export function ViewTabs({
       data-stale={stale ? "" : undefined}
       className={cn(STALE_MARKS_CLASS, "flex shrink-0 border-t bg-card/95 pb-[env(safe-area-inset-bottom)] backdrop-blur supports-[backdrop-filter]:bg-card/85")}
     >
-      {TAB_VIEWS.map((tab) => {
-        const Icon = viewIcon(tab);
+      {tabs.map((tab) => {
+        const Icon = viewIcon(tab, unified);
         const current = navOwnerOf(view, unified) === tab;
         let mark: ReactNode = null;
-        let label = VIEW_LABELS[tab];
+        const name = viewLabelFor(tab, unified);
+        let label = name;
         if (tab === "attention") {
           label = inboxTabLabel(waiting);
           mark = badge ? (
@@ -163,21 +176,17 @@ export function ViewTabs({
           ) : null;
         } else if (tab === "autopilot") {
           label = autopilotTabLabel(live);
-          mark = liveTone ? (
-            <span
-              data-view-tab-live={liveTone}
-              data-nav-mark
-              className="absolute top-0.5 left-[1.875rem] size-2 rounded-full ring-2 ring-card forced-color-adjust-none"
-              style={{ backgroundColor: `var(--plain-${liveTone}-fg)` }}
-            />
-          ) : null;
+          mark = liveTone ? <TabDot color={`var(--plain-${liveTone}-fg)`} data-view-tab-live={liveTone} /> : null;
+        } else if (tab === "flows" && flows !== null) {
+          label = `${name}, ${flows}`;
+          mark = <TabDot color="var(--status-task-in_review)" data-view-tab-flows />;
         }
         return (
           <Tab
             key={tab}
             id={tab}
             label={label}
-            name={VIEW_SHORT_LABELS[tab]}
+            name={name}
             icon={<Icon className="size-[1.2rem]" strokeWidth={current ? 2.25 : 1.75} />}
             current={current}
             mark={mark}
@@ -233,7 +242,8 @@ function ViewRow({ entry, view, onChoose, unified = false }: { entry: ViewName; 
         className={SHEET_ROW_CLASS}
       >
         <Icon aria-hidden />
-        <span className="truncate">{unified ? viewLabelFor(entry, true) : VIEW_LABELS[entry]}</span>
+        <span className="truncate">{viewLabelFor(entry, unified)}</span>
+        {entry === "autopilot" ? <AutopilotSheetMark /> : null}
         {entry === "workspaces" ? <WorkspacesSheetMark /> : null}
         {entry === "flows" ? <FlowsWaitingMark /> : null}
       </button>
@@ -241,15 +251,24 @@ function ViewRow({ entry, view, onChoose, unified = false }: { entry: ViewName; 
   );
 }
 
+/** Autopilot's mark in the sheet, as on the rail: the runs' state dot and "n live". */
+function AutopilotSheetMark() {
+  const { live, groups } = useRuns();
+  return <AutopilotLiveMark live={live} groups={groups} />;
+}
+
 /** Workspaces' mark in the sheet, as on the rail: the amber dot and how many need attention. */
 function WorkspacesSheetMark() {
   return <WorkspaceAttentionMark attention={useWorkspaceAttention()} />;
 }
 
-/** The sheet's first group, with no label: the scope's views that are not on the bar. */
+/**
+ * The sheet's first rows: the scope's pages that are not on the bar, with no label. While the unified
+ * workflow is on, the features in progress lead them under their own label when Features is a tab,
+ * and are listed under its row when it is not.
+ */
 export function MoreSheetRows({
   view,
-  planningEnabled,
   hidden,
   onChoose,
   unified = null,
@@ -257,39 +276,48 @@ export function MoreSheetRows({
   onOpenFeature,
 }: {
   view: ViewName;
-  planningEnabled: boolean | undefined;
-  /** Views behind a Labs experiment that is off everywhere in scope. */
+  /** Views not offered in this scope: behind a Labs experiment that is off everywhere in it. */
   hidden?: ReadonlySet<ViewName>;
   onChoose: (view: ViewName) => void;
   /** The unified workflow is on, and whether the page is on All workspaces. */
   unified?: { allWorkspaces: boolean } | null;
-  /** The features in progress, listed under Features while the unified workflow is on. */
+  /** The features in progress, while the unified workflow is on. */
   features?: readonly RailFeature[];
   onOpenFeature?: (feature: RailFeature) => void;
 }) {
-  const { views } = moreSheetViews(planningEnabled, hidden, unified);
-  const shown = features.slice(0, SHEET_FEATURE_LIMIT);
+  const { views } = moreSheetViews(hidden, unified !== null);
+  const featureRows =
+    unified === null
+      ? []
+      : features
+          .slice(0, SHEET_FEATURE_LIMIT)
+          .map((feature) => <FeatureSheetRow key={`${feature.workspace}/${feature.ref}`} feature={feature} showWorkspace={unified.allWorkspaces} onOpen={onOpenFeature} />);
   return (
-    <ul role="list" data-more-views className="flex flex-col">
-      {views.map((entry) =>
-        entry === "plan" && unified !== null && shown.length > 0 ? (
-          <li key={entry}>
-            <ul role="list" className="flex flex-col">
-              <ViewRow entry={entry} view={view} onChoose={onChoose} unified />
-              {shown.map((feature) => (
-                <FeatureSheetRow key={`${feature.workspace}/${feature.ref}`} feature={feature} showWorkspace={unified.allWorkspaces} onOpen={onOpenFeature} />
-              ))}
-            </ul>
-          </li>
-        ) : (
-          <ViewRow key={entry} entry={entry} view={view} onChoose={onChoose} unified={unified !== null} />
-        ),
-      )}
-    </ul>
+    <>
+      {featureRows.length > 0 && !views.includes("plan") ? (
+        <SheetSection id="features" label="Features in progress">
+          {featureRows}
+        </SheetSection>
+      ) : null}
+      <ul role="list" data-more-views className="flex flex-col">
+        {views.map((entry) =>
+          entry === "plan" && featureRows.length > 0 ? (
+            <li key={entry}>
+              <ul role="list" className="flex flex-col">
+                <ViewRow entry={entry} view={view} onChoose={onChoose} unified />
+                {featureRows}
+              </ul>
+            </li>
+          ) : (
+            <ViewRow key={entry} entry={entry} view={view} onChoose={onChoose} unified={unified !== null} />
+          ),
+        )}
+      </ul>
+    </>
   );
 }
 
-/** A feature in progress under Features in the More sheet: an indented 44px row, its whole title (cut with an ellipsis where the row ends), its workspace on All workspaces, and the percent done. */
+/** A feature in progress in the More sheet: an indented 44px row, its whole title (cut with an ellipsis where the row ends), its workspace on All workspaces, and the percent done. */
 function FeatureSheetRow({ feature, showWorkspace, onOpen }: { feature: RailFeature; showWorkspace: boolean; onOpen?: (feature: RailFeature) => void }) {
   return (
     <li>
@@ -475,7 +503,7 @@ function MoreSheetMachine({
 }
 
 /**
- * The sheet's three sections, from the page's session: other views, Projects, This computer.
+ * The sheet's sections, from the page's session: the features in progress and the other views, Projects, This computer.
  * `onCloseThen` closes the sheet and opens a dialog once the More tab has the focus back, so the
  * dialog returns the focus there when it closes.
  */
@@ -493,7 +521,7 @@ export function MoreSheetBody({
   const on = useUnifiedWorkflow();
   const unified = on ? { allWorkspaces: isAllWorkspaces(session) } : null;
   const features = useStartedFeatures().features;
-  const { machine, foot } = moreSheetViews(session.planningEnabled, hidden, unified);
+  const { machine, foot } = moreSheetViews(hidden, on);
   // As the tab bar: a feature's or a milestone's page open over another page is its own page's place.
   const page = useRecordPage();
   const view = (on ? recordPageView(page) : null) ?? session.view;
@@ -501,7 +529,6 @@ export function MoreSheetBody({
     <>
       <MoreSheetRows
         view={view}
-        planningEnabled={session.planningEnabled}
         hidden={hidden}
         onChoose={onChoose}
         unified={unified}
@@ -524,7 +551,8 @@ export function ViewTabBar() {
   const page = useRecordPage();
   const { waiting, unseen } = useInboxBadge();
   const connection = useConnection();
-  const { live } = useRuns();
+  const { live, groups } = useRuns();
+  const hidden = useLabs().hiddenViews;
   const [moreOpen, setMoreOpen] = useState(false);
   const closeMore = () => setMoreOpen(false);
   // A dialog the sheet opens waits for the sheet to go and the More tab to take the focus.
@@ -548,7 +576,9 @@ export function ViewTabBar() {
   const integrations = useIntegrationsAttention();
   const workspaces = useWorkspaceAttention();
   const flows = useFlowsAttention();
-  const moreMarked = railRow(update)?.kind === "raised" || pending > 0 || integrations || workspaces.count > 0 || flows.count > 0;
+  // Flows' waiting tickets mark More only while Flows is in it; as a tab it wears its own dot.
+  const flowsInMore = !phoneTabs(hidden, unified).includes("flows");
+  const moreMarked = railRow(update)?.kind === "raised" || pending > 0 || integrations || workspaces.count > 0 || (flowsInMore && flows.count > 0);
   return (
     <>
       <UpdateAnnouncer />
@@ -558,11 +588,13 @@ export function ViewTabBar() {
         fresh={unseen > 0}
         moreMarked={moreMarked}
         stale={connection === "reconnecting" && update.restart === null}
-        live={live.length}
+        live={liveRunItems(live, groups).length}
         liveTone={liveDotTone(live)}
+        flows={flows.words}
         moreOpen={moreOpen}
         onSelect={(view) => navigateTo(session, view)}
         onMore={() => setMoreOpen(true)}
+        hidden={hidden}
         unified={unified}
       />
       <BottomSheet open={moreOpen} onOpenChange={setMoreOpen} title="More" name="more-views">

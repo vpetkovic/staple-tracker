@@ -805,7 +805,7 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     await phone.page.locator('[data-field="instructions"] textarea').fill("Unsaved");
     await button(phone.page, "Done").tap();
     await phone.page.locator('[data-sheet="flow-settings"]').waitFor({ state: "detached" });
-    for (const tab of ["tree", "queue"]) {
+    for (const tab of ["tree", "plan"]) {
       await phone.page.locator(`[data-view-tab="${tab}"]`).tap();
       await question(phone.page, "leave").waitFor();
       await phone.page.getByRole("button", { name: "Keep editing" }).tap();

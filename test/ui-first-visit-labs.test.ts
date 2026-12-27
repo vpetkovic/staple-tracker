@@ -117,9 +117,9 @@ async function firstVisit(path: string, onFirstBootstrap?: () => void): Promise<
 }
 
 const rail = (page: Page) =>
-  page.locator('[data-nav-group="views"] [data-nav-item]').evaluateAll((rows) => rows.map((row) => row.getAttribute("data-nav-item")));
-const UNIFIED_RAIL = ["view:tree", "view:plan", "view:milestones"];
-const CLASSIC_RAIL = ["view:tree", "view:graph", "view:milestones", "view:plan"];
+  page.locator('[data-nav-group="work"] [data-nav-item]').evaluateAll((rows) => rows.map((row) => row.getAttribute("data-nav-item")));
+const UNIFIED_RAIL = ["view:attention", "view:tree", "view:plan", "view:milestones"];
+const CLASSIC_RAIL = ["view:attention", "view:tree", "view:plan", "view:milestones", "view:graph"];
 const LINK = "/?ws=acme&view=plan";
 
 describe.skipIf(Boolean(reason))("a first visit with the token in the address", () => {
