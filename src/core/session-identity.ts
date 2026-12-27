@@ -80,6 +80,8 @@ export interface SessionStamp {
   process: string | null;
   provider: string | null;
   model: string | null;
+  /** On a claim alone: a run took the ticket, for a session that may only start after. */
+  run?: true;
 }
 
 /** The stamp for a record this process writes. A sub-agent shares its parent's session and program, so both stamp alike. */

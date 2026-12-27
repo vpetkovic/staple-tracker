@@ -349,7 +349,11 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
         return Response.json({ value: [{ accountId: org, accountName: "acme" }, { accountId: "99999999-9999-4999-8999-999999999999", accountName: "zeta" }] });
       }
       // An Azure DevOps Server lists its own collections.
-      if (url.host === "tfs.example.test") return Response.json({ value: [{ id: "88888888-8888-4888-8888-000000000001", name: "DefaultCollection" }] });
+      if (url.host === "tfs.example.test") {
+        // Together with the form's debounce, this response takes longer than the default poll timeout.
+        await new Promise((resolve) => setTimeout(resolve, 850));
+        return Response.json({ value: [{ id: "88888888-8888-4888-8888-000000000001", name: "DefaultCollection" }] });
+      }
       if (url.host !== "dev.azure.com") return originalFetch(input, init);
       if (denied) return new Response("private fixture failure", { status: 401 });
       const path = url.pathname;
@@ -372,7 +376,8 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
       expect(await reached.getByRole("button", { name: "acme", exact: true }).getAttribute("aria-pressed")).toBe("true");
       // A Server lists its collections instead, and a name picked for Services does not carry over.
       await page.getByLabel("Server (optional)", { exact: true }).fill("tfs.example.test");
-      await expect.poll(() => page.getByLabel("Collection", { exact: true }).inputValue()).toBe("DefaultCollection");
+      await page.getByText("This token reaches DefaultCollection.", { exact: true }).waitFor({ timeout: 5_000 });
+      expect(await page.getByLabel("Collection", { exact: true }).inputValue()).toBe("DefaultCollection");
       await page.getByLabel("Server (optional)", { exact: true }).fill("");
       await reached.getByRole("button", { name: "acme", exact: true }).click();
       expect(await page.getByLabel("Organization", { exact: true }).inputValue()).toBe("acme");
