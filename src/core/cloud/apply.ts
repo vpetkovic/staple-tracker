@@ -2105,10 +2105,11 @@ function laterOwn(own: readonly OwnRevision[], row: HeldRevision, at: number | n
 
 /**
  * `incoming` is `row`: by content for a revision of the log's (`sameRevision`); exactly, its
- * time too, for one of this device's own the log has not reached — its own operation, back.
+ * author and time too, for one of this device's own the log has not reached. An anonymous
+ * write can match a named one for placement without being that writer's own operation.
  */
 function isRevision(row: HeldRevision, incoming: HeldRevision, later: boolean): boolean {
-  return sameRevision(row, incoming) && (!later || row.createdAt === incoming.createdAt);
+  return sameRevision(row, incoming) && (!later || (row.author === incoming.author && row.createdAt === incoming.createdAt));
 }
 
 /** A revision arriving in the ordered tail, at `at` in the log. */

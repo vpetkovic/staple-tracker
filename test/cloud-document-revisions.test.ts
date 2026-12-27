@@ -126,6 +126,26 @@ describe("a document revision written on two devices at once", () => {
     });
   }
 
+  it.each([
+    { authors: [null, "sam", "third"], expected: [null] },
+    { authors: ["sam", null, "third"], expected: ["sam", "third"] },
+    { authors: ["sam", "third", null], expected: ["sam", "third"] },
+  ])("distinguishes a simultaneous anonymous write from a local echo with $authors", async ({ authors, expected }) => {
+    const { machines, issue, tail } = await devices(3);
+    const now = Date.now();
+    setClock(() => now);
+    for (const [i, author] of authors.entries()) {
+      const machine = machines[i]!;
+      machine.use();
+      machine.store.putDocument(issue.id, "spec", "X", { author });
+    }
+    setClock(null);
+    expect(await everywhere(machines, tail, issue.id, "spec")).toMatchObject({
+      revisions: expected.map((author, i) => ({ revision: i + 1, author, body: "X" })),
+      head: { current_revision: expected.length },
+    });
+  });
+
   it("re-reads a lost toggle once on upgrade and still deduplicates legacy and anonymous resends", async () => {
     const { server, machines, issue, tail } = await devices(1);
     const [a] = machines as [Machine];
