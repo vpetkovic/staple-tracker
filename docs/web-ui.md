@@ -104,13 +104,15 @@ open a feature's or milestone's page.
 If the page loses touch with staple (the server stopped, or the network dropped),
 the counts and dots in the rail and on the phone's tab bar fade a little (the
 workspace list and the More sheet stay as they are), and the rail says
-*Reconnecting* above its foot until it is back.
+*Reconnecting* above its foot until it is back. On a phone the word is in the top bar.
 
 Below 768 px the UI becomes a phone app. The workspace is the pill at the top;
 tap it to switch. The tab bar holds *Inbox*, *Tasks*, *Plan* (or *Features*),
 *Milestones* and *More*. *More* holds the rest in the rail's order: *Graph*, *Autopilot*
-with how much is live, *Queue* and *Flows*, your projects (and *New project*), then
-*Workspaces*, *Usage*, *Integrations*, *Analytics*, *Settings* and *Dark mode*. With the
+with how much is live and what it is doing, *Queue* with how much is ready and what is next,
+*Flows*, your projects (and *New project*), then a row of icons for *Workspaces*, *Usage*,
+*Integrations*, *Analytics* and *Settings*. With one agent running, *Autopilot* there opens its
+run. The dark-mode switch is at the top. Pull a sheet down by its handle to close it. With the
 unified workflow on it starts with the features in progress and lists no projects. The address
 always describes the page, filters included, so you can bookmark or share a view.
 
@@ -476,7 +478,8 @@ to open that run. Earlier workers stay with the same initiative. Queue runs
 stay separate.
 
 While a run is live, a dot marks *Autopilot*
-on the icon rail, and its row in a phone's *More* says how much is live. When a run stops, open pages say why and link to what needs you and to
+on the icon rail. On a phone a chip in the top bar says how much is live: tap it for what each
+run is doing, what is next in the queue and every run. When a run stops, open pages say why and link to what needs you and to
 the run. Agents start runs; the web UI watches, pauses and stops them.
 
 ## 9. Workspaces and adding one

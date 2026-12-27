@@ -153,7 +153,7 @@ describe("the Workspaces row", () => {
     expect(at(390, <MoreSheetBody onChoose={noop} onClose={noop} onCloseThen={noop} />, SINGLE)).not.toContain('data-more-view="workspaces"');
   });
 
-  it("leads the phone's This computer section, with the same mark", () => {
+  it("leads the phone's This computer tiles, with the same mark", () => {
     twoNeedAttention();
     const markup = at(390, <MoreSheetBody onChoose={noop} onClose={noop} onCloseThen={noop} />);
     const machine = /<section[^>]*data-more-section="machine"[\s\S]*?<\/section>/.exec(markup)![0];
@@ -182,9 +182,10 @@ describe("the switcher's footer", () => {
     expect(tag(markup, 'data-switcher-footer="add"')).toContain("h-8");
   });
 
-  it("is 48px on a phone", () => {
+  it("is the sheet's 44px rows on a phone, with 20px icons", () => {
     const markup = at(390, <SwitcherList phone onChosen={noop} />);
-    expect(tag(markup, 'data-switcher-footer="manage"')).toContain("h-12");
+    for (const footer of ["add", "manage"]) expect(tag(markup, `data-switcher-footer="${footer}"`)).toMatch(/[ "]h-11 [^"]*text-\[15px\]/);
+    expect(markup.match(/<svg[^>]*size-5/g)).toHaveLength(2);
   });
 });
 
@@ -229,7 +230,9 @@ describe("the All workspaces door", () => {
     const link = at(390, <DoorRows phone tile={tile} />, { ...SINGLE, allWorkspaces: { url: "http://localhost:4440/", reachable: true } });
     expect(tag(link, 'data-all-workspaces-door="link"')).toContain('href="http://localhost:4440/"');
     expect(link).toContain("Opens localhost:4440");
-    expect(link).toContain("min-h-12");
+    // The sheet's two rows: 44px, and 52px for the one with a second line.
+    expect(tag(link, 'aria-current="true"')).toMatch(/[ "]h-11 /);
+    expect(tag(link, 'data-all-workspaces-door="link"')).toMatch(/ h-13[ "]/);
     const far = at(390, <DoorRows phone tile={tile} />, { ...SINGLE, host: { name: "vpnode01", remote: true }, allWorkspaces: { url: "http://vpnode01:4440/", reachable: false } });
     expect(far).toContain("All workspaces is open on vpnode01, at an address this device cannot reach (vpnode01:4440).");
   });
@@ -255,7 +258,7 @@ describe("the computer's name", () => {
     expect(remote).toMatch(/data-scope-name[^>]*>[\s\S]*?vpnode01<\/span>/);
     expect(remote).not.toContain("This computer");
     const more = at(390, <MoreSheetBody onChoose={noop} onClose={noop} onCloseThen={noop} />, { host: { name: "vpnode01", remote: true } });
-    expect(more).toContain('id="more-machine" class="m-0 px-3 pt-3 pb-1 text-label font-normal text-text-tertiary">vpnode01</h3>');
+    expect(more).toMatch(/<h3 id="more-machine"[^>]*>vpnode01<\/h3>/);
   });
 });
 

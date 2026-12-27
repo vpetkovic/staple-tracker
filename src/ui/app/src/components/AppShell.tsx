@@ -25,8 +25,9 @@
  * Below 768px the shell takes the shape every phone app has:
  *
  *   A TOP BAR — the workspace switcher as a 32px pill with the name (one tap opens it as a
- *     bottom sheet), the sync state as one icon, search, and New task. It sits under the
- *     status bar's safe area. There is no menu button and no drawer.
+ *     bottom sheet), a chip while agents are running or the word Reconnecting in its place
+ *     (`components/nav/RunChip.tsx`), the sync state as one icon, search, and New task. It sits
+ *     under the status bar's safe area. There is no menu button and no drawer.
  *   THE CONTENT HEADER — the view's name, large, and its controls as 44px icon buttons.
  *   THE QUICK FILTERS — one sideways-scrolling row (FilterChips), the page's one controls line:
  *     Tasks' List | Graph (unified workflow) and the list's Mine | All lead it.
@@ -82,6 +83,7 @@ import { RecordPageMount } from "@/detail/record/RecordPageMount";
 import { FilterChips } from "@/components/filters/FilterChips";
 import { DoneToggle, Toolbar, doneLivesInTopBar } from "@/components/filters/Toolbar";
 import { NavRail } from "@/components/nav/NavRail";
+import { PhoneRunStatus } from "@/components/nav/RunChip";
 import { ViewTabBar } from "@/components/nav/ViewTabBar";
 import { useFlowsEditing } from "@/lib/flows-place";
 import { FlowsWorkspaceMenu } from "./nav/FlowsWorkspaceMenu";
@@ -548,7 +550,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </>
         ) : (
           <>
-            {/* ── the phone's top bar: where you are, and the three global verbs ── */}
+            {/* ── the phone's top bar: where you are, what is running, and the global verbs ── */}
             <div
               data-app-bar
               className="flex shrink-0 items-center gap-1 border-b bg-card px-1.5 pt-[max(0.25rem,env(safe-area-inset-top))] pb-1"
@@ -556,6 +558,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <div className="flex min-w-0 flex-1 justify-start pl-2">
                 <WorkspaceSwitcher variant="bar" />
               </div>
+              <PhoneRunStatus />
               {all ? null : <SharedBadge slug={currentWorkspace(session)?.slug ?? ""} report={cloud} compact />}
               <CloudStrip report={cloud} hub={hubCloud} compact onSyncNow={onSyncNow} />
               <BarButton label="Search and commands" onClick={openCommandPalette} data-bar-search>
