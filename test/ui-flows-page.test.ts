@@ -28,7 +28,7 @@ import type { WorkspaceStore } from "../src/core/store.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
-import { oneLine, path, withStage } from "./flow-fixtures.js";
+import { label, oneLine, path, withStage } from "./flow-fixtures.js";
 
 const reason = browserSkipReason("ui-flows-page");
 const SAM = { actor: "sam", person: { via: "cli" } };
@@ -426,6 +426,31 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     await page.getByRole("button", { name: "Create draft" }).tap();
     await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("Docs and chores");
     expect(await page.locator("[data-empty-state]").innerText()).toContain("This flow is a draft");
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("sets a condition that wraps under its own first words, on a phone", async () => {
+    const { store } = initWorkspace({ global: true, slug: "quarry" });
+    publish(store, withStage("build", { outcomes: [path("pass", "review", { name: "done", when: [label("needs-a-second-security-review")] }), path("pass", "checks", { name: "done" })] }, oneLine), { scope: "workspace" });
+    claim(store, "Told in full");
+    store.db.close();
+    const { page, errors, close } = await open("ws=quarry&view=flows", PHONE);
+    await page.locator(`[data-flow-row="${refs["Told in full"]}"]`).tap();
+    const sheet = page.locator('[data-sheet="flow-details"]');
+    await sheet.getByRole("button", { name: "What claude is told now" }).tap();
+    /** Where each line it is drawn on starts, from its first word on. */
+    const starts = (words: string) => sheet.locator("pre span", { hasText: words }).evaluate((line) => {
+      const range = document.createRange();
+      range.setStart(line.firstChild!, line.textContent!.search(/\S/));
+      range.setEnd(line.firstChild!, line.textContent!.length);
+      return [...new Map([...range.getClientRects()].map(({ top, left }) => [Math.round(top), left])).values()];
+    });
+    await sheet.locator("pre").waitFor();
+    const [first, ...rest] = await starts("when label is needs-a-second-security-review");
+    expect(rest.length).toBeGreaterThan(0);
+    for (const left of rest) expect(Math.abs(left - first!)).toBeLessThan(0.5);
+    expect((await starts("Checks otherwise"))[0]).toBeCloseTo(first!, 0);
     expect(errors).toEqual([]);
     await close();
   });
