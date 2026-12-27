@@ -6,7 +6,7 @@
  * ("with the unified workflow off") and the existing rail, phone and palette tests pin that, and
  * the last block here checks the same surfaces flip back.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 import { AppShell } from "@/components/AppShell";
@@ -132,7 +132,7 @@ describe("the full rail with the unified workflow on", () => {
 
   it("lists no projects and no New project under Tasks: projects are a filter of Tasks", () => {
     const markup = rail();
-    expect(markup).not.toContain("data-nav-projects");
+    expect(markup).not.toContain('data-nav-list="view:tree"');
     expect(markup).not.toContain('data-nav-action="new-project"');
     // With it off, the same session lists them.
     expect(rail({ labs: OFF })).toContain('data-nav-project="p-1"');
@@ -145,10 +145,14 @@ describe("the full rail with the unified workflow on", () => {
     expect(rail({ view: "plan" })).toMatch(/data-nav-item="view:plan"[^>]*aria-current="page"/);
   });
 
-  it("lists the started features under Features in the server's order, with the percent done, then n more", () => {
-    const started = { features: [feature("Search", 75), feature("Exports", 100), feature("Onboarding tour", 0), feature("Billing: invoices and refunds", 25)], more: 1 };
+  const listOf = (markup: string) => /<ul[^>]*data-nav-list="view:plan"[\s\S]*?<\/ul>/.exec(markup)?.[0] ?? "";
+  const rowOf = (markup: string) => /<button[^>]*data-nav-item="view:plan"[\s\S]*?<\/button>/.exec(markup)![0];
+  const moving = (count: number, more = 0): RailFeatures => ({ features: Array.from({ length: count }, (_, i) => feature(`Feature ${i + 1}`, 10)), more });
+
+  it("lists the features with work moving under Features in the server's order, with the percent done, open as it starts", () => {
+    const started = { features: [feature("Search", 75), feature("Exports", 100), feature("Onboarding tour", 0), feature("Billing: invoices and refunds", 25)], more: 0 };
     const markup = rail({}, started);
-    const list = /<ul[^>]*data-nav-features[\s\S]*?<\/ul>/.exec(markup)?.[0] ?? "";
+    const list = listOf(markup);
     const titles = [...list.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]+)<\/span>/g)].map((match) => match[1]);
     // The whole title, never cut at a colon: the row's CSS ends it with an ellipsis where it runs out.
     expect(titles).toEqual(["Search", "Exports", "Onboarding tour", "Billing: invoices and refunds"]);
@@ -156,28 +160,47 @@ describe("the full rail with the unified workflow on", () => {
     expect(list).toMatch(/Search<\/span><span[^>]*data-nav-feature-percent[^>]*>75%/);
     expect(list).toMatch(/Exports<\/span><span[^>]*data-nav-feature-percent[^>]*>100%/);
     expect(list).toContain('aria-label="Billing: invoices and refunds, 25% done"');
-    expect(list).toMatch(/data-nav-features-more[\s\S]*?1 more/);
-    // The fold sits on the Features row while it has sub-rows.
-    expect(markup).toMatch(/data-nav-features-fold/);
+    expect(markup).toMatch(/aria-label="Features in progress, 4"[^>]*aria-expanded="true"/);
+    expect(rowOf(markup)).not.toContain("data-nav-held");
+  });
+
+  it("draws at most five lines: up to five features all of them, from six four and the count of the rest", () => {
+    const drawn = (count: number) => {
+      const list = listOf(rail({}, moving(count)));
+      return { lines: list.match(/data-nav-feature="/g)?.length, more: />(\d+ more)</.exec(list)?.[1] ?? null };
+    };
+    expect(drawn(1)).toEqual({ lines: 1, more: null });
+    expect(drawn(5)).toEqual({ lines: 5, more: null });
+    expect(drawn(6)).toEqual({ lines: 4, more: "2 more" });
+    expect(drawn(12)).toEqual({ lines: 4, more: "8 more" });
+  });
+
+  it("says how many are moving while the list is closed, under the key a fold was always kept", () => {
+    vi.stubGlobal("window", { location: { href: "http://127.0.0.1/" }, localStorage: { getItem: (key: string) => (key === "staple:rail:features-folded:v1" ? "1" : null) } });
+    try {
+      const closed = rail({}, moving(7));
+      expect(listOf(closed)).toBe("");
+      expect(rowOf(closed)).toMatch(/aria-label="Features, 7 moving"[\s\S]*data-nav-held[^>]*>7 moving</);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("shows each feature's workspace tile on All workspaces, and nothing under Features with none started", () => {
     const markup = rail(HUB, { features: [feature("Search", 50, "globex")], more: 0 });
     expect(markup).toContain('data-nav-feature-tile="globex"');
     expect(markup).toContain('title="Search · globex"');
-    const none = rail();
-    expect(none).not.toContain("data-nav-features");
-    expect(none).not.toContain("data-nav-features-fold");
+    expect(rail()).not.toContain('data-nav-list');
   });
 });
 
 describe("the narrow rail with the unified workflow on", () => {
-  it("has the full rail's rows and names how many features are in progress", () => {
+  it("has the full rail's rows and names how many features are moving", () => {
     const markup = narrow({}, { features: [feature("Search", 50), feature("Exports", 0)], more: 3 });
     expect(rowsOf(markup)).toEqual([...UNIFIED_ROWS, "budget", "analytics"]);
-    // Every started feature counts, the listed ones and the ones folded into "n more".
-    expect(markup).toContain('aria-label="Features, 5 in progress"');
-    expect(markup).not.toContain("data-nav-features");
+    // Every feature with work moving counts, the ones past what the server sends too.
+    expect(markup).toContain('aria-label="Features, 5 moving"');
+    expect(markup).not.toContain("data-nav-list");
     expect(narrow({ view: "graph" })).toMatch(/data-nav-item="view:tree"[^>]*aria-current="page"|aria-current="page"[^>]*data-nav-item="view:tree"/);
   });
 });

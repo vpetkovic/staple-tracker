@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { emptyFilters } from "./filters";
 import { VIEWS, VIEW_LABELS } from "./session";
 import { readShellUrl, withShellState, type ShellUrlState } from "./session-url";
-import { featuresInProgressWords, railFeatures } from "./started-features";
+import { featuresMovingWords, railFeatures } from "./started-features";
 import type { StartedFeatureData, StartedFeaturesData } from "./plan-types";
 import { asksForGraphLens, navOwnerOf, pageTitle, tasksLensOf, viewLabelFor } from "./unified-views";
 
@@ -89,11 +89,12 @@ describe("the features in progress", () => {
     expect(rows.features).toEqual([{ workspace: "globex", ref: "I-GLX-4", title: "Feature 0", percent: 0 }]);
   });
 
-  it("are none before the server answers, and say how many are in progress", () => {
+  it("are none before the server answers, and say how many are moving", () => {
     expect(railFeatures(undefined, "acme")).toEqual({ features: [], more: 0 });
     // A server where the experiment was just turned off answers the plan, with no summary in it.
     expect(railFeatures({ enabled: true, horizons: [] } as unknown as StartedFeaturesData, "acme")).toEqual({ features: [], more: 0 });
-    expect(featuresInProgressWords(3)).toBe("3 in progress");
-    expect(featuresInProgressWords(0)).toBeNull();
+    // Past what the server sends, the rest still count.
+    expect(featuresMovingWords({ features: railFeatures(data([{}, {}]), "acme").features, more: 1 })).toBe("3 moving");
+    expect(featuresMovingWords(railFeatures(undefined, "acme"))).toBeNull();
   });
 });

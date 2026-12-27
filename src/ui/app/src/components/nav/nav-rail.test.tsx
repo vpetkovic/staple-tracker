@@ -7,7 +7,7 @@
  * rail's rows come in the order the model says, exactly one row is the place, and every
  * control is a real button with a name.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 import { AppShell, TopBar } from "@/components/AppShell";
@@ -22,6 +22,7 @@ import { SessionContext, type StapleSession } from "@/lib/session";
 import { DEFAULT_SORT } from "@/lib/sort-modes";
 import type { HubCloudReport, IssueRow, IssueStatus, Project, ProjectRow } from "@/lib/types";
 import { IntegrationsRailRow, NavRail, RAIL_ROW_CLASS } from "./NavRail";
+import { PROJECTS_CLOSED_KEY } from "./rail-lists";
 import { SwitcherList, WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
 const noop = () => {};
@@ -521,7 +522,7 @@ describe("projects under Tasks", () => {
       ascending(
         positions(markup, [
           'data-nav-item="view:tree"',
-          "data-nav-projects",
+          'data-nav-list="view:tree"',
           'data-nav-project="p-docs"',
           'aria-label="Project settings: Docs"',
           'data-nav-project="p-site"',
@@ -550,7 +551,7 @@ describe("projects under Tasks", () => {
       },
     });
     // The spine drops from the parent icon's centre: the list is indented and ruled on its left.
-    expect(tag(markup, "data-nav-projects")).toMatch(/class="[^"]*ml-4[^"]*border-l[^"]*"/);
+    expect(tag(markup, 'data-nav-list="view:tree"')).toMatch(/class="[^"]*ml-4[^"]*border-l[^"]*"/);
     const docs = /<button[^>]*data-nav-project="p-docs"[^>]*>[\s\S]*?<\/button>/.exec(markup)?.[0] ?? "";
     expect(docs).toContain("h-7");
     expect(docs).toContain("lucide-folder-kanban");
@@ -560,8 +561,50 @@ describe("projects under Tasks", () => {
     expect(site).toMatch(/data-nav-project-count[^>]*>0</);
   });
 
-  it("draws nothing under Tasks while there are no projects", () => {
-    expect(rail()).not.toContain("data-nav-projects");
+  it("draws nothing under Tasks and no chevron on it while there are no projects: the + is the way in", () => {
+    expect(rail()).not.toContain("data-nav-list");
+    expect(rail()).toContain('data-nav-action="new-project"');
+  });
+
+  const numbered = (n: number): ProjectRow[] => Array.from({ length: n }, (_, i) => ({ workspace: "staple", project: project({ id: `p-${i + 1}`, slug: `p-${i + 1}`, name: `Project ${i + 1}` }) }));
+  const listing = (n: number, over: Partial<StapleSession> = {}) => rail({ projects: { data: numbered(n), error: undefined, loading: false, reload: noop }, ...over });
+  const tasksRow = (markup: string) => /<button[^>]*data-nav-item="view:tree"[\s\S]*?<\/button>/.exec(markup)![0];
+
+  it("opens with at most five lines: up to five projects all of them, from six four and the count of the rest", () => {
+    const drawn = (n: number) => {
+      const markup = listing(n);
+      return { lines: markup.match(/data-nav-project="/g)?.length, more: /data-nav-list-more="view:tree"[^>]*>[\s\S]*?>(\d+ more)</.exec(markup)?.[1] ?? null };
+    };
+    expect(drawn(1)).toEqual({ lines: 1, more: null });
+    expect(drawn(5)).toEqual({ lines: 5, more: null });
+    expect(drawn(6)).toEqual({ lines: 4, more: "2 more" });
+    expect(drawn(12)).toEqual({ lines: 4, more: "8 more" });
+    // Open, the lines say it: no mark on the row. The + comes before the chevron.
+    const markup = listing(6);
+    expect(tasksRow(markup)).not.toContain("data-nav-held");
+    expect(ascending(positions(markup, ['data-nav-item="view:tree"', 'data-nav-action="new-project"', 'data-nav-list-toggle="view:tree"', 'data-nav-list="view:tree"']))).toBe(true);
+    expect(tag(markup, 'data-nav-list-toggle="view:tree"')).toMatch(/aria-label="Projects, 6"[^>]*aria-expanded="true"/);
+  });
+
+  it("says how many there are while this browser keeps the list closed, and fills Tasks for the one that is open", () => {
+    vi.stubGlobal("window", { location: { href: "http://127.0.0.1/" }, localStorage: { getItem: (key: string) => (key === PROJECTS_CLOSED_KEY ? "1" : null) } });
+    try {
+      expect(tasksRow(listing(7))).toMatch(/aria-label="Tasks, 7 projects"[\s\S]*data-nav-held[^>]*>7 projects</);
+      expect(tasksRow(listing(1))).toContain('aria-label="Tasks, 1 project"');
+      const closed = listing(7, { filters: { ...emptyFilters(), dims: { project: ["p-2"] } } });
+      expect(closed).not.toContain("data-nav-project=");
+      expect(tasksRow(closed)).toContain('aria-current="page"');
+      expect(closed).not.toContain('data-child-current=""');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the fill on Tasks while the project it is narrowed to is behind "more", which says so', () => {
+    const behind = listing(7, { filters: { ...emptyFilters(), dims: { project: ["p-6"] } } });
+    expect(tasksRow(behind)).toContain('aria-current="page"');
+    expect(behind).not.toContain('data-child-current=""');
+    expect(tag(behind, "data-nav-list-more")).toContain('aria-label="3 more, with the page that is open"');
   });
 
   it("gives the one highlight to the project Tasks is narrowed to, Tasks keeping only its tone", () => {
@@ -636,7 +679,7 @@ describe("projects under Tasks", () => {
 
   it("captions a project with its workspace only when the rows span several", () => {
     const one = rail(withProjects);
-    const projectsOf = (markup: string) => markup.slice(markup.indexOf("data-nav-projects"), markup.indexOf('data-nav-item="view:graph"'));
+    const projectsOf = (markup: string) => markup.slice(markup.indexOf('data-nav-list="view:tree"'), markup.indexOf('data-nav-item="view:graph"'));
     expect(projectsOf(one)).not.toContain(">staple</span>");
     const many: ProjectRow[] = [
       ...rows,

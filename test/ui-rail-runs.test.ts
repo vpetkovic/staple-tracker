@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 /**
- * THE LIVE RUNS UNDER AUTOPILOT, OPENED ON DEMAND, in a real browser against the real server: what
+ * THE LISTS OF THE RAIL, OPENED ON DEMAND: the live runs under Autopilot, and the projects under Tasks, in a real browser against the real server: what
  * a string render cannot see. How tall the list gets, the menu beside the rail, the keys, and what
  * happens to the order and the focus when runs start, change and end under someone's hands.
  *
@@ -98,10 +98,10 @@ async function withPage(options: BrowserContextOptions, live: number, open: bool
 }
 
 const row = (page: Page) => page.locator('[data-nav-item="view:autopilot"]');
-const toggle = (page: Page) => page.locator("[data-nav-list-toggle]");
-const list = (page: Page) => page.locator("[data-nav-list]");
-const more = (page: Page) => page.locator("[data-nav-list-more]");
-const menu = (page: Page) => page.locator("[data-nav-list-menu]");
+const toggle = (page: Page) => page.locator('[data-nav-list-toggle="view:autopilot"]');
+const list = (page: Page) => page.locator('[data-nav-list="view:autopilot"]');
+const more = (page: Page) => page.locator('[data-nav-list-more="view:autopilot"]');
+const menu = (page: Page) => page.locator('[data-nav-list-menu="view:autopilot"]');
 const line = (page: Page, run: LiveRun) => list(page).locator(`[data-nav-run="${run.id}"]`);
 const item = (page: Page, run: LiveRun) => menu(page).locator(`[data-nav-run="${run.id}"]`);
 const idsIn = (box: ReturnType<typeof list>) => box.locator("[data-nav-run]").evaluateAll((links) => links.map((link) => link.getAttribute("data-nav-run")));
@@ -338,5 +338,53 @@ describe.skipIf(Boolean(reason))("the live runs under Autopilot", () => {
         expect((await size(menu(page).locator("[data-nav-run]").first()))[1]).toBe(44);
       });
     });
+  }, 40_000);
+});
+
+describe.skipIf(Boolean(reason))("the projects under Tasks", () => {
+  it("open as a list of five lines with the rest in a menu, and stay closed once a person closes them", async () => {
+    const { store } = openWorkspace(dbPath);
+    const projects = Array.from({ length: 7 }, (_, i) => store.projects().create({ name: `Project ${i + 1}` }, "setup").id);
+    const context = await browser.newContext(DESK);
+    try {
+      const page = await context.newPage();
+      await page.goto(`http://127.0.0.1:${(ui.server.address() as AddressInfo).port}/?token=${ui.token}&view=queue`);
+      const lines = page.locator('[data-nav-list="view:tree"] [data-nav-project]');
+      const rest = page.locator('[data-nav-list-more="view:tree"]');
+      const tasks = page.locator('[data-nav-item="view:tree"]');
+      await rest.waitFor();
+      expect(await lines.count()).toBe(4);
+      // The row, its New project and its chevron, one tab stop each.
+      await tasks.focus();
+      for (const hook of ["data-nav-action", "data-nav-list-toggle"]) {
+        await page.keyboard.press("Tab");
+        expect(await page.evaluate((name) => document.activeElement?.hasAttribute(name), hook), hook).toBe(true);
+      }
+      const plus = (await page.locator("[data-nav-action]").boundingBox())!;
+      const chevron = (await page.locator('[data-nav-list-toggle="view:tree"]').boundingBox())!;
+      expect(plus.x + plus.width).toBeLessThanOrEqual(chevron.x);
+      // One behind "more" narrows Tasks to it, and the row above keeps the fill.
+      await rest.click();
+      const box = page.locator('[data-nav-list-menu="view:tree"]');
+      await box.getByRole("menuitem").filter({ hasText: "Project 6" }).click();
+      await expect.poll(() => new URL(page.url()).searchParams.getAll("project")).toEqual([projects[5]]);
+      expect(await rest.getAttribute("aria-label")).toBe("3 more, with the page that is open");
+      expect(await tasks.getAttribute("data-child-current")).toBeNull();
+      // The settings of every project, at the menu's end; closing them gives the focus back.
+      await rest.click();
+      await box.getByText("Projects in Settings").click();
+      await page.locator("[data-settings-dialog]").waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator("[data-settings-dialog]").waitFor({ state: "detached" });
+      await expect.poll(() => rest.evaluate((element) => element === document.activeElement)).toBe(true);
+      await page.locator('[data-nav-list-toggle="view:tree"]').click();
+      await page.reload();
+      await tasks.filter({ hasText: "7 projects" }).waitFor();
+      expect(await lines.count()).toBe(0);
+    } finally {
+      await context.close();
+      for (const id of projects) store.projects().remove(id, "setup");
+      store.db.close();
+    }
   }, 40_000);
 });

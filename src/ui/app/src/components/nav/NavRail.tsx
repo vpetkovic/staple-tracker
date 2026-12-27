@@ -14,7 +14,7 @@
  *   WORK     what a person works in: Inbox (how much waits on them, a dot when some is new),
  *            Tasks (with the scope's projects under it, and a `+` for a new one), Plan,
  *            Milestones and Graph. With the unified workflow on the same rows in the same places:
- *            Plan is Features, with the features in progress under it, and Graph is in Tasks.
+ *            Plan is Features, with the features moving under it, and Graph is in Tasks.
  *   AGENTS   12px below: Autopilot (how much is live and, on a second line, what it is doing; the
  *            live runs open under it on demand), Queue (how much is ready, and the next pick on a
  *            second line) and Flows (how many tickets wait on a person). The Inbox count and the
@@ -50,16 +50,16 @@
  *
  * ── SUB-ROWS AND MARKS ────────────────────────────────────────────────────────────────
  *
- * The live runs and the projects share one shape: 28px rows on a hairline spine that drops
+ * The live runs, the projects and the features share one shape: 28px rows on a hairline spine that drops
  * from the parent's icon, a 14px leading slot (the run's state dot, a folder), the name, then
- * what sits on the right. The live runs are at most five lines, the rest in a menu beside the rail
- * (`RailList.tsx`). Marks share one register (`MARK_CLASS`): a count is a tertiary
+ * what sits on the right. Each list is at most five lines, the rest in a menu beside the rail, and
+ * opens and closes from the chevron on its row (`RailList.tsx`). Marks share one register (`MARK_CLASS`): a count is a tertiary
  * number, "new" is a 6px accent dot before it, live is the run's state dot before "n live".
  * Row actions (the `+`, a project's gear) appear on hover and focus, are always in the tab
  * order, and are always visible on a touch screen. Every control has the one focus ring,
  * drawn inside (`focus-ring-inset`) so the rail's edge never clips it.
  */
-import { ChevronDown, Cog, FolderKanban, Moon, Plus, Plug, Settings, Sun } from "lucide-react";
+import { Cog, FolderKanban, Moon, Plus, Plug, Settings, Sun } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -73,16 +73,17 @@ import { useConnection, type Connection } from "@/lib/useStaple";
 import { isAllWorkspaces, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
 import { useLabs } from "@/lib/labs";
 import { openFeaturesLens } from "@/lib/features-lens";
-import { NO_RAIL_FEATURES, featuresInProgressWords, useStartedFeatures, type RailFeatures } from "@/lib/started-features";
+import { NO_RAIL_FEATURES, featuresMovingWords, useStartedFeatures, type RailFeature, type RailFeatures } from "@/lib/started-features";
 import { navOwnerOf } from "@/lib/unified-views";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useTheme } from "@/lib/theme";
 import { runHref } from "@/lib/session-url";
 import { openProjectDialog, openSettings } from "@/lib/shell-events";
+import type { ProjectRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import type { ConnectionView } from "@/integrations/connection-status";
 import { needsAttention } from "@/settings/integrations/integrations-model";
-import { loadFeaturesFolded, navGroup, projectCaption, saveFeaturesFolded, type NavGroup, type NavItem } from "./nav-model";
+import { navGroup, projectCaption, type NavGroup, type NavItem } from "./nav-model";
 import {
   AccentDot,
   AttentionMark,
@@ -105,8 +106,8 @@ import {
   WorkspaceAttentionMark,
   type ScopeProjects,
 } from "./nav-shared";
-import { LeadSlot, RailListRow, SPINE_CLASS, SUBROW_CLASS } from "./RailList";
-import { AUTOPILOT_OPEN_KEY, loadRailFlag, saveRailFlag } from "./rail-lists";
+import { LeadSlot, RailListRow, SUBROW_CLASS } from "./RailList";
+import { AUTOPILOT_OPEN_KEY, FEATURES_CLOSED_KEY, PROJECTS_CLOSED_KEY, loadRailFlag, saveRailFlag } from "./rail-lists";
 import type { RailMode } from "./rail-mode";
 import { inboxMarkWords, inboxRowMark, liveScopeWords, openRunOnPlainClick, scopeIsPlace, tabBadgeText } from "./top-nav-model";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
@@ -145,6 +146,9 @@ const ROW_ACTION_CLASS = cn(
   // A touch screen has no hover: the action is simply always there, at thumb size.
   "[@media(hover:none)]:opacity-100 pointer-coarse:right-0 pointer-coarse:size-11",
 );
+
+/** A mark that gives way to the action in its spot, on hover and focus; a touch screen shows both. */
+const GIVES_WAY_CLASS = "transition-opacity group-hover/row:opacity-0 group-focus-within/row:opacity-0 [@media(hover:none)]:opacity-100";
 
 /**
  * One narrow-rail button: a 36px square, an 18px icon, the same hover and active treatment.
@@ -388,7 +392,7 @@ function useRailView(): ViewName {
 
 function FullRail({ reads }: { reads: RailReads }) {
   const scope = useZoneScope();
-  // The features in progress, read once by App while the unified workflow is on (lib/started-features.ts).
+  // The features with work moving, read once by App while the unified workflow is on (lib/started-features.ts).
   const features = useStartedFeatures();
   // Each row is drawn by its view, wherever the order puts it.
   const rows = (id: NavGroup["id"]) =>
@@ -397,8 +401,12 @@ function FullRail({ reads }: { reads: RailReads }) {
         <AutopilotRow key={entry.id} entry={entry} status={reads.autopilot} scopes={reads.scopes} />
       ) : entry.view === "queue" ? (
         <QueueRow key={entry.id} entry={entry} status={reads.queue} />
+      ) : entry.subItems === "projects" ? (
+        <TasksRow key={entry.id} entry={entry} projects={reads.projects} />
+      ) : entry.subItems === "features" ? (
+        <FeaturesRow key={entry.id} entry={entry} features={features} />
       ) : (
-        <NavItemRow key={entry.id} entry={entry} badge={reads.badge} projects={reads.projects} features={features} />
+        <NavItemRow key={entry.id} entry={entry} badge={reads.badge} />
       ),
     );
   return (
@@ -453,134 +461,155 @@ function FullRail({ reads }: { reads: RailReads }) {
   );
 }
 
-/**
- * The scope's projects, one sub-row each, under Tasks. A row is the place when Tasks is on
- * screen filtered to exactly that project (the state a click on it produces) and says so with
- * `aria-current="true"`: the page is Tasks, this is a place within it. The count is the
- * project's open issues and gives way to the gear on hover and focus. Nothing renders while
- * the list is empty: the `+` on Tasks is the affordance.
- */
-function ProjectSubItems({ projects }: { projects: ScopeProjects }) {
-  const session = useSessionNav();
-  if (projects.rows.length === 0) return null;
-  return (
-    <ul role="list" data-nav-projects className={SPINE_CLASS}>
-      {projects.rows.map((row) => {
-        const { project } = row;
-        const caption = projectCaption(row.workspace, projects.workspaces);
-        const open = projects.openCounts.get(project.id) ?? 0;
-        return (
-          <li key={`${row.workspace}/${project.id}`} className="group/row relative">
-            <button
-              type="button"
-              data-nav-project={project.id}
-              aria-current={projects.activeId === project.id ? "true" : undefined}
-              title={caption ? `${project.name} · ${row.workspace}` : project.name}
-              onClick={() => session.focusProject(project.id)}
-              // The count sits in the marks' column and gives way to the gear in the same spot; on a
-              // touch screen both are always there, so the row leaves the gear its own room.
-              className={cn(SUBROW_CLASS, "text-body [@media(hover:none)]:pr-12")}
-            >
-              <LeadSlot>
-                <FolderKanban aria-hidden className="size-3.5" />
-              </LeadSlot>
-              {/* The name keeps priority: a caption takes at most 40% and truncates (the title has both). */}
-              <span className="min-w-0 flex-1 truncate">{project.name}</span>
-              {caption ? <span className="max-w-[40%] min-w-0 truncate text-caption text-text-tertiary">{caption}</span> : null}
-              <span
-                data-nav-project-count
-                data-nav-mark
-                aria-label={`${open} open`}
-                className={cn(
-                  MARK_CLASS,
-                  "ml-0",
-                  "transition-opacity group-hover/row:opacity-0 group-focus-within/row:opacity-0 [@media(hover:none)]:opacity-100",
-                )}
-              >
-                {open}
-              </span>
-            </button>
-            <button
-              type="button"
-              aria-label={`Project settings: ${project.name}`}
-              title="Project settings"
-              data-nav-project-settings={project.id}
-              onClick={() => openProjectDialog({ mode: "edit", row })}
-              className={ROW_ACTION_CLASS}
-            >
-              <Cog className="size-3.5" aria-hidden />
-            </button>
-          </li>
-        );
-      })}
-    </ul>
-  );
+/** Whether a list of the rail is open, as this browser left it: `key` is set while it is not as it starts. */
+function useRailListOpen(key: string, startsOpen: boolean): [boolean, (open: boolean) => void] {
+  const [open, setOpen] = useState(() => loadRailFlag(key) !== startsOpen);
+  return [
+    open,
+    (next) => {
+      setOpen(next);
+      saveRailFlag(key, next !== startsOpen);
+    },
+  ];
 }
 
-function NavItemRow({ entry, badge, projects, features }: { entry: NavItem; badge: InboxBadge; projects: ScopeProjects; features: RailFeatures }) {
+/**
+ * Tasks, with the scope's projects under it. A project is the place when Tasks is on screen filtered
+ * to exactly it (the state a click on it produces) and says so with `aria-current="true"`: the page
+ * is Tasks, this is a place within it. Its count is its open issues and gives way to the gear on
+ * hover and focus; behind "more" a project has no gear, and the menu ends in the projects' settings.
+ * With no projects there is no list: the `+` is the affordance.
+ */
+function TasksRow({ entry, projects }: { entry: NavItem; projects: ScopeProjects }) {
   const session = useSessionNav();
-  const unified = useUnifiedWorkflow();
-  const Icon = entry.icon;
-  // The Graph lens of Tasks is Tasks while the unified workflow is on (lib/unified-views.ts).
-  const railView = useRailView();
-  const active = entry.view === navOwnerOf(railView, unified);
-  const hostsProjects = entry.subItems === "projects";
-  const hostsFeatures = entry.subItems === "features" && features.features.length > 0;
-  const [folded, setFolded] = useState(loadFeaturesFolded);
-  // A feature sub-row is the current row while its page is open: Features is then its parent.
-  const page = useRecordPage();
-  const featureCurrent = hostsFeatures && !folded && features.features.some((feature) => isRecordPageOf(page, feature.workspace, feature.ref));
-  const fold = () => {
-    setFolded(!folded);
-    saveFeaturesFolded(!folded);
-  };
+  const active = useRailView() === entry.view;
+  const [open, setOpen] = useRailListOpen(PROJECTS_CLOSED_KEY, true);
+  const count = projects.rows.length;
+  const folder = <FolderKanban aria-hidden className="size-3.5" />;
+  const openOf = (row: ProjectRow) => projects.openCounts.get(row.project.id) ?? 0;
+  const captionOf = (row: ProjectRow) => projectCaption(row.workspace, projects.workspaces);
+  const titleOf = (row: ProjectRow) => (captionOf(row) ? `${row.project.name} · ${row.workspace}` : row.project.name);
+  /** The name keeps priority: a caption takes at most 40% and truncates (the title has both). */
+  const words = (row: ProjectRow) => (
+    <>
+      <span className="min-w-0 flex-1 truncate">{row.project.name}</span>
+      {captionOf(row) ? <span className="max-w-[40%] min-w-0 truncate text-caption text-text-tertiary">{captionOf(row)}</span> : null}
+    </>
+  );
   return (
-    <li>
-      <div className="group/row relative">
-        <button
-          type="button"
-          data-nav-item={entry.id}
-          aria-current={active ? "page" : undefined}
-          data-child-current={active && ((hostsProjects && projects.activeId !== null) || featureCurrent) ? "" : undefined}
-          onClick={() => navigateTo(session, entry.view)}
-          className={cn(RAIL_ROW_CLASS, (entry.action || hostsFeatures) && "pr-8 pointer-coarse:pr-12")}
-        >
-          <Icon aria-hidden />
-          <span className="truncate">{entry.label}</span>
-          {entry.view === "attention" ? <InboxRowMark badge={badge} /> : null}
-          {entry.view === "workspaces" ? <WorkspacesRowMark /> : null}
-          {entry.view === "flows" ? <FlowsWaitingMark /> : null}
-        </button>
-        {hostsFeatures ? (
-          // The fold: on hover and focus, like every row action, and remembered by this browser.
-          <button
-            type="button"
-            aria-label={folded ? "Show features in progress" : "Hide features in progress"}
-            aria-expanded={!folded}
-            aria-controls="nav-features-in-progress"
-            title={folded ? "Show features in progress" : "Hide features in progress"}
-            data-nav-features-fold
-            onClick={fold}
-            className={ROW_ACTION_CLASS}
-          >
-            <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", folded && "-rotate-90")} />
-          </button>
-        ) : null}
-        {entry.action ? (
+    <RailListRow
+      id={entry.id}
+      name="Projects"
+      items={projects.rows}
+      keyOf={(row) => `${row.workspace}/${row.project.id}`}
+      open={open}
+      onOpenChange={setOpen}
+      isCurrent={(row) => projects.activeId === row.project.id}
+      currentWords="with the page that is open"
+      row={({ open: listed, childCurrent, className, onKeyDown }) => {
+        const mark = count === 0 || listed ? null : `${count} ${count === 1 ? "project" : "projects"}`;
+        return (
+          <StatusRow
+            entry={entry}
+            mark={mark && <HeldMark text={mark} givesWay />}
+            line={null}
+            spoken={[entry.label, mark].filter(Boolean).join(", ")}
+            current={active}
+            childCurrent={childCurrent}
+            onOpen={() => navigateTo(session, entry.view)}
+            onKeyDown={onKeyDown}
+            className={className}
+          />
+        );
+      }}
+      actions={
+        entry.action ? (
           <button
             type="button"
             aria-label={entry.action.label}
             title={entry.action.label}
             data-nav-action={entry.action.id}
             onClick={() => openProjectDialog({ mode: "create", workspace: session.ws || undefined })}
-            className={ROW_ACTION_CLASS}
+            // Beside the chevron while there is one.
+            className={cn(ROW_ACTION_CLASS, count > 0 && "right-7.5 pointer-coarse:right-11")}
           >
             <Plus className="size-3.5" aria-hidden />
           </button>
-        ) : null}
-      </div>
-      {hostsProjects ? <ProjectSubItems projects={projects} /> : null}
-      {hostsFeatures && !folded ? <FeatureSubItems features={features} /> : null}
+        ) : null
+      }
+      line={(row, current) => (
+        <div className="group/row relative">
+          <button
+            type="button"
+            data-nav-project={row.project.id}
+            aria-current={current ? "true" : undefined}
+            title={titleOf(row)}
+            onClick={() => session.focusProject(row.project.id)}
+            // The count sits in the marks' column and gives way to the gear in the same spot; on a
+            // touch screen both are always there, so the row leaves the gear its own room.
+            className={cn(SUBROW_CLASS, "text-body [@media(hover:none)]:pr-12")}
+          >
+            <LeadSlot>{folder}</LeadSlot>
+            {words(row)}
+            <span data-nav-project-count data-nav-mark aria-label={`${openOf(row)} open`} className={cn(MARK_CLASS, "ml-0", GIVES_WAY_CLASS)}>
+              {openOf(row)}
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label={`Project settings: ${row.project.name}`}
+            title="Project settings"
+            data-nav-project-settings={row.project.id}
+            onClick={() => openProjectDialog({ mode: "edit", row })}
+            className={ROW_ACTION_CLASS}
+          >
+            <Cog className="size-3.5" aria-hidden />
+          </button>
+        </div>
+      )}
+      menuItem={(row, current) => (
+        <button type="button" data-nav-project={row.project.id} aria-current={current ? "true" : undefined} title={titleOf(row)} onClick={() => session.focusProject(row.project.id)}>
+          <LeadSlot>{folder}</LeadSlot>
+          {words(row)}
+          <span data-nav-mark aria-label={`${openOf(row)} open`} className={cn(MARK_CLASS, "ml-0")}>
+            {openOf(row)}
+          </span>
+        </button>
+      )}
+      menuEnd={() => (
+        <button type="button" data-nav-projects-settings onClick={() => openSettings({ section: "projects" })}>
+          <Settings aria-hidden />
+          <span className="min-w-0 flex-1 truncate">Projects in Settings</span>
+        </button>
+      )}
+    />
+  );
+}
+
+/** What a closed list holds, in the marks' place: "7 projects", "7 moving". `givesWay`: to the row's action, as a project's count does to its gear. */
+function HeldMark({ text, givesWay = false }: { text: string; givesWay?: boolean }) {
+  return (
+    <span data-nav-held data-nav-mark className={cn(MARK_CLASS, givesWay && GIVES_WAY_CLASS)}>
+      {text}
+    </span>
+  );
+}
+
+function NavItemRow({ entry, badge }: { entry: NavItem; badge: InboxBadge }) {
+  const session = useSessionNav();
+  const unified = useUnifiedWorkflow();
+  const Icon = entry.icon;
+  // The Graph lens of Tasks is Tasks while the unified workflow is on (lib/unified-views.ts).
+  const active = entry.view === navOwnerOf(useRailView(), unified);
+  return (
+    <li>
+      <button type="button" data-nav-item={entry.id} aria-current={active ? "page" : undefined} onClick={() => navigateTo(session, entry.view)} className={RAIL_ROW_CLASS}>
+        <Icon aria-hidden />
+        <span className="truncate">{entry.label}</span>
+        {entry.view === "attention" ? <InboxRowMark badge={badge} /> : null}
+        {entry.view === "workspaces" ? <WorkspacesRowMark /> : null}
+        {entry.view === "flows" ? <FlowsWaitingMark /> : null}
+      </button>
     </li>
   );
 }
@@ -595,56 +624,76 @@ function SubRowTile({ workspace }: { workspace: { slug: string; prefix: string }
 }
 
 /**
- * The features in progress under Features: at most four, most recent activity first, each a 28px
- * sub-row on the spine with the in-progress dot (the workspace's tile on All workspaces), its whole
- * title (cut with an ellipsis where the row ends) and the percent done as its mark; a fifth row says how many more and opens Features on its
- * Roadmap. A row opens the feature.
+ * Features, with the features whose work is moving under it (`lib/started-features.ts`), most recent
+ * activity first: the in-progress dot (the workspace's tile on All workspaces), the whole title, cut
+ * with an ellipsis where the line ends, and the percent done as its mark. A line opens the feature,
+ * and is the place while that feature's page is open.
  */
-function FeatureSubItems({ features }: { features: RailFeatures }) {
+function FeaturesRow({ entry, features }: { entry: NavItem; features: RailFeatures }) {
   const session = useSessionNav();
-  // The feature whose page is open is the current row, and Features is drawn as its parent.
   const page = useRecordPage();
   const all = isAllWorkspaces(session);
-  const { features: shown, more } = features;
+  const active = useRailView() === entry.view;
+  const [open, setOpen] = useRailListOpen(FEATURES_CLOSED_KEY, true);
+  const Icon = entry.icon;
+  const feature = (item: RailFeature, current: boolean, className?: string) => (
+    <button
+      type="button"
+      data-nav-feature={item.ref}
+      aria-current={current ? "true" : undefined}
+      title={all ? `${item.title} · ${item.workspace}` : item.title}
+      aria-label={[item.title, `${item.percent}% done`, all ? item.workspace : null].filter(Boolean).join(", ")}
+      onClick={() => openRecordPage(session, item.workspace, item.ref)}
+      className={className}
+    >
+      <LeadSlot mark={!all}>
+        {all ? (
+          <SubRowTile workspace={session.workspaces.find((each) => each.slug === item.workspace) ?? { slug: item.workspace, prefix: "" }} />
+        ) : (
+          <span aria-hidden className="size-1.5 rounded-full forced-color-adjust-none" style={{ backgroundColor: "var(--status-task-in_progress)" }} />
+        )}
+      </LeadSlot>
+      <span className="min-w-0 flex-1 truncate">{item.title}</span>
+      <span aria-hidden data-nav-mark data-nav-feature-percent className={cn(MARK_CLASS, "ml-0")}>
+        {item.percent}%
+      </span>
+    </button>
+  );
   return (
-    <ul role="list" id="nav-features-in-progress" data-nav-features aria-label="Features in progress" className={SPINE_CLASS}>
-      {shown.map((feature) => {
-        const workspace = session.workspaces.find((entry) => entry.slug === feature.workspace) ?? { slug: feature.workspace, prefix: "" };
+    <RailListRow
+      id={entry.id}
+      name="Features in progress"
+      items={features.features}
+      keyOf={(item) => `${item.workspace}/${item.ref}`}
+      open={open}
+      onOpenChange={setOpen}
+      isCurrent={(item) => isRecordPageOf(page, item.workspace, item.ref)}
+      currentWords="with the page that is open"
+      row={({ open: listed, childCurrent, className, onKeyDown }) => {
+        const mark = listed ? null : featuresMovingWords(features);
         return (
-          <li key={`${feature.workspace}/${feature.ref}`}>
-            <button
-              type="button"
-              data-nav-feature={feature.ref}
-              aria-current={isRecordPageOf(page, feature.workspace, feature.ref) ? "true" : undefined}
-              title={all ? `${feature.title} · ${feature.workspace}` : feature.title}
-              aria-label={[feature.title, `${feature.percent}% done`, all ? feature.workspace : null].filter(Boolean).join(", ")}
-              onClick={() => openRecordPage(session, feature.workspace, feature.ref)}
-              className={cn(SUBROW_CLASS, "text-label")}
-            >
-              <LeadSlot mark={!all}>
-                {all ? (
-                  <SubRowTile workspace={workspace} />
-                ) : (
-                  <span aria-hidden className="size-1.5 rounded-full forced-color-adjust-none" style={{ backgroundColor: "var(--status-task-in_progress)" }} />
-                )}
-              </LeadSlot>
-              <span className="min-w-0 flex-1 truncate">{feature.title}</span>
-              <span aria-hidden data-nav-mark data-nav-feature-percent className={cn(MARK_CLASS, "ml-0")}>
-                {feature.percent}%
-              </span>
-            </button>
-          </li>
+          <StatusRow
+            entry={entry}
+            mark={mark && <HeldMark text={mark} />}
+            line={null}
+            spoken={[entry.label, mark].filter(Boolean).join(", ")}
+            current={active}
+            childCurrent={childCurrent}
+            onOpen={() => navigateTo(session, entry.view)}
+            onKeyDown={onKeyDown}
+            className={className}
+          />
         );
-      })}
-      {more > 0 ? (
-        <li>
-          <button type="button" data-nav-features-more onClick={() => openFeaturesLens(session, "horizons")} className={cn(SUBROW_CLASS, "text-label")}>
-            <LeadSlot />
-            <span className="truncate">{more} more</span>
-          </button>
-        </li>
-      ) : null}
-    </ul>
+      }}
+      line={(item, current) => feature(item, current, cn(SUBROW_CLASS, "text-label"))}
+      menuItem={(item, current) => feature(item, current)}
+      menuEnd={() => (
+        <button type="button" data-nav-all-features onClick={() => openFeaturesLens(session, "horizons")}>
+          <Icon aria-hidden />
+          <span className="min-w-0 flex-1 truncate">All features</span>
+        </button>
+      )}
+    />
   );
 }
 
@@ -671,7 +720,7 @@ export function InboxRowMark({ badge }: { badge: InboxBadge }) {
 }
 
 /**
- * What agents do, said on its row: the name and its mark and, while there is something to say, one
+ * A row that says what it knows: the name and its mark and, while there is something to say, one
  * line under them. With `href` it is a real link (open in a new tab); a plain click is `onOpen`'s.
  */
 function StatusRow({
@@ -875,7 +924,7 @@ export function RailAutopilotRow({
 function AutopilotRow({ entry, status, scopes }: { entry: NavItem; status: AutopilotStatus; scopes: readonly LiveScope[] }) {
   const session = useSessionNav();
   const railView = useRailView();
-  const [open, setOpen] = useState(() => loadRailFlag(AUTOPILOT_OPEN_KEY));
+  const [open, setOpen] = useRailListOpen(AUTOPILOT_OPEN_KEY, false);
   return (
     <RailAutopilotRow
       entry={entry}
@@ -884,10 +933,7 @@ function AutopilotRow({ entry, status, scopes }: { entry: NavItem; status: Autop
       run={session.run}
       scopes={scopes}
       open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        saveRailFlag(AUTOPILOT_OPEN_KEY, next);
-      }}
+      onOpenChange={setOpen}
       showWorkspace={isAllWorkspaces(session)}
       hrefFor={(target) => runHref(window.location.href, target)}
       onSelect={(view) => navigateTo(session, view)}
@@ -1005,7 +1051,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
   const flows = useFlowsAttention();
   // What waits behind an icon, in words and as a mark on its corner: "Inbox · 23 waiting, 4 new",
   // "Autopilot · 2 live · <what they do>", "Queue · 8 ready · next: APP-12 <title>", "Workspaces · 2 need attention", "Flows · 1 needs you", and in words
-  // alone "Features · 3 in progress" (unified workflow).
+  // alone "Features · 3 moving" (unified workflow).
   const markOf = (entry: NavItem): { hint?: string | null; corner?: ReactNode } => {
     if (entry.view === "attention") return { hint: inboxMarkWords(reads.badge), corner: badgeText ? <CountBadge text={badgeText} fresh={reads.badge.unseen > 0} data-nav-inbox-count /> : undefined };
     if (entry.view === "autopilot") {
@@ -1015,7 +1061,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
     if (entry.view === "queue") return { hint: queueHint(reads.queue) };
     if (entry.view === "workspaces") return { hint: workspaces.words, corner: workspaces.count > 0 ? <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> : undefined };
     if (entry.view === "flows") return { hint: flows.words, corner: flows.count > 0 ? <CornerDot color="var(--status-task-in_review)" data-flows-waiting={String(flows.count)} /> : undefined };
-    return { hint: entry.subItems === "features" ? featuresInProgressWords(features.features.length + features.more) : undefined };
+    return { hint: entry.subItems === "features" ? featuresMovingWords(features) : undefined };
   };
   const { soleRun } = reads.autopilot;
   const viewRow = (entry: NavItem) => (

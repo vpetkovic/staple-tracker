@@ -2392,7 +2392,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    *   order the server lists them, `{ scope: "all", workspaces: [{ workspace, prefix, plan }] }`.
    *   It works with no workspace named and on a server with one workspace; a workspace where
    *   planning is not set up is a section whose plan is not `enabled`. Never "name one with ws".
-   * - `summary=started`: the rail's started features (`PlanStore.startedFeatures`), at most four,
+   * - `summary=started`: the rail's started features (`PlanStore.startedFeatures`), at most fifty,
    *   newest activity first, `{ features, more }`; with `scope=all` across every workspace, each
    *   naming its `workspace`.
    *

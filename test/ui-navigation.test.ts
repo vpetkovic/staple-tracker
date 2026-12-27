@@ -323,17 +323,18 @@ describe("the rail under the keyboard", () => {
 });
 
 describe("the rail while the server does not answer", () => {
-  it("keeps Reconnecting in sight above the foot however long the list of projects", async () => {
+  it("keeps Reconnecting in sight above the foot while the rows over it scroll", async () => {
     const { store } = openWorkspace(dbPath);
     const made: string[] = [];
     try {
-      for (let i = 0; i < 32; i++) made.push(store.projects().create({ name: `Long list ${String(i).padStart(2, "0")}` }, "setup").id);
+      for (let i = 0; i < 6; i++) made.push(store.projects().create({ name: `Long list ${String(i).padStart(2, "0")}` }, "setup").id);
     } finally {
       store.db.close();
     }
     try {
-      await withPage({ viewport: { width: 1280, height: 720 } }, async (page) => {
-        await page.locator(`[data-nav-project="${made.at(-1)}"]`).waitFor({ state: "attached" });
+      // The least height at which the foot holds its place: with a full list of projects the rows need more.
+      await withPage({ viewport: { width: 1280, height: 640 } }, async (page) => {
+        await page.locator('[data-nav-list-more="view:tree"]').waitFor();
         await page.route("**/api/poll*", (route) => route.abort());
         const status = page.locator('[data-nav-connection="reconnecting"]');
         await status.waitFor({ timeout: 15_000 });
@@ -602,9 +603,9 @@ describe("the rail in a short window", () => {
   it("stays where it is when a person opens the live runs by hand, though they push the current row down", async () => {
     await withRuns(3, async () => {
       await withPage({ viewport: { width: 1280, height: 420 } }, async (page) => {
-        await page.locator("[data-nav-list-toggle]").waitFor();
+        await page.locator('[data-nav-list-toggle="view:autopilot"]').waitFor();
         const { scrolled } = await rail(page);
-        await page.locator("[data-nav-list-toggle]").click();
+        await page.locator('[data-nav-list-toggle="view:autopilot"]').click();
         await page.locator("[data-nav-run]").nth(2).waitFor();
         expect(await rail(page)).toMatchObject({ scrolled, current: false });
       }, flows);
