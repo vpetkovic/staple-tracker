@@ -187,3 +187,42 @@ describe("going to another page with overlays open", () => {
     expect(order).toEqual(["earlier write", "push", "later write"]);
   });
 });
+
+describe("a reload with overlays open", () => {
+  /** The page loads again over the same history: a fresh module, as a reload is. */
+  const reload = async () => {
+    vi.resetModules();
+    lib = await import("./back-to-close");
+  };
+
+  it("steps back past them, onto the address they had written, before anything reads or writes it", async () => {
+    // A menu open over the page; what was chosen in it is on the menu's entry alone.
+    lib.pushOverlayEntry(undefined, { untilReload: true });
+    lib.replaceUrl("/?view=tasks&priority=high");
+    await reload();
+    const read: string[] = [];
+    window.addEventListener("popstate", () => read.push(window.location.href));
+    lib.afterHistorySettles(() => read.push(window.location.href));
+    // A write that does not wait for the queue lands on the entry being left: it is carried too.
+    lib.replaceUrl("/?view=tasks&priority=high&sort=age");
+    await vi.runAllTimersAsync();
+    expect(fake.current()).toBe(0);
+    expect(new Set(read)).toEqual(new Set(["http://localhost/?view=tasks&priority=high&sort=age"]));
+    expect(read).toHaveLength(2);
+    // Once: an ordinary Back later is not rewritten.
+    lib.pushPage("/?view=graph");
+    window.history.back();
+    await vi.runAllTimersAsync();
+    expect(window.location.href).toBe("http://localhost/?view=tasks&priority=high&sort=age");
+  });
+
+  it("keeps the entry of one the address brings back", async () => {
+    lib.pushOverlayEntry("/?view=tasks&issue=APP-1");
+    lib.pushOverlayEntry(undefined, { untilReload: true });
+    await reload();
+    lib.afterHistorySettles(() => {});
+    await vi.runAllTimersAsync();
+    expect(fake.current()).toBe(1);
+    expect(window.location.href).toBe("http://localhost/?view=tasks&issue=APP-1");
+  });
+});

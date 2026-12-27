@@ -462,6 +462,45 @@ describe.skipIf(Boolean(reason))("the Autopilot page", () => {
     }
   });
 
+  it("stays with the work being read when a second worker joins it and when one of the two stops", async () => {
+    const { store } = openWorkspace(dbPath);
+    const { milestone } = store.milestones().create({ title: "The release being read" }, "tester") as { milestone: { identifier: string } };
+    for (const title of ["Release notes", "Release build"]) {
+      const { identifier } = store.createIssue({ title, status: "todo" });
+      store.milestones().addMember(milestone.identifier, identifier, {}, "tester");
+    }
+    const first = store.runs().start({ actor: "release-one", scope: milestone.identifier });
+    let second: { id: string } | undefined;
+    let other: { id: string } | undefined;
+    const { page, context, errors } = await open({ viewport: { width: 1440, height: 860 } }, "view=autopilot");
+    const title = page.locator("[data-run-title]");
+    const marked = page.locator('[data-run-item][aria-current="true"]');
+    try {
+      await expect.poll(() => title.innerText()).toContain("The release being read");
+      await page.waitForResponse((response) => response.url().includes("/api/poll"));
+      // The two are one group now: the list has it as one item, and that is what is read.
+      second = store.runs().start({ actor: "release-two", scope: milestone.identifier });
+      await page.locator("[data-run-group-item]").waitFor();
+      await expect.poll(() => marked.evaluateAll((items) => items.map((item) => item.getAttribute("data-run-item")?.startsWith("group:")))).toEqual([true]);
+      expect(await title.innerText()).toContain("The release being read");
+      // Another run starts, newer than both, and one of the two stops: the group is gone, and what is
+      // read is the worker that goes on, not the newest run.
+      const unrelated = store.createIssue({ title: "Unrelated newer work", kind: "epic" }).identifier;
+      store.createIssue({ title: "Unrelated newer ticket", parent: unrelated, status: "todo" });
+      other = store.runs().start({ actor: "elsewhere", scope: unrelated });
+      await page.locator(`[data-run-item="${other.id}"]`).waitFor();
+      store.runs().stop(second.id, "tester");
+      await page.locator("[data-run-group-item]").waitFor({ state: "detached" });
+      expect(await title.innerText()).toContain("The release being read");
+      expect(await marked.evaluateAll((items) => items.map((item) => item.getAttribute("data-run-item")))).toEqual([first.id]);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+      for (const run of [first, second, other]) if (run && store.runs().get(run.id).endedAt === null) store.runs().stop(run.id, "tester");
+      store.db.close();
+    }
+  }, 30_000);
+
   it("keeps focus on a worker in the list and rail when a peer joins and leaves", async () => {
     const { store } = openWorkspace(dbPath);
     const scope = store.createIssue({ title: "Changing team", kind: "epic" }).identifier;

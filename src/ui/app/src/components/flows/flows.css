@@ -40,6 +40,7 @@
 .staple-flow-way[data-line="back"] path { stroke-dasharray: 5 4; }
 .staple-flow-way[data-line="exit"] path { stroke-dasharray: 1.5 4; stroke-linecap: round; }
 .staple-flow-way[data-strength="lit"] path { stroke: var(--foreground); stroke-width: 1.75; }
+.staple-flow-way[data-assumed] path:not(.staple-flow-way-under, .staple-flow-way-hit) { stroke-dasharray: 9 3 1.5 3; }
 .staple-flow-way[data-strength="dim"] path { stroke: var(--border-strong); }
 .staple-flow-way path.staple-flow-way-under { stroke: var(--card); stroke-width: 4; stroke-dasharray: none; }
 .staple-flow-arrow { fill: none; stroke: var(--flow-line); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -147,6 +148,7 @@ button.staple-flow-token:hover { border-color: var(--border-strong); background:
 .staple-flow-legend line { stroke: var(--flow-line); stroke-width: 1.5; }
 .staple-flow-legend [data-line="back"] line { stroke-dasharray: 5 4; }
 .staple-flow-legend [data-line="exit"] line { stroke-dasharray: 1.5 4; stroke-linecap: round; }
+.staple-flow-legend [data-line="assumed"] line { stroke: var(--foreground); stroke-dasharray: 9 3 1.5 3; }
 
 /* A version with a stage the published one does not have. */
 .staple-flow-stage[data-added] { border-style: dashed; border-color: var(--plain-ok-fg); }

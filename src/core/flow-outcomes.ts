@@ -200,18 +200,48 @@ interface PastCap {
   readonly tried: readonly TriedPath[];
 }
 
+/** Where a ticket is, as far as where it goes from there depends on it. */
+type LeadsFrom = Pick<OutcomePlace, "flow" | "stage" | "facts"> & { readonly at: Pick<TicketFlow, "round" | "cap"> };
+
 const stageCalled = ({ stages }: Flow, id: string | null | undefined): StageBlock | null => stages.find((each) => each.id === id) ?? null;
 /** One that finishes the ticket begins no round. */
 const beginsRound = (path: Outcome, target: StageBlock): boolean => settingsOf(path).countsRound === true && stageRole(target) !== "exit";
 
 /** Null while there is a round left for `path`, or it begins none. */
-function pastCap({ at, flow, stage, facts }: Pick<OutcomePlace, "at" | "flow" | "stage" | "facts">, path: Outcome, target: StageBlock, cap = at.cap): PastCap | null {
-  if (!beginsRound(path, target) || cap === null || at.round < cap) return null;
+function pastCap({ at, flow, stage, facts }: LeadsFrom, path: Outcome, target: StageBlock): PastCap | null {
+  if (!beginsRound(path, target) || at.cap === null || at.round < at.cap) return null;
   const escalated = route(stage.outcomes.filter(({ kind }) => kind === "escalate"), facts);
   const to = stageCalled(flow, escalated.path?.to);
   if (to) return { path: escalated.path, to, waitsOn: null, tried: escalated.tried };
   const owner = String(fieldValue(FLOW_FIELDS.find(({ key }) => key === "escalationOwner")!, flow.fields)).trim();
   return { path: null, to: null, waitsOn: owner || "a person", tried: escalated.tried };
+}
+
+/** Where one outcome takes a ticket, from what the ticket is and nothing else. */
+export interface Led {
+  /** Of the path that was matched, which says who may record it and what it is held to. */
+  readonly kind: string;
+  readonly tried: readonly TriedPath[];
+  /** The path the ticket takes; null when the cap blocks it, or none does. */
+  readonly taken: Outcome | null;
+  readonly target: StageBlock | null;
+  readonly atCap: { readonly waitsOn: string | null; readonly to: string } | null;
+  /** The round it is in there. */
+  readonly round: number;
+  /** Why no path takes it: none of their conditions holds, or this build cannot read where it leads. */
+  readonly dead: "none" | "unread" | null;
+}
+
+/** `paths` are the stage's of one outcome. */
+export function leads(from: LeadsFrom, paths: readonly OutcomeBlock[]): Led {
+  const { path, tried } = route(paths, from.facts);
+  const { round } = from.at;
+  const base = { kind: (path ?? tried.at(-1)!).kind, tried, atCap: null, round, dead: null };
+  const target = stageCalled(from.flow, path?.to);
+  if (!path || !target) return { ...base, taken: null, target: null, dead: path || tried.some(({ holds }) => holds === null) ? "unread" : "none" };
+  const past = pastCap(from, path, target);
+  if (!past) return { ...base, taken: path, target, round: round + (beginsRound(path, target) ? 1 : 0) };
+  return { ...base, tried: [...tried, ...past.tried], taken: past.path, target: past.to, atCap: { waitsOn: past.waitsOn, to: target.id } };
 }
 
 /** {@link pastCap} of the path the outcome `name` would take. */
@@ -293,17 +323,9 @@ export async function decideAtStage(store: WorkspaceStore, ref: string, decision
   return recordOutcome(store, id, { outcome: names[0]!, note }, by);
 }
 
-interface Plan {
+interface Plan extends Omit<Led, "dead"> {
   readonly place: OutcomePlace;
   readonly name: string;
-  /** The kind of the path that was matched, which says who may record it and what it is held to. */
-  readonly kind: string;
-  readonly tried: readonly TriedPath[];
-  /** The path the ticket takes; null when the cap blocks it. */
-  readonly taken: Outcome | null;
-  readonly target: StageBlock | null;
-  readonly atCap: { readonly waitsOn: string | null; readonly to: string } | null;
-  readonly round: number;
   /** The rounds the ticket has, with the one allowed here. */
   readonly cap: number | null;
   /** Why no path takes the ticket: the flow's answer to it, and not a fault of the call. */
@@ -316,11 +338,12 @@ function planOutcome(store: WorkspaceStore, issueId: string, { outcome, note, st
   store.writeTarget(issueId);
   assertPlaceRead(store, issueId, { stateVersion });
   const place = outcomePlace(store, issueId)!;
-  const { row, at, flow, stage } = place;
+  const { row, at, stage } = place;
   const paths = pathsCalled(place, outcome);
   const name = outcomeName(paths[0]!);
-  const first = route(paths, place.facts);
-  const { kind } = first.path ?? first.tried.at(-1)!;
+  const cap = at.cap === null ? null : at.cap + (allow ? 1 : 0);
+  const { dead, ...led } = leads({ ...place, at: { round: at.round, cap } }, paths);
+  const { kind } = led;
   const refusal = refusalOf(place, { name, kind }, by);
   if (refusal !== null) throw new StapleError("validation", refusal, { ref: row.identifier, stage: stage.id, outcome: name });
   if (kind === "send_back" && !note?.trim()) throw new StapleError("validation", `Say what has to change to send ${row.identifier} back: -m "<what>".`, { field: "note" });
@@ -328,17 +351,9 @@ function planOutcome(store: WorkspaceStore, issueId: string, { outcome, note, st
     if (kind !== "send_back") throw new StapleError("validation", "Another round is allowed by a person, as they send the ticket back.", { field: "allowRound" });
     assertAtCap(row.identifier, at);
   }
-  const cap = at.cap === null ? null : at.cap + (allow ? 1 : 0);
-  const base = { place, name, kind, tried: first.tried, atCap: null, round: at.round, cap };
-  const target = stageCalled(flow, first.path?.to);
-  if (!first.path || !target) {
-    const why = first.path || first.tried.some(({ holds }) => holds === null)
-      ? `This Staple cannot read where ${name} leads from ${stage.name}. Update Staple.` : `No ${name} path out of ${stage.name} takes a ticket like ${row.identifier}: none of their conditions holds. A person changes the flow, or the ticket.`;
-    return { ...base, taken: null, target: null, refused: why };
-  }
-  const past = pastCap(place, first.path, target, cap);
-  if (!past) return { ...base, taken: first.path, target, round: at.round + (beginsRound(first.path, target) ? 1 : 0), refused: null };
-  return { ...base, tried: [...first.tried, ...past.tried], taken: past.path, target: past.to, atCap: { waitsOn: past.waitsOn, to: target.id }, refused: null };
+  const refused = dead === "unread" ? `This Staple cannot read where ${name} leads from ${stage.name}. Update Staple.`
+    : dead === "none" ? `No ${name} path out of ${stage.name} takes a ticket like ${row.identifier}: none of their conditions holds. A person changes the flow, or the ticket.` : null;
+  return { ...led, place, name, cap, refused };
 }
 
 /**

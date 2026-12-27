@@ -31,7 +31,7 @@ import { afterHistorySettles, replaceUrl, traversalKind } from "@/lib/back-to-cl
 import { personActor } from "@/detail/parts/person";
 import { getPlan, planWrite, type AuthError } from "@/lib/api";
 import { namesIdeaNumber, type PlainEpicFeatureData, type PlanData } from "@/lib/plan-types";
-import { recordPageState } from "@/lib/record-page";
+import { useRecordPage } from "@/lib/record-page";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import { onPlanLensRequest } from "@/lib/shell-events";
@@ -152,6 +152,8 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
       if (url.searchParams.get("view") === "plan") replaceUrl(withPlanLens(url.href, lens));
     });
   }, [lens, workspace]);
+  // The open ticket is shown as its page, straight from the rail or turned from a drawer (Open page).
+  const asPage = useRecordPage() !== null;
   // Navigation closes the old drawer first. Restore only after that history operation settles.
   useEffect(() => {
     const id = requestAnimationFrame(() => afterHistorySettles(() => {
@@ -165,10 +167,10 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
     // Not before the restore: a ticket still open here is the last page's, and this navigation is closing it.
     if (!restored.current) return;
     // A feature's page is a place of its own, not a drawer over the plan: it is not brought back as one.
-    const drawer = session.selection?.workspace === workspace && recordPageState() === null;
+    const drawer = session.selection?.workspace === workspace && !asPage;
     memory.current.record = drawer ? session.selection!.id ?? session.selection!.ref : null;
     savePlanMemory(workspace, memory.current);
-  }, [session.selection, workspace]);
+  }, [session.selection, asPage, workspace]);
   const rememberScroll = (target: HTMLElement) => {
     if (!scrollReady.current) return;
     if (!target.matches("[data-plan-board], [data-plan-timeline-frame], [data-plan-scroll-key]")) return;

@@ -128,6 +128,19 @@ staple doc APP-12 worklog     # MCP get_document, key "worklog"
 The branch pointer comment says where the code is. From here it is the ordinary
 [loop](working-a-ticket.md).
 
+## On a ticket that is on a flow
+
+A ticket on a [flow](flows.md) keeps its place through all of this. A release, a takeover or a dead session
+leaves its stage and round as they were, and the next session is told the stage when it claims the ticket.
+
+- **Handing on is an outcome.** Moving to the next stage is `staple flow record`, which asks for a current
+  worklog like any other handoff, and for the stage's other gates. The agent keeps its claim between stages
+  it can work.
+- **Some handoffs are asked for.** Where a review has to come from another session, the session that did the
+  work checkpoints, releases the ticket and stops. The next one claims it for the review.
+- **The ticket can move under its holder.** When a person puts it on another version, the holder reads
+  `flowMoved` on it, and works from where it is now.
+
 ## Just saying "continue"
 
 With the protocol in the repository, a new session needs no briefing. In Claude Code,
@@ -183,5 +196,6 @@ Durations take `90s`, `30m`, `2h`, `3d` or a number of seconds.
 ## Next
 
 - [How an agent works a ticket](working-a-ticket.md): the loop, and the worklog in it.
+- [Agent flows](flows.md): the stages a ticket goes through, and who may review it.
 - [Autopilot runs](runs.md): one agent works a scope ticket after ticket.
 - [Cloud sync](cloud-sync.md): hand work between two machines.
