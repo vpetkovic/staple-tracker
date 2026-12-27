@@ -117,7 +117,7 @@ export function workspaceLanes(report: AnalyticsReport, order: readonly string[]
 const bucketLabel = (start: string, bucket: Bucket) => (bucket === "day" ? formatDay(start) : bucket === "week" ? `Week of ${formatDay(start)}` : (formatDay(start).split(" ")[0] ?? start));
 
 /** One chart slot per bucket: the tooltip names each one, the axis ticks only a few. */
-function slots(report: AnalyticsReport, values: (point: AnalyticsReport["series"][number]) => Record<string, number>): ColumnPoint[] {
+export function slots<P extends { readonly start: string }>(report: { readonly period: Pick<AnalyticsReport["period"], "bucket">; readonly series: readonly P[] }, values: (point: P) => Record<string, number>): ColumnPoint[] {
   const { bucket } = report.period;
   const count = report.series.length;
   const every = bucket === "day" ? (count > 60 ? 28 : count > 16 ? 7 : count > 8 ? 2 : 1) : bucket === "week" ? (count > 14 ? 4 : 2) : count > 14 ? 3 : 1;

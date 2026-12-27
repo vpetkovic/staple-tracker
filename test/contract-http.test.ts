@@ -444,6 +444,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/analytics",
       // The cost model (GET reads, POST writes to its home) and the ROI reads; `test/analytics-http.test.ts`.
       "/api/analytics/cost-model",
+      "/api/analytics/flows",
+      "/api/analytics/flows/tickets",
       "/api/analytics/roi",
       "/api/analytics/roi/tickets",
       // Annual Wrapped year-in-review reads (GET-only); `test/analytics-wrapped-http.test.ts`.

@@ -494,6 +494,13 @@ export const EVIDENCE_TRANSITIONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The comments that are a sign of work. A retracted one is: the work was done, only its words were
+ * taken back. A sibling workspace read without migrating it (`analytics/rows.ts`) has no such
+ * column, and nothing retracted.
+ */
+export const workedSql = (db: DatabaseSync): string => (hasColumn(db, "comments", "retracted_by") ? "(deleted_at IS NULL OR retracted_by IS NOT NULL)" : "deleted_at IS NULL");
+
+/**
  * Every replicated evidence instant of one attempt, ascending (`design/timing-semantics.md`,
  * "Work"): its evidence transitions, and the `created_at` of every comment (a retracted one
  * included, a deleted one not) and document revision on the issue by its agent after its `startedAt` — for an
@@ -503,10 +510,7 @@ export const EVIDENCE_TRANSITIONS: ReadonlySet<string> = new Set([
 export function replicatedEvidence(db: DatabaseSync, attempt: AttemptRecord, transitions: readonly AttemptTransition[] = transitionsOf(db, attempt.id)): string[] {
   const instants: string[] = transitions.filter((transition) => EVIDENCE_TRANSITIONS.has(transition.kind)).map((transition) => transition.at);
   const issues = laneOf(attempt) === "orchestrator" ? subtreeIds(db, attempt.issueId) : [attempt.issueId];
-  // Retracted: the work was done, only its words were taken back. A sibling workspace read
-  // without migrating it (`analytics/rows.ts`) has no such column, and nothing retracted.
-  const standing = hasColumn(db, "comments", "retracted_by") ? "(deleted_at IS NULL OR retracted_by IS NOT NULL)" : "deleted_at IS NULL";
-  const comment = stmt(db, `SELECT created_at AS at FROM comments WHERE issue_id = ? AND author = ? AND ${standing} AND created_at > ?`);
+  const comment = stmt(db, `SELECT created_at AS at FROM comments WHERE issue_id = ? AND author = ? AND ${workedSql(db)} AND created_at > ?`);
   const revision = stmt(db, "SELECT created_at AS at FROM document_revisions WHERE issue_id = ? AND author = ? AND created_at > ?");
   for (const issueId of issues) {
     for (const row of comment.all(issueId, attempt.agent, attempt.startedAt) as Array<{ at: string }>) instants.push(row.at);
