@@ -2155,7 +2155,7 @@ function placeOwnAgain(
     const moved = { ...row, revision: at.revision, changeSummary: summaryAt(row.changeSummary, own.claimed, at.revision) };
     insertRevision(db, issueId, key, moved);
     placed.push(moved);
-    renumberOwnEvents(db, issueId, key, row, at.revision);
+    renumberOwnEvents(db, issueId, key, own, at.revision);
     if (at.revision !== row.revision) {
       oweSettlement(db, { entity: "documentRevision", entityId: `${issueId}/${key}/${at.revision}`, field: "revision", from: String(row.revision) });
     }
@@ -2168,14 +2168,21 @@ function placeOwnAgain(
  * and left alone the event named somebody else's live text as the retracted one. Every other
  * device writes the event under the number it placed the revision at (`heldRevision`), so the
  * operation that sends the revision again (`claims.ts`) carries none: it would be a second.
+ *
+ * The original outbox operation carries the local event seq. Two writes can share an instant,
+ * and placing the first can give it the second's old number, so neither identifies the event.
  */
-function renumberOwnEvents(db: DatabaseSync, issueId: string, key: string, row: HeldRevision, revision: number): void {
+function renumberOwnEvents(db: DatabaseSync, issueId: string, key: string, own: OwnRevision | null, revision: number): void {
+  if (own === null) return;
   db.prepare(
     `UPDATE events SET payload = json_set(payload, '$.revision', ?)
-      WHERE issue_id = ? AND kind IN ('document_reverted', 'document_retracted', 'retraction_restored')
-        AND created_at = ? AND origin_seq IS NULL
+      WHERE seq IN (SELECT json_extract(event.value, '$.seq')
+                      FROM sync_outbox AS op, json_each(op.payload, '$.originEvents') AS event
+                     WHERE op.client_seq = ?)
+        AND issue_id = ? AND origin_seq IS NULL
+        AND kind IN ('document_reverted', 'document_retracted', 'retraction_restored')
         AND json_extract(payload, '$.key') = ? AND json_extract(payload, '$.revision') IS NOT ?`,
-  ).run(revision, issueId, row.createdAt, key, revision);
+  ).run(revision, own.order, issueId, key, revision);
 }
 
 /**
@@ -2207,7 +2214,7 @@ function placeFromSnapshot(
   const atNumber = rows.find((row) => row.revision === incoming.revision);
   if (atNumber !== undefined && isRevision(atNumber, incoming, later(atNumber))) {
     // Set aside to this number a moment ago, its event still names the one it was written as.
-    renumberOwnEvents(db, issueId, key, atNumber, incoming.revision);
+    renumberOwnEvents(db, issueId, key, ownRevisionOf(own, atNumber), incoming.revision);
     if (!later(atNumber)) takeLogFields(db, issueId, key, incoming.revision, input);
     /**
      * This device's own, which the log has not reached, keeps its own fields — but its summary
@@ -2230,7 +2237,7 @@ function placeFromSnapshot(
     return;
   }
   db.prepare("UPDATE document_revisions SET revision = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(incoming.revision, issueId, key, held.revision);
-  renumberOwnEvents(db, issueId, key, held, incoming.revision);
+  renumberOwnEvents(db, issueId, key, ownRevisionOf(own, held), incoming.revision);
   if (!later(held)) takeLogFields(db, issueId, key, incoming.revision, input);
   // Moved to where the log placed this device's own, it says so, as above.
   else db.prepare("UPDATE document_revisions SET change_summary = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(incoming.changeSummary, issueId, key, incoming.revision);

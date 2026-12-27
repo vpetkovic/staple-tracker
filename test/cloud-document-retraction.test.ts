@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { deleteConnection } from "../src/core/cloud/connection.js";
-import { StapleError } from "../src/core/types.js";
+import { setClock, StapleError } from "../src/core/types.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
 import { differences, stateOf } from "./fixtures/synchronized-state.js";
@@ -16,6 +16,7 @@ const PERSON = { person: { via: "test" } } as const;
 
 let fleet: Fleet | null = null;
 afterEach(() => {
+  setClock(null);
   fleet?.close();
   fleet = null;
 });
@@ -333,6 +334,48 @@ describe("a document taken back twice before the first is placed", () => {
     expect(b.store.getDocument(epic, "rules")).toMatchObject({ revision: 5, body: "agreed", instructions: true });
     expect(bodies(b, child)).toEqual(["agreed"]);
     expect(events(b, "document_reverted").at(-1)!.payload).toMatchObject({ revision: 5 });
+  }, 60_000);
+
+  it.each(["log", "snapshot"])("keeps same-millisecond reverts tied to their own revisions through the %s", async (source) => {
+    const machines = start();
+    const a = machines.machine("a");
+    const b = machines.machine("b");
+    await sync(a, b);
+    const epic = on(a, (store) => {
+      store.setSetting("labs.retraction", true, "vp", { via: "settings" });
+      const id = store.createIssue({ title: "Epic", kind: "epic" }).id;
+      store.putDocument(id, "rules", "X", { author: "vp", instructions: false });
+      store.putDocument(id, "rules", "X", { author: "vp", instructions: true });
+      store.putDocument(id, "rules", "Z", { author: "vp" });
+      return id;
+    });
+    await sync(a, b);
+    on(b, (store) => store.putDocument(epic, "rules", "other", { author: "bob" }));
+    on(a, (store) => {
+      const now = Date.now();
+      setClock(() => now);
+      for (const to of [1, 2]) store.revertDocument(epic, "rules", to, { reason: "restore", ...PERSON }, "vp");
+      setClock(null);
+    });
+
+    // B takes r4. A's first revert moves to r5, the second revert's provisional number.
+    await sync(b);
+    const replay = () => a.db.exec("UPDATE sync_state SET cursor = NULL, bootstrap_cursor = NULL; DELETE FROM sync_applied");
+    if (source === "snapshot") {
+      await pushOnly(machines.server, a);
+      replay();
+    }
+    for (const phase of ["initial", "repeat", "replay"]) {
+      if (phase === "replay") replay();
+      await sync(a, b);
+      for (const machine of [a, b]) {
+        machine.use();
+        const label = `${machine.label} (${phase})`;
+        expect(machine.store.getDocument(epic, "rules", 5), label).toMatchObject({ body: "X", instructions: false });
+        expect(machine.store.getDocument(epic, "rules", 6), label).toMatchObject({ body: "X", instructions: true });
+        expect(events(machine, "document_reverted").map(({ payload }) => [payload.to, payload.revision]), label).toEqual([[1, 5], [2, 6]]);
+      }
+    }
   }, 60_000);
 
   it("asks the same before a second revert to one text", async () => {
