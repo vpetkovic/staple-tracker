@@ -127,16 +127,22 @@ async function drag(p: Page, selector: string, by: number): Promise<() => Promis
     await settle(p, 220);
   };
 }
-/** Agents working in alpha: one run per actor, all on one epic. `end` stops them and closes what they worked on. */
-function startAgents(...actors: string[]): { runs: string[]; end: () => void } {
+/** Agents working in alpha: one run per actor, all on one epic. `stop` ends the runs, `end` closes what they worked on too. */
+function startAgents(...actors: string[]): { runs: string[]; stop: () => void; end: () => void } {
   const { store } = openWorkspace(dbs.alpha!);
   const scope = store.createIssue({ title: `Work for ${actors.join(" and ")}`, kind: "epic", allowDuplicate: true }).identifier;
   const tickets = actors.map((actor) => store.createIssue({ title: `A ticket for ${actor}`, parent: scope, status: "todo" }).identifier);
   const runs = actors.map((actor) => store.runs().start({ actor, scope }).id);
+  let live = true;
+  const stop = () => {
+    if (live) for (const id of runs) store.runs().stop(id, "tester");
+    live = false;
+  };
   return {
     runs,
+    stop,
     end: () => {
-      for (const id of runs) store.runs().stop(id, "tester");
+      stop();
       for (const ref of [...tickets, scope]) store.updateIssue(ref, { status: "cancelled" });
       store.db.close();
     },
@@ -215,6 +221,45 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
       }
     }
   }, 60_000);
+
+  it("the run chip's sheet: Back closes it, a run opens in one step, and it outlives the last run", async () => {
+    const agents = startAgents("one");
+    try {
+      const { page: p, context } = await page("/?ws=alpha&view=tasks");
+      const sheet = '[data-sheet="runs"]';
+      const focused = () => p.evaluate(() => [...(document.activeElement?.attributes ?? [])].map((attribute) => attribute.name).find((name) => /^data-(run-chip|bar-search)$/.test(name)));
+      const steps = await p.evaluate(() => history.length);
+      await p.locator("[data-run-chip]").tap();
+      await settle(p);
+      expect(await count(p, `${sheet} [data-runs-scope]`)).toBe(1);
+      await back(p);
+      expect(await count(p, sheet)).toBe(0);
+      expect(viewOf(p)).toBe("tasks");
+      await expect.poll(focused).toBe("data-run-chip");
+      // Its row is that run; one Back is the page it was opened from.
+      await tap(p, "[data-run-chip]");
+      await tap(p, `${sheet} [data-runs-scope]`);
+      await expect.poll(() => new URL(p.url()).searchParams.get("run")).toBe(agents.runs[0]);
+      await settle(p, 200);
+      expect(await count(p, sheet)).toBe(0);
+      expect(await p.evaluate(() => history.length)).toBe(steps + 1);
+      await back(p);
+      expect(viewOf(p)).toBe("tasks");
+      // The last run ends with the sheet open: it stays and says so, and hands the focus to search.
+      await tap(p, "[data-run-chip]");
+      await p.locator(`${sheet} [data-runs-scope]`).waitFor();
+      agents.stop();
+      await p.locator("[data-runs-none]").waitFor();
+      expect(await p.locator("[data-runs-none]").textContent()).toBe("Nothing is running in alpha.");
+      expect(await count(p, "[data-run-chip]")).toBe(0);
+      await tap(p, `${sheet} button[aria-label="Close"]`);
+      await expect.poll(focused).toBe("data-bar-search");
+      expect((p as Page & { errors: string[] }).errors).toEqual([]);
+      await context.close();
+    } finally {
+      agents.end();
+    }
+  }, 30_000);
 
   it("a sheet open at a reload is gone, and so is its Back step", async () => {
     const { page: p, context } = await page("/?view=tasks");
@@ -840,6 +885,63 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
       }
     }
   }, 60_000);
+
+  it("the top bar holds the run chip, search and New task at 320px on All workspaces, and the word when the server is gone", async () => {
+    const agents = [startAgents("one"), startAgents("two")];
+    try {
+      const { page: p, context } = await page("/?view=tasks", { ...PHONE, viewport: PHONES[2]! });
+      await p.locator("[data-run-chip]").waitFor();
+      const edges = () => p.locator("[data-app-bar] :is([data-workspace-switcher], [data-run-chip], [data-phone-connection] > span, [data-bar-search], [data-bar-new-task])").evaluateAll((all) => all.map((el) => el.getBoundingClientRect()).map(({ left, right }) => [left, right]));
+      const apart = async (controls: number) => {
+        const all = await edges();
+        expect(all).toHaveLength(controls);
+        for (const [index, [left, right]] of all.entries()) {
+          expect(left).toBeGreaterThanOrEqual(index === 0 ? 0 : all[index - 1]![1]!);
+          expect(right).toBeLessThanOrEqual(320);
+        }
+      };
+      await apart(4);
+      for (const control of ["[data-run-chip]", "[data-bar-search]", "[data-bar-new-task]"]) await atLeast44(p, control);
+      expect(await drawn(p, "[data-run-chip]")).toEqual([32]);
+      expect(await p.locator("[data-run-chip]").innerText()).toBe("2");
+      expect(await p.locator("[data-run-chip]").getAttribute("aria-label")).toBe("Autopilot, 2 live");
+      await tap(p, "[data-run-chip]");
+      await settle(p);
+      await measureSheet(p, "runs");
+      expect(await drawn(p, "[data-runs-scope]")).toEqual([52, 52]);
+      await tap(p, '[data-sheet="runs"] button[aria-label="Close"]');
+      await settle(p);
+      // The server stops answering: the word takes the chip's place, and goes at the first answer.
+      const kept = await p.locator("[data-bar-search]").boundingBox();
+      await context.route("**/api/poll**", (route) => route.abort());
+      await p.locator("[data-phone-connection]", { hasText: "Reconnecting" }).waitFor({ timeout: 15_000 });
+      expect(await count(p, "[data-run-chip]")).toBe(0);
+      await apart(4);
+      expect(await p.locator("[data-bar-search]").boundingBox()).toEqual(kept);
+      await context.unroute("**/api/poll**");
+      await p.locator("[data-run-chip]").waitFor({ timeout: 15_000 });
+      expect(await p.locator("[data-phone-connection]").textContent()).toBe("");
+      await context.close();
+    } finally {
+      for (const { end } of agents) end();
+    }
+  }, 60_000);
+
+  it("the run chip's sheet is 278px with one scope and 434px with four", async () => {
+    for (const [scopes, height] of [[1, 278], [4, 434]] as const) {
+      const agents = Array.from({ length: scopes }, (_, n) => startAgents(`agent-${n}`));
+      try {
+        const { page: p, context } = await page("/?ws=alpha&view=tasks", { ...PHONE, viewport: PHONES[2]! });
+        await p.locator("[data-run-chip]").tap();
+        await p.locator("[data-runs-next]").waitFor();
+        await settle(p);
+        expect(await measureSheet(p, "runs")).toBe(height);
+        await context.close();
+      } finally {
+        for (const { end } of agents) end();
+      }
+    }
+  }, 30_000);
 
   it("the workspace sheet is 44px rows, its explanation read out and not drawn", async () => {
     const { page: p, context } = await page("/?ws=alpha&view=tasks", { ...PHONE, viewport: PHONES[2]! });
