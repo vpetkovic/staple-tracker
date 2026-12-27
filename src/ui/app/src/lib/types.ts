@@ -965,6 +965,8 @@ export interface Bootstrap {
   workspaces: WorkspaceRef[];
   /** Which workspace a fresh hub page opens on (`machine.startupWorkspace`). */
   startupWorkspace?: string;
+  /** The order of the navigation saved for this computer (`machine.navigation`); empty for the default. */
+  navigation?: string;
   /** The page origins the server accepts writes from (its Origin check). */
   writeOrigins?: string[];
   /** The computer the server runs on, and whether this page is open from another device. */

@@ -148,6 +148,8 @@ export const FIELD_COPY: Readonly<Record<string, FieldCopy>> = {
       all: { label: "All workspaces" },
     },
   },
+  // Its editor is a page of its own, Settings › Navigation.
+  "machine.navigation": { hidden: true },
   "machine.port": {
     group: THIS_COMPUTER,
     note: "Change with `staple config set port <number>`",

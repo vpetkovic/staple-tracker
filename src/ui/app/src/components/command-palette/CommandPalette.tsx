@@ -68,6 +68,7 @@ import { labEnabled, useLabs } from "@/lib/labs";
 import { publishWorkspaceSettings, settingValueIn, subscribeWorkspaceSettings, workspaceSettings } from "@/lib/settings";
 import { openAllWorkspacesDoor, openCreateIssue, openLinkExternal, openProjectDialog, openRelate, openSettings, openUpdate, openWorkspaceDialog } from "@/lib/shell-events";
 import { checkNow } from "@/lib/update";
+import { useNavigation } from "@/lib/navigation-store";
 import { openFeaturesLens } from "@/lib/features-lens";
 import { openRecordPage } from "@/lib/record-page";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
@@ -169,6 +170,8 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
 
   // The listed workspaces that need attention: "Locate …" each (one read per list version).
   const workspaceAttention = useWorkspaceAttention();
+  // "Go to" follows the navigation's order.
+  const navigation = useNavigation().value;
   const commands = useMemo(
     () =>
       orderCommands(
@@ -225,6 +228,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       savedFilters,
       workspaceAttention.rows,
       wrappedYear,
+      navigation,
     ],
   );
 

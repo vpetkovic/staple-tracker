@@ -69,6 +69,8 @@ describe("reading", () => {
       attentionNotifications: false,
       // Fresh hub opens default to whichever workspace this browser last used.
       startupWorkspace: "last",
+      // The web UI's pages stand in the order they ship in.
+      navigation: "",
       // staple open serves every workspace on the list unless told to serve one.
       openScope: "all",
       // Open in Staple stays on the local port until a tailnet address is set, and asks once both are.

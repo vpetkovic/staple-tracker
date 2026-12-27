@@ -62,7 +62,6 @@ import {
   type WorkspaceSettingsEnvelope,
 } from "@/lib/settings";
 import { computerRequestWorkspace, isAllWorkspaces, useSession } from "@/lib/session";
-import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { asksForWorkspace, loadRememberedWorkspace } from "@/lib/session-workspace";
 import type { VocabularyOp } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -274,7 +273,7 @@ export function SettingsDialog({
    * (global) and Cloud sync (per workspace). None of those is a back door into the
    * registry: nothing they hold ever travels on `/api/settings`.
    */
-  const categories = withShellCategories(withTelemetryCategory(withCloudCategory(page.registry.categories)), { unifiedWorkflow: unifiedWorkflowOn(session.labs) });
+  const categories = withShellCategories(withTelemetryCategory(withCloudCategory(page.registry.categories)));
   const active = resolveCategory(categories, category);
 
   const stacked = useStacked();

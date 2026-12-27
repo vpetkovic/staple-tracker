@@ -260,7 +260,7 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     group: "workspace",
     order: 25,
     label: "Projects",
-    description: "The projects this workspace tracks. Tasks filters and groups by them; each one opens to rename, re-point or remove it.",
+    description: "The projects this workspace tracks. Each one opens to rename, re-point or remove it.",
   },
   queue: {
     group: "workspace",
@@ -313,6 +313,12 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     order: 10,
     label: "General",
     description: "Your name, notifications, and how Staple runs on this computer.",
+  },
+  navigation: {
+    group: "computer",
+    order: 12,
+    label: "Navigation",
+    description: "The order of the workspace's pages on this computer: the rail, its narrow form, the phone's tabs and More, and the palette's Go to list.",
   },
   updates: {
     group: "computer",
@@ -478,6 +484,23 @@ export function isLabsCategory(id: string | null | undefined): boolean {
   return id === LABS_CATEGORY_ID;
 }
 
+/**
+ * NAVIGATION: the order of the pages for this computer. Stored in `config.json` as
+ * `machine.navigation` (hidden under General) and edited by a page of its own, NavigationSection.
+ */
+export const NAVIGATION_CATEGORY: SettingCategoryView = {
+  id: "navigation",
+  label: "Navigation",
+  description: "The order of the workspace's pages on this computer.",
+  scope: "global",
+  editor: "fields",
+  order: 12,
+};
+
+export function isNavigationCategory(id: string | null | undefined): boolean {
+  return id === NAVIGATION_CATEGORY.id;
+}
+
 /** What a Labs deep link asks for beside the section: every workspace, and one experiment's row. */
 export interface LabsRoute {
   all: boolean;
@@ -517,11 +540,10 @@ export function withLabsFlag(href: string, flag: string | undefined): string {
   return url.toString();
 }
 
-/** The registry plus the client's own sections (the two split out of Cloud, Members, updates, Labs); untouched while the registry is empty. */
-export function withShellCategories(categories: readonly SettingCategoryView[], options: { unifiedWorkflow?: boolean } = {}): SettingCategoryView[] {
+/** The registry plus the client's own sections (the two split out of Cloud, Members, Projects, Navigation, updates, Labs); untouched while the registry is empty. */
+export function withShellCategories(categories: readonly SettingCategoryView[]): SettingCategoryView[] {
   if (categories.length === 0) return [...categories];
-  // Projects is a section only while the unified workflow is on: there they left the rail.
-  const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY, UPDATES_CATEGORY, COMPUTERS_CATEGORY, LABS_CATEGORY, ...(options.unifiedWorkflow ? [PROJECTS_CATEGORY] : [])].filter(
+  const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY, PROJECTS_CATEGORY, NAVIGATION_CATEGORY, UPDATES_CATEGORY, COMPUTERS_CATEGORY, LABS_CATEGORY].filter(
     (added) => !categories.some((category) => category.id === added.id),
   );
   return navOrder(

@@ -65,6 +65,7 @@ import { inboxReminders } from "@/lib/inbox-snooze";
 import { NOTHING_OPEN, readFlowsPlace, setFlowsPlace } from "@/lib/flows-place";
 import { leaving } from "@/lib/leave-guard";
 import { NO_QUEUE_STATUS, queueStatus } from "@/lib/nav-status";
+import { navigationStore, useNavigation } from "@/lib/navigation-store";
 import { QueueStatusContext } from "@/lib/queue-status";
 import { FlowsWaitingContext, waitingInScope, type FlowsWaiting } from "@/lib/flows-waiting";
 import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
@@ -398,7 +399,19 @@ export function App() {
 
   const { version, bump, baseline, track } = useDataVersion(onAuthError);
   // The poll's baseline first, so a Labs flag (or anything else) changed after this read is seen by the next poll.
-  const bootstrap = useResource((signal) => baseline(signal).then(() => getBootstrap(signal)), [version], onAuthError);
+  const bootstrap = useResource(
+    async (signal) => {
+      await baseline(signal);
+      const mark = navigationStore.readMark();
+      const read = await getBootstrap(signal);
+      // Before the page draws with this answer, so it never draws in another order first.
+      navigationStore.heard(read.navigation, mark);
+      return read;
+    },
+    [version],
+    onAuthError,
+  );
+  const navigation = useNavigation().value;
   // The one workspace whose plan the page shows: the chosen one, or the only one there is; "" on several.
   const planWorkspace = ws || (bootstrap.data?.workspaces.length === 1 || bootstrap.data?.mode === "workspace" ? bootstrap.data?.workspaces[0]?.slug : "") || "";
   const planningEnabled = bootstrap.data?.features?.[planWorkspace]?.planning === true;
@@ -1264,6 +1277,8 @@ export function App() {
     startupResolved,
     // A vocabulary change re-renders the chrome against the new statuses too. See above.
     settingsSnapshot,
+    // So does a new order of the pages (`navOrder`): the rail, the tab bar and More draw from it.
+    navigation,
     view,
     goToView,
     analyticsLanding,

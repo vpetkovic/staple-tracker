@@ -17,7 +17,8 @@
  * Tasks to itself, each with its settings, then New project); and This computer (an update while
  * there is one, then its pages as one row of tiles). Autopilot and Queue say what is going on in a
  * second line of their own row, so the sheet is as tall with ten live runs as with one and fits a
- * 320x568 phone without scrolling until projects lengthen it. The theme switch is in its title row.
+ * 320x568 phone without scrolling until projects lengthen it. Edit, for the order of the pages, and
+ * the theme switch are in its title row.
  * More wears a dot while a row in it needs a person, which a live run does not, and is
  * drawn as current while one of its views is on screen. The sheet closes before any dialog it opens,
  * so a dialog never stacks on it.
@@ -40,6 +41,7 @@ import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useLabs } from "@/lib/labs";
 import { useTheme } from "@/lib/theme";
 import { openProjectDialog, openSettings, openUpdate } from "@/lib/shell-events";
+import { lazyNamed } from "@/lib/lazy";
 import { cn } from "@/lib/utils";
 import { BottomSheet, SHEET_LABEL_CLASS, SHEET_ROW_CLASS, SHEET_STATUS_ROW_CLASS, SheetStatusText } from "./BottomSheet";
 import { projectCaption, viewIcon } from "./nav-model";
@@ -51,6 +53,8 @@ import { UpdateAnnouncer, UpdateRowContent } from "@/components/update/UpdateRai
 import { WrappedSheetRow } from "@/components/wrapped/WrappedCue";
 import { useUpdateState } from "@/lib/update";
 import { railRow } from "@/lib/update-text";
+import { LoadingState } from "@/views/ViewChrome";
+import { useNavigationReset } from "./nav-order-reset";
 import { autopilotTabLabel, inboxTabLabel, moreIsCurrent, moreSheetViews, phoneTabs, tabBadgeText } from "./top-nav-model";
 
 const TAB_CLASS = cn(
@@ -573,6 +577,46 @@ export function MoreThemeSwitch() {
   );
 }
 
+/** The controls in More's title row: Edit, for the order of the pages, and the theme. */
+export function MoreActions({ onEdit }: { onEdit: () => void }) {
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      <button type="button" data-more-edit aria-label="Edit navigation" aria-haspopup="dialog" onClick={onEdit} className={SHEET_TEXT_BUTTON_CLASS}>
+        Edit
+      </button>
+      <MoreThemeSwitch />
+    </div>
+  );
+}
+
+/** The editor's list, and the drag it is built on, load with the first More sheet. */
+const NavOrderEditor = lazyNamed(() => import("./NavOrderEditor"), "NavOrderEditor", <LoadingState rows={7} />);
+
+/** A text button in a sheet's title row: 32px high, its 44px of touch an invisible area round it. */
+const SHEET_TEXT_BUTTON_CLASS =
+  "relative inline-flex h-8 min-h-0 shrink-0 items-center rounded-lg px-2 text-[13px] font-medium text-text-secondary focus-ring before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-[''] hover:bg-surface-hover hover:text-foreground active:bg-surface-hover aria-disabled:pointer-events-none aria-disabled:opacity-50";
+
+/** Edit navigation: the order of the pages, on the phone. The bar and More follow each move. */
+function EditNavigationSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const { atDefault, reset } = useNavigationReset();
+  return (
+    <BottomSheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Edit navigation"
+      name="edit-navigation"
+      description="Inbox is always the first tab. The next three here are tabs; the rest is in More."
+      actions={
+        <button type="button" data-nav-order-reset aria-disabled={atDefault || undefined} onClick={reset} className={SHEET_TEXT_BUTTON_CLASS}>
+          Reset
+        </button>
+      }
+    >
+      <NavOrderEditor.Component place="sheet" />
+    </BottomSheet>
+  );
+}
+
 /**
  * The sheet's sections, from the page's session: the features in progress and the other views, Projects, This computer.
  * `onCloseThen` closes the sheet and opens a dialog once the More tab has the focus back, so the
@@ -636,10 +680,13 @@ export function ViewTabBar() {
     afterClose.current = open;
     closeMore();
   };
-  // Phone Back closes the sheet rather than leaving the page.
+  const [editOpen, setEditOpen] = useState(false);
+  // Phone Back closes a sheet rather than leaving the page.
   useBackToClose(moreOpen, closeMore);
+  useBackToClose(editOpen, () => setEditOpen(false));
   // When the sheet closes, the More tab takes the focus back.
   useFocusOnClose(moreOpen, () => document.querySelector<HTMLElement>('[data-view-tab="more"]'), true, afterClose);
+  useFocusOnClose(editOpen, () => document.querySelector<HTMLElement>('[data-view-tab="more"]'));
   const choose = (view: ViewName) => {
     closeMore();
     navigateTo(session, view);
@@ -668,13 +715,17 @@ export function ViewTabBar() {
         flows={flows.words}
         moreOpen={moreOpen}
         onSelect={(view) => navigateTo(session, view)}
-        onMore={() => setMoreOpen(true)}
+        onMore={() => {
+          void NavOrderEditor.preload().catch(() => {});
+          setMoreOpen(true);
+        }}
         hidden={hidden}
         unified={unified}
       />
-      <BottomSheet open={moreOpen} onOpenChange={setMoreOpen} title="More" name="more-views" actions={<MoreThemeSwitch />}>
+      <BottomSheet open={moreOpen} onOpenChange={setMoreOpen} title="More" name="more-views" actions={<MoreActions onEdit={() => closeMoreThen(() => setEditOpen(true))} />}>
         <MoreSheetBody onChoose={choose} onClose={closeMore} onCloseThen={closeMoreThen} />
       </BottomSheet>
+      <EditNavigationSheet open={editOpen} onOpenChange={setEditOpen} />
     </>
   );
 }

@@ -21,8 +21,18 @@
  * end) and the effect after the re-render puts it there. The row keeps its identity
  * across the move (`data-reorder-row` is the id), so the query finds the moved row
  * wherever it went.
+ *
+ * ── A FIXED ROW, AND WHAT A MOVE SAID ─────────────────────────────────────────────────
+ *
+ * An item may be fixed (`isFixed`): a divider with no handle and no buttons, which counts as
+ * a place, so the others move across it. With `announce`, each move is spoken once it is
+ * drawn, by button, key or drag alike.
+ *
+ * The handle does not scroll the page under a finger (`touch-none`), so a drag is a drag on a
+ * touch screen too. The dragged row follows the pointer up and down, and a line shows the
+ * edge it lands at.
  */
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   DndContext,
   PointerSensor,
@@ -33,7 +43,7 @@ import {
   useSensors,
   type DragEndEvent,
 } from "@dnd-kit/core";
-import { ChevronDown, ChevronUp, GripVertical } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, GripVertical } from "lucide-react";
 
 /**
  * THE WIDTH OF THE HANDLE COLUMN, so `renderBelow` can line up with `renderItem`.
@@ -75,6 +85,35 @@ export interface ReorderListProps<T> {
    * 36px controls on the right of a 330px row leave the row nothing. Alt+arrow still moves.
    */
   cards?: boolean;
+  /** A row nobody moves and the others move across: `renderItem` alone, with no controls. */
+  isFixed?: (item: T) => boolean;
+  /** What a move did, in words, asked once the moved row is drawn where it went. */
+  announce?: (id: string) => string;
+  /** The parts' own measures, for a list outside a settings form. `arrows` draws the move buttons as arrows. */
+  look?: { row?: string; fixed?: string; handle?: string; control?: string; arrows?: boolean };
+}
+
+/** How assistive tech is told to move a row: there is no keyboard drag, only the buttons and Alt with the arrows. */
+const INSTRUCTIONS = { draggable: "Drag with a mouse or a finger. From the keyboard, use this row's Move up and Move down buttons, or Alt with the up and down arrows." };
+
+/** The library's own words name rows by id; `announce` says the move instead. */
+const SILENT = { onDragStart: () => undefined, onDragOver: () => undefined, onDragEnd: () => undefined, onDragCancel: () => undefined };
+
+/** The edge of a row a drop lands at, over the row being dragged: after this one going down the list, before it going up. */
+function DropLine({ droppable, index }: { droppable: ReturnType<typeof useDroppable>; index: number }) {
+  const from: unknown = droppable.active?.data.current?.index;
+  if (!droppable.isOver || typeof from !== "number" || from === index) return null;
+  return <span aria-hidden data-reorder-drop className={cn("absolute inset-x-0 z-20 h-0.5 rounded-full bg-ring", from < index ? "-bottom-0.5" : "-top-0.5")} />;
+}
+
+function FixedRow({ id, index, disabled, className, children }: { id: string; index: number; disabled: boolean; className?: string; children: ReactNode }) {
+  const droppable = useDroppable({ id, disabled });
+  return (
+    <div ref={droppable.setNodeRef} role="listitem" data-reorder-fixed={id} className={cn("relative", className)}>
+      {children}
+      <DropLine droppable={droppable} index={index} />
+    </div>
+  );
 }
 
 function Row<T>({
@@ -90,8 +129,10 @@ function Row<T>({
   renderBelow,
   renderActions,
   cards = false,
+  look = {},
 }: {
   cards?: boolean;
+  look?: ReorderListProps<T>["look"];
   item: T;
   index: number;
   count: number;
@@ -104,11 +145,13 @@ function Row<T>({
   renderBelow?: ReorderListProps<T>["renderBelow"];
   renderActions?: ReorderListProps<T>["renderActions"];
 }) {
-  const draggable = useDraggable({ id, disabled });
+  const draggable = useDraggable({ id, disabled, data: { index } });
   const droppable = useDroppable({ id, disabled });
+  const [Up, Down] = look.arrows ? [ArrowUp, ArrowDown] : [ChevronUp, ChevronDown];
   return (
     <div
       ref={droppable.setNodeRef}
+      style={draggable.transform ? { transform: `translateY(${draggable.transform.y}px)` } : undefined}
       role="listitem"
       data-reorder-row={id}
       data-invalid={state?.invalid ? "" : undefined}
@@ -126,12 +169,15 @@ function Row<T>({
         }
       }}
       className={cn(
+        "relative",
         cards ? "flex flex-col gap-2 rounded-xl border bg-card p-3" : "flex flex-col gap-2 rounded-md border px-2 py-1.5",
-        droppable.isOver && !draggable.isDragging ? "border-ring bg-surface-hover" : cards ? "" : "border-transparent",
+        !cards && "border-transparent",
         state?.invalid && "border-[var(--status-task-blocked)]",
-        draggable.isDragging && "opacity-50",
+        look.row,
+        draggable.isDragging && "z-10 border-border bg-popover shadow-md",
       )}
     >
+      <DropLine droppable={droppable} index={index} />
       {cards ? (
         <div className="flex items-start gap-2">
           <div className="flex min-w-0 flex-1 items-start gap-2">{renderItem(item, index)}</div>
@@ -146,7 +192,7 @@ function Row<T>({
             {...draggable.attributes}
             aria-label={`Drag ${label} to reorder`}
             title="Drag to reorder"
-            className="shrink-0 cursor-grab rounded p-1 text-text-tertiary hover:bg-surface-hover hover:text-foreground active:cursor-grabbing"
+            className={cn("shrink-0 cursor-grab touch-none rounded p-1 text-text-tertiary hover:bg-surface-hover hover:text-foreground active:cursor-grabbing", look.handle)}
           >
             <GripVertical className="size-3.5" aria-hidden />
           </button>
@@ -163,21 +209,23 @@ function Row<T>({
               variant="ghost"
               size="icon"
               data-reorder-control="up"
+              className={look.control}
               aria-label={`Move ${label} up`}
               disabled={disabled || index === 0}
               onClick={() => onMoveBy(index, "up", id)}
             >
-              <ChevronUp className="size-3.5" aria-hidden />
+              <Up className="size-3.5" aria-hidden />
             </Button>
             <Button
               variant="ghost"
               size="icon"
               data-reorder-control="down"
+              className={look.control}
               aria-label={`Move ${label} down`}
               disabled={disabled || index === count - 1}
               onClick={() => onMoveBy(index, "down", id)}
             >
-              <ChevronDown className="size-3.5" aria-hidden />
+              <Down className="size-3.5" aria-hidden />
             </Button>
             {renderActions?.(item, index)}
           </div>
@@ -201,10 +249,16 @@ export function ReorderList<T>({
   renderActions,
   rowState,
   cards = false,
+  isFixed,
+  announce,
+  look,
 }: ReorderListProps<T>) {
   const root = useRef<HTMLDivElement>(null);
   /** Where focus goes once the move has re-rendered. Null when the move was a drag. */
   const pendingFocus = useRef<{ id: string; control: ReorderControl } | null>(null);
+  /** The row whose move is said once it is drawn. */
+  const pendingWords = useRef<string | null>(null);
+  const [spoken, setSpoken] = useState("");
 
   const sensors = useSensors(
     // 4px so a click on the handle is still a click; without it every press starts a drag
@@ -221,6 +275,7 @@ export function ReorderList<T>({
       const from = ids.indexOf(String(event.active.id));
       const to = ids.indexOf(String(over));
       if (from === -1 || to === -1) return;
+      pendingWords.current = ids[from]!;
       onMove(from, to);
     },
     [ids, onMove],
@@ -231,6 +286,7 @@ export function ReorderList<T>({
       const to = control === "up" ? index - 1 : index + 1;
       if (to < 0 || to >= items.length) return;
       pendingFocus.current = reorderFocusTarget({ id, index: to, count: items.length, control });
+      pendingWords.current = id;
       onMove(index, to);
     },
     [items.length, onMove],
@@ -247,10 +303,25 @@ export function ReorderList<T>({
       ?.focus({ preventScroll: true });
   });
 
+  useEffect(() => {
+    const moved = pendingWords.current;
+    pendingWords.current = null;
+    if (moved !== null && announce) setSpoken(announce(moved));
+  });
+
   return (
-    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+    <DndContext
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      onDragEnd={onDragEnd}
+      accessibility={{ screenReaderInstructions: INSTRUCTIONS, ...(announce ? { announcements: SILENT } : {}) }}
+    >
       <div ref={root} role="list" data-reorder-list data-reorder-layout={cards ? "cards" : "rows"} className={cards ? "space-y-2" : "space-y-0.5"}>
-        {items.map((item, index) => (
+        {items.map((item, index) => isFixed?.(item) ? (
+          <FixedRow key={ids[index]} id={ids[index]!} index={index} disabled={disabled} className={look?.fixed}>
+            {renderItem(item, index)}
+          </FixedRow>
+        ) : (
           <Row
             key={ids[index]}
             item={item}
@@ -265,9 +336,15 @@ export function ReorderList<T>({
             renderBelow={renderBelow}
             renderActions={renderActions}
             cards={cards}
+            look={look}
           />
         ))}
       </div>
+      {announce ? (
+        <p role="status" data-reorder-spoken className="sr-only">
+          {spoken}
+        </p>
+      ) : null}
     </DndContext>
   );
 }

@@ -329,6 +329,15 @@ export const STARTUP_WORKSPACE_PATTERN = /^(?:last|all|workspace:[a-z0-9](?:[a-z
 export type StartupWorkspacePreference = "last" | "all" | `workspace:${string}`;
 
 /**
+ * `machine.navigation`: the order of the workspace's pages in the web UI, as page ids with one `/`
+ * between the two groups (`tree,plan,milestones,graph/autopilot,queue,flows`). Empty is the default
+ * order. Which ids there are is the page's business (`lib/nav-order.ts`): it keeps one it does not
+ * know and puts a missing one back, so an id is only held to its shape here.
+ */
+const NAVIGATION_IDS = "(?:[A-Za-z][A-Za-z0-9-]*(?:,[A-Za-z][A-Za-z0-9-]*)*)?";
+export const NAVIGATION_PATTERN = new RegExp(`^(?=.{0,1000}$)(?:${NAVIGATION_IDS}/${NAVIGATION_IDS})?$`);
+
+/**
  * `machine.openScope`: what `staple open`, `staple ui` and bare `staple` serve when nothing on
  * the command line says. `"all"` serves every workspace on this computer's list (landing on
  * the current one); `"workspace"` serves only the current one, as `--single` does.
@@ -809,6 +818,27 @@ const definitions: SettingDefinition[] = [
       browserWritable: true,
     },
     configKey: "startupWorkspace",
+  },
+  {
+    key: "machine.navigation",
+    category: "machine",
+    scope: "global",
+    schema: {
+      type: "string",
+      pattern: NAVIGATION_PATTERN,
+      patternHint: "empty, or page ids in order with one / between the two groups, like tree,plan,milestones,graph/autopilot,queue,flows",
+    },
+    default: "",
+    version: 1,
+    sensitivity: "normal",
+    ui: {
+      label: "Navigation order",
+      description: "The order of the workspace's pages in the web UI on this computer. Empty is the default order.",
+      control: "text",
+      order: 16,
+      browserWritable: true,
+    },
+    configKey: "navigation",
   },
   {
     key: "machine.openScope",

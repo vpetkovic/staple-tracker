@@ -49,10 +49,12 @@ import { UpdatesSection } from "./UpdatesSection";
 import { JoinOfferCard } from "@/components/join/JoinOffer";
 import { lazyNamed } from "@/lib/lazy";
 import { LoadingState } from "@/views/ViewChrome";
-import { isLabsCategory } from "./settings-shell";
+import { isLabsCategory, isNavigationCategory } from "./settings-shell";
 
 /** Labs loads the first time it is opened, as the views and dialogs do. */
 const LabsSection = lazyNamed(() => import("./LabsSection"), "LabsSection", <LoadingState rows={4} />).Component;
+
+const NavigationSection = lazyNamed(() => import("./NavigationSection"), "NavigationSection", <LoadingState rows={4} />).Component;
 
 const FlowsSection = lazyNamed(() => import("./FlowsSection"), "FlowsSection", <LoadingState rows={4} />).Component;
 
@@ -110,6 +112,8 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
    */
   /** Labs spans both scopes and writes through `/api/labs`, never `applyTo`. */
   if (isLabsCategory(category.id)) return <LabsSection settings={settings} target={joinWs ?? ""} chooseWorkspace={chooseWorkspace} />;
+  /** The order of the pages: its own store (`lib/navigation-store.ts`), saved as it is changed. */
+  if (isNavigationCategory(category.id)) return <NavigationSection />;
   if (category.id === INTEGRATIONS_CATEGORY_ID) return <IntegrationsSection ws={ws} settings={settings} applyTo={applyTo} onDirtyChange={onDirtyChange} />;
   if (isCloudCategory(category.id)) {
     return (
@@ -129,7 +133,7 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
   if (isWorkspaceCloudCategory(category.id)) return <CloudSection ws={ws} part="workspace" />;
   /** the people sharing this workspace. Fetches from the service on open; a person opened it. */
   if (isMembersCategory(category.id)) return <MembersSection key={ws} ws={ws} />;
-  /** the workspace's projects, offered only while the unified workflow is on (projects-settings.ts). */
+  /** the workspace's projects (projects-settings.ts). */
   if (isProjectsCategory(category.id)) return ws ? <ProjectsSection ws={ws} /> : null;
   /** Updates of this computer, and the policy for a person's others: `/api/update*`, never `applyTo` (updates-settings.ts). */
   if (isUpdatesCategory(category.id)) return <UpdatesSection />;
