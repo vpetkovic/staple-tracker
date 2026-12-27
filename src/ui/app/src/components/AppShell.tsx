@@ -227,10 +227,9 @@ export function TopBar({
         {/*
           THE LENS SLOT, the desk twin of the phone's `[data-phone-header-slot]`: 12px after the
           page name, the page's lens control. The shell draws Tasks' own; a page with lenses of its
-          own portals its control in here. Only while the unified workflow is on: off, the bar is
-          exactly what it was.
+          own portals its control in here. Inbox uses this placement in both workflows.
         */}
-        {unified ? (
+        {unified || session.view === "attention" ? (
           <div data-top-bar-lens-slot className="ml-2 flex shrink-0 items-center empty:hidden">
             {lenses ? <ShellLensControl lenses={lenses} /> : null}
           </div>

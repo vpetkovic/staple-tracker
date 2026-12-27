@@ -282,6 +282,115 @@ function scratch() {
 }
 
 describe("Git evidence and workspace boundaries", () => {
+  it("keeps an open stack parent actionable against another writer until the shared path lands", () => {
+    const { close, repo, workspace } = scratch();
+    try {
+      const dir = repo("app");
+      const store = workspace(dir, "app");
+      const commit = (file: string, text: string) => {
+        writeFileSync(join(dir, file), text);
+        git(dir, "add", file);
+        git(dir, "commit", "-qm", text);
+      };
+      git(dir, "switch", "-qc", "parent");
+      commit("a.ts", "shared");
+      git(dir, "switch", "-qc", "child");
+      commit("b.ts", "own work");
+      const review = live(store, "review");
+      setTicketBranch(store, review.id, { branch: "child" }, "review");
+      store.updateIssue(review.id, { status: "in_review" }, "review");
+      const work = live(store, "worker", ["a.ts"]);
+      const meta = () => workspaceAttention(store).find(r => r.kind === "overlap")?.meta;
+      expect(meta()?.inherited).toBe(false);
+      const links = store.externalLinks();
+      const pr = (n: number, headBranch: string) => links.link(review.id, {
+        ref: { providerId: "github", host: "github.com", scopeId: "host", containerId: "42", id: String(n), kind: "pull_request" },
+        key: "team/app#" + n, url: "https://github.com/team/app/pull/" + n, title: headBranch,
+        body: null, fetchedAt: "2026-12-01T00:00:00Z", status: { id: "open", name: "Open" },
+        pullRequest: { headBranch, headSha: git(dir, "rev-parse", headBranch), checks: null },
+      }, "review").resource.id;
+      const parent = pr(1, "parent");
+      links.setStack(review.id, pr(2, "child"), { parentResourceId: parent, position: 1 }, "review");
+      // The only ticket representing the unmerged parent is the child. The path
+      // still conflicts with a parallel writer even though the child did not edit it.
+      git(dir, "switch", "-qc", "parallel", "main");
+      commit("a.ts", "different change");
+      setTicketBranch(store, work.id, { branch: "parallel" }, "worker");
+      expect(() => git(dir, "merge-tree", "--write-tree", "child", "parallel")).toThrow();
+      expect(meta()).toMatchObject({ state: "warning", inherited: false });
+      git(dir, "switch", "-q", "child");
+      const pair = meta()!.pair!;
+      const child = [pair.issue, pair.other].find(ticket => ticket.issueId === review.id);
+      expect(child?.pullRequests).toEqual(["team/app#2"]);
+      // Only the comparison against the verified parent itself is redundant.
+      const parentTicket = live(store, "parent writer");
+      setTicketBranch(store, parentTicket.id, { branch: "parent" }, "parent writer");
+      const inherited = workspaceAttention(store).filter(r => r.kind === "overlap" && r.meta?.inherited);
+      expect(inherited).toHaveLength(1);
+      const duplicate = inherited[0]!.meta!.pair!;
+      expect(new Set([duplicate.issue.issueId, duplicate.other.issueId])).toEqual(new Set([review.id, parentTicket.id]));
+      store.updateIssue(parentTicket.id, { status: "done" }, "parent writer");
+      // Drift makes the recorded PR head uncertain. A squash with identical target content
+      // is independent evidence even if history still includes the old commit.
+      commit("c.ts", "new head");
+      expect(meta()?.inherited).toBe(false);
+      git(dir, "switch", "-q", "main");
+      commit("d.ts", "independent release");
+      commit("a.ts", "shared");
+      expect(meta()?.inherited).toBe(true);
+      expect(detectObservedOverlaps(store, work).overlaps[0]?.files).toEqual(["a.ts"]);
+      store.updateIssue(work.id, { paths: ["a.ts", "b.ts"] });
+      expect(meta()?.inherited).toBe(false);
+      store.updateIssue(work.id, { paths: ["a.ts"] });
+      writeCheckpoint(store, review.id, { filesTouched: "a.ts" }, "review");
+      expect(meta()?.inherited).toBe(false);
+      writeCheckpoint(store, review.id, { filesTouched: "none" }, "review");
+      store.updateIssue(review.id, { paths: ["a.ts"] });
+      expect(meta()?.inherited).toBe(false);
+    } finally { close(); }
+  });
+
+  it("distinguishes held queue work from active warnings and a requested handoff", () => {
+    const store = memory();
+    const other = live(store, "ada", ["a.ts"]);
+    const issue = store.createIssue({ title: "Candidate", paths: ["a.ts"] });
+    store.queue().enqueue(issue.id);
+    const pairs = () => workspaceAttention(store).filter(row => row.kind === "overlap");
+    expect(pairs()).toEqual([]);
+    store.setSetting("queue.overlapPolicy", "hold");
+    expect(pairs()).toMatchObject([{ ref: issue.identifier, meta: {
+      state: "held", policy: "hold", otherIdentifier: other.identifier, issueWorkspace: store.slug,
+    } }]);
+    store.setSetting("queue.overlapPolicy", "warn");
+    store.checkoutIssue(issue.id, "lee");
+    store.setSetting("queue.overlapPolicy", "hold");
+    const [warning] = pairs();
+    expect(warning?.meta?.state).toBe("warning");
+    recordOverlapDecision(store, { ...warning!.meta!, actor: "vp", person: { via: "web" }, decision: "defer" });
+    expect(pairs()).toMatchObject([{ meta: { state: "deferred", deferredIdentifier: issue.identifier } }]);
+    store.releaseIssue(issue.id, "lee");
+    expect(pairs()).toMatchObject([{ meta: { state: "deferred", deferredIdentifier: issue.identifier } }]);
+    store.releaseIssue(other.id, "ada");
+    expect(pairs()).toEqual([]);
+  });
+
+  it("only surfaces the actual queue gate when a deferral preempts another possible hold", () => {
+    const store = memory();
+    const first = live(store, "ada", ["a.ts"]);
+    const second = live(store, "lee", ["b.ts"]);
+    const issue = store.createIssue({ title: "Candidate", paths: ["a.ts", "b.ts"] });
+    store.queue().enqueue(issue.id);
+    store.setSetting("queue.overlapPolicy", "hold");
+    const pairs = () => workspaceAttention(store).filter(row => row.kind === "overlap");
+    const held = pairs();
+    expect(held).toHaveLength(2);
+    const selected = held.find(row => row.meta?.otherIdentifier === first.identifier)!;
+    recordOverlapDecision(store, { ...selected.meta!, actor: "vp", person: { via: "web" }, decision: "defer" });
+    expect(pairs()).toMatchObject([{ dismissible: false, meta: { state: "deferred", otherIdentifier: first.identifier } }]);
+    store.releaseIssue(first.id, "ada");
+    expect(pairs()).toMatchObject([{ dismissible: false, meta: { state: "held", otherIdentifier: second.identifier } }]);
+  });
+
   it("observes an unmerged review branch in the Inbox under hold without blocking pickup", () => {
     const { close, repo, workspace } = scratch();
     try {
