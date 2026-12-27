@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { detail as makeDetail, issue } from "../detail-fixture";
-import { getGraph } from "@/lib/api";
+import { getBlockerExplanation, getGraph } from "@/lib/api";
 import { SessionContext } from "@/lib/session";
 import { fakeSession } from "@/views/fake-session";
 import { useAnalyticsTab } from "./use-analytics-tab";
@@ -19,6 +19,7 @@ vi.mock("@/lib/useStaple", async importOriginal => ({
 vi.mock("@/lib/api", async importOriginal => ({
   ...await importOriginal<typeof import("@/lib/api")>(),
   getGraph: vi.fn(),
+  getBlockerExplanation: vi.fn(),
 }));
 
 const detail = makeDetail({
@@ -35,19 +36,22 @@ afterEach(() => {
   resetTicketViewState();
 });
 
-it("does not load the hub graph for blocked tickets until the map lens is open", () => {
+it("loads blocker paths in the list and the hub graph only in the map", () => {
   vi.mocked(useResource).mockImplementation((load, _deps, _auth, _scope, wait) => {
     if (!wait) void load();
     return { data: undefined, loading: true, error: undefined, reload: vi.fn() };
   });
   const render = () => renderToStaticMarkup(<SessionContext value={session}><RelationsTab {...props} /></SessionContext>);
   expect(render()).toContain("Show map");
+  expect(getBlockerExplanation).toHaveBeenCalledWith("app", "one", undefined);
   expect(getGraph).not.toHaveBeenCalled();
   setTicketViewState("app", "one", { connections: { lens: "map" } });
   expect(render()).toContain("Hide map");
+  expect(getBlockerExplanation).toHaveBeenCalledOnce();
   expect(getGraph).toHaveBeenCalledOnce();
   setTicketViewState("app", "one", { connections: { lens: "list" } });
   render();
+  expect(getBlockerExplanation).toHaveBeenCalledTimes(2);
   expect(getGraph).toHaveBeenCalledOnce();
 });
 
