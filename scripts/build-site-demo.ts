@@ -67,7 +67,7 @@ try {
             node.reads[demoReadKey(path)] = data({status: response.status, body});
             return body;
           };
-          for (const route of ['/api/bootstrap', '/api/poll', '/api/settings', '/api/issues', '/api/graph', '/api/projects', '/api/plan', '/api/plan-files', '/api/attention', '/api/inbox', '/api/queues', '/api/queue', '/api/milestones?all=1', '/api/runs', '/api/overlaps', '/api/calibration', '/api/cloud/status', '/api/cloud/shared-workspaces', '/api/members-cache', '/api/labs', '/api/plan?summary=started', '/api/plan?scope=all', '/api/plan?scope=all&summary=started']) await capture(route);
+          for (const route of ['/api/bootstrap', '/api/poll', '/api/settings', '/api/issues', '/api/graph', '/api/projects', '/api/plan', '/api/plan-files', '/api/attention', '/api/inbox', '/api/queues', '/api/queue', '/api/milestones?all=1', '/api/runs', '/api/overlaps', '/api/calibration', '/api/cloud/status', '/api/cloud/shared-workspaces', '/api/members-cache', '/api/labs', '/api/plan?summary=started', '/api/plan?scope=all', '/api/plan?scope=all&summary=started', '/api/flows/waiting', '/api/flows', '/api/flow?flow=staple-default', '/api/flow/tickets?flow=staple-default']) await capture(route);
           if (snapshot.coordination) {
             await capture('/api/source-repositories');
             await capture('/api/retractable');
@@ -142,7 +142,7 @@ try {
           }
           const periods = ['', ...[7, 30, 90].map(days => `&from=${new Date(Date.parse(today) - (days - 1) * 86_400_000).toISOString().slice(0, 10)}&to=${today}`), `&from=${today.slice(0, 4)}-01-01&to=${today}`];
           for (const period of periods) {
-            for (const route of ['/api/analytics', '/api/analytics/roi']) await capture(`${route}?scope=launchpad&tz=UTC${period}`);
+            for (const route of ['/api/analytics', '/api/analytics/flows', '/api/analytics/roi']) await capture(`${route}?scope=launchpad&tz=UTC${period}`);
             for (const roleId of ['software-engineer', 'design-engineer', 'technical-writer']) await capture(`/api/analytics/roi/tickets?scope=launchpad&roleId=${roleId}&tz=UTC${period}`);
           }
           const connected = session.scenario.mockGitHubConnected;

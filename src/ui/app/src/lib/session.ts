@@ -29,7 +29,7 @@ import { recordPageState } from "./record-page";
  * preference. What the user sees is `VIEW_LABELS` — the tree view is called "Tasks"
  * everywhere a human reads it.
  */
-export const VIEWS = ["tree", "queue", "attention", "autopilot", "graph", "milestones", "plan", "calibration", "workspaces", "budget", "analytics"] as const;
+export const VIEWS = ["tree", "queue", "attention", "autopilot", "graph", "milestones", "plan", "flows", "calibration", "workspaces", "budget", "analytics"] as const;
 export type ViewName = (typeof VIEWS)[number];
 
 /**
@@ -57,6 +57,8 @@ export const VIEW_LABELS: Record<ViewName, string> = {
   graph: "Graph",
   milestones: "Milestones",
   plan: "Plan",
+  // How a ticket moves through the workspace's stages, and the tickets on their way (views/flows).
+  flows: "Flows",
   // What the work delivered and what it cost (views/analytics): capacity, delivery, speed,
   // reliability, and the return on AI spend as a lens of the same page.
   analytics: "Analytics",
@@ -76,6 +78,12 @@ export const VIEW_LABELS: Record<ViewName, string> = {
  * apart from the workspace's views.
  */
 export const MACHINE_VIEWS: readonly ViewName[] = ["workspaces", "budget", "analytics"];
+
+/**
+ * A workspace's view that the rail lists at its foot, under Usage. It is not about the computer: the
+ * head keeps its tone, the top bar names the workspace, and a phone lists it with the workspace's pages.
+ */
+export const WORKSPACE_FOOT_VIEWS: readonly ViewName[] = ["flows"];
 
 /**
  * Views only a page for every workspace has. Workspaces is the list a page for all of them
@@ -157,6 +165,7 @@ const VIEW_CONTROLS: Record<ViewName, ViewControls> = {
   graph: { arrange: false, filter: true, done: false, voided: false },
   milestones: { arrange: false, filter: false, done: true, voided: false },
   plan: { arrange: false, filter: false, done: false, voided: false },
+  flows: { arrange: false, filter: false, done: false, voided: false },
   analytics: { arrange: false, filter: false, done: false, voided: false },
   queue: { arrange: false, filter: false, done: false, voided: false },
   attention: { arrange: false, filter: false, done: false, voided: false },
@@ -390,6 +399,16 @@ export interface StapleSession {
    * history step when it changes the view, like any other view switch.
    */
   openAddress: (target: { view: ViewName; filters: FilterState }) => void;
+
+  /**
+   * TASKS OPENED FROM A FIGURE on another page (lib/figure-link.ts): the link to its tickets, or null.
+   * While it is on, Tasks lists those tickets alone, `filters` start empty and `setFilters` changes
+   * nothing a person keeps. Going anywhere ends it, and so does `closeFigure`, which shows the
+   * person's own list. `openFigure` goes there in the workspace `ws` names ("" for all of them).
+   */
+  figure?: string | null;
+  openFigure?: (link: string, ws: string) => void;
+  closeFigure?: () => void;
 
   /**
    * "" means every workspace, and is only reachable in hub mode. It is its OWN state:

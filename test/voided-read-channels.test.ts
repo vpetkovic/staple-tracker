@@ -357,9 +357,14 @@ const ROUTES: Record<string, Channel<string> | Array<Channel<string>>> = {
   "/api/flow/moves": { kind: "silent", why: STARTED, ask: () => `flow=${right.flow}` },
   "/api/flow/version": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}&version=1` },
   "/api/flow/compare": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}&from=1&to=current` },
+  "/api/flow/tickets": { kind: "silent", why: STARTED, ask: () => `flow=${right.flow}` },
+  "/api/flow/trail": { kind: "silent", why: "what happened to one ticket at its stages", ask: () => `ref=${right.ticket}` },
+  "/api/flows/waiting": { kind: "silent", why: FIGURES, ask: () => "" },
   "/api/timing/quality": { kind: "silent", why: FIGURES, ask: () => "" },
   "/api/calibration": { kind: "silent", why: FIGURES, ask: () => "" },
   "/api/analytics": { kind: "silent", why: FIGURES, ask: () => "" },
+  "/api/analytics/flows": { kind: "silent", why: STARTED, ask: () => "" },
+  "/api/analytics/flows/tickets": { kind: "silent", why: STARTED, ask: () => "figure=waiting" },
   "/api/analytics/wrapped": { kind: "silent", why: FIGURES, ask: () => `year=${new Date().getUTCFullYear()}` },
   "/api/analytics/wrapped/years": { kind: "silent", why: FIGURES, ask: () => "" },
   "/api/analytics/roi": { kind: "silent", why: FIGURES, ask: () => "" },
@@ -462,7 +467,7 @@ function valuesOf(answer: string): unknown[] {
  * that is right recorded, which stays its history when the ticket a finding was filed as is voided.
  * Everything else an answer counts, how many it lists included, is one of its figures.
  */
-const NO_FIGURE = /^(seq|.*Seq|cursor|rank|pid|port|size|bytes|.*Version|version|revision|.*Revision|.*Seconds|.*Ms|wall|available.*|changes|changed|unchanged|flowRecords|reviewIds|.*At|asOf|now|events|latest.*|fingerprint|snapshot|.*Id|id)$/;
+const NO_FIGURE = /^(seq|.*Seq|cursor|rank|pid|port|size|bytes|.*Version|version|revision|.*Revision|.*Seconds|.*Ms|waitedHours|wall|available.*|changes|changed|unchanged|flowRecords|reviewIds|.*At|asOf|now|events|latest.*|fingerprint|snapshot|.*Id|id)$/;
 function figures(answer: string): Record<string, number> {
   const out: Record<string, number> = {};
   const walk = (value: unknown, path: string): void => {
@@ -796,5 +801,5 @@ describe("every read channel", () => {
 /** Channels whose figures the mistakes move, by name: were one compared by nothing, it would pass for nothing. */
 const COUNTED = [
   "cli timing quality", "cli milestone ls", "mcp show_about", "mcp show_queue", "mcp attention", "mcp timing_quality", "mcp hub_overview", "mcp list_milestones", "mcp compare_plans", "mcp list_horizons",
-  "http /api/hub/workspaces", "http /api/timing/quality", "http /api/analytics", "http /api/calibration", "http /api/milestones", "http /api/plan",
+  "http /api/hub/workspaces", "http /api/timing/quality", "http /api/analytics", "http /api/analytics/flows", "http /api/calibration", "http /api/milestones", "http /api/plan",
 ];

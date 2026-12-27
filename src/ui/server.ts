@@ -9,6 +9,9 @@ import { SourceRefScanner } from "../core/ref-scanner.js";
 import { answerSource, bulkAnswerSource, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
 import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
+import { flowRow, onFlow } from "../core/ticket-flow.js";
+import { allowRound, decideAtStage, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
+import { flowsWaiting, flowTickets, flowTrail } from "../core/flow-tickets.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
 import { primeReviewContext } from "../core/coordination/review-tasks.js";
@@ -48,8 +51,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileS
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
-import { Hub, describeAbsentRow, isAbsentRow, type WorkspaceEntry } from "../core/hub.js";
-import { readAnalytics, readRoi, readRoiTickets, readWrapped, readWrappedYears, type AnalyticsScope } from "../core/analytics/service.js";
+import { Hub, describeAbsentRow, isAbsentRow, notifyHubResolvedSafe, type WorkspaceEntry } from "../core/hub.js";
+import { readAnalytics, readFlowFigure, readFlowInsights, readRoi, readRoiTickets, readWrapped, readWrappedYears, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
 import { withRenumberAcknowledged } from "../core/identifier-moves.js";
@@ -1405,6 +1408,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     new IntegrationOperations(null, { factories: options.discoveryFactories }), integrationWorkspaces,
   ));
   const integrationStores = new Map<string, WorkspaceStore>();
+  /** Who records what came of a stage: the page's person under their own name, or the agent the body names. */
+  function stageRecorder(store: WorkspaceStore, body: Record<string, unknown>): OutcomeRecorder {
+    const { person } = pageDecision(body);
+    const actor = person ? personActor(body.actor === "ui" ? {} : body) : bodyActor(body);
+    return { actor, person, operations: () => new IntegrationOperations(store, { workspaces: integrationWorkspaces, factories: options.discoveryFactories }) };
+  }
   function integrationWorkspaces(): Array<{ slug: string; store: WorkspaceStore }> {
     if (options.hub) return allHandles().map((h) => ({ slug: h.slug, store: h.store }));
     const current = handleFor();
@@ -3090,6 +3099,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname === "/api/retract-actor/preview" ||
           /** Every change to a flow. `/api/flows` and the `/api/flow/…` beside it are the reads. */
           url.pathname === "/api/flow/write" ||
+          url.pathname === "/api/flow/record" ||
+          url.pathname === "/api/flow/allow-round" ||
           /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
           url.pathname === "/api/batch" ||
           url.pathname === "/api/glyph/sanitize" ||
@@ -6210,6 +6221,21 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
 
       /**
+       * How tickets moved through the flows people made (`FlowsReport`): the lens's query, and `flow`
+       * (`<workspace>:<flow id>`) and `version` to narrow it. Replicated stage history and attempts only.
+       */
+      const flowsQuery = () => ({ ...analyticsQuery(url.searchParams), flow: url.searchParams.get("flow") ?? undefined, version: url.searchParams.get("version") ?? undefined });
+      if (url.pathname === "/api/analytics/flows") {
+        json(res, 200, readFlowInsights(analyticsScope(url.searchParams.get("scope")), flowsQuery()));
+        return;
+      }
+      /** The tickets behind one of its figures (`FlowFigureResponse`), which a link to them in Tasks asks for. */
+      if (url.pathname === "/api/analytics/flows/tickets") {
+        json(res, 200, readFlowFigure(analyticsScope(url.searchParams.get("scope")), flowsQuery(), url.searchParams.get("figure") ?? ""));
+        return;
+      }
+
+      /**
        * The cost model (`src/core/analytics/home.ts`): one model, saved as four workspace
        * settings in its home workspace, read by every Analytics view. GET reads it, with each
        * part's provenance and where it is saved; POST saves parts, resets them or moves the
@@ -6439,6 +6465,14 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const handle = handleFor((body.ws as string) ?? undefined);
         const ref = body.ref as string;
         const actor = bodyActor(body);
+        // A ticket that waits on a person at its stage is on no gate of its own: its flow takes the answer.
+        const decision = url.pathname === "/api/gate/approve" && !stringList(body.children)?.length ? "approve" as const : url.pathname === "/api/gate/request-changes" ? "request_changes" as const : null;
+        const decided = decision && await decideAtStage(handle.store, ref, decision, (body.comment as string) || undefined, stageRecorder(handle.store, body));
+        if (decided) {
+          if (handle.store.isResolvedStatus(decided.issue.status)) notifyHubResolvedSafe(handle.slug, decided.issue.identifier);
+          json(res, 200, issueDetail(handle, ref));
+          return;
+        }
 
         switch (url.pathname) {
           case "/api/gate/request":
@@ -6467,6 +6501,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
                 // zero children.
                 children: stringList(body.children) ?? undefined,
                 comment: (body.comment as string) || undefined,
+                // A gate a flow has left over lets tickets through for a person alone.
+                ...(onFlow(handle.store, flowRow(handle.store.db, handle.store.getIssue(ref).id)) ? pageDecision(body) : {}),
               },
               actor,
             );
@@ -7713,6 +7749,55 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const { store } = handleFor(ws as string | undefined);
         const by = person === true ? { actor: personActor({ actor }), person: { via: "flows" } } : { actor: bodyActor({ actor }) };
         json(res, 200, withRenumberAcknowledged(acknowledgeRenumber === true, () => writeFlows(store, command, by)));
+        return;
+      }
+
+      /**
+       * `GET /api/flow/tickets?flow=&since=`: the tickets on a flow, each with who has to act
+       * next. `since` adds the ones finished from then on (`core/flow-tickets.ts`).
+       */
+      if (url.pathname === "/api/flow/tickets") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        const since = url.searchParams.get("since") ?? undefined;
+        if (since !== undefined && Number.isNaN(Date.parse(since))) throw new StapleError("validation", "since is a date and time.", { field: "since" });
+        json(res, 200, { tickets: flowTickets(store, { flowId: url.searchParams.get("flow") || undefined, ...(since ? { finishedSince: new Date(since).toISOString() } : {}) }) });
+        return;
+      }
+
+      /** `GET /api/flow/trail?ref=`: what happened to a ticket in its flow, and what comes next. `trail` is null on no flow. */
+      if (url.pathname === "/api/flow/trail") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        json(res, 200, { trail: flowTrail(store, url.searchParams.get("ref")?.trim() ?? "") });
+        return;
+      }
+
+      /** `GET /api/flows/waiting`: how many tickets wait on a person, by workspace and flow. The rail's mark. */
+      if (url.pathname === "/api/flows/waiting") {
+        const wanted = url.searchParams.get("ws") || undefined;
+        const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
+        json(res, 200, { workspaces: targets.map(({ slug, store }) => ({ workspace: slug, flows: flowsWaiting(store) })) });
+        return;
+      }
+
+      /**
+       * What came of a stage, by whoever the body says decided it, a person as on every write of the
+       * page: `POST /api/flow/record { ws?, ref, outcome, note?, allowRound?, stateVersion }`, and
+       * `POST /api/flow/allow-round { ws?, ref, note? }`.
+       */
+      if (url.pathname === "/api/flow/record" || url.pathname === "/api/flow/allow-round") {
+        const body = await readBody(req);
+        const { store } = handleFor(body.ws as string | undefined);
+        const by = stageRecorder(store, body);
+        const ref = bodyText(body, "ref");
+        const note = typeof body.note === "string" ? body.note : null;
+        if (url.pathname === "/api/flow/allow-round") {
+          json(res, 200, allowRound(store, ref, by, note));
+          return;
+        }
+        if (typeof body.stateVersion !== "number") throw new StapleError("validation", "Say where you read the ticket: its stateVersion.", { field: "stateVersion" });
+        const { issue, outcome } = await recordOutcome(store, ref, { outcome: bodyText(body, "outcome"), note, stateVersion: body.stateVersion, allowRound: body.allowRound === true }, by);
+        if (store.isResolvedStatus(issue.status)) notifyHubResolvedSafe(store.slug, issue.identifier);
+        json(res, 200, outcome);
         return;
       }
 

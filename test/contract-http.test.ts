@@ -444,6 +444,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/analytics",
       // The cost model (GET reads, POST writes to its home) and the ROI reads; `test/analytics-http.test.ts`.
       "/api/analytics/cost-model",
+      "/api/analytics/flows",
+      "/api/analytics/flows/tickets",
       "/api/analytics/roi",
       "/api/analytics/roi/tickets",
       // Annual Wrapped year-in-review reads (GET-only); `test/analytics-wrapped-http.test.ts`.
@@ -668,19 +670,27 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       /**
        * Agent flows: `/api/flows` and the reads under `/api/flow` are GET-only; `/api/flow/write` is
        * POST-only and Origin-checked. `test/flow-surfaces.test.ts` pins them against the CLI and MCP.
+       * `allow-round` and `record` are POST-only too: a person's decision, from the Inbox
+       * (`test/flow-attention-surfaces.test.ts`) and from the Flows page. The reads that page has of
+       * tickets (`tickets`, `trail`, `waiting`) are in `test/flow-tickets.test.ts`.
        */
       "/api/flow",
       // The coordination gate blocks on a ticket or milestone (sources-current, verified-current, checkpoints-met). GET-only.
       "/api/flow-gates/check",
       // What Settings → Flows offers, and who last changed each of its settings. A read.
       "/api/flow-settings",
+      "/api/flow/allow-round",
       "/api/flow/compare",
       "/api/flow/moves",
+      "/api/flow/record",
       "/api/flow/resolve",
+      "/api/flow/tickets",
+      "/api/flow/trail",
       "/api/flow/version",
       "/api/flow/versions",
       "/api/flow/write",
       "/api/flows",
+      "/api/flows/waiting",
       // `staple forecast` / MCP `forecast`: GET-only, a read.
       "/api/forecast",
       /**
