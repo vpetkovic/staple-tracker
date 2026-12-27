@@ -62,12 +62,29 @@ function tab(storage: ReturnType<typeof sharedStorage> | null, permission: Notif
   const api: NotificationApi = { permission: () => current.permission, show: (notice, click) => shown.push({ notice, click }) };
   const current = { permission, serverSetting: true };
   const store = createNotifiedStore(() => storage);
-  const sync = (setting: "on" | "off" | "unknown", read: AttentionList | undefined) =>
-    syncAttentionNotifications({ setting, list: read, store, api, stillOn: async () => current.serverSetting, open: (r) => void opened.push(r) });
+  const sync = (setting: "on" | "off" | "unknown", read: AttentionList | undefined, snoozed?: ReadonlyMap<string, number>) =>
+    syncAttentionNotifications({ setting, list: read, snoozed, store, api, stillOn: async () => current.serverSetting, open: (r) => void opened.push(r) });
   return { shown, opened, sync, current, titles: () => shown.map((s) => s.notice.title) };
 }
 
 describe("the Inbox notification", () => {
+  it("announces only due decisions, including a wake and a new head under the same review", async () => {
+    const page = tab(sharedStorage());
+    const notices = [
+      row("app", "overlap", "APP-3"),
+      row("app", "claim_silent", "APP-4"),
+      { ...GATE, triage: { owner: "Sam", mine: false } },
+    ];
+    await page.sync("on", list([]));
+    await page.sync("on", list([...notices, REVIEW]), new Map([[REVIEW.key, Date.now() + 60_000]]));
+    expect(page.shown).toHaveLength(0);
+    await page.sync("on", list([...notices, REVIEW]));
+    const changed = { ...REVIEW, triage: { headSha: "abc1234" } };
+    await page.sync("on", list([changed]));
+    await page.sync("on", list([{ ...changed, triage: { ...changed.triage, fetchedAt: "2026-11-28T13:00:00Z" } }]));
+    expect(page.titles()).toEqual(["APP-2 · In review", "APP-2 · In review"]);
+  });
+
   it("stays off until the setting turns it on: unknown and off raise nothing, whatever arrives", async () => {
     const page = tab(sharedStorage());
     await page.sync("unknown", list([GATE]));
@@ -114,7 +131,7 @@ describe("the Inbox notification", () => {
   it("keys on the ticket and the kind of row: the same ticket in a new kind is news", async () => {
     const page = tab(sharedStorage());
     await page.sync("on", list([REVIEW]));
-    await page.sync("on", list([REVIEW, row("app", "pr_checks_failing", "APP-2", { label: "Pull requests with failing checks" })]));
+    await page.sync("on", list([REVIEW, row("app", "pr_checks_failing", "APP-2", { label: "Pull requests with failing checks", triage: { mine: true } })]));
     expect(page.titles()).toEqual(["APP-2 · Pull requests with failing checks"]);
   });
 
@@ -143,7 +160,7 @@ describe("the Inbox notification", () => {
     await page.sync("on", list([]));
     await page.sync("on", list([REVIEW]));
     page.shown[0]!.click();
-    expect(page.opened).toEqual([REVIEW]);
+    expect(page.opened).toMatchObject([{ ...REVIEW, lane: "needs" }]);
   });
 
   it("turning it off stops further notifications, leaves the list as it was, and on again starts a new baseline", async () => {
@@ -182,7 +199,7 @@ describe("the Inbox notification", () => {
   it("counts a row as announced when the browser may not notify, so permission granted later releases no backlog", async () => {
     const page = tab(sharedStorage(), "default");
     await page.sync("on", list([]));
-    expect(await page.sync("on", list([GATE]))).toEqual([GATE]);
+    expect(await page.sync("on", list([GATE]))).toMatchObject([{ ...GATE, lane: "needs" }]);
     expect(page.shown).toEqual([]);
     page.current.permission = "granted";
     await page.sync("on", list([GATE]));
@@ -223,7 +240,7 @@ describe("the Inbox notification, at its edges", () => {
     expect(page.shown).toHaveLength(NOTICE_LIMIT);
     await page.sync("on", list([GATE, ...many(NOTICE_LIMIT + 5)], { workspaces: ["app", "web"] }));
     expect(page.shown.slice(NOTICE_LIMIT).map((s) => s.notice)).toEqual([
-      { title: "5 new rows in the Inbox", body: "WEB-4, WEB-5, WEB-6 and 2 more", tag: "staple:attention-summary" },
+      { title: "5 new decisions in the Inbox", body: "WEB-4, WEB-5, WEB-6 and 2 more", tag: "staple:attention-summary" },
     ]);
     page.shown.at(-1)!.click();
     expect(page.opened).toEqual([null]);

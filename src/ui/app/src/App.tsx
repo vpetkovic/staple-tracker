@@ -55,7 +55,10 @@ import {
   searchIssues,
 } from "@/lib/api";
 import { buildRunsState, RunsContext } from "@/lib/runs";
-import { AttentionContext } from "@/lib/attention";
+import { AttentionContext, forViewer } from "@/lib/attention";
+import { personActor } from "@/detail/parts/person";
+import { triageInbox } from "@/lib/inbox-triage";
+import { inboxReminders } from "@/lib/inbox-snooze";
 import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
 import { reconcileInboxCleared } from "@/lib/inbox-cleared-store";
 import { reconcileInboxSeen } from "@/lib/inbox-seen-store";
@@ -604,7 +607,11 @@ export function App() {
    * also moves this browser's "seen" baseline (lib/inbox-seen.ts).
    */
   const loadAttention = useCallback((signal?: AbortSignal) => getAttention({}, signal), []);
-  const attention = useResource(loadAttention, [version], onAuthError);
+  const attentionRead = useResource(loadAttention, [version], onAuthError);
+  const machineName = settings.settings.global.values["machine.humanName"]?.value;
+  const viewer = personActor() || (typeof machineName === "string" ? machineName : undefined);
+  const attentionData = useMemo(() => attentionRead.data && forViewer(attentionRead.data, viewer), [attentionRead.data, viewer]);
+  const attention = { ...attentionRead, data: attentionData };
 
   /**
    * THE FEATURES IN PROGRESS the rail and the More sheet list under Features (lib/started-features.ts):
@@ -624,8 +631,12 @@ export function App() {
   );
   useEffect(() => {
     if (!attention.data) return;
-    reconcileInboxSeen(attention.data);
-    reconcileInboxCleared(attention.data);
+    // Reconcile browser keys against the same episodes the page uses, before personal snoozes.
+    const { needs, waiting, updates } = triageInbox(attention.data.rows);
+    const live = { ...attention.data, rows: [...needs, ...waiting, ...updates] };
+    reconcileInboxSeen(live);
+    reconcileInboxCleared({ ...attention.data, rows: updates });
+    inboxReminders.reconcile({ ...attention.data, rows: needs });
   }, [attention.data]);
 
   /**

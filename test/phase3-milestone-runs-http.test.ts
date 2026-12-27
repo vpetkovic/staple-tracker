@@ -371,6 +371,45 @@ describe("HTTP", () => {
     return { get, post };
   }
 
+  it("keeps advisory comparisons intact even if an old web client dismisses by ticket", async () => {
+    const store = env.workspace("api");
+    for (const actor of ["ada", "bea"]) store.checkoutIssue(store.createIssue({ title: actor, paths: ["a.ts"] }).id, actor);
+    const { get, post } = await serve();
+    const advisory = (await get("attention?ws=api")).rows.find((r: { kind: string }) => r.kind === "overlap");
+    expect((await post("attention/dismiss", { ws: "api", target: advisory.ref })).status).toBe(409);
+    expect((await get("attention?ws=api")).rows).toContainEqual(expect.objectContaining({ key: advisory.key }));
+  });
+
+  it("validates the Inbox's exact held pair and claim before Defer or Proceed", async () => {
+    const store = env.workspace("api");
+    const actor = "ada";
+    const worker = store.checkoutIssue(store.createIssue({ title: "Worker", paths: ["a.ts"] }).id, actor);
+    const next = store.createIssue({ title: "Candidate", paths: ["a.ts"] });
+    store.queue().enqueue(next.id);
+    store.setSetting("queue.overlapPolicy", "hold");
+    const { get, post } = await serve();
+    const read = async () => (await get("attention?ws=api")).rows.find((r: { kind: string }) => r.kind === "overlap");
+    const held = await read();
+    expect(held.meta.state).toBe("held");
+    const payload = { ws: "api", issueId: next.id, otherRepositoryId: held.meta.otherRepositoryId,
+      otherIssueId: worker.id, otherIdentifier: worker.identifier, files: ["a.ts"], inboxVersion: held.meta.version };
+    expect((await post("attention/dismiss", { ws: "api", target: held.key })).status).toBe(409);
+    const reversed = { ...payload, issueId: worker.id, otherIssueId: next.id, otherIdentifier: next.identifier };
+    expect((await post("overlaps/decide", { ...reversed, decision: "defer" })).status).toBe(409);
+    store.releaseIssue(worker.id, actor);
+    store.checkoutIssue(worker.id, "new owner");
+    expect((await post("overlaps/decide", { ...payload, decision: "proceed" })).status).toBe(409);
+    const active = { ...payload, inboxVersion: (await read()).meta.version };
+    expect((await post("overlaps/decide", { ...active, decision: "defer" })).status).toBe(200);
+    const waiting = await read();
+    expect(waiting.meta.state).toBe("deferred");
+    expect((await post("overlaps/decide", { ...reversed, decision: "proceed", inboxVersion: waiting.meta.version })).status).toBe(409);
+    expect((await post("overlaps/decide", { ...active, decision: "proceed" })).status).toBe(409);
+    expect((await post("overlaps/decide", { ...active, decision: "proceed", inboxVersion: waiting.meta.version })).status).toBe(200);
+    expect(await read()).toBeUndefined();
+    expect(store.queue().effectiveQueue().next?.identifier).toBe(next.identifier);
+  });
+
   it("reads and decides overlaps, groups runs, pauses and stops a group, and enriches the drawer and the milestone", async () => {
     const g = groupWorld();
     const { get, post } = await serve();
@@ -422,10 +461,16 @@ describe("HTTP", () => {
     expect((await get("poll")).fingerprint).not.toBe(before);
     // A staple refusal other than not_found answers 409 on this server.
     expect((await post("overlaps/decide", { ...shared, decision: "maybe" })).body).toMatchObject({ code: "validation" });
-    // Dismissing the Overlap Inbox row is Proceed anyway: the pair leaves the list.
+    // Neither old clients nor a stale Inbox decision can silently replace that handoff.
     const dismissed = await post("attention/dismiss", { ...shared, kind: "overlap", actor: "Ada" });
-    expect(dismissed.status).toBe(200);
-    expect(dismissed.body.decision).toMatchObject({ decision: "proceed", actor: "Ada" });
+    expect(dismissed.status).toBe(409);
+    const stale = await post("overlaps/decide", { ...shared, decision: "proceed", files: ["not-shared.ts"] });
+    expect(stale.status).toBe(409);
+    expect((await post("overlaps/decide", { ...shared, otherIdentifier: "wrong", decision: "proceed" })).status).toBe(409);
+    expect((await get("overlaps?ws=api")).decisions).toMatchObject([{ decision: "defer" }]);
+    const explicit = await post("overlaps/decide", { ...shared, decision: "proceed", actor: "Ada" });
+    expect(explicit.body.decision).toMatchObject({ decision: "proceed", actor: "Ada" });
+    expect((await post("overlaps/decide", { ...shared, decision: "defer" })).status).toBe(409);
     expect((await get("overlaps?ws=api")).overlaps).toEqual([]);
     expect(g.api.listEvents(0, 1000).filter((event) => event.kind.startsWith("overlap_")).map((event) => event.kind)).toEqual(["overlap_deferred", "overlap_proceeded"]);
 

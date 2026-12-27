@@ -31,7 +31,7 @@ let home: string;
 let dbPath: string;
 let ui: UiHandle;
 let browser: Browser;
-/** Two runs that stopped after two failures (each a dismissible Inbox row), and two workers on one live epic. */
+/** Two failed runs that need recovery, and two workers on one live epic. */
 const runs: { stopped: string[]; live: string; peer: string } = { stopped: [], live: "", peer: "" };
 /** The ticket each stopped run failed on: what its page offers to open. */
 const failedOn: string[] = [];
@@ -62,6 +62,12 @@ beforeAll(async () => {
     const streak = store_runs.continue({ actor, outcome: "failed", reason: "timed out: 30m" });
     if (streak.action !== "stop") throw new Error(`expected a stop, got ${JSON.stringify(streak)}`);
     failedOn.push(work.child);
+  }
+  // A driver stop without a recovery decision is an ordinary, dismissible update.
+  for (const title of ["Weekly cleanup", "Documentation pass"]) {
+    const scope = tree(title).parent;
+    const run = store_runs.start({ actor: "driver", scope });
+    store_runs.stop(run.id, "staple run drive");
   }
   const live = tree("An epic still being worked");
   runs.live = store_runs.start({ actor: "opus-live", scope: live.parent, maxTickets: 5 }).id;
@@ -146,21 +152,114 @@ describe.skipIf(Boolean(reason))("the Inbox from the keyboard", () => {
     }
   });
 
-  it("moves the focus to the row that takes its place when a row is dismissed from its own button", async () => {
+  it("marks only updates read, restores them with Undo and remembers collapsed subgroups", async () => {
     const { page, context, errors } = await open(DESK, "view=inbox");
     try {
+      const rows = page.locator("[data-attention-row]");
+      const actions = await rowKeys(page);
+      expect(actions.length).toBe(5);
+      await rows.first().focus();
+      await page.keyboard.press("r");
+      await page.keyboard.press("e");
+      expect(await rowKeys(page)).toEqual(actions);
+      const fold = page.getByRole("button", { name: /^Reviews ready/ });
+      await fold.click();
+      expect(await rowKeys(page)).toEqual(actions.slice(3));
+      await page.reload({ waitUntil: "networkidle" });
+      expect(await fold.getAttribute("aria-expanded")).toBe("false");
+      await fold.click();
+      const needs = page.locator('[data-attention-filter="needs"]');
+      await needs.focus();
+      await page.keyboard.press("End");
+      const updates = page.locator('[data-attention-filter="updates"]');
+      expect(await updates.getAttribute("aria-selected")).toBe("true");
+      const keys = await rowKeys(page);
+      expect(keys).toHaveLength(2);
+      await rows.first().focus();
+      await page.keyboard.press("r");
+      await expect.poll(() => focused(page)).toBe(`row:${keys[1]}`);
+      await page.locator("[data-attention-undo]").click();
+      expect(await rowKeys(page)).toEqual(keys);
+      await page.locator("[data-attention-clear-section]").click();
+      expect(await rowKeys(page)).toEqual([]);
+      await page.locator('[data-update-filter="cleared"]').click();
+      expect(await rowKeys(page)).toEqual(keys);
+      await page.locator("[data-attention-unread-all]").click();
+      await needs.click();
+      expect(await rowKeys(page)).toEqual(actions);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("keeps labelled actions on a phone and lets a reader snooze a review and wake it early", async () => {
+    const { page, context, errors } = await open(PHONE, "view=inbox");
+    try {
+      const inbox = page.locator("[data-attention-view]");
+      const first = inbox.locator('[data-attention-kind="in_review"]').first();
+      const needs = await rowKeys(page);
+      expect(await first.locator("[data-attention-action]").innerText()).toBe("Review");
+      expect(await inbox.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await first.locator('[data-attention-snooze="row"]').tap();
+      await page.getByRole("menuitem", { name: "In one hour" }).tap();
+      await expect.poll(() => rowKeys(page)).toEqual(needs.slice(1));
+      await inbox.locator('[data-attention-filter="waiting"]').tap();
+      expect(await rowKeys(page)).toEqual(needs.slice(0, 1));
+      expect(await inbox.innerText()).toContain("Returns");
+      await inbox.locator("[data-attention-wake]").tap();
+      await inbox.locator('[data-attention-filter="needs"]').tap();
+      expect(await rowKeys(page)).toEqual(needs);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("moves focus to the next update on dismissal and the Inbox when the last one leaves", async () => {
+    const { page, context, errors } = await open(DESK, "view=inbox");
+    try {
+      expect(await page.locator("[data-attention-dismiss]").count()).toBe(0);
+      await page.locator('[data-attention-filter="updates"]').click();
       const dismiss = page.locator("[data-attention-dismiss]");
       await dismiss.first().waitFor();
       expect(await dismiss.count()).toBe(2);
       const [first, second] = await dismiss.evaluateAll((buttons) => buttons.map((button) => (button as HTMLElement).dataset.attentionDismiss!));
       await dismiss.first().focus();
       await page.keyboard.press("Enter");
-      await page.locator(`[data-attention-row="${first}"]`).waitFor({ state: "detached" });
+      await expect.poll(() => rowKeys(page)).not.toContain(first);
       await expect.poll(() => focused(page)).toBe(`row:${second}`);
-      // And from the row itself, with e: the last dismissible row leaves and the focus stays in the list.
+      // The last dismissible row leaves and the focus stays in the Inbox.
       await page.keyboard.press("e");
-      await page.locator(`[data-attention-row="${second}"]`).waitFor({ state: "detached" });
-      await expect.poll(async () => (await focused(page)).startsWith("row:")).toBe(true);
+      await expect.poll(() => rowKeys(page)).toEqual([]);
+      await expect.poll(() => page.locator("[data-attention-view]:focus").count()).toBe(1);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("can retire one recovery notice only after confirmation, leaving the stopped run and sibling decision alone", async () => {
+    const { page, context, errors } = await open(PHONE, "view=inbox");
+    try {
+      const notices = page.locator("[data-inbox-acknowledge]");
+      const keys = await rowKeys(page);
+      expect(await notices.count()).toBe(2);
+      const key = await notices.first().getAttribute("data-inbox-acknowledge");
+      await notices.first().tap();
+      const dialog = page.getByRole("alertdialog");
+      expect(await dialog.innerText()).toContain("The run stays stopped");
+      await dialog.getByRole("button", { name: "Cancel" }).tap();
+      expect(await rowKeys(page)).toEqual(keys);
+      await notices.first().tap();
+      await dialog.getByRole("button", { name: "Mark handled" }).tap();
+      await expect.poll(() => rowKeys(page)).toEqual(keys.filter(k => k !== key));
+      const { store } = openWorkspace(dbPath);
+      try {
+        expect(store.runs().list({ all: true }).filter(run => runs.stopped.includes(run.id)).map(run => run.state)).toEqual(["stopped", "stopped"]);
+      } finally {
+        store.db.close();
+      }
       expect(errors).toEqual([]);
     } finally {
       await context.close();
