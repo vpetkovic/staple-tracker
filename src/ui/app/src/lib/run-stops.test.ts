@@ -55,6 +55,7 @@ describe("the reference a stop hands to a person", () => {
     expect(stopAttention(stopped("touched_main_line", { ticket: "ABC-344", moves: ["master"] }))).toEqual({ ref: "ABC-344", action: "open" });
     expect(stopAttention(stopped("scope_gone", { why: "it holds nothing" }))).toEqual({ ref: "ABC-332", action: "open" });
     expect(stopAttention(stopped("budget", { budget: "tickets", maxTickets: 3 }))).toEqual({ ref: "ABC-332", action: "open" });
+    expect(stopAttention(stopped("budget", { budget: "sessions", ticket: "ABC-7", handed: 5, limit: 4 }))).toEqual({ ref: "ABC-7", action: "open" });
     expect(stopAttention(stopped("stopped_by_human", {}, { by: "vp" }))).toEqual({ ref: "ABC-332", action: "open" });
     expect(stopAttention(stopped("scope_empty"))).toEqual({ ref: "ABC-332", action: "open" });
     for (const reason of RUN_STOP_REASONS) expect(stopAttention(stopped(reason)), reason).not.toBeNull();

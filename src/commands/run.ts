@@ -22,6 +22,7 @@ import { renderCoordinationBrief } from "../core/coordination/brief-lines.js";
 import { readInputFile } from "../core/input-file.js";
 import { type InstructionChange, type RunInstruction, renderInstructions, runInstructionKey } from "../core/instructions.js";
 import { type ContinueAnswer, type Run, type RunGoalReport, type RunStatus, RUN_TICKET_OUTCOMES, type RunTicketOutcome, scopeLabel } from "../core/run-store.js";
+import { blockText, stageOf } from "../core/flow-stage-block.js";
 import { shownRun } from "../core/run-references.js";
 import { resolveWorkspace } from "../core/workspace.js";
 import { sessionStamp } from "../core/session-identity.js";
@@ -90,7 +91,7 @@ until a stop rule, run by the tracker, says otherwise.
 
 Stop reasons, first match wins, stable in --json: stopped_by_human,
 touched_main_line (run drive saw a session move master or main), budget
-(detail.budget: tickets | time | ceiling | goal_children), failure_streak (two failed tickets in
+(detail.budget: tickets | time | ceiling | goal_children | sessions), failure_streak (two failed tickets in
 a row), scope_gone (the scope issue was deleted or holds nothing any more),
 vp_blocked (a ticket the run took is blocked on a person, or nothing is
 workable and something in scope is, a ticket whose flow begins with a person
@@ -372,6 +373,8 @@ function printAnswer(answer: ContinueAnswer): void {
       const note = renderCoordinationBrief(answer.coordination);
       if (note) console.log(note.split("\n").map((row) => (row === "" ? row : `  ${row}`)).join("\n"));
     }
+    const onFlow = stageOf(answer);
+    if (onFlow) console.log(`  its flow (do what the stage asks, then record what came of it):\n${blockText(onFlow).split("\n").map((row) => `    ${row}`).join("\n")}`);
     for (const change of answer.instructionsChanged) console.log(`  ${instructionChangeLine(change)}`);
     if (answer.instructions.length > 0) {
       console.log("  instructions (follow these while you work it):");
