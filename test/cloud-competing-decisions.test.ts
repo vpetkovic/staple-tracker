@@ -60,6 +60,29 @@ async function race(field: "status" | "title") {
 
 for (const field of ["status", "title"] as const) {
   describe(`competing decisions about one ${field}`, () => {
+    it.each(["remote", "local"])("accepts a new decision on a sibling closed by a %s decision before upgrade", async (origin) => {
+      const { a, b, c, observer, records, decide, expectConvergence } = await race(field);
+      const bc = records(c).find(r => r.remoteDeviceId === b.deviceId)!;
+      if (origin === "remote") decide(a, c, "local");
+      else decide(c, a, "remote");
+      await sync(a, c);
+
+      // Generation 4 saved the log position on A-C alone, even after C
+      // pulled its own decision. Exercise B arriving both after the upgrade
+      // catch-up and in the tail just before that snapshot is read.
+      c.db.prepare("UPDATE sync_conflicts SET decided_seq = NULL WHERE id = ?").run(bc.id);
+      c.db.prepare("UPDATE meta SET value = '4' WHERE key = 'sync_applier_version'").run();
+      if (origin === "remote") expect((await c.sync()).caughtUp).not.toBeNull();
+      expect(c.db.prepare("SELECT resolution, decided_seq FROM sync_conflicts WHERE id = ?").get(bc.id))
+        .toEqual({ resolution: '"todo"', decided_seq: null });
+
+      expect(decide(b, c, "local")).toBe(bc.id);
+      await sync(b, c, a, observer);
+      await expectConvergence("blocked");
+      expect(c.db.prepare("SELECT resolved_by FROM sync_conflicts WHERE id = ?").get(bc.id))
+        .toEqual({ resolved_by: b.label });
+    });
+
     // C learns both decisions remotely. In the other race A closes both records
     // locally and only learns the log position of its decision on replay.
     it.each([

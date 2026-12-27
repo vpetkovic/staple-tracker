@@ -2209,7 +2209,11 @@ both records on the first decision and saves its `seq` on both. When the second
 decision arrives, C can tell it is later even though its record is already closed.
 A device deciding locally fills in the positions when it pulls its own decision.
 Until then, an earlier decision for a record it just closed cannot displace its
-choice. Equal timestamps don't order decisions, and an equal choice can still
+choice. Older clients left the position empty on sibling records even after
+sync. A decision is pending only if the journal shows this device made it
+and the record it named still lacks a position. The journal's field writes
+survive outbox compaction and show which other fields the decision settled.
+Equal timestamps don't order decisions, and an equal choice can still
 change the field if another decision intervened. This keeps the devices reading
 the log in agreement with a fresh snapshot (`test/cloud-competing-decisions.test.ts`).
 

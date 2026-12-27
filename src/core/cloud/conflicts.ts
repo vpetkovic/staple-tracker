@@ -1378,12 +1378,17 @@ function companionsFor(db: DatabaseSync, conflict: ConflictRecord, unit: MarkedU
   return chosen === null ? { ...kept.local, ...described } : kept.local;
 }
 
-/** A place can decide the status, and a mark its riders. The author's echo
- * must find the same fields that closed locally and on the other devices. */
+/** A place can decide the status, and a mark its riders. */
+function decisionRiders(entity: string, field: string): readonly { key: string; column: string }[] {
+  if (entity === "issue" && field === TICKET_FLOW) return [{ key: "status", column: "status" }];
+  return unitMarkedBy(entity, field)?.riders ?? [];
+}
+
+/** The author's echo must find the same fields that closed locally and on the other devices. */
 function decidedFields(entity: string, field: string, value: unknown, companions: Companions): [string, unknown][] {
   const fields: [string, unknown][] = [[field, value]];
-  if (entity === "issue" && field === TICKET_FLOW && typeof companions.status === "string") fields.push(["status", companions.status]);
-  for (const { key, column } of unitMarkedBy(entity, field)?.riders ?? []) {
+  for (const { key, column } of decisionRiders(entity, field)) {
+    if (key === "status" && typeof companions.status !== "string") continue;
     if (key in companions) fields.push([column, companions[key]]);
   }
   return fields;
@@ -2098,8 +2103,8 @@ function freeIdentifier(
  *
  * A decision closes every open record for its field. Two devices can decide
  * from different records, so each record closed must remember the decision's
- * log position. A null position on a closed record means our own decision is
- * still waiting to come back in the log.
+ * log position. Older clients left sibling records without a position, so
+ * only a journaled local decision waiting for its echo can stand without one.
  *
  * The conflict may be unknown here: a device that bootstrapped after the
  * disagreement never detected it. Recording a stranger's conflict from a
@@ -2188,7 +2193,7 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
       }
       return standing(decided ?? op.seq);
     }
-    if (decided === null || op.seq <= decided) return standing(decided);
+    if (decided === null ? pendingLocalDecision(db, existing) : op.seq <= decided) return standing(decided);
     // Even an identical choice is a new decision. An intervening decision
     // from another record may have changed the field since this one closed.
   }
@@ -2260,6 +2265,22 @@ function localDevice(db: DatabaseSync): string | null {
 function decidedSeq(db: DatabaseSync, id: string): number | null {
   const row = db.prepare("SELECT decided_seq FROM sync_conflicts WHERE id = ?").get(id) as { decided_seq: number | null } | undefined;
   return row?.decided_seq ?? null;
+}
+
+/**
+ * The journal records a local write against the conflict the decision named.
+ * That record gets its position on echo, even on older clients. Its field
+ * writes survive acknowledgement and compaction, and name the riders it sent.
+ */
+function pendingLocalDecision(db: DatabaseSync, record: ConflictRecord): boolean {
+  const writes = db.prepare(
+    `SELECT c.field, w.field AS key FROM sync_conflicts c
+       JOIN sync_field_writes w ON w.entity = 'conflict' AND w.entity_id = c.id
+      WHERE c.entity = ? AND c.entity_id = ? AND c.resolved_at = ? AND c.resolved_by IS ?
+        AND c.decided_seq IS NULL AND w.device_id = ? AND w.written_at = c.resolved_at`,
+  ).all(record.entity, record.entityId, record.resolvedAt, record.resolvedBy, localDevice(db)) as Array<{ field: string; key: string }>;
+  return writes.some(({ field, key }) => field === record.field ||
+    decisionRiders(record.entity, field).some(rider => rider.key === key && rider.column === record.field));
 }
 
 /**
