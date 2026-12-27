@@ -167,49 +167,75 @@ records a person's decision about the shared files.
 
 ### Inbox: what waits on you
 
-The work only a person can move, one row per thing: gates waiting on approval
-(resubmitted ones apart), blockers a person owns, tickets in review, pull requests
-with failing checks, open tickets whose pull request merged, tickets made
-ready again because their blockers in other workspaces closed, stopped autopilot
-runs, live runs whose driver stopped (they take nothing until a driver attaches or
-you stop them), claims silent past `queue.silentClaimMinutes`, and sync conflicts.
+**Needs you** opens first. Its count is the number of decisions due in the
+selected workspace. On *All workspaces*, a decision shared across workspaces
+counts once. A dot means there is something new. Opening the list can clear
+the dot. Answering a request clears it from the count.
 
-**Agreement revoked** names work already under way when a producer withdrew
-agreement or was cancelled. **Overlap** names tickets changing the same files.
-Open the ticket drawer to see the notice and **For agents** to read the
-guidance the agent gets. Milestone stream cards also mark speculative work.
+Switch tabs beside the **Inbox** title. Each tab groups related items under
+headings you can fold. Staple remembers those choices by workspace and tab
+in this browser. Higher priority comes
+first within a group, then the oldest item. If a workspace cannot be read or
+the latest refresh failed, the page warns that the count may be incomplete.
 
-A row says what it is, why it waits and for how long. A blocker you own prints what
-you have to do. Click a row to act on it: a gate, a review or a blocker opens the
-ticket, a stopped or stalled run opens the run, and a sync conflict opens in place
-with both values and asks which to keep. A silent claim only opens the ticket;
-taking work over stays explicit. Rows you can clear without acting (a stopped run,
-a ticket made ready again) have a dismiss button.
+| Tab | What appears | How to move it along |
+| --- | --- | --- |
+| **Needs you** | Approvals, blocks you own, sync conflicts, reviews, merged PRs, external issues, coordination and source changes, urgent follow-ups and run recovery | Use the action on each row. Read marks never answer a decision. |
+| **Waiting** | Another owner's request, pending checks, drafts, quiet claims, release requests and snoozed decisions | Inspect the work or wait for the owner, check or reminder. A quiet claim still belongs to its holder. |
+| **Updates** | Advisory file overlaps, cleared dependencies, routine run summaries and stale follow-ups | Read what matters. Mark one, a group or the whole tab read. Use **Undo** or open **Read** to restore updates. |
 
-Sections fold. Rows that are new since you last looked carry a dot, and so does
-the *Inbox* row in the rail. The count beside *Inbox* is every workspace's total;
-a page narrowed to one workspace says how many more wait elsewhere. With a ticket
-open from the Inbox, the drawer's previous and next walk the list, and it moves to
-the next row when the one you were on leaves.
+**Approvals and blocks.** Staple uses the name you chose in the browser or
+the computer's `humanName` to route named requests. With no identity set,
+approvals and blocks stay visible. Open a ticket to approve, request changes
+or deal with the blocking action. A pickup hold and a separate block on the
+same ticket each have their own row and owner. Choose **Resolve hold** to
+inspect the ticket or record how you resolved the hold. Lifting it leaves
+other blockers and approvals in force. A sync conflict asks you to compare
+the values and choose one.
 
-**A notification when a row arrives.** Off until you turn it on, in *Settings → This
-computer → Notify me when the Inbox gains a row* (or `staple config set
-attentionNotifications true`). With it on, an open Staple page raises a desktop
-notification for each new row, titled with the ticket and the kind of row, and
-clicking it brings the tab forward with the ticket open. A poll, a reload or a
-second tab showing the same rows does not notify again; a row that leaves and comes
-back does. Turning it on asks the browser for permission; if the browser blocks
-notifications, Settings says so beside the toggle. The Inbox stays the record:
-turning the notification on or off never changes what is on it.
+**Reviews and reports.** A failing check replaces the generic review prompt
+for that PR. Other PRs on the ticket that are ready for review stay visible.
+Check the saved head and read time before acting. Inspect failures assigned
+to you and triage unassigned failures. A failure with a named owner stays in
+**Waiting** until your viewer name matches the owner. After a merge,
+verify what landed before finishing the ticket. **Preview** an external issue
+to create a task, link an existing one or ignore the report for the workspace.
 
-| Keys | Does |
+**Coordination and recovery.** A [file overlap](queue.md#file-overlaps)
+only needs a decision here when it holds pickup. Open the comparison to
+check both tickets and the files involved. For a source change, expand the
+row to assess the affected tickets. For a stalled driver, inspect the run and
+reattach or stop it. Once you have triaged a stopped run or urgent finding,
+**Mark handled** asks you to confirm removing that notice from the workspace.
+It leaves the run stopped or the finding open.
+
+**Personal reminders.** Where **Snooze** is available, move a decision to
+**Waiting** for an hour or until 9 AM tomorrow in your local time. Use
+**Wake now** to bring it back sooner. A group can be snoozed when every
+item qualifies. Rerunning checks on the same review leaves its reminder in
+place. A new request, owner or PR head can bring work back early.
+Snoozes and read marks are local to this browser and shared across its tabs.
+**Dismiss** on an eligible update removes the notice from the workspace.
+
+**Notifications.** Turn on *Notify me when a decision needs me* in Settings
+or run `staple config set attentionNotifications true`. An open page asks
+the browser for permission when you turn the setting on there. The first
+read sets the baseline. New decisions and reminders coming due can then
+raise desktop notifications. Polls and reloads do not repeat them.
+
+| Keys | Action |
 | --- | --- |
-| `↑` `↓` or `k` `j` | move between rows |
-| Enter | act on the row |
-| `e` | dismiss a row that can be dismissed |
-| `→` `←` | open or close a sync conflict |
+| Left / Right on the tabs | Switch tabs |
+| ↑ / ↓ or `k` / `j`, Home / End | Move between visible rows |
+| Enter or Space | Follow the row's action |
+| → / ← | Expand or collapse details |
+| `r` | Mark an update read or unread |
+| `e` | Dismiss an eligible notice on Updates |
 
-`staple attention` prints the same rows.
+The drawer's previous and next follow the visible tickets. When a decision
+leaves the list, the drawer advances to another ticket if one remains.
+`staple attention` and the MCP tool show the underlying events before
+personal routing, grouping, read marks and reminders.
 
 ## 5. Graph: how work depends on work
 
@@ -353,7 +379,7 @@ adds **Plan** after Overview. An unpromoted idea starts on Plan and skips Overvi
 | --- | --- |
 | **Overview** | Read the description, criteria, stage in its flow, latest worklog, blockers, code and latest comment. |
 | **Plan** | Check the schedule, decisions and proposed work where a plan exists. |
-| **Activity** | Write a comment at the top. Events and comments start newest first. Your preferred order is remembered. An unsent comment stays with this ticket for the browser session and clears when sent. With the [Retract mistaken output](configuration.md#labs-experiments) experiment on, **Retract** on a comment asks for a reason and takes it out of what agents read; on a task that has been through a review it warns first that a decision the comment may record stands. **Show retracted** lists what was taken back with who, when and why, and **Restore** brings one back. |
+| **Activity** | Write a comment at the top. Events and comments start newest first. Your preferred order is remembered. An unsent comment stays with this ticket for the browser session and clears when sent. With the [Retract mistaken output](configuration.md#labs-experiments) experiment on, **Retract** on a comment asks for a reason and takes it out of what agents read; on a task that has been through a review it warns first that a decision the comment may record stands. **Show retracted** lists what was taken back with who, when and why, and **Restore** brings one back. An actor's name opens **Retract their work…**: everything they wrote from the day of that line on, or in the window you set, taken back [in one go](cli.md#retract-an-actors-work) after a preview. |
 | **Documents** | Read a document, compare revisions or restore a version. With the Labs experiment *Retract mistaken output* on, **Revert** goes back to a revision and asks why, and a document can be retracted: agents, search and the plan stop reading it. **Retracted** lists those with who, when and why, and **Restore** brings one back if it still fits the ticket ([the rules](cli.md#take-a-document-back)). |
 | **Files** | Images load as you scroll through the grid. Open an image in the lightbox or a supported file in the preview panel. Tab stays inside the viewer. Escape closes it and returns focus to the file. |
 | **Connections** | Follow parent and child tasks, dependencies, pull requests and issues. Old **External links** and **Map** links still take you to the matching section or map here. |
@@ -380,6 +406,8 @@ With the `retraction` [Labs experiment](configuration.md#labs-experiments) on, `
 also has **Void…**, for a ticket, epic or idea that should never have existed. It shows
 what goes with it and what changes elsewhere, or what stops it, and asks for a reason.
 A voided ticket leaves every list and count, and opens from its link with who voided it, when and why, and **Restore**.
+On an epic that Scaffold made, `⋯` has **Undo scaffold…** too: it voids the tasks the scaffold made
+and makes the epic an idea again, at the same address ([Undo a scaffold](plan.md#undo-a-scaffold)).
 **Show voided** (⊘, beside Done on Tasks and beside the filter on Plan) lists what was voided above
 the rest, each with a badge and who, when and why. On a phone it is the last row of Tasks' Filter
 menu and beside Plan's open filter (with the unified workflow, in Features' **⋯** menu). It is off each time the page loads,

@@ -39,7 +39,7 @@ let browser: Browser;
 const stores = new Map<string, WorkspaceStore>();
 
 /** Each test has a workspace of its own, so what one publishes is not another's. */
-const SLUGS = ["mode", "keys", "drag", "wrong", "leave", "conflict", "publish", "race", "versions", "proposal", "stale", "copy", "phone", "newer", "routes", "older", "reuse", "removed", "typing", "names", "shared", "test"] as const;
+const SLUGS = ["mode", "keys", "drag", "wrong", "leave", "conflict", "publish", "race", "versions", "proposal", "stale", "copy", "phone", "newer", "routes", "older", "reuse", "removed", "typing", "names", "shared", "moves", "test"] as const;
 type Slug = (typeof SLUGS)[number];
 
 beforeAll(async () => {
@@ -51,7 +51,7 @@ beforeAll(async () => {
   for (const slug of SLUGS) {
     const { store } = initWorkspace({ global: true, slug });
     stores.set(slug, store);
-    if (slug !== "copy") publish(store, { ...oneLine, name: "Build and review" }, { scope: "workspace" });
+    if (slug !== "copy" && slug !== "moves") publish(store, { ...oneLine, name: "Build and review" }, { scope: "workspace" });
   }
   ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
@@ -581,26 +581,34 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     // What is unsaved is saved on the way.
     await page.locator("[data-publish]").click();
     const dialog = page.locator("[data-publish-dialog]");
-    await dialog.locator("[data-move-table]").waitFor();
+    await dialog.locator("[data-move-summary]").waitFor();
     expect(await dialog.evaluate((each) => { const { width, height } = each.getBoundingClientRect(); return [width, height]; })).toEqual([920, 580]);
     expect(await dialog.innerText()).toMatch(/Publish Build and review v2[\s\S]*Changes since v1[\s\S]*Stage removed: Checks[\s\S]*Build: done goes to Review, not Checks[\s\S]*Not tested[\s\S]*3 active\. Finished tickets keep their version\./);
-    expect(await dialog.locator("[data-move-row]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-move-row")))).toEqual([building.ref, checking.ref, staying.ref]);
     // Every one of them unless the workspace says otherwise.
     expect(await dialog.locator('[data-move-choice="all"]').getAttribute("aria-pressed")).toBe("true");
     const now = dialog.locator("[data-publish-now]");
     expect(await now.innerText()).toBe("Publish v2 and move 3");
     expect(await now.isDisabled()).toBe(true);
-    expect(await dialog.innerText()).toContain("Write what changed to publish.");
-    await page.getByLabel("What changed").fill("Checks fold into the build.");
+    // What is missing leads to its field.
+    await dialog.locator("[data-publish-missing]").focus();
+    await button(page, "Write what changed to publish.").click();
+    await page.keyboard.type("Checks fold into the build.");
     expect(await now.isDisabled()).toBe(true);
-    expect(await dialog.innerText()).toContain(`Choose where ${checking.ref} goes.`);
-    const row = dialog.locator(`[data-move-row="${checking.ref}"]`);
-    expect([await row.getAttribute("aria-invalid"), await row.innerText()]).toEqual(["true", expect.stringContaining("Checks is not in v2")]);
+    expect(await dialog.locator('[data-move-group="Checks"]').innerText()).toContain(`${checking.ref} is at Checks, which v2 does not have.`);
     await dialog.locator('[data-move-choice="choose"]').click();
-    await dialog.getByLabel(`Move ${staying.ref}`).uncheck();
-    await row.locator('[role="combobox"]').click();
-    await page.getByRole("option", { name: "Build" }).click();
-    expect(await now.innerText()).toBe("Publish v2 and move 2");
+    // The one with an answer to give comes first.
+    expect(await dialog.locator("[data-move-row]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-move-row")))).toEqual([checking.ref, building.ref, staying.ref]);
+    expect([await dialog.locator("[data-move-guide]").innerText(), await now.innerText(), await now.isDisabled()]).toEqual(["1 still needs a version.", "Publish v2 and move 2", true]);
+    const pick = async (selector: string, option: string) => {
+      await dialog.locator(selector).click();
+      await page.getByRole("option", { name: option, exact: true }).click();
+    };
+    await pick(`[data-move-version="${staying.ref}"]`, "Stay on v1");
+    await pick(`[data-move-version="${checking.ref}"]`, "Move to v2");
+    expect([await dialog.locator("[data-move-guide]").innerText(), await now.isDisabled()]).toEqual(["1 still needs a stage.", true]);
+    expect(await dialog.locator(`[data-move-row="${checking.ref}"]`).innerText()).toContain("Checks is not in v2");
+    await pick(`[data-move-target="${checking.ref}"]`, "Build");
+    expect([await dialog.locator("[data-move-guide]").innerText(), await now.innerText(), await now.isDisabled()]).toEqual(["2 move to v2, 1 stays.", "Publish v2 and move 2", false]);
     await button(page, "Show the stored form").click();
     await dialog.locator('[data-diff-line="remove"]').first().waitFor();
     await now.click();
@@ -641,6 +649,7 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     expect(detailOf(store).published!.number).toBe(1);
     expect(ticketFlowState(store.db, first.id)!.flowVersionId).toBe(detailOf(store).published!.versionId);
     // It is listed where it is now, and what was written stands.
+    await dialog.locator('[data-move-choice="choose"]').click();
     await soon(() => dialog.locator(`[data-move-row="${second.ref}"]`).innerText()).toContain("Checks");
     expect(await page.getByLabel("What changed").inputValue()).toBe("Five rounds");
     await button(page, "Cancel").click();
@@ -650,7 +659,7 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     await page.reload();
     await editing(page).waitFor();
     await page.locator("[data-publish]").click();
-    await dialog.locator("[data-move-table]").waitFor();
+    await dialog.locator("[data-move-summary]").waitFor();
     expect(await dialog.locator('[data-move-choice="none"]').getAttribute("aria-pressed")).toBe("true");
     await page.getByLabel("What changed").fill("Five rounds");
     expect(await dialog.locator("[data-publish-now]").innerText()).toBe("Publish v2");
@@ -1052,12 +1061,11 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     await page.locator('[data-goes-to="0"]').click();
     await page.getByRole("option", { name: "Check 2", exact: true }).click();
     await page.locator("[data-publish]").click();
-    const row = page.locator(`[data-move-row="${ticket.ref}"]`);
-    await soon(() => row.innerText()).toContain("Check is not in v4");
-    expect(await row.getAttribute("aria-invalid")).toBe("true");
+    const lost = page.locator('[data-move-group="Check"]');
+    await soon(() => lost.innerText()).toContain(`${ticket.ref} is at Check, which v4 does not have.`);
     await page.getByLabel("What changed").fill("End to end");
     expect(await page.locator("[data-publish-now]").isDisabled()).toBe(true);
-    await row.locator('[role="combobox"]').click();
+    await lost.locator('[role="combobox"]').click();
     await page.getByRole("option", { name: "Build", exact: true }).click();
     await page.locator("[data-publish-now]").click();
     await page.locator("[data-published-notice]").waitFor();
@@ -1224,5 +1232,94 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     expect(detailOf(store).draft).toBeNull();
     expect(errors).toEqual([]);
     await close();
+  });
+
+  it("says in the body of the publish dialog what each way of moving tickets asks, and scrolls it on a phone", async () => {
+    // Fourteen: five begun before any flow applied, five at a stage the draft drops, four at stages it keeps.
+    const store = stores.get("moves")!;
+    const before = Array.from({ length: 5 }, (_, at) => claim(store, `Begun early ${at}`));
+    const named = { ...oneLine, name: "Build and review" };
+    const flow = publish(store, named, { scope: "workspace" });
+    const dropped = Array.from({ length: 5 }, (_, at) => claim(store, `At checks ${at}`));
+    for (const { id } of dropped) await recordOutcome(store, id, { outcome: "done" }, { actor: "claude" });
+    const kept = Array.from({ length: 4 }, (_, at) => claim(store, `Being built ${at}`));
+    const without = withStage("build", { outcomes: [path("pass", "review", { name: "done" })] }, named);
+    writeFlows(store, { action: "draft", flow, stored: serializeFlow({ ...without, stages: without.stages.filter(({ id }) => id !== "checks") }), baseRevision: detailOf(store).revision }, SAM);
+
+    // As tall as a phone's browser leaves it.
+    for (const options of [{ ...PHONE, viewport: { width: 390, height: 664 } }, DESK]) {
+      const { page, errors, close } = await open("moves", "&mode=edit", options);
+      const width = options.viewport!.width;
+      await page.locator("[data-publish]").click();
+      const dialog = page.locator("[data-publish-dialog]");
+      await dialog.locator("[data-move-summary]").waitFor();
+      await page.getByLabel("What changed").fill("Checks fold into the build.");
+      const now = dialog.locator("[data-publish-now]");
+      const state = async () => [await now.innerText(), await now.isEnabled()];
+      const choose = (id: string) => dialog.locator(`[data-move-choice="${id}"]`).click();
+      const pick = async (selector: string, option: string) => {
+        await dialog.locator(selector).click();
+        await page.getByRole("option", { name: option, exact: true }).click();
+      };
+      /** Nothing under the tickets' heading is cut: each box shows all it holds, and the footer stands at the foot. */
+      const whole = () => dialog.evaluate((each) => {
+        const foot = each.querySelector("[data-publish-footer]")!.getBoundingClientRect();
+        const edge = each.getBoundingClientRect();
+        // What a focus or a script would shift the whole dialog by.
+        each.scrollTop = 500;
+        const shifted = each.scrollTop;
+        each.scrollTop = 0;
+        const boxes = [...each.querySelectorAll<HTMLElement>("[data-move-summary], [data-move-group], [data-move-guide], [data-move-list]")];
+        return { shifted, foot: Math.round(edge.bottom - foot.bottom) <= 1, cut: boxes.filter((box) => box.scrollHeight - box.clientHeight > 1).length, least: Math.min(...boxes.map((box) => box.clientHeight)) };
+      });
+      const fine = { shifted: 0, foot: true, cut: 0, least: expect.any(Number) };
+
+      expect(await dialog.locator("[data-publish-footer]").evaluate((foot) => [...foot.childNodes].map((each) => [each.nodeName, each.textContent])), String(width)).toEqual([["BUTTON", "Cancel"], ["BUTTON", "Publish v2 and move 14"]]);
+      // All: a line, and one question for each reason a ticket has no stage to keep.
+      expect(await dialog.locator("[data-move-summary]").innerText()).toBe("14 active tickets move to v2.");
+      expect(await dialog.locator("[data-move-row]").count()).toBe(0);
+      expect((await dialog.locator("[data-move-group]").allInnerTexts()).map((words) => words.split("\n")[0])).toEqual(["5 began before this flow applied, so they have no stage yet.", "5 are at Checks, which v2 does not have."]);
+      expect(await state()).toEqual(["Publish v2 and move 14", false]);
+      expect(await whole()).toEqual(fine);
+      await pick('[data-move-group=""] [role="combobox"]', "Review");
+      expect(await state()).toEqual(["Publish v2 and move 14", false]);
+      await pick('[data-move-group="Checks"] [role="combobox"]', "Build");
+      expect(await state()).toEqual(["Publish v2 and move 14", true]);
+
+      // None: a line.
+      await choose("none");
+      expect(await dialog.locator("[data-move-summary]").innerText()).toBe("They stay as they are.");
+      expect(await state()).toEqual(["Publish v2", true]);
+      expect(await whole()).toEqual(fine);
+
+      // Choose: what was said for all of them stands, and the list is as tall as its tickets.
+      await choose("choose");
+      expect(await state()).toEqual(["Publish v2 and move 14", true]);
+      await pick(`[data-move-version="${before[0]!.ref}"]`, "Leave as it is");
+      expect([await dialog.locator("[data-move-guide]").innerText(), await state()]).toEqual(["13 move to v2, 1 stays.", ["Publish v2 and move 13", true]]);
+      expect((await dialog.locator("[data-move-list]").boundingBox())!.height).toBeGreaterThan(14 * 50);
+      expect(await whole()).toEqual(fine);
+      // The last of them can be read above the footer.
+      const last = dialog.locator(`[data-move-row="${kept[3]!.ref}"]`);
+      // Wheeled there, which only what a person can scroll follows.
+      const list = (await dialog.locator("[data-move-choice='choose']").boundingBox())!;
+      await page.mouse.move(list.x, Math.min(list.y, 500));
+      await page.mouse.wheel(0, 5000);
+      await soon(() => last.evaluate((row) => row.getBoundingClientRect().bottom <= row.closest("[data-publish-dialog]")!.querySelector("[data-publish-footer]")!.getBoundingClientRect().top)).toBe(true);
+      if (width < 768) {
+        expect(await dialog.evaluate((each) => { const { x, y, width, height } = each.getBoundingClientRect(); return [x, y, width, height]; })).toEqual([0, 0, 390, 664]);
+        expect(await dialog.locator('[role="combobox"], textarea').evaluateAll((all) => [...new Set(all.map((each) => getComputedStyle(each).fontSize))])).toEqual(["16px"]);
+      }
+
+      // Opened afresh, those with no stage to keep wait to be asked.
+      await button(page, "Cancel").click();
+      await page.locator("[data-publish]").click();
+      await dialog.locator("[data-move-summary]").waitFor();
+      await page.getByLabel("What changed").fill("Checks fold into the build.");
+      await choose("choose");
+      expect([await dialog.locator("[data-move-guide]").innerText(), await state()]).toEqual(["10 still need a version.", ["Publish v2 and move 4", false]]);
+      expect(errors).toEqual([]);
+      await close();
+    }
   });
 });

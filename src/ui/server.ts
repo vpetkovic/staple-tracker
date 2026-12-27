@@ -22,7 +22,7 @@ import { dataVersion, stmt } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
 import { ticketCoordination } from "../core/coordination/resolver.js";
 import { listGroupedMilestoneRuns, pauseMilestoneRunGroup, repositoryOf, stopMilestoneRunGroup, type MilestoneRunGroup } from "../core/coordination/milestone-runs.js";
-import { detectObservedOverlaps, listWorkspaceOverlaps, recordOverlapDecision, type OverlapPair, type OverlapScan } from "../core/coordination/overlap.js";
+import { detectObservedOverlaps, listWorkspaceOverlaps, recordOverlapDecision, validateWebOverlap, type OverlapPair, type OverlapScan } from "../core/coordination/overlap.js";
 import type { OverlapNotice } from "../core/coordination/standing.js";
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
@@ -907,10 +907,12 @@ function personActor(body: Record<string, unknown>): string {
   return actor;
 }
 
-/** The record this one was voided with, when it is another's void that took it along. */
-function voidedWith(store: WorkspaceStore, issue: Pick<Issue, "id" | "voided">): { voidedWith?: { id: string; identifier: string; title: string } } {
+/** The record this one was voided with, when it is another's void that took it along, and whether a restore brings it back. */
+function voidedWith(store: WorkspaceStore, issue: Pick<Issue, "id" | "voided">): { voidedWith?: { id: string; identifier: string; title: string }; scaffoldUndone?: string } {
   const root = issue.voided && issue.voided.root !== issue.id ? store.issuesById([issue.voided.root]).get(issue.voided.root) : undefined;
-  return root ? { voidedWith: { id: root.id, identifier: root.identifier, title: root.title } } : {};
+  // The idea to scaffold again, when that and not a restore is the way back.
+  const undone = issue.voided ? store.scaffoldUndone(issue.id) : null;
+  return { ...(root ? { voidedWith: { id: root.id, identifier: root.identifier, title: root.title } } : {}), ...(undone === null ? {} : { scaffoldUndone: undone }) };
 }
 
 /** A required string field of a POST body, refused as `validation` when it is missing. */
@@ -3082,6 +3084,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname === "/api/void" ||
           url.pathname === "/api/void/preview" ||
           url.pathname === "/api/void/restore" ||
+          /** Undoing a scaffold made by mistake, and what that would take. */
+          url.pathname === "/api/unscaffold" ||
+          url.pathname === "/api/unscaffold/preview" ||
+          /** Taking back everything one actor wrote in a time window, and what that would take. */
+          url.pathname === "/api/retract-actor" ||
+          url.pathname === "/api/retract-actor/preview" ||
           /** Every change to a flow. `/api/flows` and the `/api/flow/…` beside it are the reads. */
           url.pathname === "/api/flow/write" ||
           url.pathname === "/api/flow/record" ||
@@ -3119,6 +3127,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname === "/api/overlaps/decide" ||
           /** Dismissing an attention row. `/api/attention` is the read and is not this path. */
           url.pathname === "/api/attention/dismiss" ||
+          url.pathname === "/api/attention/resolve-hold" ||
           /**
            * The queue's mutating verbs (STA-168). `/api/queue` and
            * `/api/queue/next` are READS and are deliberately NOT in this list, so
@@ -3346,8 +3355,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname !== "/api/overlaps/decide" &&
           // A relation check takes a POST body but never changes the graph.
           url.pathname !== "/api/relations/check" &&
-          // Nor does reading what a void would take.
+          // Nor does reading what a void, undoing a scaffold, or taking an actor's work back would take.
           url.pathname !== "/api/void/preview" &&
+          url.pathname !== "/api/unscaffold/preview" &&
+          url.pathname !== "/api/retract-actor/preview" &&
           // Runtime settings and jobs are local to this machine.
           !url.pathname.startsWith("/api/update/") &&
           // A dismissal is a local event, like the cross_blockers_resolved event it answers.
@@ -7200,7 +7211,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         if (body.decision !== "defer" && body.decision !== "proceed") {
           throw new StapleError("validation", "decision is defer or proceed.", { field: "decision" });
         }
-        const decision = recordOverlapDecision(handle.store, { ...overlapInput(body), decision: body.decision, actor: personActor(body), person: { via: "web" } });
+        const input = { ...overlapInput(body), decision: body.decision, actor: personActor(body), person: { via: "web" } } as const;
+        validateWebOverlap(handle.store, input, body.inboxVersion);
+        const decision = recordOverlapDecision(handle.store, input);
         json(res, 200, { decision, overlaps: listWorkspaceOverlaps(handle.store, { openByPath: coordinationReaders() }).overlaps });
         return;
       }
@@ -7243,7 +7256,36 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
         // The list is synchronous: read where the sources stand first, so Behind its source is current.
         await primeStanding(targets.map((h) => h.store), { openByPath: coordinationReaders() });
-        json(res, 200, attentionList(targets.map((h) => ({ slug: h.slug, store: h.store })), { ...incoming.preferences(), peers: integrationWorkspaces() }));
+        const list = attentionList(targets, { ...incoming.preferences(), peers: integrationWorkspaces() });
+        // allHandles skips a database it could not open. Keep its failure in the hub read
+        // so a partial result cannot claim Inbox zero or drop that workspace's reminders.
+        if (options.hub && !wanted) {
+          for (const [workspace, { problem }] of unreadable) {
+            list.workspaces.push(workspace);
+            list.failed.push({ workspace, message: problem });
+          }
+        }
+        json(res, 200, list);
+        return;
+      }
+
+      // Resolve the exact hold the person saw. The status version changes even when a
+      // hold is lifted and replaced with the same wording before the next poll.
+      if (url.pathname === "/api/attention/resolve-hold") {
+        const { ws, issueId, statusVersion, comment, actor } = await readBody(req);
+        if (typeof ws !== "string" || !ws || typeof issueId !== "string" || !issueId ||
+            typeof statusVersion !== "number" || !Number.isSafeInteger(statusVersion) || typeof comment !== "string" || !comment.trim()) {
+          throw new StapleError("validation", "Choose a current hold and enter a resolution note.");
+        }
+        const handle = handleFor(ws);
+        if (handle.slug !== ws || handle.store.getIssue(issueId).id !== issueId) {
+          throw new StapleError("validation", "Choose the original ticket and workspace for this hold.");
+        }
+        const issue = handle.store.updateIssue(issueId, {
+          expectedStatusVersion: statusVersion, pickupHold: null, comment: comment.trim(),
+        }, personActor({ actor }));
+        syncTargets(res, options.hub ? [handle.slug] : [undefined]);
+        json(res, 200, { ref: issue.identifier });
         return;
       }
 
@@ -7252,26 +7294,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const body = await readBody(req);
         const handle = handleFor((body.ws as string) || undefined);
         const target = typeof body.target === "string" ? body.target : "";
-        /**
-         * Dismissing an Overlap Inbox row is Proceed anyway (DESIGN-SPEC §4.13): the pair and its
-         * exact files are recorded as a person's decision, so the row does not come back.
-         */
-        const overlap = body.overlap && typeof body.overlap === "object" ? (body.overlap as Record<string, unknown>) : body.kind === "overlap" ? body : null;
-        if (overlap === null) {
-          json(res, 200, { dismissed: dismissAttention(handle.store, target, bodyActor(body), { slug: handle.slug }) });
-          return;
+        // Older pages sent an implicit Proceed here. Only the explicit decision route
+        // may authorize an overlap, even if this request still carries the entire pair.
+        if (body.kind === "overlap" || body.overlap || target.startsWith(handle.slug + "/overlap/")) {
+          throw new StapleError("validation", "Review the overlap to defer a ticket or allow the work to proceed.");
         }
-        const decision = recordOverlapDecision(handle.store, { ...overlapInput(overlap), decision: "proceed", actor: personActor(body), person: { via: "web" } });
-        let dismissed: ReturnType<typeof dismissAttention> | null = null;
-        if (target.trim()) {
-          try {
-            dismissed = dismissAttention(handle.store, target, bodyActor(body), { slug: handle.slug });
-          } catch (error) {
-            // The decision already took the row off: an overlap row is not one the list dismisses itself.
-            if (!(error instanceof StapleError) || (error.code !== "not_found" && error.code !== "validation")) throw error;
-          }
-        }
-        json(res, 200, { dismissed, decision });
+        json(res, 200, { dismissed: dismissAttention(handle.store, target, bodyActor(body), { slug: handle.slug, allowOverlap: false }) });
         return;
       }
 
@@ -7792,6 +7820,44 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             throw new StapleError("validation", "Preview it first, and confirm with the preview's fingerprint (expect).", { field: "expect" });
           }
           return voids.void(ref, { reason: typeof body.reason === "string" ? body.reason : "", expect: body.expect }, personActor(body), person);
+        });
+        json(res, 200, result);
+        return;
+      }
+
+      /** Undoing a scaffold (`core/unscaffold.ts`): the epic's Undo scaffold, the page's person. The preview writes nothing. */
+      if (url.pathname === "/api/unscaffold" || url.pathname === "/api/unscaffold/preview") {
+        const body = await readBody(req);
+        const ref = bodyText(body, "ref");
+        const unscaffolds = handleFor(body.ws as string | undefined).store.unscaffolds();
+        const result = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => {
+          if (url.pathname === "/api/unscaffold/preview") return unscaffolds.preview(ref);
+          if (typeof body.expect !== "string" || body.expect === "") {
+            throw new StapleError("validation", "Preview it first, and confirm with the preview's fingerprint (expect).", { field: "expect" });
+          }
+          return unscaffolds.unscaffold(ref, { reason: typeof body.reason === "string" ? body.reason : "", expect: body.expect }, personActor(body), { person: { via: "ui" } });
+        });
+        json(res, 200, result);
+        return;
+      }
+
+      /**
+       * Taking back everything one actor wrote in a time window (`core/actor-retraction.ts`), the page's
+       * person. `targetActor` is whose work it is; `actor`, as on every write, is who takes it back.
+       */
+      if (url.pathname === "/api/retract-actor" || url.pathname === "/api/retract-actor/preview") {
+        const body = await readBody(req);
+        const window = {
+          actor: bodyText(body, "targetActor"),
+          since: bodyText(body, "since"),
+          until: typeof body.until === "string" ? body.until : null,
+          except: Array.isArray(body.except) ? body.except.filter((ref): ref is string => typeof ref === "string") : [],
+        };
+        const retractions = handleFor(body.ws as string | undefined).store.actorRetractions();
+        const by = personActor(body);
+        const result = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => {
+          if (url.pathname === "/api/retract-actor/preview") return retractions.preview(window, by);
+          return retractions.retract(window, { reason: typeof body.reason === "string" ? body.reason : "", expect: typeof body.expect === "string" ? body.expect : null }, by, { person: { via: "ui" } });
         });
         json(res, 200, result);
         return;

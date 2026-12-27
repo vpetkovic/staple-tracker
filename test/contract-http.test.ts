@@ -449,9 +449,10 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       // Annual Wrapped year-in-review reads (GET-only); `test/analytics-wrapped-http.test.ts`.
       "/api/analytics/wrapped",
       "/api/analytics/wrapped/years",
-      // The attention list (core/attention.ts): the read, and the one dismissal write.
+      // The attention list (core/attention.ts): the read, notice dismissal and pickup hold resolution.
       "/api/attention",
       "/api/attention/dismiss",
+      "/api/attention/resolve-hold",
       /**
        * One action over the Tasks tree's selection (src/ui/batch-actions.ts): POST-only, each
        * row written with its single-row operation. `test/ui-batch-actions.test.ts` pins it.
@@ -993,6 +994,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
        * `test/phase4-http-api.test.ts` pins both.
        */
       "/api/retract",
+      // Taking back everything one actor wrote, and what that would take: behind the `retraction` experiment (test/actor-retraction-surfaces.test.ts).
+      "/api/retract-actor",
+      "/api/retract-actor/preview",
       "/api/retractable",
       "/api/revisions",
       /**
@@ -1022,6 +1026,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/sources/detect",
       "/api/sources/verify",
       "/api/timing/quality",
+      // Undoing a scaffold and what that would take: behind the `retraction` experiment (test/unscaffold-surfaces.test.ts).
+      "/api/unscaffold",
+      "/api/unscaffold/preview",
       // The updater's request to make way for the selected runtime: this computer only, with the
       // token in the header (test/updates-restart.test.ts).
       "/api/update/restart",

@@ -33,7 +33,6 @@ import type {
 } from "./types";
 import type {
   AttentionList,
-  AttentionOverlapMeta,
   AttentionRow,
   MilestoneRunGroup,
   WorkspaceOverlaps,
@@ -143,7 +142,7 @@ import type {
 } from "./types";
 // Type-only, so the cycle with lib/settings.ts (which imports `getSettings`) is erased.
 import type { SettingExpectOp, SettingOp, WorkspaceSettingsEnvelope } from "./settings";
-import type { LabsReport, LabsWrite, VoidPreview } from "./types";
+import type { ActorRetraction, ActorRetractionPreview, LabsReport, LabsWrite, UnscaffoldPreview, VoidPreview } from "./types";
 import type {
   ComputerPolicyAnswer,
   ComputerPolicyInput,
@@ -1307,6 +1306,31 @@ export const voidRecord = (body: { ws: string; ref: string; reason: string; expe
 /** Bring a voided record back with everything voided with it; `notes` is what could not come back. */
 export const restoreVoided = (body: { ws: string; ref: string; actor?: string }) => postJson<{ notes: string[] }>("/api/void/restore", body);
 
+/** What undoing a scaffold would take, what it leaves, and every reason it is refused. Writes nothing. */
+export const previewUnscaffold = (body: { ws: string; ref: string }) => postJson<UnscaffoldPreview>("/api/unscaffold/preview", body);
+
+/** Undo a scaffold made by mistake, as the preview `expect` names showed it. */
+export const unscaffold = (body: { ws: string; ref: string; reason: string; expect: string; actor?: string }) =>
+  postJson<{ warnings: string[] }>("/api/unscaffold", body);
+
+/** Whose work, and from when to when. `until` left out: everything since. `except`: records to leave standing. */
+export interface ActorWindowBody {
+  ws: string;
+  targetActor: string;
+  since: string;
+  until?: string;
+  except?: string[];
+  /** Who takes it back. */
+  actor?: string;
+}
+
+/** Everything one actor wrote in a time window, what taking it back would do, and what is in the way. Writes nothing. */
+export const previewRetractActor = (body: ActorWindowBody) => postJson<ActorRetractionPreview>("/api/retract-actor/preview", body);
+
+/** Take it all back, or none of it, as the preview `expect` names showed it. */
+export const retractActor = (body: ActorWindowBody & { reason: string; expect: string }) =>
+  postJson<ActorRetraction & { warnings: string[] }>("/api/retract-actor", body);
+
 /** Raise a manual source's revision by hand, with a note (`staple source bump`). */
 export const bumpSource = (target: { ws: string; ref: string; message: string; actor?: string }) =>
   postJson<{ identifier: string; number: number; at: string; actor: string; message: string }>("/api/sources/bump", target);
@@ -1506,9 +1530,16 @@ export const assignProject = (target: { ws?: string; ref: string; project: strin
 export const getAttention = (params: { ws?: string } = {}, signal?: AbortSignal) =>
   request<AttentionList>(`/api/attention${qs(params)}`, signal ? { signal } : undefined);
 
+export const resolvePickupHold = (body: { ws: string; issueId: string; statusVersion: number; comment: string; actor?: string }) =>
+  request<{ ref: string }>("/api/attention/resolve-hold", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
 /** Take a dismissible attention row off the list: a ticket made ready by closed cross-workspace blockers, or a stopped run. */
-export const dismissAttention = (body: { ws: string; target: string; actor?: string; kind?: "overlap"; overlap?: AttentionOverlapMeta }) =>
-  request<{ dismissed: AttentionRow | null; decision?: OverlapDecision }>("/api/attention/dismiss", {
+export const dismissAttention = (body: { ws: string; target: string; actor?: string }) =>
+  request<{ dismissed: AttentionRow }>("/api/attention/dismiss", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),

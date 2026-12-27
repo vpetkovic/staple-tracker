@@ -130,6 +130,10 @@ export function coveredByPresets(state: FilterState, presets: readonly FilterPre
 // ---------------------------------------------------------------- "me"
 
 export const ME_STORAGE_KEY = "staple:me:v1";
+/** The browser only emits storage events in other tabs. */
+export function notifyViewerChanged() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("staple:viewer-changed"));
+}
 
 export function loadMe(store: Pick<Storage, "getItem"> | undefined = typeof localStorage === "undefined" ? undefined : localStorage): string | null {
   try {
@@ -146,6 +150,7 @@ export function saveMe(
   try {
     if (name) store?.setItem(ME_STORAGE_KEY, name);
     else store?.removeItem(ME_STORAGE_KEY);
+    notifyViewerChanged();
   } catch {
     /* private mode: remembered for this page load only */
   }

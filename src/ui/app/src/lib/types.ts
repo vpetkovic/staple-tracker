@@ -306,6 +306,65 @@ export interface VoidPreview {
   fingerprint: string;
 }
 
+/** One record whose scaffold is undone (src/core/unscaffold.ts `UnscaffoldedRecord`). */
+export interface UnscaffoldedRecord {
+  id: string;
+  title: string;
+  /** Its ticket number before; null on an idea that holds none. */
+  identifier: string | null;
+  /** Its permanent idea number, which it goes back to. */
+  number: string | null;
+  becomesIdea: boolean;
+}
+
+/** What `POST /api/unscaffold/preview` answers (src/core/unscaffold.ts `UnscaffoldPreview`). */
+export interface UnscaffoldPreview {
+  root: UnscaffoldedRecord;
+  /** The sub-ideas scaffolded under it as child epics, undone with it. */
+  subIdeas: UnscaffoldedRecord[];
+  /** Every task the scaffolds made, voided. */
+  records: VoidPreview["records"];
+  blockers: VoidPreview["blockers"];
+  /** What else goes, and what the scaffold touched and this leaves, as sentences. */
+  removes: string[];
+  keeps: string[];
+  fingerprint: string;
+}
+
+interface RetractedItem {
+  issueId: string;
+  identifier: string;
+  title: string;
+}
+
+/** What taking one actor's work back does, or did (src/core/actor-retraction.ts `ActorRetractionResult`). */
+export interface ActorRetraction {
+  actor: string;
+  since: string;
+  until: string | null;
+  /** The records left standing, by number. */
+  except: string[];
+  records: Array<RetractedItem & { records: VoidPreview["records"]; others: Array<{ identifier: string; title: string; createdBy: string | null }> }>;
+  scaffolds: Array<RetractedItem & Pick<UnscaffoldPreview, "root" | "subIdeas" | "records" | "removes" | "keeps">>;
+  comments: Array<RetractedItem & { commentId: string; at: string; excerpt: string; warning: string | null }>;
+  documents: Array<RetractedItem & { key: string; revision: number; to: number | null; toAuthor: string | null }>;
+  covered: { comments: number; documents: number };
+  /** Theirs on the tasks of an undone scaffold, which do not come back. */
+  onTasks: { comments: number; documents: number };
+  /** What somebody else, or they at another time, wrote on the records that go. */
+  hidden: Array<RetractedItem & { kind: "comment" | "document" | "file"; what: string; by: string | null; at: string }>;
+  removes: string[];
+  left: Array<RetractedItem & { what: string; why: string }>;
+  changes: { items: Array<{ kind: string; identifier: string | null; title: string | null; count: number; at: string }>; groups: number; total: number; disclosure: string };
+}
+
+/** What `POST /api/retract-actor/preview` answers. */
+export interface ActorRetractionPreview extends ActorRetraction {
+  /** `leave`: leaving it standing clears it. Else `needs` is what has to happen first. */
+  blockers: Array<VoidPreview["blockers"][number] & { leave: boolean; needs: string | null }>;
+  fingerprint: string;
+}
+
 export interface Issue {
   id: string;
   /**
@@ -1583,6 +1642,8 @@ export interface IssueDetail {
   childrenQueued: GateQueueEntry[];
   /** The record another's void took this one along with; absent when its own void, or none, is on it. */
   voidedWith?: { id: string; identifier: string; title: string };
+  /** The idea to scaffold again when the scaffold that made this voided ticket was undone: that is the way back, not a restore. */
+  scaffoldUndone?: string;
   gateReleases?: GateRelease[];
   /**
    * The milestone this issue counts toward: its own membership, else the nearest
@@ -4351,6 +4412,8 @@ export type RunGroupAction = ReturnType<MilestoneRunsModule["pauseMilestoneRunGr
 /** A person's Defer or Proceed on an overlap (`POST /api/overlaps/decide`). */
 export type OverlapDecision = import("../../../../core/coordination/overlap.js").OverlapDecision;
 export interface OverlapDecisionInput {
+  /** From the Inbox comparison. A new claim or a changed file set requires a fresh confirmation. */
+  inboxVersion?: string;
   /** The workspace of `issueId`: the ticket being deferred or let proceed. */
   ws?: string;
   issueId: string;
@@ -4548,8 +4611,9 @@ export interface CloudLinkJoinStarted extends CloudJoinStarted {
  * `label`, so a kind added to the core registry needs no change here.
  */
 export interface AttentionRow {
+  triage?: import("../../../../core/attention.js").AttentionTriage;
   incoming?: import("../../../../core/integrations/issue-inbox.js").IncomingReport;
-  /** An Overlap row's pair: what its dismissal (Proceed anyway) records, and the run it links. */
+  /** The exact evidence for a pair. Only an explicit decision affects scheduling. */
   meta?: AttentionOverlapMeta;
   key: string;
   workspace: string;

@@ -299,6 +299,10 @@ describe("an all-workspaces server with a database that will not open", () => {
     expect(row).toMatchObject({ state: "unreadable" });
     expect(row.problem).toMatch(/not a database/);
     expect(inventory.body.counts).toMatchObject({ total: 2, available: 1, unreadable: 1 });
+    const attention = (await get("/api/attention")).body;
+    expect(attention.workspaces).toContain("bolt-api");
+    expect(attention.failed).toMatchObject([{ workspace: "bolt-api" }]);
+    expect((await get("/api/attention?ws=acme-app")).body.failed).toEqual([]);
 
     // Mended: within the retry window the poll and bootstrap leave it alone; the list's next
     // fresh read (the Workspaces page opening) opens it again, and the list's version moves so
@@ -308,6 +312,7 @@ describe("an all-workspaces server with a database that will not open", () => {
     expect((await get("/api/bootstrap")).body.workspaces.map((w: { slug: string }) => w.slug)).toEqual(["acme-app"]);
     const stale = (await get("/api/poll")).body.registryVersion;
     expect((await get("/api/hub/workspaces")).body.counts).toMatchObject({ available: 2, unreadable: 0 });
+    expect((await get("/api/attention")).body.failed).toEqual([]);
     expect((await get("/api/poll")).body.registryVersion).not.toBe(stale);
     expect((await get("/api/issues?ws=bolt-api")).body.map((r: { issue: { title: string } }) => r.issue.title)).toEqual(["Bolt item"]);
     expect((await get("/api/bootstrap")).body.workspaces.map((w: { slug: string }) => w.slug)).toEqual(["acme-app", "bolt-api"]);
