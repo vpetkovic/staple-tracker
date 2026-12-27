@@ -5,10 +5,12 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { ViewName } from "@/lib/session";
-import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
+import { SessionContext, type ViewName } from "@/lib/session";
+import { fakeSession } from "@/views/fake-session";
 import { NO_QUEUE_STATUS, autopilotStatus, liveScopes, type QueueStatus } from "@/lib/nav-status";
 import { QueueStatusContext } from "@/lib/queue-status";
+import { registerViewGate } from "@/lib/labs";
+import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
 import { RunsContext, buildRunsState } from "@/lib/runs";
 import type { RailFeature } from "@/lib/started-features";
 import { InboxRowMark, RailAutopilotRow } from "./NavRail";
@@ -315,13 +317,15 @@ describe("the phone's tab bar", () => {
 });
 
 describe("the More sheet's views", () => {
-  const sheet = (over: Partial<Parameters<typeof MoreSheetRows>[0]> = {}, live: readonly RunEntry[] = [], queue: QueueStatus = NO_QUEUE_STATUS) =>
+  const sheet = (over: Partial<Parameters<typeof MoreSheetRows>[0]> = {}, live: readonly RunEntry[] = [], groups: readonly MilestoneRunGroup[] = [], queue: QueueStatus = NO_QUEUE_STATUS) =>
     renderToStaticMarkup(
-      <RunsContext value={buildRunsState([...live])}>
-        <QueueStatusContext value={queue}>
-          <MoreSheetRows view="tree" onChoose={noop} {...over} />
-        </QueueStatusContext>
-      </RunsContext>,
+      <SessionContext value={fakeSession()}>
+        <RunsContext value={buildRunsState([...live], undefined, null, undefined, groups)}>
+          <QueueStatusContext value={queue}>
+            <MoreSheetRows view="tree" onChoose={noop} {...over} />
+          </QueueStatusContext>
+        </RunsContext>
+      </SessionContext>,
     );
   const listed = (markup: string) => [...markup.matchAll(/data-more-(?:view|feature)="([^"]+)"/g)].map((match) => match[1]);
   const features: RailFeature[] = ["one", "two", "three", "four"].map((ref) => ({ workspace: "acme", ref, title: `Feature ${ref}`, percent: 25 }) as RailFeature);
@@ -340,6 +344,19 @@ describe("the More sheet's views", () => {
     expect(listed(markup)).toEqual(["one", "two", "three", "autopilot", "queue", "flows"]);
     // None in progress: no label over nothing.
     expect(sheet({ unified: { allWorkspaces: false } })).not.toContain("<h3");
+    // Features offered nowhere in scope: it is no tab, and nothing of it is listed.
+    expect(sheet({ unified: { allWorkspaces: false }, features, hidden: new Set<ViewName>(["plan"]) })).not.toMatch(/<h3|data-more-feature/);
+  });
+
+  it("marks Tasks on its Graph lens where Tasks is not a tab", () => {
+    const remove = registerViewGate("tree", "fixture");
+    try {
+      const markup = sheet({ view: "graph", unified: { allWorkspaces: false } });
+      expect(markup).toMatch(/data-more-view="tree" aria-current="page"/);
+      expect(markup.match(/ aria-current="/g)).toHaveLength(1);
+    } finally {
+      remove();
+    }
   });
 
   it("says on Autopilot's row what the rail says: one scope worked by three agents is 1 live", () => {
@@ -347,11 +364,15 @@ describe("the More sheet's views", () => {
     const mark = /data-nav-autopilot-live="true"[^>]*><span[^>]*data-run-dot="ok"[^>]*><\/span>1 live</;
     expect(/data-more-view="autopilot"[\s\S]*?<\/button>/.exec(sheet({}, workers))?.[0]).toMatch(mark);
     expect(rows({ live: workers })).toMatch(mark);
+    // A milestone shared across workspaces is one too, and its runs are not counted again.
+    const apart = ["x", "y"].map((id) => run(id));
+    const shared = { groupKey: "repo:m-1", state: "active", startedAt: "2026-11-26T12:00:00.000Z", milestone: { title: "Spring release", identifier: "APP-7" }, workspaces: [], tiles: { atWork: 3 }, runs: apart.map((entry) => ({ runId: entry.run.id, currentTicket: null })) } as unknown as MilestoneRunGroup;
+    expect(/data-more-view="autopilot"[\s\S]*?<\/button>/.exec(sheet({}, [...apart, run("d")], [shared]))?.[0]).toMatch(/>2 live</);
     expect(sheet()).not.toContain("data-nav-autopilot-live");
   });
 
   it("says on Queue's row how much is ready, and nothing without a plan", () => {
-    const row = (queue: QueueStatus) => /data-more-view="queue"[\s\S]*?<\/button>/.exec(sheet({}, [], queue))![0];
+    const row = (queue: QueueStatus) => /data-more-view="queue"[\s\S]*?<\/button>/.exec(sheet({}, [], [], queue))![0];
     expect(row({ mark: "8 ready", warn: false, next: null })).toMatch(/data-nav-queue-ready="true" data-nav-mark="true"[^>]*>8 ready</);
     expect(row(NO_QUEUE_STATUS)).not.toContain("data-nav-mark");
   });

@@ -8,7 +8,7 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MilestoneRunGroup } from "@/lib/types";
+import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
 import { buildRunsState, liveRunItems, RunsContext } from "@/lib/runs";
 import { groupRunTarget } from "@/lib/run-link";
 import { RailAutopilotRow } from "@/components/nav/NavRail";
@@ -393,8 +393,8 @@ describe("one item per group in the run list and the rail", () => {
   });
 
   it("the rail lists the group once, linked to the group, and counts it as one live item", () => {
-    const rail = (milestone: MilestoneRunGroup) => {
-      const scopes = liveScopes([...grouped, standalone], [milestone]);
+    const rail = (milestone: MilestoneRunGroup, live: readonly RunEntry[] = [...grouped, standalone]) => {
+      const scopes = liveScopes(live, [milestone]);
       return renderToStaticMarkup(
         <RailAutopilotRow entry={navGroup("agents").items.find((entry) => entry.view === "autopilot")!} status={autopilotStatus(scopes)} view="autopilot" run={groupRunTarget(g.groupKey)} scopes={scopes} open onOpenChange={() => {}}
           showWorkspace={false} hrefFor={(target) => `/?view=autopilot&run=${encodeURIComponent(target ?? "")}`} onSelect={() => {}} onOpenRun={() => {}} />,
@@ -410,8 +410,8 @@ describe("one item per group in the run list and the rail", () => {
     expect(html).toContain(`data-nav-run="${standalone.run.id}"`);
     expect(html).toContain("run=group%3Arepo-api%3Am-1");
     expect(html).toMatch(/data-nav-run="group:repo-api:m-1"[^>]*aria-current="true"/);
-    // Shared across workspaces, it only says that it is paused.
-    expect(text(rail({ ...g, state: "paused" }))).toMatch(/Public FDS release\s*Paused/);
+    // With its runs in workspaces the page does not read, it says what the milestone reports.
+    expect(text(rail({ ...g, state: "paused" }, [standalone]))).toMatch(/Public FDS release\s*Paused/);
   });
 });
 
