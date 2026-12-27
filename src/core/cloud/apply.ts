@@ -1953,8 +1953,8 @@ function settleCommentKey(db: DatabaseSync, input: ApplyInput, values: Map<strin
  *   - the log's: every revision that came from the log or a snapshot — whichever build
  *     applied it — and every revision of this device's own that the log placed before the
  *     operation being applied. Placed where the log placed it, and never moved by a later
- *     operation. Matched to an arriving revision by content: its body, and its author where
- *     both have one — never its time, which a build before this one took from the operation;
+ *     operation. Matched to an arriving revision by body, instruction flag and author
+ *     where both have one — never its time, which a build before this one took from the operation;
  *   - this device's own that the log has not reached yet: written here and not sent, or
  *     sent and given a later seq. The only kind that yields. When an earlier revision in the
  *     log takes a number one of them holds, every one of them is placed again after it, in
@@ -1988,20 +1988,18 @@ function applyDocumentRevision(db: DatabaseSync, input: ApplyInput): boolean {
 
   /**
    * `author` and `createdAt` are read from the payload when it carries them, and from the
-   * operation otherwise. The operation's actor and time are right for a revision arriving
-   * in the ordered tail, and wrong for one arriving in a snapshot, which has neither: a
-   * snapshot entity is applied with a null actor at the moment of hydration, so every
-   * revision of every document read as written by nobody, just now. A revision is
-   * immutable, so the values it was written with are the only true ones.
+   * operation otherwise. An explicit null author matches any author in the fold. Replacing
+   * it with the envelope actor would give a device a different placement. Only a legacy
+   * payload missing the author needs the create's actor.
    */
   const incoming: HeldRevision = {
     revision,
     body: typeof payload.body === "string" ? payload.body : "",
-    author: typeof payload.author === "string" ? payload.author : input.actor,
+    author: payload.author === null || typeof payload.author === "string" ? payload.author : input.actor,
     createdAt: typeof payload.createdAt === "string" ? payload.createdAt : input.at,
     changeSummary: typeof payload.changeSummary === "string" ? payload.changeSummary : null,
     // Migration 019: an older device's revision has no flag, and is not instructions.
-    instructions: payload.instructions === true ? 1 : 0,
+    instructions: payload.instructions === true,
     // Migration 039: only a retraction names it (`design/sync.md`).
     retracted: payload.retracted === true ? 1 : 0,
   };
@@ -2068,26 +2066,26 @@ interface HeldRevision {
   readonly author: string | null;
   readonly createdAt: string;
   readonly changeSummary: string | null;
-  /** 0 or 1, as the column holds it (migration 019). */
-  readonly instructions: number;
+  readonly instructions: boolean;
   /** 0 or 1, as the column holds it (migration 039). */
   readonly retracted: number;
 }
 
 function heldRevisions(db: DatabaseSync, issueId: string, key: string): HeldRevision[] {
-  return db
+  const rows = db
     .prepare(
       `SELECT revision, body, author, created_at AS createdAt, change_summary AS changeSummary, instructions, retracted
          FROM document_revisions WHERE issue_id = ? AND key = ? ORDER BY revision`,
     )
-    .all(issueId, key) as unknown as HeldRevision[];
+    .all(issueId, key) as Array<Omit<HeldRevision, "instructions"> & { instructions: number }>;
+  return rows.map((row) => ({ ...row, instructions: row.instructions === 1 }));
 }
 
 function insertRevision(db: DatabaseSync, issueId: string, key: string, row: HeldRevision): void {
   db.prepare(
     `INSERT INTO document_revisions (issue_id, key, revision, body, author, change_summary, created_at, instructions, retracted)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(issueId, key, row.revision, row.body, row.author, row.changeSummary, row.createdAt, row.instructions, row.retracted);
+  ).run(issueId, key, row.revision, row.body, row.author, row.changeSummary, row.createdAt, Number(row.instructions), row.retracted);
 }
 
 function deleteRevision(db: DatabaseSync, issueId: string, key: string, revision: number): void {
@@ -2249,9 +2247,9 @@ function takeLogFields(db: DatabaseSync, issueId: string, key: string, revision:
   const { payload } = input;
   const canonical = canonicalCreate(input);
   const createdAt = typeof payload.createdAt === "string" ? payload.createdAt : canonical?.at;
-  const author = typeof payload.author === "string" ? payload.author : (canonical?.actor ?? undefined);
+  const author = payload.author === null || typeof payload.author === "string" ? payload.author : (canonical?.actor ?? undefined);
   if (createdAt !== undefined) db.prepare(`UPDATE document_revisions SET created_at = ? ${where}`).run(createdAt, issueId, key, revision);
-  if (typeof author === "string") db.prepare(`UPDATE document_revisions SET author = ? ${where}`).run(author, issueId, key, revision);
+  if (author !== undefined) db.prepare(`UPDATE document_revisions SET author = ? ${where}`).run(author, issueId, key, revision);
   if ("changeSummary" in payload) {
     const summary = typeof payload.changeSummary === "string" ? payload.changeSummary : null;
     db.prepare(`UPDATE document_revisions SET change_summary = ? ${where}`).run(summary, issueId, key, revision);

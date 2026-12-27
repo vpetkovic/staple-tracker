@@ -18,10 +18,12 @@
 export interface RevisionContent {
   readonly body?: unknown;
   readonly author?: unknown;
+  readonly instructions?: unknown;
 }
 
 /**
- * The same revision: the same body, and the same author where both have one.
+ * The same revision: the same body and instruction flag, and matching authors where both have one.
+ * Revisions from before instruction documents have no flag and read as false.
  *
  * Never its time. A build before this one stamped a revision it applied with the time of
  * the operation, which can be a millisecond off the time the revision carries; compared,
@@ -29,7 +31,7 @@ export interface RevisionContent {
  * copy of each.
  */
 export function sameRevision(held: RevisionContent, incoming: RevisionContent): boolean {
-  if (held.body !== incoming.body) return false;
+  if (held.body !== incoming.body || (held.instructions === true) !== (incoming.instructions === true)) return false;
   if (typeof held.author === "string" && typeof incoming.author === "string" && held.author !== incoming.author) return false;
   return true;
 }
@@ -79,7 +81,7 @@ export function summaryAt(summary: unknown, claimed: number, slot: number): stri
 export interface Placement {
   /** The number the revision holds. */
   readonly revision: number;
-  /** True when the log already placed this revision: a re-send, or the same text sent twice. */
+  /** True when the log already placed this revision: a re-send, or the same content sent twice. */
   readonly again: boolean;
   /** Its change summary there, the move said in it when it moved. */
   readonly changeSummary: string | null;
@@ -91,7 +93,7 @@ export interface Placement {
  *
  * It is already there when a revision with its content sits at or above the number it was
  * written as — a device sending again the revision it moved, under the number it moved it
- * to (`claims.ts`), or two devices sending the same text. Below that number it is not: a
+ * to (`claims.ts`), or two devices sending the same content. Below that number it is not: a
  * document put back to an earlier text is a new revision of it. Otherwise it takes the
  * first free number from `claimed` upward.
  */
@@ -138,7 +140,7 @@ export function settleRevisionCreate(
   for (const entry of entries) {
     if (entry.entity !== "documentRevision" || entry.deletedAt !== null || !entry.entityId.startsWith(document)) continue;
     const revision = Number(entry.entityId.slice(document.length));
-    if (Number.isInteger(revision)) held.push({ revision, body: entry.state.body, author: entry.state.author });
+    if (Number.isInteger(revision)) held.push({ revision, body: entry.state.body, author: entry.state.author, instructions: entry.state.instructions });
   }
   const placed = placeRevision(held, claimed, payload);
   if (placed.again) return null;

@@ -104,7 +104,7 @@ it("confirms only the first matching revision body", () => {
   const body = '"'.repeat(200_000);
   const payload = { body, revision: 1 };
   const placer = new RevisionPlacer(new Map<string, PlacementEntry>(), 4096);
-  const request = { doc: "d/", floor: 1, bodyKey: bodyKey(body)!, author: null };
+  const request = { doc: "d/", floor: 1, bodyKey: bodyKey(body)!, author: null, instructions: false };
   const candidates = Array.from({ length: 4 }, (_, n) => ({ key: `documentRevision d/${n + 1}`, rev: n + 1 }));
   placer.absorbCandidates(request, 4, candidates);
   const row = { seq: 1, entity: "documentRevision", entity_id: "d/1", payload: JSON.stringify(payload) };

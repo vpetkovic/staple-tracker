@@ -432,9 +432,8 @@ retracted by `deleted_at`, the soft-delete mark it always had, and `retracted_by
 `retraction_reason` say who and why. A document is retracted while its head revision has
 `retracted` set. A record is voided by `voided_at`, and `voided_by`, `void_reason`, `void_root`
 and `void_prior` describe that void. Everything a restore needs is in these columns and in the
-revisions, because a device that joined from a snapshot has no events. `sameRevision` does not
-compare the flag, as it does not compare `instructions`: the service places revisions with the
-same function, so comparing it on the client alone would number them differently.
+revisions, because a device that joined from a snapshot has no events. Neither the client nor the
+service compares `retracted` when identifying a revision. Both compare `instructions`.
 
 A comment a gate decision wrote cannot be retracted, since that would leave the decision
 standing without its words, and every device has to know which those are. The gate's columns
@@ -1542,8 +1541,9 @@ records the generation as it goes and is never re-read
 (`test/cloud-applier-catch-up.test.ts`). Generation 4 re-reads every document revision into
 the log's placement: a device that joined from a fold that merged two revisions into one row,
 one whose older build dated what it applied by the operation, and one an earlier re-read gave
-copies under new numbers, all hold what a fresh device holds after it
-(`test/cloud-document-revisions.test.ts`).
+copies under new numbers, all hold what a fresh device holds after it.
+Generation 5 recovers instruction toggles present in the snapshot that the previous applier
+skipped as duplicates (`test/cloud-document-revisions.test.ts`).
 
 **The re-read waits for the Worker that folds creates.** The client ships within minutes
 of a merge and the Worker whenever it is deployed. A Worker that does not record
@@ -2044,18 +2044,20 @@ device that writes it — so two devices that each write revision N before seein
 send two different revision N's. If each device kept the first to arrive and the service's
 fold the last, one writer's text would exist only on its own device, and no record would say
 so. So there is one placement, and every reader of the log uses it — the applier, the
-service's fold, the tail fold and the test service all call `placeRevision`
-(`src/core/cloud/revision-placement.ts`, which the Worker imports as it stands):
+service's fold, the tail fold and the test service share the rules in
+`src/core/cloud/revision-placement.ts`. The Worker also applies them to its indexed
+checkpoint reads (`worker/src/fold-revisions.ts`).
 
 - **Taken in log order, each revision is the first free number from the one it claimed
   upward.** Its body, author and time are kept, and when it moved, "renumbered from rN to rM:
   written at the same time as another rN, which the repository's log holds first" is added to
   its change summary.
 - **A revision the log already holds is not a second one.** It is the same revision when it
-  has the same body, and the same author where both have one — never by its time: a build
-  before this one dated a revision it applied by the operation, a millisecond off the time it
-  carries, and compared by time, every revision such a device held read as another and was
-  copied under a new number. It is matched at or above the number it was written as (a
+  has the same body and `instructions` flag, and the same author where both have one.
+  An absent flag means false. A concurrent edit that only toggles the flag gets its own
+  number. Time is ignored because older builds could stamp the same revision a millisecond
+  apart. Comparing timestamps would give each of those revisions a second number.
+  A revision is matched at or above the number it was written as (a
   revision sent again under the number it moved to says that number in its summary); below
   it is an earlier revision, and a document put back to an earlier text is a new revision.
 - **Only this device's own revisions the log has not reached yield** — written here and not
@@ -3139,8 +3141,10 @@ before sending a batch, even if only a later batch needs the newer protocol.
 Workers already understood milestone `streamContext` and `foldFields` before this
 field existed. A Worker below the client's protocol ceiling must explicitly
 advertise `foldVersion >= 2` to negotiate down. When folding changes without a
-new entity kind, bump `WORKER_FOLD_VERSION` (now 3) and raise `MIN_WORKER_FOLD_VERSION`
-for clients that depend on the change.
+new entity kind, bump `WORKER_FOLD_VERSION` and raise `MIN_WORKER_FOLD_VERSION`
+for clients that depend on the change. **Deploy Worker fold version 4 before or with the
+client release.** Earlier Workers can discard a concurrent instruction toggle and disagree
+with the client about every subsequent revision number on that document.
 
 **Release order** keeps `PROTOCOL_MIN = 1` and D1 migrations additive so earlier
 isolates can finish their requests. Before applying migrations, the release job
@@ -3203,9 +3207,8 @@ Protocol 7 adds the six [flow entities](#flows): `flow`, `flowVersion`, `flowPub
 `flowProposal`, `flowStage` and `flowRecord`. **Deploy the protocol 7 Worker before anybody uses flows.** A client
 at 7 talking to a Worker still at 6 negotiates down and goes on syncing, until a flow is queued.
 Then it sends nothing and says the service is the one to update. A ticket's place in a flow counts
-as a queued flow, although it travels on `issue`: the Worker's `foldVersion` 3 is the one that
-never takes a `flowStateVersion` back, and `MIN_WORKER_FOLD_VERSION` stays 2 because nothing else
-needs it. An older client stops at the
+as a queued flow, although it travels on `issue`. Worker fold version 3 introduced the rule
+that keeps `flowStateVersion` from going backwards. An older client stops at the
 first page holding any operation of an upgraded device, whether or not it is about a flow: the
 same release adds workspace migration 040, so it is stamped `schema: 40` and refused with
 `schema_ahead`. A page or a fold that holds a flow entity is refused to it earlier, by the

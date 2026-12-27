@@ -722,10 +722,10 @@ learns of them as it learns of any revision, and the history keeps what was wron
 **Sync first.** Connected, a device refuses one of these (`validation`, `assertPlaced`) while its own
 work on the key is unplaced: not sent, or sent and not read back past
 ([Two revisions written as one number](sync.md#conflicts-are-preserved-never-resolved-silently)).
-It may not name such a revision, whose number can still move. And it may not write the body and
-author one already has: the log takes the two for one sent twice, and every retraction by one person
-is the same empty body, so a second retraction was dropped and the text instructed again.
-`sameRevision` stays as it is, on the client and in the service.
+It may not name such a revision, whose number can still move. It may not repeat an unplaced
+revision's body and `instructions` flag when the authors match or either is unknown. The log
+would take the two for one sent twice. Every retraction by one person has the same empty
+body and clears the flag, so a second retraction could otherwise be lost.
 
 A later write on the key is a new head, so it takes the retracted document's place. It is a new
 document: it starts without the old one's title, sent as `""` because a null title keeps the title

@@ -215,9 +215,10 @@ const DEFAULT_ATTEMPTS = 3;
  * something it used to drop — or to place something where the log places it: 4 re-reads
  * every document revision into the log's placement (`applyDocumentRevision`), which a
  * device that merged two revisions from an older fold, dated them by their operations, or
- * copied them under new numbers on an earlier re-read does not hold.
+ * copied them under new numbers on an earlier re-read does not hold. Generation 5 picks
+ * up instruction-only revisions the previous applier mistook for duplicates.
  */
-export const APPLIER_VERSION = 4;
+export const APPLIER_VERSION = 5;
 const APPLIER_VERSION_KEY = "sync_applier_version";
 
 function applierVersionOf(db: DatabaseSync): number {

@@ -21,6 +21,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/cloud/backup.js";
 import { countQuarantined } from "../src/core/cloud/quarantine.js";
+import { APPLIER_VERSION } from "../src/core/cloud/sync.js";
 import { beginBootstrap } from "../src/core/cloud/sync-state.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
@@ -99,7 +100,7 @@ describe("a device that followed a restore on a build that did not rewind", () =
     ro.store.addComment(arr5.id, "ro's comment in the new epoch", "ro");
     // Still c7a49d6: its sync sends and pulls, and reconciles nothing.
     await olderBuild();
-    expect(ro.db.prepare("SELECT value FROM meta WHERE key = 'sync_applier_version'").get()).toEqual({ value: "4" });
+    expect(ro.db.prepare("SELECT value FROM meta WHERE key = 'sync_applier_version'").get()).toEqual({ value: String(APPLIER_VERSION) });
 
     // No other device's sync fails over them, and a device joins.
     await sync(ra, rb);

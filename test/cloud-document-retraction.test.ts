@@ -254,7 +254,7 @@ describe("a revision that was sent and not placed yet", () => {
     await sync(a, b);
     const { epic } = await world(a, b);
     // One empty text, by one person, on two devices: the log keeps B's, and A's is no entity of its own.
-    for (const machine of [b, a]) on(machine, (store) => store.putDocument(epic, "rules", "", { author: "vp" }));
+    for (const machine of [b, a]) on(machine, (store) => store.putDocument(epic, "rules", "", { author: "vp", instructions: false }));
     await sync(b, a);
     a.db.exec("UPDATE sync_state SET cursor = NULL, bootstrap_cursor = NULL; DELETE FROM sync_applied");
     const retract = () => on(a, (store) => store.retractDocument(epic, "rules", { reason: "r", ...PERSON }, "vp"));
@@ -308,7 +308,7 @@ describe("a document taken back twice before the first is placed", () => {
     await sync(a, b);
     const { epic } = await world(a, b);
     on(b, (store) => store.putDocument(epic, "rules", "p", { author: "bob" }));
-    on(a, (store) => store.putDocument(epic, "rules", "", { author: "vp" }));
+    on(a, (store) => store.putDocument(epic, "rules", "", { author: "vp", instructions: false }));
     const retract = (by: string) => on(a, (store) => store.retractDocument(epic, "rules", { reason: "r", ...PERSON }, by));
     expect(code(() => retract("vp"))).toBe("validation");
     // Somebody else's empty text is not the same revision, so it needs no sync.
@@ -316,6 +316,23 @@ describe("a document taken back twice before the first is placed", () => {
     await sync(b, a, b);
     expectSame(a, b);
     expect(on(b, (store) => store.retractedDocuments(epic))).toMatchObject([{ by: "mira" }]);
+  }, 60_000);
+
+  it("allows a revert that differs from an unplaced revision only by its instructions flag", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    const b = machines.machine("b");
+    await sync(a, b);
+    const { epic, child } = await world(a, b);
+    on(b, (store) => store.putDocument(epic, "rules", "other", { author: "bob" }));
+    on(a, (store) => store.putDocument(epic, "rules", "agreed", { author: "vp", instructions: false }));
+    on(a, (store) => store.revertDocument(epic, "rules", 1, { reason: "restore rules", ...PERSON }, "vp"));
+    await sync(b, a, b, a);
+    expectSame(a, b);
+    expect(b.store.getDocument(epic, "rules", 4)).toMatchObject({ body: "agreed", instructions: false });
+    expect(b.store.getDocument(epic, "rules")).toMatchObject({ revision: 5, body: "agreed", instructions: true });
+    expect(bodies(b, child)).toEqual(["agreed"]);
+    expect(events(b, "document_reverted").at(-1)!.payload).toMatchObject({ revision: 5 });
   }, 60_000);
 
   it("asks the same before a second revert to one text", async () => {
