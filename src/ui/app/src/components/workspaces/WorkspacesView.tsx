@@ -28,7 +28,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { workspaceHref } from "@/components/join/LinkJoinMount";
 import { StateChip } from "@/settings/page/blocks";
 import { previewUnregisterWorkspace, unregisterWorkspace, type AuthError } from "@/lib/api";
-import { useAttentionRead } from "@/lib/attention";
+import { useInboxDecisions } from "@/lib/attention";
 import { unseenKeys } from "@/lib/inbox-seen";
 import { useInboxSeen } from "@/lib/inbox-seen-store";
 import { dialogIsOpen, floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
@@ -546,12 +546,10 @@ export function WorkspacesView(_props: { onAuthError: (error: AuthError) => void
   const session = useSessionNav();
   const desk = useIsDesk();
   const { report, error } = useWorkspaceInventory({ hub: session.mode === "hub", registryVersion: session.registryVersion, data: session.version });
-  const attentionRead = useAttentionRead().data;
+  const { rows: decisions, byWorkspace } = useInboxDecisions();
   const seen = useInboxSeen();
-  const waiting = useMemo(() => {
-    const rows = attentionRead?.rows ?? [];
-    return waitingIn(rows, new Set(attentionRead ? unseenKeys(attentionRead, seen) : []));
-  }, [attentionRead, seen]);
+  const waiting = useMemo(() => waitingIn(byWorkspace, new Set(unseenKeys({ rows: decisions }, seen))),
+    [decisions, byWorkspace, seen]);
   const [query, setQuery] = useState("");
   const [activeSlug, setActiveSlug] = useState<string | null>(null);
   const [removal, setRemoval] = useState<Removal | null>(null);

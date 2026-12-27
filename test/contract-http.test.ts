@@ -449,9 +449,10 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       // Annual Wrapped year-in-review reads (GET-only); `test/analytics-wrapped-http.test.ts`.
       "/api/analytics/wrapped",
       "/api/analytics/wrapped/years",
-      // The attention list (core/attention.ts): the read, and the one dismissal write.
+      // The attention list (core/attention.ts): the read, notice dismissal and pickup hold resolution.
       "/api/attention",
       "/api/attention/dismiss",
+      "/api/attention/resolve-hold",
       /**
        * One action over the Tasks tree's selection (src/ui/batch-actions.ts): POST-only, each
        * row written with its single-row operation. `test/ui-batch-actions.test.ts` pins it.

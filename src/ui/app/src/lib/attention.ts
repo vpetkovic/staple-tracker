@@ -1,23 +1,25 @@
-/**
- * THE INBOX'S ROWS, read once for the whole page (`/api/attention`, every workspace on a hub)
- * and held at the root (App.tsx), like the runs in lib/runs.ts: the rail's count and the
- * Inbox page read the same answer, so they cannot disagree.
- *
- * The read is always every workspace, whichever one the page is on: the workspace switcher
- * counts each workspace's rows, and a page narrowed to one still says how much waits elsewhere.
- * The page's own rows (`scopeAttention`) and the rail's count (`inboxBadgeForScope`) are that
- * read narrowed to the chosen workspace, never a second request. It is cheap: 19ms over five
- * workspaces against 73ms for the issue list on the same hub.
- *
- * Refetched on the fingerprint poll, as every read is.
- */
+/** The Inbox and every navigation count share one hub read and one decision model. */
 import { createContext, use, useContext, useMemo } from "react";
-import { useInboxCleared } from "./inbox-cleared-store";
+import { useInboxReminders } from "./inbox-snooze";
+import { rowsForWorkspace, rowWorkspaces, triageInbox } from "./inbox-triage";
 import { type InboxSeen, unseenKeys } from "./inbox-seen";
 import { useInboxSeen } from "./inbox-seen-store";
 import { SessionContext, SessionNavContext } from "./session";
 import type { AttentionList } from "./types";
 import type { Resource } from "./useStaple";
+
+/** A named owner is a routing hint, never an authorization check. An unknown viewer sees all requests. */
+export function forViewer(list: AttentionList, viewer?: string): AttentionList {
+  const person = viewer?.trim().toLowerCase();
+  if (!person) return list;
+  return {
+    ...list,
+    rows: list.rows.map(row => {
+      const owner = row.triage?.owner?.trim();
+      return owner ? { ...row, triage: { ...row.triage, mine: person === owner.toLowerCase() } } : row;
+    }),
+  };
+}
 
 export interface ScopedAttention {
   /** The rows in the page's scope: every workspace's, or the one workspace's. */
@@ -29,7 +31,7 @@ export interface ScopedAttention {
 /** `list` narrowed to workspace `ws` ("" = every workspace), and what that leaves out. */
 export function scopeAttention(list: AttentionList, ws: string): ScopedAttention {
   if (ws === "") return { list, elsewhere: 0 };
-  const rows = list.rows.filter((row) => row.workspace === ws);
+  const rows = rowsForWorkspace(list.rows, ws);
   return {
     list: {
       rows,
@@ -57,20 +59,24 @@ export interface InboxBadge {
   unseen: number;
 }
 
-/**
- * The badge for workspace `ws` ("" = every workspace) from the root's read: what waits there,
- * and what of it is new. Rows whose key is in `cleared` count for neither.
- */
+/** Only actionable requests contribute to the badge. Read marks never enter this count. */
 export function inboxBadgeForScope(
-  list: AttentionList | undefined,
-  ws: string,
-  seen: InboxSeen,
-  cleared?: ReadonlySet<string>,
+  list: AttentionList | undefined, ws: string, seen: InboxSeen, snoozed?: ReadonlyMap<string, number>,
 ): InboxBadge {
   if (!list) return { waiting: 0, unseen: 0 };
-  const scoped = scopeAttention(list, ws).list.rows;
-  const rows = cleared && cleared.size > 0 ? scoped.filter((row) => !cleared.has(row.key)) : scoped;
+  const rows = triageInbox(scopeAttention(list, ws).list.rows, snoozed).needs;
   return { waiting: rows.length, unseen: unseenKeys({ rows }, seen).length };
+}
+
+/** Shared decisions count once across the hub and once in each affected workspace. */
+export function useInboxDecisions() {
+  const { data } = useAttentionRead();
+  const snoozed = useInboxReminders();
+  return useMemo(() => {
+    const rows = triageInbox(data?.rows ?? [], snoozed).needs;
+    const byWorkspace = rows.flatMap(row => rowWorkspaces(row).map(workspace => ({ key: row.key, workspace })));
+    return { rows, byWorkspace };
+  }, [data, snoozed]);
 }
 
 /**
@@ -84,11 +90,11 @@ function useScopeWorkspace(): string {
   return (typeof nav === "symbol" ? use(SessionContext) : nav)?.ws ?? "";
 }
 
-/** The rail's and the tab bar's Inbox mark: what waits in the page's scope, excluding cleared rows, and what is new. */
+/** The rail's and the tab bar's Inbox mark: what waits in the page's scope, and what is new. */
 export function useInboxBadge(): InboxBadge {
   const { data } = useAttentionRead();
   const ws = useScopeWorkspace();
   const seen = useInboxSeen();
-  const cleared = useInboxCleared();
-  return useMemo(() => inboxBadgeForScope(data, ws, seen, cleared), [data, ws, seen, cleared]);
+  const snoozed = useInboxReminders();
+  return useMemo(() => inboxBadgeForScope(data, ws, seen, snoozed), [data, ws, seen, snoozed]);
 }

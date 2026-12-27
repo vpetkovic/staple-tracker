@@ -32,7 +32,6 @@ import type {
 } from "./types";
 import type {
   AttentionList,
-  AttentionOverlapMeta,
   AttentionRow,
   MilestoneRunGroup,
   WorkspaceOverlaps,
@@ -1525,9 +1524,16 @@ export const assignProject = (target: { ws?: string; ref: string; project: strin
 export const getAttention = (params: { ws?: string } = {}, signal?: AbortSignal) =>
   request<AttentionList>(`/api/attention${qs(params)}`, signal ? { signal } : undefined);
 
+export const resolvePickupHold = (body: { ws: string; issueId: string; statusVersion: number; comment: string; actor?: string }) =>
+  request<{ ref: string }>("/api/attention/resolve-hold", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
 /** Take a dismissible attention row off the list: a ticket made ready by closed cross-workspace blockers, or a stopped run. */
-export const dismissAttention = (body: { ws: string; target: string; actor?: string; kind?: "overlap"; overlap?: AttentionOverlapMeta }) =>
-  request<{ dismissed: AttentionRow | null; decision?: OverlapDecision }>("/api/attention/dismiss", {
+export const dismissAttention = (body: { ws: string; target: string; actor?: string }) =>
+  request<{ dismissed: AttentionRow }>("/api/attention/dismiss", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),

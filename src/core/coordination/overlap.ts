@@ -14,7 +14,7 @@ import { normalizePaths } from "../ticket-paths.js";
 import { StapleError, type Issue, type PersonDecision } from "../types.js";
 import { standingSql } from "../visibility.js";
 import { readRegistered } from "../workspace-tickets.js";
-import { branchReader, gitDirectory, sameCheckout } from "./overlap-git.js";
+import { branchReader, gitDirectory, sameCheckout, type StackParent } from "./overlap-git.js";
 import { isPattern, pathsOverlap, worklogPaths } from "./overlap-paths.js";
 
 export { pathsOverlap, worklogPaths };
@@ -24,6 +24,8 @@ export interface OverlapOptions extends PeerReaders {
   home?: string;
   hub?: DatabaseSync;
   repoRoot?: string;
+  /** Include the evidence needed to explain a warning, without changing pickup. */
+  inbox?: boolean;
 }
 
 export interface OverlapTicket {
@@ -33,6 +35,12 @@ export interface OverlapTicket {
   identifier: string;
   title: string;
   checkoutAgent: string | null;
+  inReview?: boolean;
+  checkoutAt?: string | null;
+  branchName?: string;
+  unchecked?: boolean;
+  head?: string;
+  pullRequests?: string[];
 }
 
 export interface OverlapFile {
@@ -40,6 +48,9 @@ export interface OverlapFile {
   source: "branch" | "worklog" | "declared";
   branchName?: string;
   at: string | null;
+  /** This branch's version is identical to the target or a verified stack parent. */
+  inheritedFrom?: string;
+  parentHead?: string;
 }
 
 export interface UncheckedBranch {
@@ -128,8 +139,38 @@ type ClaimRow = {
   paths: string | null; body: string | null; worklog_at: string | null;
 };
 
+/** Only locally cached PRs carry head information. Read the current links once
+ * per workspace. A stack parent also needs matching local tips and ancestry. */
+function inboxPullRequests(db: DatabaseSync, ids: string[]) {
+  type Link = Pick<StackParent, "head" | "branch"> & {
+    issue_id: string; key: string; parentBranch: string | null; parentHead: string | null;
+  };
+  const rows = stmt(db, `SELECT l.issue_id, r.display_key AS key,
+      json_extract(c.status_json, '$.pullRequest.headBranch') AS branch,
+      json_extract(c.status_json, '$.pullRequest.headSha') AS head,
+      json_extract(p.status_json, '$.pullRequest.headBranch') AS parentBranch,
+      json_extract(p.status_json, '$.pullRequest.headSha') AS parentHead
+    FROM external_links l
+    JOIN external_resources r ON r.id=l.resource_id AND r.kind='pull_request'
+    JOIN external_private_cache c ON c.resource_id=r.id AND (r.fetched_at IS NULL OR c.fetched_at>=r.fetched_at)
+    LEFT JOIN external_resources parent ON parent.id=l.parent_resource_id
+    LEFT JOIN external_private_cache p ON p.resource_id=parent.id
+      AND (parent.fetched_at IS NULL OR p.fetched_at>=parent.fetched_at)
+      AND json_extract(p.status_json, '$.id') IN ('open','draft')
+    WHERE l.issue_id IN (SELECT value FROM json_each(?))
+      AND json_extract(c.status_json, '$.id') IN ('open','draft')
+    ORDER BY l.issue_id, r.display_key`).all(JSON.stringify(ids)) as unknown as Link[];
+  const links = new Map<string, Link[]>();
+  for (const row of rows) {
+    const tickets = links.get(row.issue_id) ?? [];
+    tickets.push(row);
+    links.set(row.issue_id, tickets);
+  }
+  return links;
+}
+
 function claimsIn(db: DatabaseSync, workspace: string, repositoryId: string, dir: string | null,
-  includeReview: boolean, unchecked: UncheckedBranch[], candidate?: Issue): Claim[] {
+  includeReview: boolean, unchecked: UncheckedBranch[], inbox = false, candidate?: Issue): Claim[] {
   const rows = stmt(db, `SELECT i.id, i.identifier, i.title, i.checkout_agent, i.checkout_at, i.paths,
       s.category, r.body, r.created_at AS worklog_at
     FROM issues i JOIN workspace_statuses s ON s.id=i.status
@@ -139,6 +180,7 @@ function claimsIn(db: DatabaseSync, workspace: string, repositoryId: string, dir
       OR (i.checkout_agent IS NOT NULL AND s.category NOT IN ('done','cancelled','review'))`}
     ORDER BY i.rowid`).all(candidate?.id ?? Number(includeReview)) as ClaimRow[];
   const branches = ticketBranches({ db }, rows.map(row => row.id));
+  const links = inbox && branches.size ? inboxPullRequests(db, [...branches.keys()]) : null;
   let read: ReturnType<typeof branchReader> | undefined;
   const claims: Claim[] = [];
   for (const row of rows) {
@@ -146,18 +188,37 @@ function claimsIn(db: DatabaseSync, workspace: string, repositoryId: string, dir
     const review = row.category === "review" && candidate?.id !== row.id;
     if (review && !branch) continue;
     const files = new Map<string, OverlapFile>();
-    const add = (file: OverlapFile) => { if (!files.has(file.path)) files.set(file.path, file); };
+    // A declaration or worklog is independent evidence, even for a file inherited from a stack.
+    const add = (file: OverlapFile) => {
+      if (!files.has(file.path) || files.get(file.path)?.inheritedFrom) files.set(file.path, file);
+    };
+    let unavailable = false;
+    let head: string | undefined;
+    let pullRequests: string[] | undefined;
     if (branch) {
       read ??= branchReader(dir);
-      const diff = read(branch, review);
+      const matches = links?.get(row.id)?.filter(link => link.branch === branch.name);
+      const only = matches?.length === 1 ? matches[0] : undefined;
+      const parent = only?.parentHead && only.parentBranch
+        ? { ...only, parentHead: only.parentHead, parentBranch: only.parentBranch } : undefined;
+      const diff = read(branch, review, inbox ? { parent } : undefined);
+      head = diff?.head;
+      if (head) pullRequests = matches?.filter(link => link.head === head).map(link => link.key);
       if (diff?.merged) continue;
       if (!diff) unchecked.push({ identifier: row.identifier, workspace, branch: branch.name, reason: "branch_not_on_this_computer" });
-      for (const path of diff?.paths ?? []) add({ path, source: "branch", branchName: branch.name, at: branch.setAt });
+      unavailable = !diff;
+      for (const path of diff?.paths ?? []) {
+        const inheritedFrom = diff?.inherited?.get(path);
+        add({ path, source: "branch", branchName: branch.name, at: branch.setAt,
+          ...(inheritedFrom ? { inheritedFrom } : {}),
+          ...(parent && inheritedFrom === parent.parentBranch ? { parentHead: parent.parentHead } : {}) });
+      }
     }
     if (row.body) for (const path of worklogPaths(row.body)) add({ path, source: "worklog", at: row.worklog_at });
     const declared: string[] | undefined = candidate ? candidate.paths : row.paths ? JSON.parse(row.paths) : undefined;
     for (const path of declared ?? []) add({ path, source: "declared", at: null });
-    const ticket = { workspace, repositoryId, issueId: row.id, identifier: row.identifier, title: row.title, checkoutAgent: row.checkout_agent };
+    const ticket = { workspace, repositoryId, issueId: row.id, identifier: row.identifier, title: row.title, checkoutAgent: row.checkout_agent,
+      ...(inbox ? { checkoutAt: row.checkout_at, inReview: review, branchName: branch?.name, unchecked: unavailable, head, pullRequests } : {}) };
     claims.push({ ticket, files, checkoutAt: row.checkout_at, hasBranch: !!branch });
   }
   return claims;
@@ -190,14 +251,14 @@ function context(store: WorkspaceStore, options: OverlapOptions, mode: "observe"
 function liveClaims(store: WorkspaceStore, options: OverlapOptions, ctx = context(store, options)) {
   const read = () => readClaims(store, options, ctx);
   if (options.hub || options.borrowedHub || options.openByPath) return read();
-  return store.inScope(JSON.stringify(["overlap", ctx.policy, ctx.includeReview, ctx.dir, ctx.home]), read);
+  return store.inScope(JSON.stringify(["overlap", ctx.policy, ctx.includeReview, ctx.dir, ctx.home, options.inbox]), read);
 }
 
 /** Read each registered database through the hub's identity checks. Keep no foreign handles. */
 function readClaims(store: WorkspaceStore, options: OverlapOptions, ctx: ReturnType<typeof context>) {
   const { policy, home, repositoryId, path, dir, includeReview } = ctx;
   const uncheckedBranches: UncheckedBranch[] = [];
-  const claims = claimsIn(store.db, store.slug, repositoryId, dir, includeReview, uncheckedBranches);
+  const claims = claimsIn(store.db, store.slug, repositoryId, dir, includeReview, uncheckedBranches, options.inbox);
   const records = decisionsIn(store.db, repositoryId);
   function collect(hub: DatabaseSync) {
     const peers = stmt(hub, `SELECT prefix, path, repository_id FROM workspaces WHERE path <> ? AND repository_id IS NOT NULL
@@ -207,7 +268,7 @@ function readClaims(store: WorkspaceStore, options: OverlapOptions, ctx: ReturnT
         const otherDir = directory(String(peer.path), home);
         if (peer.repository_id !== repositoryId && !sameCheckout(dir, otherDir)) continue;
         readRegistered(hub, "prefix", String(peer.prefix), (db, row) => {
-          const other = claimsIn(db, row.slug, row.repositoryId, otherDir, includeReview, uncheckedBranches);
+          const other = claimsIn(db, row.slug, row.repositoryId, otherDir, includeReview, uncheckedBranches, options.inbox);
           for (const c of other) {
             if (!claims.some(h => h.ticket.repositoryId === row.repositoryId && h.ticket.issueId === c.ticket.issueId)) claims.push(c);
           }
@@ -246,7 +307,7 @@ function compareClaims(live: ReturnType<typeof liveClaims>, target?: Claim): Ove
 export function predictOverlap(store: WorkspaceStore, issue: Issue, options: OverlapOptions = {}): OverlapPrediction {
   const ctx = context(store, options, "predict");
   const unchecked: UncheckedBranch[] = [];
-  const [candidate] = claimsIn(store.db, store.slug, ctx.repositoryId, ctx.dir, ctx.includeReview, unchecked, issue);
+  const [candidate] = claimsIn(store.db, store.slug, ctx.repositoryId, ctx.dir, ctx.includeReview, unchecked, options.inbox, issue);
   if (!candidate || (!candidate.files.size && !candidate.hasBranch)) {
     return { policy: ctx.policy, checked: false, predictionSkipped: "no_declared_paths_or_branch",
       overlaps: [], uncheckedBranches: [], decisions: [], held: false };
@@ -271,8 +332,94 @@ export function listWorkspaceOverlaps(store: WorkspaceStore, options: OverlapOpt
   return compareClaims(liveClaims(store, options));
 }
 
+export interface InboxOverlap {
+  pair: OverlapPair;
+  policy: OverlapPolicy;
+  state: "warning" | "held" | "deferred";
+  inherited: boolean;
+  version: string;
+  deferredIdentifier?: string;
+}
+
+/** An open parent still contributes its changes against a third branch. Only
+ * the comparison with the parent itself duplicates that work. */
+function inheritedMatch(file: OverlapFile, peer: OverlapTicket): boolean {
+  return file.inheritedFrom === "default branch" ||
+    (!!file.parentHead && file.parentHead === peer.head && file.inheritedFrom === peer.branchName);
+}
+
+/** Observed overlaps are advisory, even under hold. Only the queue knows whether
+ * a planned candidate really is being held, as opposed to waiting on another gate. */
+export function inboxOverlaps(store: WorkspaceStore, options: OverlapOptions = {}): InboxOverlap[] {
+  const evidence = { ...options, inbox: true };
+  const { policy, decisions, overlaps } = listWorkspaceOverlaps(store, evidence);
+  const deferred = new Map(decisions.filter(d => d.decision === "defer").map(d => [d.pairKey, d]));
+  const rows = new Map<string, InboxOverlap>();
+  function add(pair: OverlapPair, held: boolean) {
+    const { issue, other, pairKey } = pair;
+    if (issue.workspace !== store.slug && other.workspace !== store.slug) return;
+    const decision = deferred.get(pairKey);
+    const state = decision ? "deferred" : held ? "held" : "warning";
+    const inherited = pair.matches.every(m => inheritedMatch(m.issue, other) || inheritedMatch(m.other, issue));
+    const deferredIdentifier = decision ? (issue.issueId === decision.issueId && issue.repositoryId === decision.repositoryId ? issue : other).identifier : undefined;
+    // Both workspaces must see the same revision regardless of which end was read first.
+    const claims = [issue, other].map(t => [t.repositoryId, t.issueId, t.checkoutAt, t.checkoutAgent, t.branchName, t.unchecked, t.head]).sort();
+    const version = createHash("sha256").update(JSON.stringify([pairKey, claims, state, decision?.at, deferredIdentifier, inherited])).digest("hex");
+    rows.set(pairKey, { pair, state, policy, inherited, deferredIdentifier, version });
+  }
+  for (const pair of overlaps) add(pair, false);
+  if (policy === "hold" || deferred.size) {
+    const candidates = store.queue().effectiveQueue().rows.filter(row => !row.foreign && !row.unqueued
+      && row.eligibility === "blocked" && (row.detail?.coordination?.overlap?.held || row.detail?.coordination?.deferred));
+    const issues = store.issuesById(candidates.map(row => row.issueId));
+    for (const row of candidates) {
+      const issue = issues.get(row.issueId);
+      if (!issue) continue;
+      const prediction = predictOverlap(store, issue, evidence);
+      const held = !!row.detail?.coordination?.overlap?.held && prediction.held;
+      for (const pair of prediction.overlaps) {
+        if (held || deferred.has(pair.pairKey)) add(pair, held);
+      }
+    }
+  }
+  return [...rows.values()];
+}
+
 type PersonAction = { actor: string; person?: PersonDecision | null };
 export type OverlapDecisionInput = Omit<OverlapDecision, "repositoryId" | "pairKey" | "at"> & PersonAction;
+
+/** An explicit web decision names the exact current pair. A stale sheet must never
+ * authorize a different checkout, changed paths, or a handoff the person did not see. */
+export function validateWebOverlap(store: WorkspaceStore, input: OverlapDecisionInput, version: unknown) {
+  const files = normalizePaths(input.files);
+  if (!files) throw new StapleError("validation", "An overlap needs its current shared files.");
+  const key = pairKeyOf(repositoryOf(store), input.issueId, input.otherRepositoryId, input.otherIssueId, files);
+  const matches = ({ pairKey, issue, other }: OverlapPair) => {
+    const [own, peer] = issue.issueId === input.issueId && issue.workspace === store.slug ? [issue, other] : [other, issue];
+    return key === pairKey && own.workspace === store.slug && own.issueId === input.issueId && peer.identifier === input.otherIdentifier;
+  };
+  if (version !== undefined) {
+    const current = inboxOverlaps(store).find(row => matches(row.pair));
+    if (current && current.version === version) {
+      const { issue, other } = current.pair;
+      const own = issue.issueId === input.issueId && issue.workspace === store.slug ? issue : other;
+      if (current.state === "held" && own === issue) return;
+      if (current.state === "deferred" && own.identifier === current.deferredIdentifier && input.decision === "proceed") return;
+      if (current.state === "warning" && !current.inherited
+        && (input.decision === "proceed" || (issue.checkoutAgent && other.checkoutAgent))) return;
+    }
+  } else {
+    // Queue can defer a predicted match under either policy. Autopilot can
+    // allow a held candidate in a milestone outside the queue to proceed.
+    const issue = store.getIssue(input.issueId);
+    if (detectObservedOverlaps(store, issue).overlaps.some(matches)) return;
+    if (!issue.checkoutAgent && store.checkoutExpectedStatuses().includes(issue.status)) {
+      const prediction = predictOverlap(store, issue);
+      if ((input.decision === "defer" || prediction.held) && prediction.overlaps.some(matches)) return;
+    }
+  }
+  throw new StapleError("conflict", "This overlap has changed. Refresh and review the two tickets again.");
+}
 
 function requirePerson(input: PersonAction) {
   if (!input.person?.via?.trim() || !input.actor?.trim()) throw new StapleError("validation", "Only a person can decide an overlap.");
