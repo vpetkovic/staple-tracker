@@ -150,7 +150,7 @@ function firstStage(flow: Flow | null, ticket: TicketFacts): string | null {
 }
 
 /** What a line says of the session it is about, beside its `session` (`stageStamp`). */
-export const stampDetail = ({ process, sharedSession, provider }: Omit<SessionStamp, "session" | "model">) => ({ process, sharedSession, provider });
+export const stampDetail = ({ process, sharedSession, provider, run }: Omit<SessionStamp, "session" | "model">) => ({ process, sharedSession, provider, ...(run ? { run } : {}) });
 
 /** The claim on a ticket ended with no outcome recorded: `actor` released it, or took it over. With no claim to end, a status was written. */
 export function noteRelease(store: WorkspaceStore, before: LineRow, to: string, actor: string | null): void {

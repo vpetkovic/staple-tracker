@@ -19,6 +19,7 @@ import { worktreeDirectory } from "../core/main-line-guard.js";
 import { readInputFile } from "../core/input-file.js";
 import { DRIVE_PROVIDERS, PLACEHOLDERS, type DriveEvent, assertNoLiveDriver, drive, sessionCommand } from "../core/run-driver.js";
 import { runInstructionKey, withRunInstructions } from "../core/instructions.js";
+import { stageBlock } from "../core/flow-stage-block.js";
 import { buildBrief, type DriveFinish } from "../core/run-brief.js";
 import { runDirectory } from "../core/run-attachment.js";
 import type { Run } from "../core/run-store.js";
@@ -86,7 +87,9 @@ from anywhere ends the session within one poll: its ticket is recorded failed
 session finish and then waits. Outcome: exit 0 with the ticket moved on is
 read by the tracker (review or done counts as done); a non-zero exit, a
 timeout, exit 0 with the ticket still held, or a ticket handed on without
-its "review: ..." comment (no_review) is failed, with the reason.
+its "review: ..." comment (no_review) is failed, with the reason. A ticket on
+a flow is moved on by its outcomes instead: one that takes it to a review
+another session has to do ends the session, and a fresh one gets it next.
 
 The driver lands nothing on master and runs no version control itself; the
 brief tells each session to leave its work on a branch (autopilot/<ref>, each
@@ -362,7 +365,7 @@ export function runDriveCommand(rest: string[]): void {
         : existing !== null
           ? store.instructions(next.issueId, { runId: existing.id })
           : withRunInstructions(store.instructions(next.issueId), runInstructions, { runId, actor, startedAt: null });
-    const brief = buildBrief({ ref, title: next?.title ?? "<title>", workspace: cwd, db: dbFile, runId, actor: existing?.actor ?? actor, finish, instructions, followUp, goal: existing ? runs.goalReport(existing) : (preview?.goal ?? null), ticketInstructions, instructionsFile: `${logDir}/001-${ref}.instructions.json` });
+    const brief = buildBrief({ ref, title: next?.title ?? "<title>", workspace: cwd, db: dbFile, runId, actor: existing?.actor ?? actor, finish, instructions, followUp, goal: existing ? runs.goalReport(existing) : (preview?.goal ?? null), ticketInstructions, instructionsFile: `${logDir}/001-${ref}.instructions.json`, onFlow: next && stageBlock(store, next.issueId) });
     const briefFile = `${logDir}/001-${ref}.brief.md`;
     const shown = sessionCommand(values.agent!, command, {
       ref,
@@ -400,6 +403,7 @@ function printEvent(event: DriveEvent): void {
     case "main_line_unguarded":
       return console.error(`warning  the main line is not guarded: ${event.reason}`);
     case "main_line_moved":
+      if (event.byFlow) return console.log(`landed   ${event.ref}'s session moved the main line (${event.moves.join(", ")}), as its flow has it`);
       return console.log(`STOPPING ${event.ref}'s session moved the main line (${event.moves.join(", ")}): recorded failed, run stopped for a person to look`);
     case "take":
       if (event.recorded) console.log(`recorded ${event.recorded.ref} ${event.recorded.outcome}${event.recorded.reason ? `: ${event.recorded.reason}` : ""}`);
@@ -414,7 +418,7 @@ function printEvent(event: DriveEvent): void {
       return console.error(`warning  ${event.ref}: ${event.message}`);
     case "session_ended": {
       const how = event.ended === "exited" ? `exited ${event.exitCode ?? event.signal}` : event.ended;
-      return console.log(`ended    ${event.ref} ${how} after ${event.seconds}s${event.outcome ? ` -> ${event.outcome}: ${event.reason}` : " -> the tracker reads the outcome"}`);
+      return console.log(`ended    ${event.ref} ${how} after ${event.seconds}s${event.outcome ? ` -> ${event.outcome}: ${event.reason}` : event.nextSession ? ` -> a fresh session takes it on at ${event.nextSession}` : " -> the tracker reads the outcome"}`);
     }
     case "wait":
       if (event.recorded) console.log(`recorded ${event.recorded.ref} ${event.recorded.outcome}${event.recorded.reason ? `: ${event.recorded.reason}` : ""}`);

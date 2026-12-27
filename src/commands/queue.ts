@@ -30,6 +30,7 @@ import type {
   QueueView,
 } from "../core/queue-store.js";
 import { resolveWorkspace } from "../core/workspace.js";
+import { stageBlock } from "../core/flow-stage-block.js";
 import { StapleError } from "../core/types.js";
 
 const USAGE = "Use: ls, next, add, rm, mv, reorder, prune (staple queue --help)";
@@ -270,7 +271,8 @@ export function runQueueCommand(rest: string[]): void {
       const instructions = next ? store.instructions(next.issueId) : [];
       // The plan steps beside it, with planning on only (design/plan.md, "Plan steps"), as next_task answers them.
       const steps = store.queue().pickupSteps(scope, next?.issueId ?? null);
-      return console.log(JSON.stringify(scope ? { revision, scope, next, skipped, instructions, ...steps } : { revision, next, skipped, instructions, ...steps }));
+      const stage = result.nextOnFlow ? stageBlock(store, next!.issueId) : null;
+      return console.log(JSON.stringify(scope ? { revision, scope, next, skipped, instructions, ...stage, ...steps } : { revision, next, skipped, instructions, ...stage, ...steps }));
     }
     if (result.scope) console.log(`scope    ${result.scope.identifier} (${result.scope.kind}) ${result.scope.title}`);
     for (const row of result.skipped) {
