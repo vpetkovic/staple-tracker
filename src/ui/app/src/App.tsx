@@ -124,6 +124,7 @@ import {
   pushPage,
   replaceUrl,
   traversalKind,
+  watchTraversals,
   whenHistoryIsFree,
 } from "@/lib/back-to-close";
 import { useWorkspaceSettings } from "@/lib/settings";
@@ -1107,6 +1108,8 @@ export function App() {
       setFigure(figureOf(next));
       if (!figureOf(next)) setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(next.ws, filterScopeView(next.view, unified)), next.filters));
     };
+    // Before this listener, or an overlay closing reads as Back here.
+    watchTraversals();
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, [shellOptions, unified, hubMode, knownWorkspaces]);

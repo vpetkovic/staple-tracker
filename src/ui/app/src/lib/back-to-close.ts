@@ -111,11 +111,15 @@ function flush(): void {
 const isPrefix = (short: readonly string[], long: readonly string[]) =>
   short.length < long.length && short.every((id, i) => long[i] === id);
 
-function install(): void {
+/**
+ * Start telling traversals apart (`traversalKind`). A listener on `window` itself runs in the order
+ * it was added, capture or not, so whoever adds a `popstate` listener for the life of the page calls
+ * this first; everything here that touches history calls it too.
+ */
+export function watchTraversals(): void {
   if (installed || typeof window === "undefined") return;
   installed = true;
   knownIds = openIds(window.history.state);
-  // Capture, so the bookkeeping runs before any other `popstate` listener reads it.
   window.addEventListener(
     "popstate",
     () => {
@@ -140,7 +144,7 @@ function install(): void {
 /** Step `delta` entries through history, counted so writes queued behind it wait. */
 function traverse(delta: number, kind: "navigation" | "close"): void {
   if (delta === 0 || typeof window === "undefined") return;
-  install();
+  watchTraversals();
   pending.push(kind);
   window.history.go(delta);
   // A traversal that never arrives (the browser refused it) must not wedge the queue.
@@ -159,7 +163,7 @@ function traverse(delta: number, kind: "navigation" | "close"): void {
  * timer, or the run already under way, gets to it).
  */
 export function afterHistorySettles(fn: () => void): void {
-  install();
+  watchTraversals();
   if (pending.length === 0 && queue.length === 0) fn();
   else queue.push(fn);
 }
@@ -182,7 +186,7 @@ export function traversalKind(): TraversalKind {
 
 /** Push a new PAGE (a navigation): an entry with no overlays on it. */
 export function pushPage(href: string): void {
-  install();
+  watchTraversals();
   window.history.pushState(null, "", href);
   knownIds = [];
 }
@@ -198,7 +202,7 @@ export function replaceUrl(href: string): void {
  * Call it through `afterHistorySettles`.
  */
 export function pushOverlayEntry(href: string = window.location.href, { untilReload = false }: { untilReload?: boolean } = {}): string {
-  install();
+  watchTraversals();
   const id = newId(untilReload);
   const below = openIds(window.history.state);
   window.history.pushState({ ...(window.history.state ?? {}), [KEY]: [...below, id] }, "", href);

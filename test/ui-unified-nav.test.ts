@@ -256,6 +256,17 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     await close();
   }, 60_000);
 
+  it("stays in the workspace chosen first on a page opened with no address: the list closing is not Back", async () => {
+    setUnified(true);
+    const { page, close } = await open(hub, "/");
+    await chooseWorkspace(page, "acme");
+    await expect.poll(() => param(page, "ws")).toBe("acme");
+    await page.waitForTimeout(300);
+    expect(param(page, "ws")).toBe("acme");
+    expect(await page.locator('[data-workspace-switcher="head"]').innerText()).toContain("acme");
+    await close();
+  }, 30_000);
+
   it("keeps the focus in the rail when [ is pressed on a feature or its fold: Features takes it", async () => {
     setUnified(true);
     const { page, close } = await open(hub, "/?ws=acme&view=tasks");
