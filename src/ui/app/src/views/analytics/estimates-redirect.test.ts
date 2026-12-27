@@ -51,6 +51,8 @@ describe("the Analytics page opening on a landing", () => {
     expect(openingLens("?view=analytics&lens=return", null)).toBe("return");
     expect(openingLens("?view=analytics&lens=nonsense", null)).toBe("overview");
     expect(openingWorkspace("?view=analytics&workspace=exercises-api", null, WORKSPACES, true)).toBe("exercises-api");
+    // Arriving from Flows, whose address says which workspace it was drawing.
+    expect(openingWorkspace("?view=flows&workspace=exercises-api", null, WORKSPACES, true)).toBe("");
   });
 
   it("ignores a workspace this hub does not have, or any workspace outside hub mode", () => {
