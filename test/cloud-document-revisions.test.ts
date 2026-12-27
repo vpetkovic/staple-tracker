@@ -12,6 +12,8 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/cloud/backup.js";
+import { unplacedRevisions } from "../src/core/cloud/claims.js";
 import { setClock } from "../src/core/types.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { OlderBuildDevice } from "./fixtures/older-build.js";
@@ -70,6 +72,53 @@ async function everywhere(machines: readonly Machine[], tail: Machine, issueId: 
 }
 
 describe("a document revision written on two devices at once", () => {
+  for (const path of ["service", "tail", "restore"] as const) {
+    it.each([
+      { initial: "X", concurrent: "Z" },
+      { initial: "Q", concurrent: "X" },
+    ])(`keeps both toggles in one millisecond with initial $initial and concurrent $concurrent (${path})`, async ({ initial, concurrent }) => {
+      const fold = path === "tail" ? "tail" : "service";
+      const { server, machines, issue, tail } = await devices(2, { fold });
+      const [a, b] = machines as [Machine, Machine];
+      const now = Date.now();
+      setClock(() => now);
+      a.use();
+      a.store.putDocument(issue.id, "rules", initial, { author: "sam", instructions: false });
+      await a.sync();
+      await b.sync();
+      a.use();
+      a.store.putDocument(issue.id, "rules", "X", { author: "sam", instructions: true, baseRevision: 1 });
+      a.store.putDocument(issue.id, "rules", "X", { author: "sam", instructions: false, baseRevision: 2 });
+      b.use();
+      b.store.putDocument(issue.id, "rules", concurrent, { author: "sam", instructions: false, baseRevision: 1 });
+      setClock(null);
+      await b.sync();
+      if (path === "restore") {
+        // A must read B's r2 from a snapshot before sending either of its own writes.
+        const options = { fetchImpl: server.fetch };
+        await setBackupConsent(b.home, REPO, true, options);
+        const backup = await createBackup(b.home, REPO, null, options);
+        await restoreFromBackup(b.db, b.home, REPO, backup.backupId, options);
+      }
+      await a.sync();
+      // Resends can still be ahead of the cursor, but the originals are already placed.
+      expect(unplacedRevisions(a.db, issue.id, "rules")).toEqual([]);
+      const writes = server.ops.length;
+      expect(await everywhere(machines, tail, issue.id, "rules", fold)).toMatchObject({
+        revisions: [
+          { revision: 1, body: initial, instructions: 0 },
+          { revision: 2, body: concurrent, instructions: 0 },
+          { revision: 3, body: "X", instructions: 1, change_summary: expect.stringMatching(/^renumbered from r2 to r3/) },
+          { revision: 4, body: "X", instructions: 0, change_summary: expect.stringMatching(/^renumbered from r3 to r4/) },
+        ],
+        head: { current_revision: 4, updated_at: new Date(now).toISOString() },
+      });
+      expect(server.ops).toHaveLength(writes);
+      const own = server.ops.filter((op) => op.deviceId === a.deviceId && op.entity === "documentRevision");
+      expect(own.map((op) => op.entityId)).toEqual([1, 2, 3, 3, 4].map((revision) => `${issue.id}/rules/${revision}`));
+    });
+  }
+
   for (const fold of ["service", "tail"] as const) {
     it.each([false, true])(`keeps a concurrent instructions toggle from %s through resends and hydration (${fold} fold)`, async (initial) => {
       const { server, machines, issue, tail } = await devices(2, { fold });

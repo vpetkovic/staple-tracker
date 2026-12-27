@@ -2103,22 +2103,13 @@ function laterOwn(own: readonly OwnRevision[], row: HeldRevision, at: number | n
   return mine !== null && mine.seq > at ? mine : null;
 }
 
-/**
- * `incoming` is `row`: by content for a revision of the log's (`sameRevision`); exactly, its
- * author and time too, for one of this device's own the log has not reached. An anonymous
- * write can match a named one for placement without being that writer's own operation.
- */
-function isRevision(row: HeldRevision, incoming: HeldRevision, later: boolean): boolean {
-  return sameRevision(row, incoming) && (!later || (row.author === incoming.author && row.createdAt === incoming.createdAt));
-}
-
 /** A revision arriving in the ordered tail, at `at` in the log. */
 function placeFromLog(db: DatabaseSync, issueId: string, key: string, incoming: HeldRevision, at: number | null): void {
   const rows = heldRevisions(db, issueId, key);
   const own = ownRevisions(db, issueId, key);
   const later = rows.map((row) => ({ row, own: laterOwn(own, row, at) }));
-  // This device's own revision, back from the log.
-  if (later.some(({ row, own: mine }) => mine !== null && isRevision(row, incoming, true))) return;
+  // A later claim cannot be this operation's echo, even with the same author and time.
+  // Place the log first. placeOwnAgain deduplicates later writes against it.
   const logs = later.filter(({ own: mine }) => mine === null).map(({ row }) => row);
   const placed = placeRevision(logs, incoming.revision, incoming);
   if (placed.again) return;
@@ -2210,9 +2201,19 @@ function placeFromSnapshot(
   const rows = heldRevisions(db, issueId, key);
   const own = ownRevisions(db, issueId, key);
   const later = (row: HeldRevision): boolean => laterOwn(own, row, read.cutoff) !== null;
+  // A snapshot can contain both an earlier matching text and this writer's moved
+  // revision. Keep the latter for its own claim, including its audit events.
+  const claimed = writtenAs(incoming.changeSummary) ?? incoming.revision;
+  const matches = (row: HeldRevision): boolean => {
+    if (!sameRevision(row, incoming)) return false;
+    const mine = ownRevisionOf(own, row);
+    if (mine === null) return true;
+    if (mine.claimed !== claimed) return false;
+    return mine.seq <= read.cutoff || (row.author === incoming.author && row.createdAt === incoming.createdAt);
+  };
   const settledHere = (revision: number): boolean => settledInRead(db, read, issueId, key, revision);
   const atNumber = rows.find((row) => row.revision === incoming.revision);
-  if (atNumber !== undefined && isRevision(atNumber, incoming, later(atNumber))) {
+  if (atNumber !== undefined && matches(atNumber)) {
     // Set aside to this number a moment ago, its event still names the one it was written as.
     renumberOwnEvents(db, issueId, key, ownRevisionOf(own, atNumber), incoming.revision);
     if (!later(atNumber)) takeLogFields(db, issueId, key, incoming.revision, input);
@@ -2225,12 +2226,14 @@ function placeFromSnapshot(
   }
   // Held under another number: the log's placement replaces this device's.
   const held = rows
-    .filter((row) => row.revision !== incoming.revision && !settledHere(row.revision) && isRevision(row, incoming, later(row)))
+    .filter((row) => row.revision !== incoming.revision && !settledHere(row.revision) && matches(row))
     .sort((a, b) => a.revision - b.revision)[0];
   if (atNumber !== undefined) {
-    // In the way: aside, above everything, until its own entity places it.
+    // Keep the original claim identifiable while its row is parked above the snapshot.
     const aside = Math.max(...rows.map((row) => row.revision)) + 1;
-    db.prepare("UPDATE document_revisions SET revision = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(aside, issueId, key, atNumber.revision);
+    const summary = ownRevisionOf(own, atNumber) === null ? atNumber.changeSummary : summaryAt(atNumber.changeSummary, atNumber.revision, aside);
+    db.prepare("UPDATE document_revisions SET revision = ?, change_summary = ? WHERE issue_id = ? AND key = ? AND revision = ?")
+      .run(aside, summary, issueId, key, atNumber.revision);
   }
   if (held === undefined) {
     insertRevision(db, issueId, key, incoming);

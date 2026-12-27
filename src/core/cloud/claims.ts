@@ -41,6 +41,7 @@ import { moveIdentifier } from "../identifier-moves.js";
 import { isIdeaNumber, nextIdeaNumber, parseIdeaNumber } from "../idea-numbers.js";
 import { newId } from "../ids.js";
 import { nowIso } from "../types.js";
+import { writtenAs } from "./revision-placement.js";
 
 /** A later claim of this device's that it yielded, and now settles. */
 export interface OwedSettlement {
@@ -190,20 +191,24 @@ export function ownRevisions(db: DatabaseSync, issueId: string, key: string): Ow
     }
     if (typeof payload.revision !== "number") continue;
     const revision = { body: payload.body, instructions: payload.instructions === true, author: payload.author ?? null, createdAt: payload.createdAt };
-    if (ownRevisionOf(out, revision) !== null) continue;
-    out.push({ ...revision, seq: row.acknowledged_seq ?? Number.POSITIVE_INFINITY, claimed: payload.revision, order: row.client_seq });
+    const claimed = writtenAs(payload.changeSummary) ?? payload.revision;
+    if (ownRevisionOf(out, { ...revision, revision: claimed }) !== null) continue;
+    out.push({ ...revision, seq: row.acknowledged_seq ?? Number.POSITIVE_INFINITY, claimed, order: row.client_seq });
   }
   return out;
 }
 
 /**
- * The revision of this device's own that `row` is, or null: the same body, instruction flag, author and time.
- * Its time too, unlike `sameRevision` — this device wrote both, so they are identical, and a
- * revision another device wrote with the same text is not this device's.
+ * A writer can return to the same text and flag in one millisecond. Only a resend
+ * repeats the original claim too, even when it now holds a different number.
  */
-export function ownRevisionOf(own: readonly OwnRevision[], row: Pick<OwnRevision, "body" | "instructions" | "author" | "createdAt">): OwnRevision | null {
+export function ownRevisionOf(
+  own: readonly OwnRevision[],
+  row: Pick<OwnRevision, "body" | "instructions" | "author" | "createdAt"> & { revision: number; changeSummary?: unknown },
+): OwnRevision | null {
+  const claimed = writtenAs(row.changeSummary) ?? row.revision;
   return own.find((mine) =>
-    mine.body === row.body && mine.instructions === row.instructions && mine.author === (row.author ?? null) && mine.createdAt === row.createdAt
+    mine.claimed === claimed && mine.body === row.body && mine.instructions === row.instructions && mine.author === (row.author ?? null) && mine.createdAt === row.createdAt
   ) ?? null;
 }
 
@@ -419,7 +424,9 @@ function settleOne(db: DatabaseSync, journal: Journal, item: OwedSettlement): bo
     const row = db
       .prepare("SELECT body, author, change_summary, created_at, instructions, retracted FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?")
       .get(issueId, key, revision) as { body: string; author: string | null; change_summary: string | null; created_at: string; instructions: number; retracted: number } | undefined;
-    if (!row || ownRevisionOf(ownRevisions(db, issueId, key), { body: row.body, instructions: row.instructions === 1, author: row.author, createdAt: row.created_at }) === null) return false;
+    if (!row || ownRevisionOf(ownRevisions(db, issueId, key), {
+      revision, changeSummary: row.change_summary, body: row.body, instructions: row.instructions === 1, author: row.author, createdAt: row.created_at,
+    }) === null) return false;
     journal.record({
       entity: "documentRevision",
       entityId: item.entityId,

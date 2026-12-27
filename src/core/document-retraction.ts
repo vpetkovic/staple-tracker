@@ -84,9 +84,9 @@ function historyOf(db: DatabaseSync, issueId: string, key: string): Revision[] {
 }
 
 function bodyOf(db: DatabaseSync, issueId: string, key: string, revision: number) {
-  const row = stmt(db, "SELECT body, instructions, author, created_at AS createdAt FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?")
-    .get(issueId, key, revision) as { body: string; instructions: number; author: string | null; createdAt: string };
-  return { ...row, instructions: row.instructions === 1 };
+  const row = stmt(db, "SELECT body, instructions, author, created_at AS createdAt, change_summary AS changeSummary FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?")
+    .get(issueId, key, revision) as { body: string; instructions: number; author: string | null; createdAt: string; changeSummary: string | null };
+  return { ...row, revision, instructions: row.instructions === 1 };
 }
 
 function required(reason: string | null | undefined, verb: string): string {
