@@ -25,7 +25,7 @@ import { browserStorage, loadPlanMemory, savePlanMemory, withPlanLens } from "./
  * graph need — sticky group headers and a canvas that fills its parent — are both
  * properties of the scroll container, and a shell that owns it owns those decisions too.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { AppShell } from "@/components/AppShell";
 import { CommandPaletteMount } from "@/components/CommandPaletteMount";
 import { LinkExternalMount } from "@/integrations/LinkExternalMount";
@@ -56,7 +56,7 @@ import {
 } from "@/lib/api";
 import { buildRunsState, RunsContext } from "@/lib/runs";
 import { AttentionContext, forViewer } from "@/lib/attention";
-import { personActor } from "@/detail/parts/person";
+import { personActor, subscribePersonName } from "@/detail/parts/person";
 import { triageInbox } from "@/lib/inbox-triage";
 import { inboxReminders } from "@/lib/inbox-snooze";
 import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
@@ -609,7 +609,8 @@ export function App() {
   const loadAttention = useCallback((signal?: AbortSignal) => getAttention({}, signal), []);
   const attentionRead = useResource(loadAttention, [version], onAuthError);
   const machineName = settings.settings.global.values["machine.humanName"]?.value;
-  const viewer = personActor() || (typeof machineName === "string" ? machineName : undefined);
+  const viewer = useSyncExternalStore(subscribePersonName, personActor, personActor)
+    || (typeof machineName === "string" ? machineName : undefined);
   const attentionData = useMemo(() => attentionRead.data && forViewer(attentionRead.data, viewer), [attentionRead.data, viewer]);
   const attention = { ...attentionRead, data: attentionData };
 
@@ -636,7 +637,7 @@ export function App() {
     const live = { ...attention.data, rows: [...needs, ...waiting, ...updates] };
     reconcileInboxSeen(live);
     reconcileInboxCleared({ ...attention.data, rows: updates });
-    inboxReminders.reconcile({ ...attention.data, rows: needs });
+    inboxReminders.reconcile(live);
   }, [attention.data]);
 
   /**

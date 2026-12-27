@@ -282,7 +282,7 @@ function scratch() {
 }
 
 describe("Git evidence and workspace boundaries", () => {
-  it("explains inherited stack paths without suppressing pickup or independent worklog and declared evidence", () => {
+  it("keeps an open stack parent actionable against another writer until the shared path lands", () => {
     const { close, repo, workspace } = scratch();
     try {
       const dir = repo("app");
@@ -311,10 +311,25 @@ describe("Git evidence and workspace boundaries", () => {
       }, "review").resource.id;
       const parent = pr(1, "parent");
       links.setStack(review.id, pr(2, "child"), { parentResourceId: parent, position: 1 }, "review");
-      expect(meta()).toMatchObject({ state: "warning", inherited: true });
+      // The only ticket representing the unmerged parent is the child. The path
+      // still conflicts with a parallel writer even though the child did not edit it.
+      git(dir, "switch", "-qc", "parallel", "main");
+      commit("a.ts", "different change");
+      setTicketBranch(store, work.id, { branch: "parallel" }, "worker");
+      expect(() => git(dir, "merge-tree", "--write-tree", "child", "parallel")).toThrow();
+      expect(meta()).toMatchObject({ state: "warning", inherited: false });
+      git(dir, "switch", "-q", "child");
       const pair = meta()!.pair!;
       const child = [pair.issue, pair.other].find(ticket => ticket.issueId === review.id);
       expect(child?.pullRequests).toEqual(["team/app#2"]);
+      // Only the comparison against the verified parent itself is redundant.
+      const parentTicket = live(store, "parent writer");
+      setTicketBranch(store, parentTicket.id, { branch: "parent" }, "parent writer");
+      const inherited = workspaceAttention(store).filter(r => r.kind === "overlap" && r.meta?.inherited);
+      expect(inherited).toHaveLength(1);
+      const duplicate = inherited[0]!.meta!.pair!;
+      expect(new Set([duplicate.issue.issueId, duplicate.other.issueId])).toEqual(new Set([review.id, parentTicket.id]));
+      store.updateIssue(parentTicket.id, { status: "done" }, "parent writer");
       // Drift makes the recorded PR head uncertain. A squash with identical target content
       // is independent evidence even if history still includes the old commit.
       commit("c.ts", "new head");

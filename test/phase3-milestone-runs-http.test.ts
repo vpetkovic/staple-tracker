@@ -371,6 +371,23 @@ describe("HTTP", () => {
     return { get, post };
   }
 
+  it.each(["warn", "hold"] as const)("accepts Queue Defer for the current unclaimed candidate under %s", async policy => {
+    const store = env.workspace("api");
+    const worker = store.checkoutIssue(store.createIssue({ title: "Current editor", paths: ["a.ts"] }).id, "ada");
+    const next = store.createIssue({ title: "Queued overlap candidate", paths: ["a.ts"] });
+    store.queue().enqueue(next.id);
+    store.setSetting("queue.overlapPolicy", policy);
+    const { post } = await serve();
+    const overlap = store.queue().effectiveQueue().rows.find(row => row.issueId === next.id)?.detail?.coordination?.overlap;
+    expect(overlap?.otherIdentifier).toBe(worker.identifier);
+    const payload = { ws: "api", issueId: next.id, otherRepositoryId: overlap!.otherRepositoryId, otherIssueId: overlap!.otherIssueId,
+      otherIdentifier: overlap!.otherIdentifier, files: overlap!.files, decision: "defer", actor: "VP" };
+    expect((await post("overlaps/decide", { ...payload, files: ["stale.ts"] })).status).toBe(409);
+    const result = await post("overlaps/decide", payload);
+    expect(result.status, JSON.stringify(result.body)).toBe(200);
+    expect(store.queue().effectiveQueue().rows.find(row => row.issueId === next.id)?.detail?.coordination?.deferred).toBeTruthy();
+  });
+
   it("keeps advisory comparisons intact even if an old web client dismisses by ticket", async () => {
     const store = env.workspace("api");
     for (const actor of ["ada", "bea"]) store.checkoutIssue(store.createIssue({ title: actor, paths: ["a.ts"] }).id, actor);

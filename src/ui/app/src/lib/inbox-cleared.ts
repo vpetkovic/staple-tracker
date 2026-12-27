@@ -14,6 +14,7 @@
  * tested (inbox-cleared.test.ts).
  */
 import type { AttentionList } from "./types";
+import { keepInboxKey } from "./inbox-seen";
 
 export const INBOX_CLEARED_KEY = "staple:inbox-cleared:v1";
 
@@ -60,9 +61,6 @@ export function withoutInboxCleared(state: InboxCleared, keys: readonly string[]
 
 /** After a read: drops the keys of rows gone from the workspaces it read. The same object when nothing changes. */
 export function reconciledInboxCleared(state: InboxCleared, list: AttentionList): InboxCleared {
-  const failed = new Set(list.failed.map((failure) => failure.workspace));
-  const judged = new Set(list.workspaces.filter((workspace) => !failed.has(workspace)));
-  const present = new Set(list.rows.map((row) => row.key));
-  const cleared = state.cleared.filter((key) => present.has(key) || !judged.has(key.slice(0, key.indexOf("/"))));
+  const cleared = state.cleared.filter(keepInboxKey(list));
   return cleared.length === state.cleared.length ? state : { cleared };
 }

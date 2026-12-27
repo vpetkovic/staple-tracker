@@ -16,6 +16,8 @@ import {
   type NotificationApi,
   type NotifyPermission,
 } from "./attention-notify";
+import { triageInbox } from "./inbox-triage";
+import { createInboxReminders } from "./inbox-snooze";
 import type { AttentionList, AttentionRow } from "./types";
 
 const row = (workspace: string, kind: string, ref: string, over: Partial<AttentionRow> = {}): AttentionRow =>
@@ -68,6 +70,29 @@ function tab(storage: ReturnType<typeof sharedStorage> | null, permission: Notif
 }
 
 describe("the Inbox notification", () => {
+  it.each(["app", "web"])("preserves a snoozed source review during a failed %s read", async failed => {
+    const children = ["app", "web"].map(workspace => ({ workspace, identifier: workspace + "-1", issueId: workspace })) as AttentionRow["children"];
+    const full = row("app", "behind_source", "SRC-1", { group: "behind:repo/src@rev1", children });
+    const other = failed === "web" ? "app" : "web";
+    const incomplete = { ...full, workspace: other, key: full.key.replace("app/", other + "/"), children: children!.filter(c => c.workspace !== failed) };
+    const workspaces = ["app", "web"];
+    const page = tab(sharedStorage());
+    const reminders = createInboxReminders();
+    const key = triageInbox([full]).needs[0]!.key;
+    reminders.change([key], Date.now() + 60_000);
+    await page.sync("on", list([full], { workspaces }), reminders.snapshot());
+    const partial = list([incomplete], { workspaces, failed: [{ workspace: failed, message: "unavailable" }] });
+    reminders.reconcile({ ...partial, rows: triageInbox(partial.rows).needs });
+    await page.sync("on", partial, reminders.snapshot());
+    await page.sync("on", list([full], { workspaces }), reminders.snapshot());
+    expect.soft(reminders.snapshot().has(key)).toBe(true);
+    expect.soft(triageInbox(partial.rows, reminders.snapshot()).needs).toEqual([]);
+    expect(page.titles()).toEqual([]);
+    const changed = { ...full, group: "behind:repo/src@rev2" };
+    await page.sync("on", list([changed], { workspaces }), reminders.snapshot());
+    expect(page.titles()).toHaveLength(1);
+  });
+
   it("announces only due decisions, including a wake and a new head under the same review", async () => {
     const page = tab(sharedStorage());
     const notices = [

@@ -50,6 +50,7 @@ export interface OverlapFile {
   at: string | null;
   /** This branch's version is identical to the target or a verified stack parent. */
   inheritedFrom?: string;
+  parentHead?: string;
 }
 
 export interface UncheckedBranch {
@@ -208,7 +209,9 @@ function claimsIn(db: DatabaseSync, workspace: string, repositoryId: string, dir
       unavailable = !diff;
       for (const path of diff?.paths ?? []) {
         const inheritedFrom = diff?.inherited?.get(path);
-        add({ path, source: "branch", branchName: branch.name, at: branch.setAt, ...(inheritedFrom ? { inheritedFrom } : {}) });
+        add({ path, source: "branch", branchName: branch.name, at: branch.setAt,
+          ...(inheritedFrom ? { inheritedFrom } : {}),
+          ...(parent && inheritedFrom === parent.parentBranch ? { parentHead: parent.parentHead } : {}) });
       }
     }
     if (row.body) for (const path of worklogPaths(row.body)) add({ path, source: "worklog", at: row.worklog_at });
@@ -338,6 +341,13 @@ export interface InboxOverlap {
   deferredIdentifier?: string;
 }
 
+/** An open parent still contributes its changes against a third branch. Only
+ * the comparison with the parent itself duplicates that work. */
+function inheritedMatch(file: OverlapFile, peer: OverlapTicket): boolean {
+  return file.inheritedFrom === "default branch" ||
+    (!!file.parentHead && file.parentHead === peer.head && file.inheritedFrom === peer.branchName);
+}
+
 /** Observed overlaps are advisory, even under hold. Only the queue knows whether
  * a planned candidate really is being held, as opposed to waiting on another gate. */
 export function inboxOverlaps(store: WorkspaceStore, options: OverlapOptions = {}): InboxOverlap[] {
@@ -350,7 +360,7 @@ export function inboxOverlaps(store: WorkspaceStore, options: OverlapOptions = {
     if (issue.workspace !== store.slug && other.workspace !== store.slug) return;
     const decision = deferred.get(pairKey);
     const state = decision ? "deferred" : held ? "held" : "warning";
-    const inherited = pair.matches.every(m => m.issue.inheritedFrom || m.other.inheritedFrom);
+    const inherited = pair.matches.every(m => inheritedMatch(m.issue, other) || inheritedMatch(m.other, issue));
     const deferredIdentifier = decision ? (issue.issueId === decision.issueId && issue.repositoryId === decision.repositoryId ? issue : other).identifier : undefined;
     // Both workspaces must see the same revision regardless of which end was read first.
     const claims = [issue, other].map(t => [t.repositoryId, t.issueId, t.checkoutAt, t.checkoutAgent, t.branchName, t.unchecked, t.head]).sort();
@@ -399,12 +409,13 @@ export function validateWebOverlap(store: WorkspaceStore, input: OverlapDecision
         && (input.decision === "proceed" || (issue.checkoutAgent && other.checkoutAgent))) return;
     }
   } else {
-    // Autopilot can also decide a held candidate in a milestone outside the queue.
+    // Queue can defer a predicted match under either policy. Autopilot can
+    // allow a held candidate in a milestone outside the queue to proceed.
     const issue = store.getIssue(input.issueId);
     if (detectObservedOverlaps(store, issue).overlaps.some(matches)) return;
-    if (input.decision === "proceed" && !issue.checkoutAgent && store.checkoutExpectedStatuses().includes(issue.status)) {
+    if (!issue.checkoutAgent && store.checkoutExpectedStatuses().includes(issue.status)) {
       const prediction = predictOverlap(store, issue);
-      if (prediction.held && prediction.overlaps.some(matches)) return;
+      if ((input.decision === "defer" || prediction.held) && prediction.overlaps.some(matches)) return;
     }
   }
   throw new StapleError("conflict", "This overlap has changed. Refresh and review the two tickets again.");

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { inboxOrder } from "@/views/attention/attention-model";
 import type { AttentionRow } from "./types";
 import { canSnooze, rowsForWorkspace, rowWorkspaces, triageInbox } from "./inbox-triage";
 
@@ -23,8 +24,8 @@ describe("triageInbox", () => {
   it("makes one list of due decisions, waiting work and updates across the registry", () => {
     const kinds = {
       needs: ["gate_pending", "gate_resubmitted", "person_blocked", "external_issue", "cloud_conflict", "follow_up_urgent",
-        "in_review", "pr_merged", "run_stalled", "agreement_revoked", "behind_source", "stage_reached", "flow_proposal"],
-      waiting: ["claim_silent", "pr_checks_failing"],
+        "in_review", "pr_merged", "run_stalled", "agreement_revoked", "behind_source", "stage_reached", "flow_proposal", "pr_checks_failing"],
+      waiting: ["claim_silent"],
       updates: ["overlap", "unblocked", "run_stopped", "follow_up_stale"],
     };
     const facts = Object.values(kinds).flat().map((kind, i) => event(kind, { ref: `APP-${i}` }));
@@ -74,7 +75,7 @@ describe("triageInbox", () => {
 
   it("replaces duplicate review reminders, keeps independent decisions and routes drafts and pending checks to Waiting", () => {
     const { needs, waiting } = triageInbox([
-      event("in_review"), event("pr_checks_failing", { triage: { headSha: "123456789", fetchedAt: "2026-12-24T10:00:00Z" } }),
+      event("in_review"), event("pr_checks_failing", { triage: { owner: "Sam", mine: false, headSha: "123456789", fetchedAt: "2026-12-24T10:00:00Z" } }),
       event("in_review", { ref: "X-2" }), event("pr_merged", { ref: "X-2" }), event("gate_pending", { ref: "X-2" }),
       event("in_review", { ref: "X-3", triage: { draft: true } }), event("in_review", { ref: "X-4", triage: { pending: true } }),
       event("in_review", { workspace: "other" }),
@@ -84,6 +85,30 @@ describe("triageInbox", () => {
     const failure = waiting.find(row => row.kind === "pr_checks_failing");
     expect(failure?.detail).toContain("1234567");
     expect(failure?.detail).toContain("2026-12-24");
+  });
+
+  it("keeps an independent reviewable PR beside a failure on a sibling", () => {
+    const ready = event("in_review", { triage: { reviewReady: true } });
+    const failure = event("pr_checks_failing", { triage: { owner: "Sam", mine: false } });
+    const triage = triageInbox([ready, failure]);
+    expect(triage.needs.map(row => row.kind)).toEqual(["in_review"]);
+    expect(triage.waiting.map(row => row.kind)).toEqual(["pr_checks_failing"]);
+  });
+
+  it("leaves an unassigned failure visible for triage", () => {
+    const result = triageInbox([event("in_review"), event("pr_checks_failing", { triage: { revision: "ci" } })]);
+    expect(result.needs).toMatchObject([{ kind: "pr_checks_failing", cta: "Triage failure" }]);
+  });
+
+  it("keeps the read key across unrelated branch commits without weakening decision versions", () => {
+    const warning = pair(3);
+    warning.meta!.version = "before";
+    const first = triageInbox([warning]).updates[0]!;
+    const changed = { ...warning, meta: { ...warning.meta!, version: "after" } };
+    const next = triageInbox([changed]).updates[0]!;
+    expect(next.key).toBe(first.key);
+    expect(next.overlaps?.[0]?.meta?.version).toBe("after");
+    expect(triageInbox([changed, pair(4)]).updates[0]?.key).not.toBe(first.key);
   });
 
   it("folds only a stopped run covered by the actual decision and preserves unrelated operational work", () => {
@@ -158,6 +183,15 @@ describe("triageInbox", () => {
     expect(rowWorkspaces(elsewhere).sort()).toEqual(["app", "web"]);
   });
 
+  it("opens a deferred ticket from the right workspace when merged under its peer", () => {
+    const merged = event("overlap", { ref: "WEB-3", meta: {
+      pairKey: "apiweb", issueId: "a", issueWorkspace: "web", otherWorkspace: "app", otherRepositoryId: "repo",
+      otherIssueId: "b", otherIdentifier: "APP-1", files: ["a"], state: "deferred" } });
+    const grouped = triageInbox([merged]).waiting;
+    expect(grouped[0]?.rawKey).toBe(merged.key);
+    expect(inboxOrder(grouped)).toEqual([{ workspace: "web", ref: "WEB-3" }]);
+  });
+
   it("keeps all evidence together when a case has peers in two different workspaces", () => {
     const b = pair(2), c = pair(3);
     b.meta!.otherWorkspace = "web";
@@ -227,7 +261,7 @@ describe("triageInbox", () => {
 
   it("keys failures by head, retaining the server key and ignoring refresh time", () => {
     const check = (headSha: string, fetchedAt: string) =>
-      triageInbox([event("pr_checks_failing", { triage: { headSha, fetchedAt } })]).waiting[0]!;
+      triageInbox([event("pr_checks_failing", { triage: { headSha, fetchedAt } })]).needs[0]!;
     expect(check("ab", "later").key).toBe(check("ab", "earlier").key);
     expect(check("ac", "later").key).not.toBe(check("ab", "later").key);
     expect(check("ab", "later").rawKey).toBe("app/pr_checks_failing/APP-1");

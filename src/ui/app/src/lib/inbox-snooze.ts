@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { browserStorage } from "@/views/plan/plan-memory";
 import type { AttentionList } from "./types";
+import { keepInboxKey } from "./inbox-seen";
 
 const STORAGE_KEY = "staple:inbox-reminders:v1";
 
@@ -77,12 +78,10 @@ export function createInboxReminders(storage?: Pick<Storage, "getItem" | "setIte
     },
     reconcile(list: AttentionList) {
       if (!reminders.size) return;
-      const read = new Set(list.workspaces);
-      for (const failure of list.failed) read.delete(failure.workspace);
-      const live = new Set(list.rows.map(row => row.key));
+      const keep = keepInboxKey(list);
       const next = new Map(reminders);
       for (const key of reminders.keys()) {
-        if (!live.has(key) && read.has(key.split("/", 1)[0]!)) next.delete(key);
+        if (!keep(key)) next.delete(key);
       }
       if (next.size !== reminders.size) publish(next, true);
     },

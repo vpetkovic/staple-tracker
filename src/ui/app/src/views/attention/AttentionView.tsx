@@ -32,7 +32,7 @@ export function AttentionView(_props: { onAuthError: (error: AuthError) => void 
   return (
     // The scroll padding keeps a row the keyboard focuses clear of the sticky strip and section header.
     // Focusable from code only: a workspace switch made from inside the list lands here, not on the page.
-    <div ref={scroller} tabIndex={-1} role="region" aria-label="Inbox" className="@container/inbox h-full scroll-pt-24 overflow-y-auto outline-none focus-ring-inset" data-attention-view="">
+    <div ref={scroller} tabIndex={-1} role="region" aria-label="Inbox" className="@container/inbox h-full scroll-pt-12 has-[[data-attention-toolbar]]:scroll-pt-24 overflow-y-auto outline-none focus-ring-inset" data-attention-view="">
       {incoming.content}
       {refusal ? <GuardRefusal refusal={refusal} onDismiss={clearRefusal} className="m-3" /> : null}
       {resource.error ? (

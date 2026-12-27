@@ -193,6 +193,36 @@ describe.skipIf(Boolean(reason))("the Inbox from the keyboard", () => {
     }
   });
 
+  it("keeps the three Inbox tabs beside the page title across resizes without a second strip", async () => {
+    const { page, context, errors } = await open(PHONE, "view=inbox");
+    try {
+      const tabs = page.locator("[data-attention-filter]");
+      const phone = page.locator("[data-phone-header-slot] [data-attention-filter]");
+      for (const width of [390, 320, 430, 768, 1024, 1280]) {
+        await page.setViewportSize({ width, height: 660 });
+        const slot = width < 768 ? phone : page.locator("[data-top-bar-title] [data-attention-filter]");
+        await expect.poll(() => slot.count()).toBe(3);
+        expect(await tabs.count()).toBe(3);
+        expect(await page.locator("[data-attention-view] [role=tablist]").count()).toBe(0);
+        const title = (await page.locator("header h1").boundingBox())!;
+        for (const tab of await tabs.all()) {
+          const rect = (await tab.boundingBox())!;
+          expect(rect.x).toBeGreaterThan(title.x + title.width);
+          expect(rect.x + rect.width).toBeLessThanOrEqual(width);
+          expect(Math.abs(rect.y + rect.height / 2 - title.y - title.height / 2)).toBeLessThan(2);
+        }
+      }
+      await tabs.first().press("End");
+      expect(await tabs.last().getAttribute("aria-selected")).toBe("true");
+      await page.setViewportSize(PHONE.viewport);
+      await expect.poll(() => phone.count()).toBe(3);
+      expect(await tabs.last().getAttribute("aria-selected")).toBe("true");
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
   it("keeps labelled actions on a phone and lets a reader snooze a review and wake it early", async () => {
     const { page, context, errors } = await open(PHONE, "view=inbox");
     try {
@@ -204,17 +234,57 @@ describe.skipIf(Boolean(reason))("the Inbox from the keyboard", () => {
       await first.locator('[data-attention-snooze="row"]').tap();
       await page.getByRole("menuitem", { name: "In one hour" }).tap();
       await expect.poll(() => rowKeys(page)).toEqual(needs.slice(1));
-      await inbox.locator('[data-attention-filter="waiting"]').tap();
+      await page.locator('[data-phone-header-slot] [data-attention-filter="waiting"]').tap();
       expect(await rowKeys(page)).toEqual(needs.slice(0, 1));
       expect(await inbox.innerText()).toContain("Returns");
       await inbox.locator("[data-attention-wake]").tap();
-      await inbox.locator('[data-attention-filter="needs"]').tap();
+      await page.locator('[data-phone-header-slot] [data-attention-filter="needs"]').tap();
       expect(await rowKeys(page)).toEqual(needs);
       expect(errors).toEqual([]);
     } finally {
       await context.close();
     }
   });
+
+  it("keeps the badge and reminder through a check rerun, then wakes on a new head", async () => {
+    const { page, context, errors } = await open(DESK, "view=inbox");
+    try {
+      const review = page.locator('[data-attention-kind="in_review"]').first();
+      let pending = false, head = "first";
+      await page.route("**/api/attention*", async route => {
+        const response = await route.fetch();
+        const data = await response.json();
+        data.rows = [data.rows.find((row: { kind: string }) => row.kind === "in_review")];
+        data.rows[0].triage = { pending, headSha: head };
+        return route.fulfill({ response, json: data });
+      });
+      const reload = () => page.reload({ waitUntil: "networkidle" });
+      await reload();
+      const badge = page.locator("[data-nav-inbox-count]");
+      expect(await badge.innerText()).toBe("1");
+      await review.locator('[data-attention-snooze="row"]').click();
+      await page.getByRole("menuitem", { name: "In one hour" }).click();
+      await expect.poll(() => badge.count()).toBe(0);
+      pending = true;
+      await reload();
+      await page.locator('[data-attention-filter="waiting"]').click();
+      expect(await review.innerText()).toContain("Checks pending");
+      pending = false;
+      await reload();
+      expect(await badge.count()).toBe(0);
+      await page.locator('[data-attention-filter="waiting"]').click();
+      expect(await review.innerText()).toContain("Returns");
+      head = "next";
+      await reload();
+      expect(await badge.innerText()).toBe("1");
+      head = "first";
+      await reload();
+      expect(await badge.innerText()).toBe("1");
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }, 30_000);
 
   it("moves focus to the next update on dismissal and the Inbox when the last one leaves", async () => {
     const { page, context, errors } = await open(DESK, "view=inbox");

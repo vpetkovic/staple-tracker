@@ -166,8 +166,9 @@ selected workspace. On *All workspaces*, a decision shared across workspaces
 counts once. A dot means there is something new. Opening the list can clear
 the dot. Answering a request clears it from the count.
 
-Each tab groups related items under headings you can fold. Staple remembers
-those choices by workspace and tab in this browser. Higher priority comes
+Switch tabs beside the **Inbox** title. Each tab groups related items under
+headings you can fold. Staple remembers those choices by workspace and tab
+in this browser. Higher priority comes
 first within a group, then the oldest item. If a workspace cannot be read or
 the latest refresh failed, the page warns that the count may be incomplete.
 
@@ -180,13 +181,17 @@ the latest refresh failed, the page warns that the count may be incomplete.
 **Approvals and blocks.** Staple uses the name you chose in the browser or
 the computer's `humanName` to route named requests. With no identity set,
 approvals and blocks stay visible. Open a ticket to approve, request changes
-or deal with the blocking action. For a pickup hold, choose **Resolve hold**
-and record how you resolved it. This leaves any other blockers and approvals
-in force. A sync conflict asks you to compare the values and choose one.
+or deal with the blocking action. A pickup hold and a separate block on the
+same ticket each have their own row and owner. Choose **Resolve hold** to
+inspect the ticket or record how you resolved the hold. Lifting it leaves
+other blockers and approvals in force. A sync conflict asks you to compare
+the values and choose one.
 
-**Reviews and reports.** A failing check replaces the generic review prompt.
-Check the saved head and read time before acting. Failures assigned to you
-need investigation. Other failures wait under **PR checks**. After a merge,
+**Reviews and reports.** A failing check replaces the generic review prompt
+for that PR. Other PRs on the ticket that are ready for review stay visible.
+Check the saved head and read time before acting. Inspect failures assigned
+to you and triage unassigned failures. A failure with a named owner stays in
+**Waiting** until your viewer name matches the owner. After a merge,
 verify what landed before finishing the ticket. **Preview** an external issue
 to create a task, link an existing one or ignore the report for the workspace.
 
@@ -201,7 +206,8 @@ It leaves the run stopped or the finding open.
 **Personal reminders.** Where **Snooze** is available, move a decision to
 **Waiting** for an hour or until 9 AM tomorrow in your local time. Use
 **Wake now** to bring it back sooner. A group can be snoozed when every
-item qualifies. A new request, owner or PR head can bring work back early.
+item qualifies. Rerunning checks on the same review leaves its reminder in
+place. A new request, owner or PR head can bring work back early.
 Snoozes and read marks are local to this browser and shared across its tabs.
 **Dismiss** on an eligible update removes the notice from the workspace.
 

@@ -41,8 +41,10 @@ function placement(row: AttentionRow): [InboxView, string, string] {
       if (facts?.draft) return ["waiting", "Draft reviews", "View draft"];
       if (facts?.pending) return ["waiting", "PR checks", "View checks"];
       return ["needs", "Reviews ready", "Review"];
-    case "pr_checks_failing": return facts?.mine
-      ? ["needs", "PR checks", "Inspect failure"] : ["waiting", "PR checks", "View checks"];
+    case "pr_checks_failing":
+      if (facts?.mine) return ["needs", "PR checks", "Inspect failure"];
+      return facts?.mine === false || facts?.owner?.trim()
+        ? ["waiting", "PR checks", "View checks"] : ["needs", "PR checks", "Triage failure"];
     case "pr_merged": return ["needs", "Merged PRs", "Verify and finish"];
     case "external_issue": return ["needs", "External issues", "Preview"];
     case "overlap":
@@ -143,6 +145,11 @@ export function rowsForWorkspace<T extends AttentionRow>(rows: readonly T[], ws:
 
 /** Changed work can arrive under the same server key between polls. Never include poll times or age text. */
 function browserKey(row: AttentionRow): string {
+  // A source revision is one decision across all its consumers. Which workspace
+  // answered first, or which consumers we could read, cannot change its identity.
+  if (row.group && (row.kind === "behind_source" || row.kind === "agreement_revoked")) {
+    return `@hub/${row.kind}/${row.group}`;
+  }
   const facts = row.triage;
   const revision = [facts?.revision, facts?.owner, facts?.headSha, row.meta?.state, row.meta?.version];
   if (row.children?.length) revision.push(...row.children.map(child => child.issueId).sort());
@@ -178,7 +185,7 @@ function projected(row: AttentionRow, snoozed?: ReadonlyMap<string, number>): In
     dismissible: row.dismissible && lane === "updates" && row.kind !== "overlap",
     acknowledgeable: row.dismissible && lane === "needs" && (row.kind === "run_stopped" || row.kind === "follow_up_urgent"),
     ...(snoozedUntil ? { snoozedUntil } : {}),
-    ...(row.kind === "overlap" && row.meta ? { overlaps: [row] } : {}),
+    ...(row.kind === "overlap" && row.meta ? { workspace: row.meta.issueWorkspace ?? row.workspace, overlaps: [row] } : {}),
   };
 }
 
@@ -191,7 +198,9 @@ function warning(key: string, pairs: AttentionRow[]): InboxRow {
   const ref = reversed ? meta.otherIdentifier : first.ref;
   const workspace = (reversed ? meta.otherWorkspace : meta.issueWorkspace) ?? first.workspace;
   const direct = pairs.filter(row => !row.meta?.inherited);
-  const evidence = direct.map(row => row.meta!.version ?? row.meta!.pairKey).sort();
+  // A decision must bind both heads, while a read mark covers the same tickets
+  // and shared paths even when one branch advances elsewhere.
+  const evidence = direct.map(row => row.meta!.pairKey).sort();
   const oldest = pairs.reduce((a, b) => a.ageSeconds >= b.ageSeconds ? a : b);
   const who = pairs.length === 1 ? (reversed ? first.ref : meta.otherIdentifier) : `${pairs.length} other tickets`;
   const what = meta.files.length === 1 ? "1 file" : `${meta.files.length} files`;
@@ -206,16 +215,20 @@ function warning(key: string, pairs: AttentionRow[]): InboxRow {
 
 /** Fold only the matching prompt. Unrelated decisions on a ticket remain independently actionable. */
 function duplicatePrompts(rows: readonly AttentionRow[]) {
-  const reviews = new Set<string>(), gates = new Set<string>(), blocks = new Set<string>();
+  const reviews = new Set<string>(), failures = new Set<string>(), gates = new Set<string>(), blocks = new Set<string>();
   for (const row of rows) {
     if (!row.ref) continue;
     const key = row.workspace + "/" + row.ref;
-    if (row.kind === "pr_checks_failing" || row.kind === "pr_merged" || row.kind === "stage_reached") reviews.add(key);
+    if (row.kind === "pr_checks_failing") failures.add(key);
+    if (row.kind === "pr_merged" || row.kind === "stage_reached") reviews.add(key);
     if (row.kind === "gate_pending" || row.kind === "gate_resubmitted") gates.add(key);
     if (row.kind === "person_blocked") blocks.add(key);
   }
   return (row: AttentionRow): boolean => {
-    if (row.kind === "in_review") return reviews.has(row.workspace + "/" + row.ref);
+    if (row.kind === "in_review") {
+      const key = row.workspace + "/" + row.ref;
+      return reviews.has(key) || (failures.has(key) && !row.triage?.reviewReady);
+    }
     if (row.kind !== "run_stopped") return false;
     const reason = row.triage?.stopReason;
     const matching = reason === "gate_pending" ? gates : reason === "vp_blocked" ? blocks : null;

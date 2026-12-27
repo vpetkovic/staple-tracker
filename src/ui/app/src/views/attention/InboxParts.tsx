@@ -23,6 +23,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { type ComponentProps, type ReactNode, useId, useState } from "react";
+import { createPortal } from "react-dom";
+import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
+import { useTopBarLensSlot } from "@/lib/top-bar-lens-slot";
 import { ProviderMark } from "@/integrations/parts";
 import { AnswerButtons } from "@/components/coordination/SourceAnswerForm";
 import { SeeWhatChanged } from "@/components/review/SeeWhatChanged";
@@ -106,47 +109,55 @@ export function InboxToolbar({
   const id = useId();
   const unread = updateView === "unread";
   const count = (value: number) => incomplete && !value ? "—" : value;
+  const phone = usePhoneHeaderSlot();
+  const top = useTopBarLensSlot();
+  const slot = phone ?? top;
+  const tabs = (
+    <div data-attention-toolbar="" className={cn("flex h-11 min-w-0 items-center",
+      slot ? "overflow-x-auto [scrollbar-width:none]" : "sticky top-0 z-[3] shrink-0 border-b bg-background px-2 @min-[480px]/inbox:px-3")}>
+      <div
+        role="tablist"
+        aria-label="Inbox"
+        className={SEGMENT_TRACK}
+        onKeyDown={event => {
+          if (event.altKey || event.ctrlKey || event.metaKey) return;
+          const at = TABS.findIndex(tab => tab.view === view);
+          const next = event.key === "ArrowRight" ? (at + 1) % TABS.length
+            : event.key === "ArrowLeft" ? (at + TABS.length - 1) % TABS.length
+            : event.key === "Home" ? 0 : event.key === "End" ? TABS.length - 1 : -1;
+          if (next < 0) return;
+          event.preventDefault();
+          event.currentTarget.querySelectorAll("button")[next]?.focus();
+          if (next !== at) onView(TABS[next]!.view);
+        }}
+      >
+        {TABS.map(tab => (
+          <button
+            key={tab.view}
+            type="button"
+            role="tab"
+            id={`${id}-${tab.view}`}
+            aria-selected={view === tab.view}
+            tabIndex={view === tab.view ? 0 : -1}
+            aria-controls={id}
+            data-attention-filter={tab.view}
+            onClick={() => { if (view !== tab.view) onView(tab.view); }}
+            className={cn(SEGMENT, "cursor-pointer", phone && "px-2 max-[375px]:px-1 max-[350px]:text-caption",
+              view === tab.view ? SEGMENT_PRESSED : SEGMENT_IDLE)}
+          >
+            {tab.label}
+            <span className="font-normal text-text-secondary tabular-nums" title={incomplete ? "Some items may be missing" : undefined}>
+              {count(counts[tab.view])}
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
   return (
     <>
-      <div data-attention-toolbar="" className="sticky top-0 z-[3] flex h-11 shrink-0 items-center border-b bg-background px-2 @min-[480px]/inbox:px-3">
-        <div
-          role="tablist"
-          aria-label="Inbox"
-          className={cn(SEGMENT_TRACK, "max-w-full @max-[480px]/inbox:w-full")}
-          onKeyDown={event => {
-            if (event.altKey || event.ctrlKey || event.metaKey) return;
-            const at = TABS.findIndex(tab => tab.view === view);
-            const next = event.key === "ArrowRight" ? (at + 1) % TABS.length
-              : event.key === "ArrowLeft" ? (at + TABS.length - 1) % TABS.length
-              : event.key === "Home" ? 0 : event.key === "End" ? TABS.length - 1 : -1;
-            if (next < 0) return;
-            event.preventDefault();
-            event.currentTarget.querySelectorAll("button")[next]?.focus();
-            if (next !== at) onView(TABS[next]!.view);
-          }}
-        >
-          {TABS.map(tab => (
-            <button
-              key={tab.view}
-              type="button"
-              role="tab"
-              id={`${id}-${tab.view}`}
-              aria-selected={view === tab.view}
-              tabIndex={view === tab.view ? 0 : -1}
-              aria-controls={id}
-              data-attention-filter={tab.view}
-              onClick={() => { if (view !== tab.view) onView(tab.view); }}
-              className={cn(SEGMENT, "cursor-pointer @max-[480px]/inbox:flex-auto @max-[480px]/inbox:px-1 @max-[350px]/inbox:text-caption", view === tab.view ? SEGMENT_PRESSED : SEGMENT_IDLE)}
-            >
-              {tab.label}
-              <span className="font-normal text-text-secondary tabular-nums" title={incomplete ? "Some items may be missing" : undefined}>
-                {count(counts[tab.view])}
-              </span>
-            </button>
-          ))}
-        </div>
-      </div>
-      <div id={id} role="tabpanel" aria-labelledby={`${id}-${view}`} className="empty-host flex flex-1 flex-col">
+      {slot ? createPortal(tabs, slot) : tabs}
+      <div id={id} role="tabpanel" aria-labelledby={`${id}-${view}`} className={cn("empty-host flex flex-1 flex-col", !slot && "[--inbox-toolbar:2.75rem]")}>
         {view === "updates" ? (
           <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-2 border-b px-2">
             <div role="group" aria-label="Show updates" className="flex h-10 items-center">
@@ -248,8 +259,8 @@ export function InboxSection({
   const Glyph = KIND_GLYPH[first.kind] ?? SECTION_GLYPH[first.action.verb] ?? ArrowUpRight;
   return (
     <section aria-label={section.label} data-attention-section={section.kind}>
-      {/* It sticks under the toolbar. The section's act sits beside the fold button, never inside it. */}
-      <div className={cn("sticky top-11 z-[2] flex h-9 items-center border-b bg-surface-sunken pointer-coarse:h-11", (onClear || onRestore || onSnooze) && "pr-2 @min-[860px]/inbox:pr-4")}>
+      {/* Only the inline toolbar needs room above a sticky group. The section's act sits beside the fold button, never inside it. */}
+      <div className={cn("sticky top-[var(--inbox-toolbar,0px)] z-[2] flex h-9 items-center border-b bg-surface-sunken pointer-coarse:h-11", (onClear || onRestore || onSnooze) && "pr-2 @min-[860px]/inbox:pr-4")}>
         <h2 className="m-0 h-full min-w-0 flex-1">
           <button
             type="button"
@@ -532,8 +543,8 @@ export function InboxRow({
           {snoozeControl}
           {row.acknowledgeable && handlers.acknowledge && (
             <>
-              <button type="button" tabIndex={tabIndex} className={ACTION_CLASS} disabled={busy}
-                data-inbox-acknowledge={row.key} onClick={() => setConfirming(true)}>
+              <button type="button" tabIndex={tabIndex} className={ACTION_CLASS} aria-disabled={busy || undefined}
+                data-inbox-acknowledge={row.key} onClick={() => { if (!busy) setConfirming(true); }}>
                 Mark handled
               </button>
               {confirming && <ConfirmDialog
@@ -572,7 +583,7 @@ export function InboxRow({
           {row.kind === "overlap" ? (
             <OverlapDetails rows={row.overlaps ?? [row]} onChanged={() => handlers.answered?.()} />
           ) : (
-            <ResolveHold row={row} onChanged={() => handlers.answered?.()} />
+            <ResolveHold row={row} onOpen={() => handlers.act(row)} onChanged={() => handlers.answered?.()} />
           )}
         </div>
       ) : grouped && expanded ? (

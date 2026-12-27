@@ -275,6 +275,19 @@ describe("a ticket made ready by its cross-repository blockers", () => {
     return { app, web, waiting: waiting.identifier };
   }
 
+  it("keeps an ordinary block and a pickup hold independently actionable", () => {
+    const { store } = workspace("app");
+    const task = store.createIssue({ title: "Export approval" });
+    store.updateIssue(task.id, { status: "blocked", unblockOwner: "Kim", unblockAction: "Sign contract" });
+    store.updateIssue(task.id, { pickupHold: { owner: "Sam", action: "Check rollout" } });
+    const rows = workspaceAttention(store).filter(row => row.kind === "person_blocked");
+    expect(new Set(rows.map(row => row.key)).size).toBe(2);
+    expect(rows.find(row => row.triage?.owner === "Kim")?.action.label).toBe("Sign contract");
+    expect(rows.find(row => row.triage?.owner === "Sam")).toMatchObject({ triage: { hold: true }, action: { label: "Check rollout" } });
+    store.updateIssue(task.id, { pickupHold: null, comment: "Rollout checked" });
+    expect(workspaceAttention(store)).toMatchObject([{ triage: { owner: "Kim" } }]);
+  });
+
   it("never calls a held ticket ready and exposes the specific hold to resolve", () => {
     const { web, waiting } = crossSetup();
     const held = web.store.updateIssue(waiting, { pickupHold: { owner: "Kim", action: "Confirm the release" } }, "agent-a");
@@ -347,6 +360,18 @@ describe("a linked pull request with failing checks", () => {
     key: `team/repo#${id}`, url: `https://github.com/team/repo/pull/${id}`, title: `PR ${id}`, body: null,
     status: { id: state, name: state }, fetchedAt: new Date().toISOString(),
     pullRequest: { headBranch: "feat/x", headSha: "b".repeat(40), checks: checks && { state: checks, failing: checks === "failing" ? ["test", "lint"] : [], completedAt: "2026-11-25T10:00:00.000Z" } },
+  });
+
+  it.each([
+    ["draft", "pending"], ["open", "pending"], ["open", "failing"],
+  ] as const)("keeps a ready review alongside a %s PR with %s checks", (state, checks) => {
+    const { store } = workspace("app");
+    const task = store.createIssue({ title: "Review the stack", status: "in_review" });
+    store.externalLinks().link(task.id, pr(1, "open", "passing"), "author");
+    store.externalLinks().link(task.id, pr(2, state, checks), "author");
+    const review = workspaceAttention(store).find(row => row.kind === "in_review")!;
+    expect(review.triage).toMatchObject({ draft: false, pending: false, reviewReady: true });
+    expect(review.detail).toContain("team/repo#1");
   });
 
   it("distinguishes draft review, pending checks, failing heads and the last check read", () => {

@@ -129,7 +129,18 @@ describe.skipIf(Boolean(reason))("overlap triage in the built Inbox", () => {
       await page.goto(`http://127.0.0.1:${port}/?view=inbox&token=${ui.token}`, { waitUntil: "networkidle" });
       const row = page.locator('[data-attention-kind="person_blocked"]');
       expect(await row.innerText()).toContain("Check with Kim");
+      const second = await context.newPage();
+      await second.goto(page.url(), { waitUntil: "networkidle" });
+      await second.evaluate(() => localStorage.setItem("staple:me", "Sam"));
+      await expect.poll(() => row.innerText()).toContain("Check with Sam");
+      await second.evaluate(() => localStorage.setItem("staple:me", "Kim"));
+      await expect.poll(() => row.innerText()).toContain("Check with Kim");
       await row.locator("[data-attention-action]").click();
+      await row.getByRole("button", { name: "Open " + mine.identifier }).click();
+      await expect.poll(() => new URL(page.url()).searchParams.get("issue")).toBe(mine.identifier);
+      expect(store.getIssue(mine.id).pickupHold).toEqual(mine.pickupHold);
+      await page.keyboard.press("Escape");
+      await expect.poll(() => new URL(page.url()).searchParams.has("issue")).toBe(false);
       const submit = page.getByRole("button", { name: "Save note and lift hold" });
       await page.getByRole("textbox", { name: /How was the hold/ }).fill("   ");
       expect(await submit.isDisabled()).toBe(true);
@@ -142,6 +153,53 @@ describe.skipIf(Boolean(reason))("overlap triage in the built Inbox", () => {
       expect(await row.innerText()).toContain("Check with Sam");
       expect(await row.innerText()).not.toContain("Resolve hold");
       expect(store.getIssue(other.id).pickupHold).toEqual(other.pickupHold);
+    } finally {
+      await context.close();
+      ui.close();
+      store.db.close();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("counts a shared decision once and withholds zero after a failed refresh", async () => {
+    const home = mkdtempSync(join(tmpdir(), "staple-inbox-count-"));
+    vi.stubEnv("STAPLE_HOME", home);
+    const { store } = initWorkspace({ global: true, slug: "app" });
+    initWorkspace({ global: true, slug: "web" }).store.db.close();
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    const ui = startUiServer({ port: 0, hub: true, discoverPullRequests: false });
+    try {
+      await once(ui.server, "listening");
+      const page = await context.newPage();
+      page.setDefaultTimeout(6_000);
+      const ticket = store.createIssue({ title: "Waiting for a review", status: "in_review" });
+      let fail = false;
+      await page.route("**/api/attention*", async route => {
+        if (fail) return route.fulfill({ status: 503, json: { message: "Unavailable" } });
+        const response = await route.fetch();
+        const data = await response.json();
+        for (const row of data.rows) {
+          row.kind = "behind_source";
+          row.group = "behind:repo/source@1";
+          row.children = ["app", "web"].map(workspace => ({ workspace, issueId: workspace, identifier: workspace + "-1" }));
+        }
+        return route.fulfill({ response, json: data });
+      });
+      const port = (ui.server.address() as AddressInfo).port;
+      await page.goto(`http://127.0.0.1:${port}/?view=inbox&token=${ui.token}`, { waitUntil: "networkidle" });
+      await page.locator('[data-workspace-switcher="head"]').click();
+      for (const slug of ["", "app", "web"]) {
+        expect(await page.locator(`[data-workspace-option="${slug}"] [data-workspace-waiting]`).innerText()).toBe("1");
+      }
+      await page.keyboard.press("Escape");
+      store.updateIssue(ticket.id, { status: "done" });
+      await page.locator('[data-attention-empty="needs"]').waitFor();
+      fail = true;
+      store.createIssue({ title: "Refresh" });
+      await page.locator("[data-attention-stale]").waitFor();
+      expect(await page.locator('[data-attention-empty="incomplete"]').count()).toBe(1);
+      expect(await page.locator('[data-attention-empty="needs"]').count()).toBe(0);
     } finally {
       await context.close();
       ui.close();

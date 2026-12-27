@@ -178,13 +178,16 @@ identifies a match.
 
 Several branches can carry the same change after a squash merge or from
 a parent PR. Staple checks whether those paths already match the default
-branch or a verified stack parent. It labels these inherited changes so
-you can usually leave them alone. A worklog or declared path is independent
+branch. A match with an open stack parent counts as inherited only when
+the other ticket represents that parent at the verified commit. A third
+branch editing the same file still gets a warning. A worklog or declared path is independent
 evidence of intent. These explanations leave the pickup policy unchanged.
 
 The warning goes away when the paths stop overlapping or a ticket leaves the
 comparison, for example after completion or a verified merge of a reviewed
-branch. **Mark read** only moves the update to this browser's **Read** list.
+branch. **Mark read** moves the update to this browser's **Read** list.
+Unrelated commits leave it there. New direct matches or changed shared
+paths can bring it back to **Unread**.
 A real hold on a queued ticket appears in **Needs you → Coordination decisions**.
 You can wait for the other claim to end or review the exact pair. In **Waiting**
 you can check a requested release. The **Overlap** panel in Autopilot also

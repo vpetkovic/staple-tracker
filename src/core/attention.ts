@@ -85,6 +85,7 @@ export interface AttentionTriage {
   hold?: boolean;
   draft?: boolean;
   pending?: boolean;
+  reviewReady?: boolean;
   headSha?: string;
   fetchedAt?: string;
   stopReason?: RunStopReason;
@@ -439,23 +440,35 @@ export const ATTENTION_KINDS = [
     kind: "person_blocked",
     label: "Blocked on a person",
     dismissible: false,
-    collect: (context) =>
-      context.issues
-        .filter((issue) => issue.pickupHold || (context.store.categoryOf(issue.status) === "blocked"
-          && (issue.unblockOwner ?? "").trim() !== "" && context.isPerson(issue.unblockOwner!)))
-        .map((issue) => ({
-          id: issue.identifier,
+    collect: context => context.issues.flatMap(issue => {
+      const rows: RowDraft[] = [];
+      const owner = issue.unblockOwner?.trim();
+      if (context.store.categoryOf(issue.status) === "blocked" && owner && context.isPerson(owner)) {
+        rows.push({
+          id: issue.identifier, ref: issue.identifier, title: issue.title,
+          detail: `waiting on ${owner}`, since: issue.blockedTransitionAt ?? issue.updatedAt,
+          triage: { owner, priority: issue.priority, revision: String(issue.statusVersion) },
+          action: { verb: "unblock", label: issue.unblockAction?.trim() || "Unblock", command: `staple show ${issue.identifier} ${ws(context)}` },
+        });
+      }
+      // A pickup hold is independent of an ordinary block, even for the same owner.
+      if (issue.pickupHold) {
+        rows.push({
+          id: issue.identifier + ":hold",
           ref: issue.identifier,
           title: issue.title,
-          detail: `waiting on ${issue.pickupHold?.owner ?? issue.unblockOwner}`,
-          since: issue.blockedTransitionAt ?? issue.updatedAt,
+          detail: `waiting on ${issue.pickupHold.owner}`,
+          since: issue.updatedAt,
           triage: {
-            owner: issue.pickupHold?.owner ?? issue.unblockOwner ?? undefined, priority: issue.priority,
+            owner: issue.pickupHold.owner, priority: issue.priority,
             revision: String(issue.statusVersion),
-            ...(issue.pickupHold ? { hold: true, issueId: issue.id, statusVersion: issue.statusVersion } : {}),
+            hold: true, issueId: issue.id, statusVersion: issue.statusVersion,
           },
-          action: { verb: "unblock", label: issue.pickupHold?.action || issue.unblockAction?.trim() || "Unblock", command: `staple show ${issue.identifier} ${ws(context)}` },
-        })),
+          action: { verb: "unblock", label: issue.pickupHold.action, command: `staple show ${issue.identifier} ${ws(context)}` },
+        });
+      }
+      return rows;
+    }),
   },
   {
     kind: "follow_up_urgent",
@@ -473,17 +486,20 @@ export const ATTENTION_KINDS = [
       const links = allPullRequests(context);
       return inReview.map((issue) => {
         const active = (links.get(issue.id) ?? []).filter(pr => pr.state === "open" || pr.state === "draft");
+        const ready = active.filter(pr => pr.state === "open" && pr.checks?.state !== "pending" && pr.checks?.state !== "failing");
         return {
           id: issue.identifier,
           ref: issue.identifier,
           title: issue.title,
-          detail: issue.assignee ? `finished by ${issue.assignee}` : "finished, waiting for a review",
+          detail: ready.length && active.length > 1 ? "Ready for review · " + ready.map(pr => pr.key).join(", ")
+            : issue.assignee ? `finished by ${issue.assignee}` : "finished, waiting for a review",
           since: since.get(issue.id)!,
           triage: {
             priority: issue.priority,
             revision: JSON.stringify([issue.statusVersion, ...active.map(pr => [pr.key, pr.headSha])]),
-            draft: active.some(pr => pr.state === "draft"),
-            pending: active.some(pr => pr.checks?.state === "pending"),
+            reviewReady: ready.length > 0,
+            draft: active.length > 0 && active.every(pr => pr.state === "draft"),
+            pending: !ready.length && active.some(pr => pr.checks?.state === "pending"),
           },
           action: { verb: "review", label: "Open for review", command: `staple show ${issue.identifier} ${ws(context)}` },
         };

@@ -62,8 +62,6 @@ export interface NotifyPlan {
   next: NotifiedState;
 }
 
-const workspaceOf = (key: string): string => key.slice(0, key.indexOf("/"));
-
 /** What one read of every workspace's rows announces, with the setting on. */
 export function planAttentionNotifications(state: NotifiedState, list: AttentionList): NotifyPlan {
   if (state.started && list.now < state.readAt) return { notify: [], next: state };
@@ -75,12 +73,12 @@ export function planAttentionNotifications(state: NotifiedState, list: Attention
   const known = new Set(state.workspaces);
   const reconciled = reconciledInboxSeen(state, list);
   const unseen = unseenKeys(list, reconciled);
-  const news = new Set(unseen.filter((key) => known.has(workspaceOf(key))));
+  const news = new Set(unseen);
   const added = judged.filter((workspace) => !known.has(workspace));
   const seen = withInboxSeen(reconciled, unseen).seen;
   if (seen === state.seen && added.length === 0 && list.now === state.readAt) return { notify: [], next: state };
   return {
-    notify: list.rows.filter((row) => news.has(row.key)),
+    notify: list.rows.filter((row) => news.has(row.key) && known.has(row.workspace)),
     next: { started: true, seen, workspaces: [...state.workspaces, ...added], readAt: list.now },
   };
 }

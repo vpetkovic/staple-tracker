@@ -148,6 +148,14 @@ describe("the Inbox", () => {
     expect(html).toContain('aria-label="Look APP-9 Title"');
   });
 
+  it("keeps Mark handled focusable while the acknowledgement is saving", () => {
+    const urgent = row({ kind: "follow_up_urgent", ref: "APP-2", dismissible: true });
+    const html = lists({ list: list([urgent]), handlers: { ...noop, acknowledge: () => {} }, busy: urgent.key });
+    const button = buttons(html).find(b => b.includes("data-inbox-acknowledge"));
+    expect(button).toContain('aria-disabled="true"');
+    expect(button).not.toMatch(/ disabled=""/);
+  });
+
   it("dims the busy row and marks its buttons disabled without taking them out of the focus order", () => {
     const html = lists({ view: "updates", busy: "app/unblocked/WEB-2" });
     const busy = rowHtml(html, "app/unblocked/WEB-2");
