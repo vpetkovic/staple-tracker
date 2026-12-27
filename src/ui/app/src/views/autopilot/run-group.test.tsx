@@ -8,7 +8,7 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MilestoneRunGroup } from "@/lib/types";
+import type { MilestoneRunGroup, RunDecision, RunEntry } from "@/lib/types";
 import { buildRunsState, liveRunItems, RunsContext } from "@/lib/runs";
 import { groupRunTarget } from "@/lib/run-link";
 import { RailAutopilotRow } from "@/components/nav/NavRail";
@@ -181,7 +181,7 @@ describe("the group's head", () => {
 
   it("says Paused and disables Pause all once every run is paused", () => {
     const html = renderGroup(group({ state: "paused" }));
-    expect(groupPill(group({ state: "paused" }))).toEqual({ text: "Paused", tone: "tight" });
+    expect(groupPill(group({ state: "paused" }), [])).toEqual({ text: "Paused", tone: "tight" });
     expect(html).toMatch(/<button[^>]*data-group-pause[^>]*disabled/);
   });
 
@@ -362,6 +362,34 @@ describe("one item per group in the run list and the rail", () => {
       </RunsContext.Provider>,
     );
   }
+
+  describe("its state, in the list and in the header", () => {
+    const waiting: RunDecision = { stop: false, wait: { reason: "waiting_on_others", detail: { rows: [{ identifier: "FDS-9" }] }, message: "" } };
+    const on = (over: { decision?: RunDecision; state?: "active" | "paused" } = {}, id = RUN_A) => entry({ decision: over.decision ?? { stop: false }, run: run({ id, state: over.state ?? "active", scope: { kind: "milestone", issueId: "m-1", identifier: "EXE-520" } }) });
+    /** Every state pill of the group as the page draws it, and whether its dots pulse. */
+    const drawn = (live: RunEntry[], shown = g) => {
+      const html = renderToStaticMarkup(
+        <RunsContext.Provider value={buildRunsState(live, () => {}, null, undefined, [shown])}>
+          <AutopilotLayout entries={live} groups={[shown]} selectedRunId={groupRunTarget(shown.groupKey)} onSelectRun={() => {}} onOpenTicket={() => {}} showWorkspace={false} loading={false} error={null} now={NOW} wide />
+        </RunsContext.Provider>,
+      );
+      return { pills: [...html.matchAll(/data-run-state="(\w+)" title="([^"]*)"/g)].map(([, tone, words]) => `${tone}: ${words}`), pulses: html.includes("autopilot-pulse") };
+    };
+
+    it("is what its runs do while the page holds every one of them, as the rail says it", () => {
+      const stuck = { ...g, runs: g.runs.slice(0, 1) };
+      expect(drawn([on({ decision: waiting })], stuck)).toEqual({ pills: ["tight: Waiting on FDS-9", "tight: Waiting on FDS-9"], pulses: false });
+      expect(liveScopes([on({ decision: waiting })], [stuck])[0]).toMatchObject({ state: "waiting", sentence: "Waiting on FDS-9" });
+      // One waits and the other works: it is worked, by one.
+      expect(drawn([on({ decision: waiting }), on({}, RUN_B)])).toEqual({ pills: ["ok: Working · 1 at work", "ok: Working · 1 at work"], pulses: true });
+      expect(drawn([on({ state: "paused" }), on({ decision: { stop: true, reason: "budget", state: "stopped", detail: {}, message: "" } }, RUN_B)]).pills).toEqual(["tight: Paused", "tight: Paused"]);
+    });
+
+    it("is what the milestone reports while one of its runs is not on the page", () => {
+      expect(drawn([on({ decision: waiting })])).toEqual({ pills: ["ok: Working · 2 at work", "ok: Working · 2 at work"], pulses: true });
+      expect(drawn([on({ decision: waiting })], { ...g, state: "paused" }).pills).toEqual(["tight: Paused", "tight: Paused"]);
+    });
+  });
 
   it("the list's Running now holds the group once and never its runs on their own", () => {
     const html = layout({ selectedRunId: standalone.run.id });

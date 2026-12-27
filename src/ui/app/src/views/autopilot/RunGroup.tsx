@@ -134,7 +134,7 @@ function GroupControls({ group }: { group: MilestoneRunGroup }) {
 }
 
 function Header({ group, open, now }: { group: MilestoneRunGroup; open?: OpenTicket; now: Date }) {
-  const pill = groupPill(group);
+  const pill = groupPill(group, useRuns().live);
   const owner = group.milestone.ownerWorkspace;
   const sep = (
     <span aria-hidden className="text-border-strong">
@@ -240,11 +240,11 @@ function WorkingRow({ run, open, onOpenRun }: { run: GroupedRun; open?: OpenTick
 }
 
 function WorkingNow({ group, open, onOpenRun }: { group: MilestoneRunGroup; open?: OpenTicket; onOpenRun?: (runId: string) => void }) {
-  const pill = groupPill(group);
+  const pill = groupPill(group, useRuns().live);
   return (
     <section data-group-working="" aria-label="Working now" className="flex flex-col gap-2 rounded-xl border bg-surface-sunken pt-3">
       <p className={cn(EYEBROW, "px-4")}>
-        <RunDot tone={pill.tone} pulse={group.state === "active"} />
+        <RunDot tone={pill.tone} pulse={pill.tone === "ok"} />
         <span>{workingHeader(group.runs.length)}</span>
       </p>
       <ul className="m-0 list-none p-0">

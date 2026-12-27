@@ -11,7 +11,7 @@
  */
 import { groupRunTarget } from "./run-link";
 import { liveRunItems } from "./runs";
-import { liveStateText, refsText, scopeText, type LiveState } from "./run-text";
+import { liveStateText, refsText, scopeText, type LiveState, type RunTone } from "./run-text";
 import type { MilestoneRunGroup, QueueSummaries, RunEntry, WorkspaceQueueSummary } from "./types";
 
 // ---------------------------------------------------------------- the scopes agents work
@@ -88,7 +88,7 @@ function workedScope(key: string, workers: readonly [RunEntry, ...RunEntry[]], a
     title: "issueId" in first.run.scope ? first.title : queueName(first, allWorkspaces),
     workspaces: [first.workspace],
     agents: workers.length,
-    ...whatTheyDo(workers),
+    ...inWords(doingOf(workers), workers.length),
     target: workers.length === 1 ? first.run.id : null,
     startedAt: workers.map((entry) => entry.run.startedAt).sort()[0]!,
   };
@@ -100,39 +100,50 @@ function queueName({ workspace, run }: RunEntry, allWorkspaces: boolean): string
   return allWorkspaces ? `${workspace} ${name.toLowerCase()}` : name;
 }
 
-/** A scope's state and words, from the agents on it. */
-function whatTheyDo(workers: readonly RunEntry[]): Pick<LiveScope, "state" | "sentence" | "aside"> {
-  const doing = workers.map((entry) => ({ ...liveStateText(entry), ticket: openTicket(entry) }));
-  const state = (["working", "waiting", "paused", "stopping"] as const).find((each) => doing.some((agent) => agent.state === each))!;
-  // The agents that make it so: the ones at work, or the first that waits.
-  const acting = doing.filter((agent) => agent.state === state);
-  const tickets = acting.map((agent) => agent.ticket).filter((ticket) => ticket !== null);
-  return { state, ...stateWords(state, tickets, workers.length === 1 ? null : acting.length, acting[0]!.text) };
+/** What the agents on a scope are doing, taken together: the one reading the rail and the run's own page word. */
+export interface Doing {
+  state: LiveState;
+  /** The agents that make it so: the ones at work, or the ones that wait. */
+  agents: number;
+  /** The tickets those agents hold. */
+  tickets: readonly Ticket[];
+  /** The state as a run's own page says it (`liveStateText`). */
+  text: string;
+  tone: RunTone;
+}
+
+/** A scope works when any of its agents does; otherwise it waits, is paused or is stopping. */
+function doingOf(workers: readonly RunEntry[]): Doing {
+  const each = workers.map((entry) => ({ ...liveStateText(entry), ticket: openTicket(entry) }));
+  const state = (["working", "waiting", "paused", "stopping"] as const).find((one) => each.some((agent) => agent.state === one))!;
+  const acting = each.filter((agent) => agent.state === state);
+  return { state, agents: acting.length, tickets: acting.map((agent) => agent.ticket).filter((ticket) => ticket !== null), text: acting[0]!.text, tone: acting[0]!.tone };
 }
 
 /**
- * A milestone shared across workspaces. While the page holds every run on it, it is what those runs
- * do, as any scope is, so it never says otherwise than a run's own page. With some of them in a
- * workspace the page does not read, only what the milestone itself reports is known: worked, or paused.
+ * What a milestone shared across workspaces is doing. While the page holds every run on it (`live`),
+ * it is what those runs do, as any scope is. With some of them in a workspace the page does not read,
+ * only what the milestone itself reports is known: worked, or paused.
  */
-function sharedMilestone(key: string, group: MilestoneRunGroup, live: readonly RunEntry[]): LiveScope {
+export function milestoneDoing(group: Pick<MilestoneRunGroup, "state" | "runs" | "tiles">, live: readonly RunEntry[]): Doing {
   const held = live.filter((entry) => group.runs.some((run) => run.runId === entry.run.id));
+  if (held.length === group.runs.length) return doingOf(held);
+  const tickets = group.runs.map((run) => run.currentTicket).filter((ticket) => ticket !== null).map(({ identifier, title }) => ({ ref: identifier, title }));
+  return group.state === "paused"
+    ? { state: "paused", agents: group.runs.length, tickets, text: "Paused", tone: "tight" }
+    : { state: "working", agents: agentsAtWork(group), tickets, text: "Working", tone: "ok" };
+}
+
+function sharedMilestone(key: string, group: MilestoneRunGroup, live: readonly RunEntry[]): LiveScope {
   return {
     key,
     title: group.milestone.title ?? group.milestone.identifier ?? "Milestone",
     workspaces: group.workspaces.map((workspace) => workspace.slug),
     agents: group.runs.length,
-    ...(held.length === group.runs.length ? whatTheyDo(held) : whatItReports(group)),
+    ...inWords(milestoneDoing(group, live), group.runs.length),
     target: groupRunTarget(group.groupKey),
     startedAt: group.startedAt,
   };
-}
-
-function whatItReports(group: MilestoneRunGroup): Pick<LiveScope, "state" | "sentence" | "aside"> {
-  const paused = group.state === "paused";
-  const tickets = group.runs.map((run) => run.currentTicket).filter((ticket) => ticket !== null).map(({ identifier, title }) => ({ ref: identifier, title }));
-  const state = paused ? "paused" : "working";
-  return { state, ...stateWords(state, tickets, group.runs.length === 1 ? null : agentsAtWork(group), paused ? "Paused" : "Working") };
 }
 
 /** A shared milestone's agents at work; the runs holding a ticket when none is counted at work. */
@@ -140,20 +151,17 @@ export function agentsAtWork(group: Pick<MilestoneRunGroup, "tiles" | "runs">): 
   return group.tiles.atWork || group.runs.filter((run) => run.currentTicket !== null).length;
 }
 
-/**
- * A scope's two wordings. `atWork` is null for one agent, which is named by its ticket; several are
- * counted. `words` is the state as the run's own page says it (`liveStateText`).
- */
-function stateWords(state: LiveState, tickets: readonly Ticket[], atWork: number | null, words: string): Pick<LiveScope, "sentence" | "aside"> {
+/** A scope's state and its two wordings. One agent (`of`) is named by its ticket; several are counted. */
+function inWords({ state, agents, tickets, text }: Doing, of: number): Pick<LiveScope, "state" | "sentence" | "aside"> {
   const [ticket] = tickets;
   const refs = refsText(tickets.map(({ ref }) => ref));
-  if (state === "waiting") return { sentence: words, aside: "Waiting" };
-  if (state === "paused") return { sentence: words, aside: "Paused" };
-  if (state === "stopping") return { sentence: ticket ? `Stopping after ${refs}` : "Stopping", aside: "Stopping" };
-  // Several, and none of them has a ticket yet: there is no number to say.
-  if (atWork) return { sentence: [`${atWork} at work`, refs].filter(Boolean).join(" · "), aside: `${atWork} at work` };
-  if (atWork === null && ticket) return { sentence: [`Working on ${ticket.ref}`, ticket.title].filter(Boolean).join(" · "), aside: ticket.ref };
-  return { sentence: words, aside: "Working" };
+  if (state === "waiting") return { state, sentence: text, aside: "Waiting" };
+  if (state === "paused") return { state, sentence: text, aside: "Paused" };
+  if (state === "stopping") return { state, sentence: ticket ? `Stopping after ${refs}` : "Stopping", aside: "Stopping" };
+  if (of === 1 && ticket) return { state, sentence: [`Working on ${ticket.ref}`, ticket.title].filter(Boolean).join(" · "), aside: ticket.ref };
+  // One between tickets, or several with none at work yet: there is no number to say.
+  if (of === 1 || agents === 0) return { state, sentence: text, aside: "Working" };
+  return { state, sentence: [`${agents} at work`, refs].filter(Boolean).join(" · "), aside: `${agents} at work` };
 }
 
 // ---------------------------------------------------------------- Autopilot's row

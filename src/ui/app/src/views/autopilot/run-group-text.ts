@@ -6,6 +6,7 @@
  * Words: two tickets changing one file are an Overlap, never a conflict (conflict is a sync
  * conflict); an agent lets go of a ticket at its next handoff.
  */
+import { milestoneDoing } from "@/lib/nav-status";
 import { clockText, durationText, type RunTone } from "@/lib/run-text";
 import type {
   GroupedOverlap,
@@ -16,6 +17,7 @@ import type {
   MilestoneRunGroup,
   OverlapDecisionInput,
   OverlapFileProvenance,
+  RunEntry,
   SpeculativeContract,
 } from "@/lib/types";
 import { timeOfDay } from "./autopilot-text";
@@ -38,10 +40,13 @@ export function atWorkText(n: number): string {
   return `${n} at work`;
 }
 
-/** The group's state: `Working · 3 at work` while any run works, `Paused` once every run is. */
-export function groupPill(group: Pick<MilestoneRunGroup, "state" | "tiles">): { text: string; tone: RunTone } {
-  if (group.state === "paused") return { text: "Paused", tone: "tight" };
-  return { text: group.tiles.atWork > 0 ? `Working · ${atWorkText(group.tiles.atWork)}` : "Working", tone: "ok" };
+/**
+ * The group's state, by the reading the rail has (`milestoneDoing`): `Working · 3 at work` while any
+ * run works, otherwise as a single run's item says it: what it waits on, `Paused` or `Stopping`.
+ */
+export function groupPill(group: Pick<MilestoneRunGroup, "state" | "runs" | "tiles">, live: readonly RunEntry[]): { text: string; tone: RunTone } {
+  const { state, agents, text, tone } = milestoneDoing(group, live);
+  return { text: state === "working" && agents > 0 ? `Working · ${atWorkText(agents)}` : text, tone };
 }
 
 /** The Running now item's line: `Milestone EXE-520 · exercises-api and fds · 3 runs`. */
