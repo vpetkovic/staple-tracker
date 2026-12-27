@@ -36,12 +36,33 @@ describe("triageInbox", () => {
     }
   });
 
+  it("keeps two decisions a moment apart in one order, however their ages round", () => {
+    const pair = (ages: [number, number]) => [
+      event("gate_pending", { key: "box/gate_pending/b", since: "2026-12-10T10:00:00.200Z", ageSeconds: ages[0] }),
+      event("gate_pending", { key: "box/gate_pending/a", since: "2026-12-10T10:00:00.900Z", ageSeconds: ages[1] }),
+    ];
+    for (const ages of [[60, 60], [61, 60]] as Array<[number, number]>) {
+      expect(triageInbox(pair(ages)).needs.map(({ key }) => key.at(-1))).toEqual(["b", "a"]);
+    }
+  });
+
+  it("orders two that came at the same time by what a person sees of them, not by the random ids in their keys", () => {
+    const stopped = (id: string, ref: string | null, title: string) => event("run_stopped", { key: `box/run_stopped/${id}`, runId: id, ref, title });
+    const listed = (...rows: AttentionRow[]) => [rows, [...rows].reverse()].map((read) => triageInbox(read).updates.map(({ ref, title }) => ref ?? title));
+    for (const [first, second] of [["8c357da4", "27cc5ec2"], ["27cc5ec2", "8c357da4"]] as const) {
+      expect(listed(stopped(first, "BOX-9", "Weekly cleanup"), stopped(second, "BOX-12", "Documentation pass"))).toEqual([["BOX-9", "BOX-12"], ["BOX-9", "BOX-12"]]);
+      expect(listed(stopped(first, null, "Documentation pass"), stopped(second, null, "Weekly cleanup"))).toEqual([["Documentation pass", "Weekly cleanup"], ["Documentation pass", "Weekly cleanup"]]);
+    }
+  });
+
   it("tolerates sparse legacy records when counting across workspaces", () => {
     const legacy = { key: "app/gate_pending/1", workspace: "app" } as AttentionRow;
     const other = { ...legacy, key: "app/gate_pending/2", triage: { owner: "Mae", mine: false } };
     const result = triageInbox([legacy, other]);
     expect(result.needs[0]?.key).toBe(legacy.key);
     expect(result.waiting[0]?.detail).toContain("Mae");
+    const second = { ...legacy, key: "app/gate_pending/3" };
+    expect(triageInbox([second, legacy]).needs.map(({ key }) => key)).toEqual([legacy.key, second.key]);
   });
 
   it("keeps an unknown owner and a new kind visible, and an identified other owner in Waiting", () => {
