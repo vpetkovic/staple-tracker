@@ -1,5 +1,6 @@
 import { holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import type { PeerReaders } from "./hub-read.js";
+import { IDEA_KIND } from "./plan.js";
 import type { WorkspaceStore } from "./store.js";
 import type { Issue } from "./types.js";
 
@@ -17,15 +18,16 @@ export interface BlockerChain {
 const MAX_PATHS = 256;
 type Blocker = ReturnType<WorkspaceStore["unresolvedBlockersOf"]>[number];
 
-function rootOwner(row: Blocker) {
+function rootOwner(row: Blocker, inheritedApprover: string | undefined) {
   const hold = row.pickup_hold ? JSON.parse(row.pickup_hold) as Issue["pickupHold"] : null;
   const approver = row.gate_state === "pending" ? row.gate_owner : null;
-  return hold?.owner ?? row.unblock_owner ?? approver ?? row.checkout_agent ?? row.assignee;
+  return hold?.owner ?? row.unblock_owner ?? approver ?? inheritedApprover ?? row.checkout_agent ?? row.assignee;
 }
 
 export function explainBlockers(store: WorkspaceStore, ref: string, readers: PeerReaders = {}) {
   return store.readScope(() => {
     const issue = store.getIssue(ref);
+    if (issue.kind === IDEA_KIND) store.plan().assertEnabled();
     const chains: BlockerChain[] = [];
     const { identifier } = issue;
     if (store.isResolvedStatus(issue.status)) return { identifier, chains, truncated: false };
@@ -40,7 +42,7 @@ export function explainBlockers(store: WorkspaceStore, ref: string, readers: Pee
       if (entry.cycle) continue;
       let blockers = local.get(entry.id);
       if (!blockers) {
-        blockers = store.unresolvedBlockersOf(entry.id).filter(row => planning || row.kind !== "idea");
+        blockers = store.unresolvedBlockersOf(entry.id).filter(row => planning || row.kind !== IDEA_KIND);
         local.set(entry.id, blockers);
       }
       for (const tip of blockers) {
@@ -52,6 +54,9 @@ export function explainBlockers(store: WorkspaceStore, ref: string, readers: Pee
       }
     }
 
+    // The nearest gate can change when a reviewer releases a subtree or recalls one ticket.
+    const roots = [...local].filter(([id, edges]) => id !== issue.id && !edges.length).map(([id]) => id);
+    const queued = store.queuedByFor(roots);
     // Resolve hard links in bulk. A foreign ticket is a boundary, never a local root.
     const { crossBlockers } = resolveGates(store, { ...readers, ids: [...local.keys()], holdsOnly: true });
     for (const entry of queue) {
@@ -67,7 +72,7 @@ export function explainBlockers(store: WorkspaceStore, ref: string, readers: Pee
       const end = cycle ? "cycle" : entry === cutoff ? "limit" : "root";
       chains.push({
         path, end, title: tip.title, status: tip.status, workspace: store.slug,
-        owner: end === "root" ? rootOwner(tip) : null,
+        owner: end === "root" ? rootOwner(tip, queued.get(id)?.owner) : null,
       });
     }
     return { identifier, chains: chains.slice(0, MAX_PATHS), truncated: !!cutoff || chains.length > MAX_PATHS };

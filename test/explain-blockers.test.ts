@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { explainBlockers } from "../src/core/explain-blockers.js";
 import { Hub } from "../src/core/hub.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { initWorkspace } from "../src/core/workspace.js";
@@ -12,6 +13,7 @@ import { startUiServer } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 import { runCli, startMcpClient } from "./fixtures/contract-support.js";
 import { selectDetailTab } from "./fixtures/detail-tabs.js";
+import { hidePlanning, NOT_SET_UP } from "./fixtures/planning-hidden.js";
 
 let home: string;
 let store: WorkspaceStore;
@@ -143,3 +145,24 @@ it.skipIf(Boolean(browserSkipReason("explain-blockers")))("opens the upstream ow
     await browser.close();
   }
 }, 30000);
+
+it("follows inherited approval through release and recall", () => {
+  const epic = store.createIssue({ title: "Review rates", kind: "epic" });
+  const group = store.createChild(epic.id, { title: "Changes" });
+  const child = store.createChild(group.id, { title: "Check rates" });
+  const target = ticket("Launch", child.id);
+  store.gateIssue(epic.id, { owner: "reviewer" });
+  const owner = () => explainBlockers(store, target).chains[0]!.owner;
+  expect(owner()).toBe("reviewer");
+  store.approveGate(epic.id, { children: [group.id] });
+  expect(owner()).toBeNull();
+  store.recallGate(epic.id, [child.id], "reviewer");
+  expect(owner()).toBe("reviewer");
+});
+
+it("refuses to explain a hidden idea when a sync has not delivered the planning kinds", () => {
+  const idea = store.plan().capture({ title: "Gift wrapping" }, "sam");
+  hidePlanning(store);
+  expect(() => store.context(idea.id)).toThrow(NOT_SET_UP);
+  expect(() => explainBlockers(store, idea.id)).toThrow(NOT_SET_UP);
+});
