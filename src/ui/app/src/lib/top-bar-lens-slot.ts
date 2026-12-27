@@ -4,8 +4,8 @@ import { useIsDesk } from "./use-media";
 const SLOT = "[data-top-bar-lens-slot]";
 
 /**
- * The top bar's lens slot (AppShell's `[data-top-bar-lens-slot]`), or null: the shell draws it only
- * while the unified workflow is on. A page with lenses of its own portals its control into it on a
+ * The top bar's lens slot (AppShell's `[data-top-bar-lens-slot]`), or null. It is available in the
+ * Inbox and throughout the unified workflow. A page with lenses of its own portals its control into it on a
  * desk (Features, Milestones), as it does into the phone header's slot (`usePhoneHeaderSlot`).
  *
  * The top bar draws a new slot when it comes back from a record page (its crumb and title are the

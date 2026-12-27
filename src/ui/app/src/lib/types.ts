@@ -4437,6 +4437,8 @@ export type RunGroupAction = ReturnType<MilestoneRunsModule["pauseMilestoneRunGr
 /** A person's Defer or Proceed on an overlap (`POST /api/overlaps/decide`). */
 export type OverlapDecision = import("../../../../core/coordination/overlap.js").OverlapDecision;
 export interface OverlapDecisionInput {
+  /** From the Inbox comparison. A new claim or a changed file set requires a fresh confirmation. */
+  inboxVersion?: string;
   /** The workspace of `issueId`: the ticket being deferred or let proceed. */
   ws?: string;
   issueId: string;
@@ -4634,8 +4636,9 @@ export interface CloudLinkJoinStarted extends CloudJoinStarted {
  * `label`, so a kind added to the core registry needs no change here.
  */
 export interface AttentionRow {
+  triage?: import("../../../../core/attention.js").AttentionTriage;
   incoming?: import("../../../../core/integrations/issue-inbox.js").IncomingReport;
-  /** An Overlap row's pair: what its dismissal (Proceed anyway) records, and the run it links. */
+  /** The exact evidence for a pair. Only an explicit decision affects scheduling. */
   meta?: AttentionOverlapMeta;
   key: string;
   workspace: string;

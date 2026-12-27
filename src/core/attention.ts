@@ -1,24 +1,11 @@
 /**
- * The attention list: the work waiting on a PERSON, as rows.
+ * Attention events shared by `staple attention`, MCP and the web Inbox.
+ * Each registry entry defines a collector, label and dismissal policy. The
+ * registry orders the raw feed. The browser classifies it for the current
+ * viewer, grouping repeated evidence and applying personal reminders.
  *
- * The inbox and the pickup queue answer what an agent may take. This answers the other half:
- * what only a person can move. Every surface reads these rows and nothing else: `staple
- * attention`, the `attention` MCP tool and the web view's `/api/attention` all call
- * `attentionList`, so the three cannot disagree about what is on it.
- *
- * ## One registry of kinds
- *
- * `ATTENTION_KINDS` is the list. Each entry says what its rows are called, whether a person
- * may dismiss one, and how to collect them from one workspace. The array order IS the
- * presentation order: gates and person-owned blockers first, then the rest. Adding a kind is
- * one entry here (and its label wherever a surface words it); no surface switches on kinds to
- * decide membership or order.
- *
- * ## What is never on it
- *
- * A ready ticket is not on it because it is in the pickup queue: the queue is the plan, and
- * repeating it here would turn the list into a second inbox. Every kind below is a fact that
- * stays true until a person acts, and the list is empty when none of them hold.
+ * The pickup queue is separate. A ready ticket enters this feed only when
+ * something specific warrants attention, such as a dependency clearing.
  *
  * ## Who is a person
  *
@@ -43,9 +30,7 @@
  * local fact like the `cross_blockers_resolved` event it answers.
  */
 import { matchSummary } from "./coordination/brief-lines.js";
-import { listWorkspaceOverlaps, type OverlapTicket } from "./coordination/overlap.js";
-import { withHub } from "./hub-read.js";
-import { readRegistered } from "./workspace-tickets.js";
+import { inboxOverlaps, type InboxOverlap, type OverlapTicket } from "./coordination/overlap.js";
 import { holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import { listWords, revisionKey, sourceName, standingFromMemory, type EdgeStanding, type PillState, type Standing } from "./coordination/standing.js";
 import { FOLLOW_UPS_SCOPE, DRAIN_HIGH_PRIORITIES } from "./follow-ups.js";
@@ -89,13 +74,34 @@ export interface AttentionAction {
   command: string;
 }
 
+/** Evidence for personal Inbox routing. A workflow decision always uses the original record. */
+export interface AttentionTriage {
+  owner?: string;
+  mine?: boolean;
+  revision?: string;
+  priority?: Issue["priority"];
+  issueId?: string;
+  statusVersion?: number;
+  hold?: boolean;
+  draft?: boolean;
+  pending?: boolean;
+  reviewReady?: boolean;
+  headSha?: string;
+  fetchedAt?: string;
+  stopReason?: RunStopReason;
+  stopRefs?: string[];
+  position?: "first" | "checks" | "last";
+}
+
 export interface AttentionRow {
+  triage?: AttentionTriage;
   incoming?: IncomingReport;
-  meta?: {
+  meta?: Partial<InboxOverlap> & {
+    issueWorkspace?: string; otherWorkspace?: string; filesKey?: string;
     pairKey: string; issueId: string; otherRepositoryId: string; otherIssueId: string;
     otherIdentifier: string; files: string[]; runId?: string;
   };
-  /** Stable across reads: `<workspace>/<kind>/<id>`. What a dismissal and a notification key on. */
+  /** Stable across reads: `<workspace>/<kind>/<id>`. The browser keeps this key for server writes. */
   key: string;
   workspace: string;
   kind: AttentionKind;
@@ -280,6 +286,7 @@ function readPendingGates(context: AttentionContext): PendingGate[] {
         title: issue.title,
         detail: again ? `resubmitted for ${gate.owner} after changes were requested` : `awaiting ${gate.owner}`,
         since: gate.requestedAt || issue.updatedAt,
+        triage: { owner: gate.owner, revision: gate.requestedAt, priority: issue.priority },
         action: { verb: "review", label: "Approve or request changes", command: `staple approve ${issue.identifier} ${ws(context)}` },
       },
     });
@@ -330,7 +337,7 @@ function mergedDetail(context: AttentionContext, issue: Issue, keys: string): st
 const allPullRequests = (context: AttentionContext) => once(context, "pullRequests", () => context.store.externalLinks().pullRequests());
 
 const REASON_WORDS: Readonly<Record<RunStopReason, string>> = {
-  stopped_by_human: "stopped by its driver",
+  stopped_by_human: "driver requested a stop",
   touched_main_line: "a session changed master or main",
   budget: "reached its limit",
   failure_streak: "two tickets in a row failed",
@@ -375,6 +382,7 @@ function findingNotices(context: AttentionContext, urgent: boolean): RowDraft[] 
     rows.push({
       id, ref: row.identifier, title: row.title, since: createdAt,
       detail: `${priority} priority · found in ${foundIn}`,
+      triage: { priority },
       action: { verb: "open", label: "Open", command: `staple show ${row.identifier} ${ws(context)}` },
     });
   }
@@ -393,6 +401,7 @@ export const ATTENTION_KINDS = [
     dismissible: false,
     collect: ({ store, options }) => pendingReports(store, options.peers, options.minutes).map(incoming => ({
       id: incoming.id, incoming, ref: null, title: incoming.title, since: incoming.openedAt,
+      triage: { position: options.position },
       detail: [incoming.key, incoming.state, incoming.stale && "Check overdue"].filter(Boolean).join(" · "),
       action: { verb: "open" as const, label: "Preview", command: incoming.url },
     })),
@@ -431,18 +440,35 @@ export const ATTENTION_KINDS = [
     kind: "person_blocked",
     label: "Blocked on a person",
     dismissible: false,
-    collect: (context) =>
-      context.issues
-        .filter((issue) => issue.pickupHold || (context.store.categoryOf(issue.status) === "blocked"
-          && (issue.unblockOwner ?? "").trim() !== "" && context.isPerson(issue.unblockOwner!)))
-        .map((issue) => ({
-          id: issue.identifier,
+    collect: context => context.issues.flatMap(issue => {
+      const rows: RowDraft[] = [];
+      const owner = issue.unblockOwner?.trim();
+      if (context.store.categoryOf(issue.status) === "blocked" && owner && context.isPerson(owner)) {
+        rows.push({
+          id: issue.identifier, ref: issue.identifier, title: issue.title,
+          detail: `waiting on ${owner}`, since: issue.blockedTransitionAt ?? issue.updatedAt,
+          triage: { owner, priority: issue.priority, revision: String(issue.statusVersion) },
+          action: { verb: "unblock", label: issue.unblockAction?.trim() || "Unblock", command: `staple show ${issue.identifier} ${ws(context)}` },
+        });
+      }
+      // A pickup hold is independent of an ordinary block, even for the same owner.
+      if (issue.pickupHold) {
+        rows.push({
+          id: issue.identifier + ":hold",
           ref: issue.identifier,
           title: issue.title,
-          detail: `waiting on ${issue.pickupHold?.owner ?? issue.unblockOwner}`,
-          since: issue.blockedTransitionAt ?? issue.updatedAt,
-          action: { verb: "unblock", label: issue.pickupHold?.action || issue.unblockAction?.trim() || "Unblock", command: `staple show ${issue.identifier} ${ws(context)}` },
-        })),
+          detail: `waiting on ${issue.pickupHold.owner}`,
+          since: issue.updatedAt,
+          triage: {
+            owner: issue.pickupHold.owner, priority: issue.priority,
+            revision: String(issue.statusVersion),
+            hold: true, issueId: issue.id, statusVersion: issue.statusVersion,
+          },
+          action: { verb: "unblock", label: issue.pickupHold.action, command: `staple show ${issue.identifier} ${ws(context)}` },
+        });
+      }
+      return rows;
+    }),
   },
   {
     kind: "follow_up_urgent",
@@ -457,14 +483,27 @@ export const ATTENTION_KINDS = [
     collect: (context) => {
       const inReview = context.issues.filter((issue) => context.store.categoryOf(issue.status) === "review");
       const since = enteredStatusAt(context, inReview);
-      return inReview.map((issue) => ({
-        id: issue.identifier,
-        ref: issue.identifier,
-        title: issue.title,
-        detail: issue.assignee ? `finished by ${issue.assignee}` : "finished, waiting for a review",
-        since: since.get(issue.id)!,
-        action: { verb: "review", label: "Open for review", command: `staple show ${issue.identifier} ${ws(context)}` },
-      }));
+      const links = allPullRequests(context);
+      return inReview.map((issue) => {
+        const active = (links.get(issue.id) ?? []).filter(pr => pr.state === "open" || pr.state === "draft");
+        const ready = active.filter(pr => pr.state === "open" && pr.checks?.state !== "pending" && pr.checks?.state !== "failing");
+        return {
+          id: issue.identifier,
+          ref: issue.identifier,
+          title: issue.title,
+          detail: ready.length && active.length > 1 ? "Ready for review · " + ready.map(pr => pr.key).join(", ")
+            : issue.assignee ? `finished by ${issue.assignee}` : "finished, waiting for a review",
+          since: since.get(issue.id)!,
+          triage: {
+            priority: issue.priority,
+            revision: JSON.stringify([issue.statusVersion, ...active.map(pr => [pr.key, pr.headSha])]),
+            reviewReady: ready.length > 0,
+            draft: active.length > 0 && active.every(pr => pr.state === "draft"),
+            pending: !ready.length && active.some(pr => pr.checks?.state === "pending"),
+          },
+          action: { verb: "review", label: "Open for review", command: `staple show ${issue.identifier} ${ws(context)}` },
+        };
+      });
     },
   },
   {
@@ -487,6 +526,11 @@ export const ATTENTION_KINDS = [
             title: issue.title,
             detail: `checks failing on ${pr.key}${pr.checks!.failing.length ? `: ${pr.checks!.failing.join(", ")}` : ""}`,
             since: pr.checks!.completedAt ?? pr.fetchedAt ?? pr.linkedAt,
+            triage: {
+              owner: issue.assignee ?? undefined, priority: issue.priority,
+              headSha: pr.headSha, fetchedAt: pr.fetchedAt ?? undefined,
+              revision: JSON.stringify([pr.headSha, ...[...pr.checks!.failing].sort()]),
+            },
             // Built from the key, never the synced URL, so the command is safe to copy.
             action: { verb: "open" as const, label: "Open", command: ghChecksCommand(pr) },
           })),
@@ -524,6 +568,7 @@ export const ATTENTION_KINDS = [
           title: issue.title,
           detail,
           since,
+          triage: { priority: issue.priority, revision: JSON.stringify(merged.map(pr => [pr.key, pr.mergeCommit])) },
           action: { verb: "open", label: "Open", command: `staple show ${issue.identifier} ${ws(context)}` },
         });
       }
@@ -553,7 +598,7 @@ export const ATTENTION_KINDS = [
       const { crossBlockers: cross, contracts } = resolveGates(context.store, { home: context.home, ids: events.map(event => event.issue_id) });
       for (const event of events) {
         const issue = open.get(event.issue_id);
-        if (!issue || issue.checkoutAgent) continue;
+        if (!issue || issue.checkoutAgent || issue.pickupHold) continue;
         if (contracts.has(issue.id) || (local.get(issue.id) ?? []).length > 0) continue;
         if (holdingCrossBlockers(cross.get(issue.identifier) ?? []).length > 0) continue;
         const category = context.store.categoryOf(issue.status);
@@ -578,6 +623,7 @@ export const ATTENTION_KINDS = [
     dismissible: true,
     collect: (context) => {
       const runs = allRuns(context);
+      const openRefs = new Set(context.issues.map(issue => issue.identifier));
       const rows: RowDraft[] = [];
       for (const run of runs) {
         if (run.stop === null || run.endedAt === null) continue;
@@ -599,7 +645,13 @@ export const ATTENTION_KINDS = [
         const { title, ref, voided } = runSubject(context.store, run);
         // Whatever it stopped on went with the record it was over: nothing is left to look at.
         if (voided) continue;
+        const targets = run.stop.detail.gates ?? run.stop.detail.blocks;
+        const stopRefs = Array.isArray(targets)
+          ? targets.flatMap(entry => typeof entry?.identifier === "string" && openRefs.has(entry.identifier)
+            ? [entry.identifier as string] : [])
+          : [];
         rows.push({
+          triage: { stopReason: run.stop.reason, stopRefs },
           id: run.id,
           runId: run.id,
           ref,
@@ -861,41 +913,31 @@ function revokedRows(context: AttentionContext): RowDraft[] {
   });
 }
 
-/** Orient a pair the same way from either workspace. The scan deliberately
- * carries no claim timestamps, so look up only the participating foreign claims. */
+/** Orient observations the same way in both workspaces. A held candidate is always the subject. */
 function overlapRows(context: AttentionContext): RowDraft[] {
   const { store, home, dismissed } = context;
-  const pairs = listWorkspaceOverlaps(store, { home }).overlaps.filter(pair =>
-    (pair.issue.workspace === store.slug || pair.other.workspace === store.slug) && !dismissed.has("overlap/" + pair.pairKey));
+  const pairs = inboxOverlaps(store, { home }).filter(({ pair, state }) =>
+    state !== "warning" || !dismissed.has("overlap/" + pair.pairKey));
   if (!pairs.length) return [];
-  const times = new Map(context.issues.map(issue => [issue.id, issue.checkoutAt]));
-  const foreign = new Map<string, Set<string>>();
-  for (const pair of pairs) for (const ticket of [pair.issue, pair.other]) {
-    if (ticket.workspace === store.slug) continue;
-    const ids = foreign.get(ticket.repositoryId) ?? new Set<string>();
-    ids.add(ticket.issueId);
-    foreign.set(ticket.repositoryId, ids);
-  }
-  if (foreign.size) withHub(home, undefined, hub => {
-    for (const [repository, ids] of foreign) readRegistered(hub, "repository_id", repository, db => {
-      const rows = db.prepare("SELECT id, checkout_at FROM issues WHERE id IN (SELECT value FROM json_each(?))")
-        .all(JSON.stringify([...ids])) as Array<{ id: string; checkout_at: string | null }>;
-      for (const row of rows) times.set(row.id, row.checkout_at);
-    }, { home });
-  });
   const live = liveRunTickets(context);
-  const order = (ticket: OverlapTicket) => [times.get(ticket.issueId) ?? "", ticket.identifier, ticket.issueId].join("/");
-  return pairs.map(({ issue, other, files, pairKey }) => {
-    const [first, second] = order(issue) < order(other) ? [issue, other] : [other, issue];
+  const order = (ticket: OverlapTicket) => [ticket.checkoutAt ?? "", ticket.identifier, ticket.issueId].join("/");
+  return pairs.map(evidence => {
+    const { issue, other, files, pairKey } = evidence.pair;
+    const subject = evidence.state === "held" ? issue : evidence.state === "deferred"
+      ? (evidence.deferredIdentifier === issue.identifier ? issue : other) : (order(issue) < order(other) ? other : issue);
+    const [first, second] = subject === issue ? [other, issue] : [issue, other];
     const runId = live.get(second.issueId) ?? live.get(first.issueId);
+    const title = evidence.state === "held" ? second.identifier + " is held for " + first.identifier
+      : evidence.state === "deferred" ? second.identifier + " is deferred for " + first.identifier
+      : first.identifier + " and " + second.identifier + (files.length === 1 ? " change the same file" : " change " + files.length + " files");
     return {
       id: pairKey, group: "overlap:" + pairKey, ref: second.identifier, runId,
-      title: first.identifier + " and " + second.identifier + (files.length === 1 ? " change the same file" : " change " + files.length + " files"),
-      detail: files.join(", "), since: times.get(second.issueId) ?? context.now,
+      title, detail: files.join(", "), since: second.checkoutAt ?? first.checkoutAt ?? context.now,
       action: runId ? { verb: "view_run", label: "View run", command: "staple run status " + runId + " " + ws(context) }
         : { verb: "open", label: "Open", command: "staple show " + second.identifier + " --ws " + second.workspace },
-      meta: { pairKey, issueId: second.issueId, otherRepositoryId: first.repositoryId, otherIssueId: first.issueId,
-        otherIdentifier: first.identifier, files, ...(runId ? { runId } : {}) },
+      meta: { ...evidence, pairKey, filesKey: pairKey.slice(pairKey.lastIndexOf(":") + 1), issueId: second.issueId,
+        issueWorkspace: second.workspace, otherWorkspace: first.workspace, otherRepositoryId: first.repositoryId,
+        otherIssueId: first.issueId, otherIdentifier: first.identifier, files, ...(runId ? { runId } : {}) },
     };
   });
 }
@@ -981,7 +1023,7 @@ function workspaceAttentionInScope(
         conflict: conflict ?? null,
         ...draft,
         ageSeconds: secondsBetween(draft.since, now),
-        dismissible: spec.dismissible,
+        dismissible: spec.dismissible && (spec.kind !== "overlap" || draft.meta?.state === "warning"),
         ...(group ? { group } : {}),
         ...(children ? { children } : {}),
       });
@@ -1073,14 +1115,14 @@ export function dismissAttention(
   store: WorkspaceStore,
   target: string,
   actor: string | null,
-  options: { home?: string; slug?: string } = {},
+  options: { home?: string; slug?: string; allowOverlap?: boolean } = {},
 ): AttentionRow {
   const rows = workspaceAttention(store, options.slug ?? store.slug, options);
   const wanted = target.trim();
   const matches = rows.filter(
     (row) => row.key === wanted || row.runId === wanted || (row.ref !== null && row.ref.toUpperCase() === wanted.toUpperCase()),
   );
-  const row = matches.find((candidate) => candidate.dismissible);
+  const row = matches.find(candidate => candidate.dismissible && (options.allowOverlap !== false || candidate.kind !== "overlap"));
   if (!row) {
     if (matches.length > 0) {
       throw new StapleError(

@@ -221,12 +221,20 @@ describe("the top bar with the unified workflow on", () => {
     expect(list).not.toContain("aria-controls");
   });
 
-  it("keeps the slot empty on a page with no lenses of the shell's, and draws none with the experiment off", () => {
-    for (const view of ["attention", "queue", "plan", "milestones", "autopilot"] as const) {
+  it("reserves the space after the Inbox title for its own tabs in both workflows", () => {
+    for (const labs of [ON, OFF]) {
+      const markup = render(<AppShell><div /></AppShell>, { view: "attention", labs });
+      expect(markup).toMatch(/>Inbox<\/h1>\s*<div data-top-bar-lens-slot/);
+      expect(slotOf(markup)).not.toContain("data-lens-control");
+    }
+  });
+
+  it("keeps the slot empty on other pages without shell lenses and omits it when the experiment is off", () => {
+    for (const view of ["queue", "plan", "milestones", "autopilot"] as const) {
       const slot = slotOf(render(<AppShell><div /></AppShell>, { view }))!;
       expect(slot, view).not.toContain("data-lens-control");
     }
-    for (const view of ["tree", "graph", "plan", "attention"] as const) {
+    for (const view of ["tree", "graph", "plan", "queue", "milestones", "autopilot"] as const) {
       const off = render(<AppShell><div /></AppShell>, { view, labs: OFF });
       expect(off, view).not.toContain("data-top-bar-lens-slot");
       expect(off, view).not.toContain("data-lens-control");
