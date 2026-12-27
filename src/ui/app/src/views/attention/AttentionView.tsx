@@ -203,6 +203,18 @@ export function AttentionLists({
       leaving.current = row.key;
       handlers.dismiss(row);
     },
+    decide: (row, decision, note) => {
+      leaving.current = row.key;
+      handlers.decide?.(row, decision, note);
+    },
+    allowRound: (row) => {
+      leaving.current = row.key;
+      handlers.allowRound?.(row);
+    },
+    dismissProposal: (row, note) => {
+      leaving.current = row.key;
+      handlers.dismissProposal?.(row, note);
+    },
     acknowledge: handlers.acknowledge && (row => {
       leaving.current = row.key;
       handlers.acknowledge?.(row);
@@ -235,7 +247,10 @@ export function AttentionLists({
       keys,
       key,
       event.key,
-      { dismissible: canDismissNotice(row) && !isBusy, resolve: (row.action.verb === "resolve" || unfolds(row)) && !isBusy, expanded: expanded === key, readable: moveView !== undefined && !isBusy },
+      {
+        dismissible: canDismissNotice(row) && !isBusy, resolve: (row.action.verb === "resolve" || unfolds(row)) && !isBusy, expanded: expanded === key,
+        stage: row.stage !== undefined && !isBusy, readable: moveView !== undefined && !isBusy,
+      },
     );
     if (move === null) return;
     event.preventDefault();
@@ -245,6 +260,7 @@ export function AttentionLists({
     } else if ("focus" in move) roving.go(move.focus);
     else if ("toggleRead" in move) moveView?.([row]);
     else if ("act" in move) actOnRow(row, { busy: isBusy, expanded: expanded === key }, rowHandlers, expand(key));
+    else if ("press" in move) (event.target as HTMLElement).querySelector<HTMLElement>(`[data-stage-press="${move.press}"]`)?.click();
     else if ("expand" in move) setExpanded(key);
     else setExpanded(null);
   };

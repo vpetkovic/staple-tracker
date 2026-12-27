@@ -9,7 +9,8 @@ import { SourceRefScanner } from "../core/ref-scanner.js";
 import { answerSource, bulkAnswerSource, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
 import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
-import { allowRound, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
+import { flowRow, onFlow } from "../core/ticket-flow.js";
+import { allowRound, decideAtStage, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
 import { rowFlows, stapleTrail } from "../core/flow-rows.js";
 import { flowsWaiting, flowTickets, flowTrail } from "../core/flow-tickets.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
@@ -6443,6 +6444,14 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const handle = handleFor((body.ws as string) ?? undefined);
         const ref = body.ref as string;
         const actor = bodyActor(body);
+        // A ticket that waits on a person at its stage is on no gate of its own: its flow takes the answer.
+        const decision = url.pathname === "/api/gate/approve" && !stringList(body.children)?.length ? "approve" as const : url.pathname === "/api/gate/request-changes" ? "request_changes" as const : null;
+        const decided = decision && await decideAtStage(handle.store, ref, decision, (body.comment as string) || undefined, stageRecorder(handle.store, body));
+        if (decided) {
+          if (handle.store.isResolvedStatus(decided.issue.status)) notifyHubResolvedSafe(handle.slug, decided.issue.identifier);
+          json(res, 200, issueDetail(handle, ref));
+          return;
+        }
 
         switch (url.pathname) {
           case "/api/gate/request":
@@ -6471,6 +6480,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
                 // zero children.
                 children: stringList(body.children) ?? undefined,
                 comment: (body.comment as string) || undefined,
+                // A gate a flow has left over lets tickets through for a person alone.
+                ...(onFlow(handle.store, flowRow(handle.store.db, handle.store.getIssue(ref).id)) ? pageDecision(body) : {}),
               },
               actor,
             );

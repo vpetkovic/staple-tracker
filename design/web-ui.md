@@ -31,7 +31,7 @@ surfaces that open on top of any of them.
 
 | View | What it shows | How to reach it |
 | --- | --- | --- |
-| [Inbox](#inbox) | What waits on a person: gates, reviews, blockers a person owns, stopped runs, silent claims, sync conflicts | The rail's first row and the first phone tab; "Go to Inbox"; `?view=inbox` (`?view=attention` lands there) |
+| [Inbox](#inbox) | What waits on a person: tickets at a person's stage, gates, proposed flow versions, reviews, blockers a person owns, stopped runs, silent claims, sync conflicts | The rail's first row and the first phone tab; "Go to Inbox"; `?view=inbox` (`?view=attention` lands there) |
 | [Autopilot](#autopilot-runs) | Every autopilot run and one run in full; a notice when one stops | The rail's second row and its live-run lines; the second phone tab; a task's run line; a stop notice; `?view=autopilot`, `?view=autopilot&run=<run id>` |
 | [Tasks](#tasks) | Every issue as one tree, parents over children, with grouping, sorting, filters, search and the pickup cues | *Tasks* in the rail and the fourth phone tab; "Go to Tasks"; a project row under it (in More on a phone); `?view=tasks` |
 | [Queue](#queue) | The pickup order as one dense list: what an agent would take next, the plan with what each queued epic or milestone expands to, the open work after it, and the editor for it; one section per workspace on *All workspaces* | The rail's third row and the third phone tab; "Go to Queue"; `?view=queue` |
@@ -1842,6 +1842,27 @@ MCP preserve the individual events and their routing evidence.
   on one comparison can defer a ticket or approve an overlap. A pickup hold
   needs a resolution note. Failed reads retain local state and prevent a
   false empty Inbox.
+
+**A ticket at a person's stage** and **a proposed flow version** are decisions,
+under *Approvals*. The first is one row for each ticket its flow leaves to a
+person, at a person's stage or at the round cap, whatever its status or its pull
+request would list it as besides; a pickup hold on it stays its own row. Named
+owners route it as they do a gate. Both open in place (`FlowInPlace.tsx`):
+
+- The stage: the flow and its version, what the stage asks, what whoever brought
+  the ticket there said, the gates and the pull request, then *Approve* and *Send
+  back to …*, which takes a note. Only an outcome alone in passing the ticket is
+  *Approve*, filled and on `a`; with several each is a plain button by its name.
+  `s` starts the note. *Allow one more round* is there at the cap alone, and a
+  send back at the cap takes that round. Each is `POST /api/flow/record` or
+  `/api/flow/allow-round`, under the person's name, and names the state the row
+  was read at. The row's key names the entry into the stage, so a ticket sent back
+  and returned is new to the dot and to the notification, and a poll or a round
+  allowed is not.
+- The proposal: the note and the changes in words, with *Review in Flows*
+  (`?view=flows&workspace=&flow=&proposal=`) and *Dismiss*, which takes an
+  optional reason. Nothing is published from the Inbox. It can be snoozed; a
+  stage, which holds a ticket, cannot.
 
 See the [Inbox guide](../docs/web-ui.md#inbox-what-waits-on-you) for the
 event groups, actions and keyboard shortcuts.
