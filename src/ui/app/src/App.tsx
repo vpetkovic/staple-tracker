@@ -62,6 +62,7 @@ import { NOTHING_OPEN, readFlowsPlace, setFlowsPlace } from "@/lib/flows-place";
 import { leaving } from "@/lib/leave-guard";
 import { FlowsWaitingContext, waitingInScope, type FlowsWaiting } from "@/lib/flows-waiting";
 import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
+import { reconcileInboxCleared } from "@/lib/inbox-cleared-store";
 import { reconcileInboxSeen } from "@/lib/inbox-seen-store";
 import { buildFilterContext, type MilestoneFacts, type ProjectFacts } from "@/lib/filter-dimensions";
 import {
@@ -644,7 +645,9 @@ export function App() {
     [unified, featuresOk, started.data, startedReadWorkspace],
   );
   useEffect(() => {
-    if (attention.data) reconcileInboxSeen(attention.data);
+    if (!attention.data) return;
+    reconcileInboxSeen(attention.data);
+    reconcileInboxCleared(attention.data);
   }, [attention.data]);
 
   /**
@@ -695,6 +698,14 @@ export function App() {
     }),
     [ws],
   );
+
+  /** lib/session.ts `openWrapped`: the year in review, a lens of Analytics with no view of its own. */
+  const openWrapped = useCallback((year?: number) => leaving(() => {
+    setMilestoneFocus(null);
+    setRun(null);
+    setAnalyticsLanding({ lens: "wrapped", workspace: "", seq: (landingSeq.current += 1), ...(year ? { year } : {}) });
+    setView("analytics");
+  }), []);
 
   /** G then I, A, Q, T, F or M: Inbox, Autopilot, Queue, Tasks, Features, Milestones (unified workflow, lib/go-keys.ts). */
   const goKeys = useRef({ goToView, featuresOk, view });
@@ -1165,6 +1176,7 @@ export function App() {
       run,
       openRun,
       openHorizon,
+      openWrapped,
       projects,
       focusProject,
       showAllTasks,
@@ -1202,6 +1214,7 @@ export function App() {
     run,
     openRun,
     openHorizon,
+    openWrapped,
     projects,
     focusProject,
     showAllTasks,

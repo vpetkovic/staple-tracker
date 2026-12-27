@@ -295,6 +295,28 @@ it("keeps the phone toolbar to one row of 44px with every pill, the filter and +
   }
 }, 20_000);
 
+it("offers Show voided beside the open filter on a phone, where the bar has no room for it", async () => {
+  const { page, close } = await phone(375);
+  try {
+    const toggle = page.locator("[data-plan-bar] [data-show-voided]:visible");
+    expect(await toggle.count()).toBe(0);
+    await page.locator("[data-plan-search-toggle]").click();
+    const field = await page.getByRole("textbox", { name: "Filter the plan" }).evaluate((control) => control.getBoundingClientRect().toJSON() as DOMRect);
+    const box = await toggle.evaluate((control) => control.getBoundingClientRect().toJSON() as DOMRect);
+    // The one row the filter opens: the field, then the control, inside the screen.
+    expect(Math.abs(box.top + box.height / 2 - (field.top + field.height / 2))).toBeLessThanOrEqual(1);
+    expect(box.left).toBeGreaterThanOrEqual(field.right);
+    expect(box.right).toBeLessThanOrEqual(375);
+    await toggle.click();
+    await page.locator('[data-voided-section="idea"]').waitFor();
+    expect(await page.locator("[data-voided-none]").textContent()).toBe("Nothing is voided.");
+    await page.locator("[data-voided-hide]").click();
+    expect(await page.locator("[data-voided-section]").count()).toBe(0);
+  } finally {
+    await close();
+  }
+}, 20_000);
+
 it("offers Import in the phone toolbar on Ideas, and through + Idea on Horizons, where the bar has no room for both", async () => {
   const ideas = await phone(375, "ideas");
   try {

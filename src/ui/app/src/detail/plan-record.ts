@@ -26,11 +26,12 @@ export function isIdeaDetail(detail: IssueDetail): boolean {
 }
 
 /**
- * Whether the record's own content (documents, restores, files) is closed to edits: an
- * unpromoted idea whose lifecycle state offers no edit (shipped, dropped). A promoted record is
+ * Whether the record's own content (documents, restores, files) is closed to edits: a voided
+ * record, until it is restored, and an unpromoted idea whose lifecycle state offers no edit (shipped, dropped). A promoted record is
  * an epic, edited as one.
  */
 export function contentLocked(detail: IssueDetail): boolean {
+  if (detail.issue.voided) return true;
   const record = planRecordOf(detail);
   return record !== null && !record.idea.promoted && !record.idea.actions.some((action) => action.id === "edit");
 }

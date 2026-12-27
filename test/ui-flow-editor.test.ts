@@ -571,7 +571,7 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     const [building, checking, staying] = ["Being built", "Being checked", "Left where it is"].map((title) => claim(store, title)) as [ReturnType<typeof claim>, ReturnType<typeof claim>, ReturnType<typeof claim>];
     await recordOutcome(store, checking.id, { outcome: "done" }, { actor: "claude" });
     const finished = claim(store, "Done with");
-    store.updateIssue(finished.id, { status: "cancelled" }, "sam", undefined, { person: { via: "cli" } });
+    store.updateIssue(finished.id, { status: "cancelled" }, "sam", undefined, { writer: { person: { via: "cli" } } });
     await startEditing(page);
     await page.locator('[data-flow-stage="checks"]').click();
     await button(page, "Remove stage").click();

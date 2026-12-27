@@ -154,6 +154,8 @@ Nearest first: the ticket, its ancestors, its effective milestone, its task type
 workspace (`flows.default`), Staple's own. The walk over the ticket, its ancestors and its milestone is the
 one instruction documents take (`instructions.ts`). Ideas, milestones and horizons hold work and follow no flow.
 
+A voided ticket follows none, and a flow set on something voided reaches nobody.
+
 Only a published version answers. A place that names a flow without one, as two devices working apart can
 leave, is passed over and reported under `ignored`. Flows that a nearer one hides are reported under
 `shadowed`. Two flows set on one issue by two devices both stay, and the one created first is followed.
@@ -183,6 +185,21 @@ between two whole pairs.
 
 A ticket on a flow does not take its status from the tickets under it, and takes no parent gate. A move goes
 to a newer version of the ticket's flow, or to a version of the flow that would apply to it now.
+
+### Voided tickets and retracted evidence
+
+A voided ticket is hidden from what agents read ([semantics.md](semantics.md#voided-records)), and its place and
+history with it. `onFlow(store, row)` answers for both, so every reader starts there, and a query over many
+tickets filters with `visibleSql` (`visibility.ts`). None writes its own check. That leaves a voided ticket out of
+the Flows page, the rows' cues, the Inbox, Analytics, the tickets a publish can move and a draft's test, the kept
+results of earlier tests included. A ticket somebody claimed while another device voided it stays in sight.
+
+Nothing is written to its flow. The place is there again when the ticket is restored. A flow whose scope is a
+voided issue reads as retired for as long, on every device. A finding filed as a ticket that was voided since
+names no ticket.
+
+A retracted comment is no review and a retracted document is no plan, for a gate judged from then on. An outcome
+already recorded keeps its snapshot.
 
 ## Leaving a stage
 
@@ -291,8 +308,9 @@ files of this computer (`<staple home>/flow-tests/`) and never sync.
 
 ## Between devices
 
-Flows need sync protocol 7 and workspace migration 039. Deploy the Worker first. The six entities, their fields,
-the fold rules and the conflicts are in [sync.md](sync.md#flows). In short:
+Flows need sync protocol 7 and workspace migration 040. Deploy the Worker first: a client goes on syncing with an
+older one until a flow, or a ticket's place in one, is queued, and then sends nothing until the service is upgraded.
+The six entities, their fields, the fold rules and the conflicts are in [sync.md](sync.md#flows). In short:
 
 - Versions, publications, stage lines and records are create-only. The same row twice is a no-op.
 - A ticket's seven flow fields travel together and conflict as one field, `flow`, together with the status that
@@ -308,7 +326,7 @@ Tests pin the number of statements, so a change that adds a read has to say so.
 | Read | Cost | Pinned by |
 |---|---|---|
 | `ls`, `inbox`, `list_tasks` | What it was before flows, whether or not tickets are on one | `flow-read-cost.test.ts` |
-| `show`, `get_task`, on no flow | One more than before, for the ticket's reviews and checks | `flow-read-cost.test.ts` |
+| `show`, `get_task`, on no flow | One statement more than before, for the ticket's records | `flow-read-cost.test.ts` |
 | `show`, `get_task`, on a flow | A fixed number more, for the place and the stage | `flow-read-cost.test.ts` |
 | Resolving, in a workspace with no flow | Two statements | `flow-resolution.test.ts` |
 | The rows' cues | One beside the statuses with no flow, the same few for any number of tickets, none under `never` | `flow-rows.test.ts` |

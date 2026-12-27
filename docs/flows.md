@@ -42,7 +42,8 @@ staple config set humanName "Sam"
 ```
 
 If the workspace is shared through [cloud sync](cloud-sync.md#before-you-start), upgrade the sync
-service and then every computer before you publish a flow.
+service and then every computer before you make a flow. An older service takes no flow, and a computer
+that has one to send waits until the service is upgraded.
 
 ## 1. Start from Staple's own flow
 
@@ -362,6 +363,15 @@ Flows keep honest agents from skipping steps. They are not a security boundary.
   the ticket's pull request, also once it is merged.
 - **Anyone can change a label.** A condition reads the labels as the outcome is recorded. The ticket's
   history keeps what they were then, and names those taken off during the stage.
+
+## When a ticket was a mistake
+
+A ticket you [void](cli.md#void-a-mistake) follows no flow, and a flow set on a voided ticket or epic reaches
+nobody. The Flows page, the Inbox, Analytics and a draft's test leave voided tickets out. Restore the ticket or
+the epic, and its flow is back with it.
+
+A `review:` comment or a plan document you retract no longer counts at a gate. An outcome that was already
+recorded stands.
 
 ## Next
 

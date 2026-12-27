@@ -123,11 +123,15 @@ describe("join: the preview, then a code, then a credential", () => {
     const server = new MembersServer();
     const codes: string[] = [];
     let sleeps = 0;
+    const protocols: (string | null)[] = [];
 
     const outcome = await performJoin(joinPreview(), {
       home,
       credential: { forceFile: true },
-      fetchImpl: server.fetch,
+      fetchImpl: (input, init) => {
+        protocols.push(new Headers(init?.headers).get("Staple-Protocol"));
+        return server.fetch(input, init);
+      },
       now: () => server.now,
       onCode: (ticket) => codes.push(ticket.code),
       sleep: async () => {
@@ -139,6 +143,7 @@ describe("join: the preview, then a code, then a credential", () => {
 
     expect(outcome.status).toBe("joined");
     if (outcome.status !== "joined") return;
+    expect(protocols).toEqual([null, "4", "4", "4", "4", "4"]);
     expect(codes).toEqual(["K001-7Q2M"]);
     expect(server.routes()).toEqual([
       "GET /v1/capabilities",

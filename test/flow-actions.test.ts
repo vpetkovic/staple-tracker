@@ -7,7 +7,7 @@ import { openDb } from "../src/core/db.js";
 import { FLOW_WRITE_ACTIONS, readFlows, writeFlows, type FlowActor, type FlowSummary, type FlowVersionInfo } from "../src/core/flow-actions.js";
 import { flowVersions, listFlows, readFlow } from "../src/core/flow-records.js";
 import { resolveFlow, type FlowResolution } from "../src/core/flow-resolution.js";
-import type { Flow } from "../src/core/flows/model.js";
+import type { Flow, Stage } from "../src/core/flows/model.js";
 import { STAPLE_DEFAULT_FLOW } from "../src/core/flows/staple-default.js";
 import { parseFlow, serializeFlow } from "../src/core/flows/stored-form.js";
 import { flowVersionId } from "../src/core/flows/version-id.js";
@@ -197,6 +197,29 @@ describe("publishing", () => {
     expect(refusal(() => publish(flow))).toMatchObject({ code: "revision_conflict", detail: { headVersionId: "fv_other" } });
     save(flow, named("Mine, on theirs"));
     expect(publish(flow).version.number).toBe(3);
+  });
+
+  it("refuses a draft or a proposal that brings a removed stage's id back, as another device can leave one", () => {
+    const flow = published();
+    const [start, build, ...rest] = buildAndReview.stages as [Stage, Stage, ...Stage[]];
+    const lint = named("Build and review", { ...buildAndReview, stages: [start, { ...build, outcomes: [path("pass", "lint")] }, { ...build, id: "lint", name: "Lint" }, ...rest] });
+    save(flow, lint);
+    publish(flow, "Adds lint");
+    const { id } = propose(flow, lint.replace('"name":"Lint"', '"name":"Lint more"'));
+    save(flow, named("Build and review", { ...buildAndReview, fields: { ...buildAndReview.fields, roundCap: 6 } }));
+    const { versionId } = publish(flow, "Drops lint").version;
+    // Begun on the version that had it, it is carried on; not on to the one that dropped it.
+    expect(save(flow, lint, SAM, { baseVersion: "2" }).draft!.stale).toBe(true);
+    const reused = { code: "validation", message: expect.stringContaining('has the id "lint", which a stage of v2 had'), detail: { stage: "lint" } };
+    expect(refusal(() => save(flow, lint))).toMatchObject(reused);
+    expect(refusal(() => write("adopt", { flow: flow.id, proposal: id, baseRevision: show(flow.id).revision, replace: true }))).toMatchObject(reused);
+    store.journaled(() => {
+      store.db.prepare("UPDATE flows SET draft = json_set(draft, '$.baseVersionId', ?) WHERE id = ?").run(versionId, flow.id);
+      store.db.prepare("UPDATE flow_proposals SET base_version_id = ? WHERE id = ?").run(versionId, id);
+    });
+    expect(refusal(() => publish(flow))).toMatchObject(reused);
+    expect(refusal(() => publish(flow, "Next", { proposal: id }))).toMatchObject(reused);
+    expect(show(flow.id).published.number).toBe(3);
   });
 
   it("is for the people flows.publishers names, when it names any", () => {
@@ -522,6 +545,31 @@ describe("a flow that is gone", () => {
     expect(refusal(() => show("Build and review")).code).toBe("not_found");
     expect(refusal(() => store.setSetting("flows.default", flow.id, "sam", { via: "cli" })).code).toBe("validation");
     expect(write("duplicate", { flow: flow.id }).flow.retired).toBe(false);
+  });
+});
+
+describe("a flow set on something voided", () => {
+  const VOID = { person: { via: "cli" } } as const;
+  beforeEach(() => store.setSetting("labs.retraction", true, "sam", { via: "cli" }));
+
+  it("rests while the ticket is voided, and is back when the ticket is", () => {
+    const flow = published();
+    const epic = store.createIssue({ title: "Epic", kind: "epic" });
+    write("scope", { flow: flow.id, scope: epic.identifier });
+    store.voids().void(epic.id, { reason: "Filed twice" }, "sam", VOID);
+    expect(show(flow.id)).toMatchObject({ retired: true, appliesTo: [], published: { number: 1 } });
+    expect(refusal(() => save(flow, named("Still"))).message).toMatch(/went with the ticket/);
+    store.voids().restore(epic.id, "sam", VOID);
+    expect(show(flow.id)).toMatchObject({ retired: false, appliesTo: [{ ref: epic.identifier }] });
+    expect(resolveFlow(store, store.createIssue({ title: "Ticket", parent: epic.id }).id).flow).toMatchObject({ flowId: flow.id, source: { kind: "parent" } });
+  });
+
+  it("cannot be set there", () => {
+    const flow = published();
+    const ticket = store.createIssue({ title: "Mistake" });
+    store.voids().void(ticket.id, { reason: "Filed twice" }, "sam", VOID);
+    expect(refusal(() => write("scope", { flow: flow.id, scope: ticket.identifier })).message).toMatch(/was voided by sam/);
+    expect(show(flow.id).appliesTo).toEqual([]);
   });
 });
 

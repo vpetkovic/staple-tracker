@@ -52,6 +52,8 @@ import { CaptureForm, PLAN_WIDTH, useElementWidth } from "./plan-parts";
 import { keepFolds, loadPlanMemory, readPlanLens, savePlanMemory, withPlanLens } from "./plan-memory";
 import { AllWorkspacesPlan } from "./AllWorkspacesPlan";
 import { FeaturesLensControl } from "./FeaturesLensControl";
+import { VoidedIdeas, VoidedMenuRow, VoidedPlanButton } from "@/components/voided/VoidedSection";
+import { useShowVoided } from "@/lib/show-voided";
 import "@/styles/touch-reach.css";
 
 export function PlanView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
@@ -159,6 +161,7 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
     return () => cancelAnimationFrame(id);
   }, [lens, resource.data !== undefined]);
 
+  const showVoided = useShowVoided();
   const [filesOpen, setFilesOpen] = useState(false);
   // A fresh read replaces what the last write answered.
   useEffect(() => setWritten(null), [resource.data]);
@@ -247,6 +250,7 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
           <GuardRefusal refusal={refusal} onDismiss={() => setRefusal(null)} />
         </div>
       ) : null}
+      {showVoided ? <VoidedIdeas workspace={workspace} onAuthError={onAuthError} /> : null}
       <TabsContent value={lens} className="min-h-0 flex-1 overflow-hidden">
         <PlanLens
           lens={lens}
@@ -420,7 +424,9 @@ function PlainPlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, onI
       <span aria-hidden className="ms-auto @max-[620px]/plan:hidden" />
       {/* Under 900px a lens's tools move into the lens (Horizons draws + Horizon at its end). */}
       {tools ? <span className="contents @max-[900px]/plan:hidden">{tools}</span> : null}
-      <PlanSearch text={text} onText={onText} />
+      {/* A phone's bar is full: there Show voided is beside the open filter, as it is in Tasks' Filter menu. */}
+      <PlanSearch text={text} onText={onText} beside={<VoidedPlanButton className="size-[38px]" />} />
+      <VoidedPlanButton className="@max-[620px]/plan:hidden" />
       {onImport ? <ImportIdea onImport={onImport} onViewIdeas={onViewIdeas} onPlanFiles={onPlanFiles} compact={lens !== "ideas"} /> : null}
       {lens === "ideas" ? null : <CapturePopover onCapture={onCapture} onImport={onImport} onPlanFiles={onPlanFiles} onViewIdeas={onViewIdeas} />}
     </div>
@@ -468,6 +474,7 @@ function FeaturesBar(props: PlanBarProps & { onLens: (lens: Lens) => void }) {
         </span>
       ) : null}
       <PlanSearch text={text} onText={onText} label="Filter features" overlay />
+      <VoidedPlanButton className="@max-[620px]/plan:hidden" />
       {onImport ? (
         <span className="contents @max-[620px]/plan:hidden">
           <ImportIdea onImport={onImport} onViewIdeas={onViewIdeas} onPlanFiles={onPlanFiles} compact={lens !== "ideas"} />
@@ -567,8 +574,8 @@ function FocusPill({ pill, count, on, onFocus }: { pill: (typeof PILLS)[number];
 }
 
 /**
- * More (⋯): the actions a phone reaches for least, Import an idea from a file and, on the Roadmap,
- * + Horizon. Beside the name on a phone; on a desk's line only under 620px of the page.
+ * More (⋯): what a phone reaches for least, Import an idea from a file, + Horizon on the Roadmap,
+ * and Show voided. Beside the name on a phone; on a desk's line only under 620px of the page.
  */
 function FeaturesMore({ onImport, onPlanFiles, onViewIdeas, horizonWrite }: {
   onImport?: (body: Record<string, unknown>) => Promise<boolean>;
@@ -578,7 +585,6 @@ function FeaturesMore({ onImport, onPlanFiles, onViewIdeas, horizonWrite }: {
 }) {
   const [open, setOpen] = useState(false);
   const [importing, setImporting] = useState(false);
-  if (!onImport && !horizonWrite) return null;
   const row = "focus-ring-inset flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-body hover:bg-surface-hover pointer-coarse:min-h-11";
   return (
     <Popover
@@ -611,6 +617,7 @@ function FeaturesMore({ onImport, onPlanFiles, onViewIdeas, horizonWrite }: {
                 <AddHorizon write={horizonWrite} row />
               </div>
             ) : null}
+            <VoidedMenuRow className={row} onDone={() => setOpen(false)} />
           </>
         )}
       </PopoverContent>

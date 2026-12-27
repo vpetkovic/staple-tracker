@@ -28,6 +28,7 @@ import { WorkspaceStore } from "./store.js";
 import { branchesAt } from "./ticket-branch.js";
 import { factsOf, onFlow, readableFlow, type FlowRow } from "./ticket-flow.js";
 import { StapleError } from "./types.js";
+import { standingSql, visibleSql } from "./visibility.js";
 
 /** The most tickets one test takes. */
 export const TESTED_MAX = 200;
@@ -68,6 +69,10 @@ export function readingOnly<T>(store: WorkspaceStore, read: (store: WorkspaceSto
   }
 }
 
+const ORDER: readonly ReplayResult[] = ["different", "refused", "not_testable", "same"];
+const countsOf = (tested: readonly Pick<TestedTicket, "result">[]): FlowTest["counts"] =>
+  Object.fromEntries(ORDER.map((result) => [result, tested.filter((each) => each.result === result).length])) as FlowTest["counts"];
+
 export interface TestScope {
   readonly tickets?: readonly string[];
   /** `30d`, or a date. */
@@ -88,12 +93,11 @@ export function testDraft(store: WorkspaceStore, flow: Pick<FlowView, "id" | "na
   const rows = tickets ? named(store, tickets) : finishedOn(store, flow.id, from!.at);
   const taken = rows.slice(0, TESTED_MAX);
   const tested = replayAll(store, flow.id, draft, taken);
-  const order: readonly ReplayResult[] = ["different", "refused", "not_testable", "same"];
   return {
     flow: { id: flow.id, name: flow.name }, draft: { versionId: flowVersionId(stored), revision, savedAt, behind }, testedAt: new Date().toISOString(),
     scope: { since: from?.at ?? null, days: from?.days ?? null, tickets: tickets ? taken.map(({ identifier }) => identifier) : null }, capped: rows.length > taken.length,
-    counts: Object.fromEntries(order.map((result) => [result, tested.filter((each) => each.result === result).length])) as FlowTest["counts"],
-    tickets: order.flatMap((result) => tested.filter((each) => each.result === result)),
+    counts: countsOf(tested),
+    tickets: ORDER.flatMap((result) => tested.filter((each) => each.result === result)),
   };
 }
 
@@ -121,9 +125,8 @@ function startOf(since: string): { at: string; days: number | null } {
 /** One more than a test takes, which says that there are more. */
 function finishedOn(store: WorkspaceStore, flowId: string, since: string): PastRow[] {
   const closed = store.getStatuses().map(({ id }) => id).filter((id) => store.isResolvedStatus(id));
-  const rows = store.stmt(`SELECT * FROM issues WHERE flow_id = ? AND status IN (SELECT value FROM json_each(?)) AND COALESCE(completed_at, cancelled_at) >= ?
+  return store.stmt(`SELECT * FROM issues WHERE flow_id = ? AND ${visibleSql(store.db)} AND status IN (SELECT value FROM json_each(?)) AND COALESCE(completed_at, cancelled_at) >= ?
       ORDER BY COALESCE(completed_at, cancelled_at) DESC, id LIMIT ?`).all(flowId, JSON.stringify(closed), since, TESTED_MAX + 1) as unknown as PastRow[];
-  return rows.filter(onFlow);
 }
 
 function named(store: WorkspaceStore, refs: readonly string[]): PastRow[] {
@@ -161,8 +164,8 @@ function replayAll(store: WorkspaceStore, flowId: string, draft: Flow, rows: rea
   for (const { id, author } of store.stmt("SELECT id, author FROM comments WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(written)) as Array<{ id: string; author: string }>) {
     reviews.set(id, { id, reviewer: author, verdict: null, session: null, sharedSession: false, process: null, provider: null });
   }
-  const plans = byTicket(store.stmt(`SELECT issue_id AS issueId, created_at AS at, trim(body, ' ' || char(9, 10, 13)) = '' AS blank FROM document_revisions
-      WHERE key = 'plan' AND issue_id IN (SELECT value FROM json_each(?)) ORDER BY revision`).all(JSON.stringify(ids)) as Array<{ issueId: string; at: string; blank: number }>);
+  const plans = byTicket(store.stmt(`SELECT issue_id AS issueId, created_at AS at, (trim(body, ' ' || char(9, 10, 13)) = '' OR NOT ${standingSql(db, "document_revisions")}) AS none FROM document_revisions
+      WHERE key = 'plan' AND issue_id IN (SELECT value FROM json_each(?)) ORDER BY revision`).all(JSON.stringify(ids)) as Array<{ issueId: string; at: string; none: number }>);
   const branchAt = branchesAt(store, ids);
   const versions = new Map(flowVersions(db, flowId).map((version) => [version.versionId, { number: version.number, flow: readableFlow(version.stored) }]));
   const floors = new Map(draft.stages.map((stage) => [stage.id, floorGates(store, stage)]));
@@ -175,7 +178,7 @@ function replayAll(store: WorkspaceStore, flowId: string, draft: Flow, rows: rea
     ref: row.identifier, now: factsOf(row), lines: own, joinedAt: joined ? own[0]!.toStage : null, closedAt: closedAt(row), reviews, checks,
     planAt: (at) => {
       const last = (plans.get(row.id) ?? []).filter((revision) => revision.at <= at).at(-1);
-      return last && !last.blank ? last.at : null;
+      return last && !last.none ? last.at : null;
     },
     branchAt: (at) => branchAt(row.id, at),
     stageName: ({ versionId }, id) => versions.get(versionId)?.flow?.stages.find((stage) => stage.id === id)?.name ?? id,
@@ -183,6 +186,7 @@ function replayAll(store: WorkspaceStore, flowId: string, draft: Flow, rows: rea
   const replay = (row: PastRow): Replay => {
     const all = lines.get(row.id) ?? [];
     if (!row.flow_id) return untestable("It was finished with no flow on it, so no outcome was recorded for it.");
+    if (!onFlow(store, row)) return untestable("It was voided, so nothing recorded of it is gone by.");
     if (row.flow_id !== flowId) return untestable("It was worked on another flow, whose stages are not this one's.");
     if (all.length === 0 || all.at(-1)!.stateVersion < row.flow_state_version!) return untestable("Not all of its history has synced to this computer.");
     // A person can have moved it here from no flow, or another: what came before is not of this one.
@@ -207,7 +211,19 @@ const lastTestsPath = (store: WorkspaceStore, flowId: string): string =>
   join(stapleHome(), "flow-tests", `${createHash("sha256").update(databaseFile(store.db) ?? "").digest("hex").slice(0, 16)}-${flowId}.json`);
 
 /** The last tests of a flow's draft on this computer: one for each text it had, the newest first. */
-export const lastTests = (store: WorkspaceStore, flowId: string): LastTest[] => (readFlow(store.db, flowId) ? keptTests(store, flowId) : []);
+export function lastTests(store: WorkspaceStore, flowId: string): LastTest[] {
+  if (!readFlow(store.db, flowId)) return [];
+  const all = keptTests(store, flowId);
+  const refs = [...new Set(all.flatMap(({ test }) => test.tickets.map(({ ref }) => ref)))];
+  const hidden = new Set((store.stmt(`SELECT identifier FROM issues WHERE identifier IN (SELECT value FROM json_each(?)) AND NOT ${visibleSql(store.db)}`).all(JSON.stringify(refs)) as Array<{ identifier: string }>).map(({ identifier }) => identifier));
+  return hidden.size === 0 ? all : all.map((last) => ({ ...last, test: withoutTickets(last.test, hidden) }));
+}
+
+/** A result without the tickets voided since it was kept. */
+function withoutTickets(test: FlowTest, hidden: ReadonlySet<string>): FlowTest {
+  const tickets = test.tickets.filter(({ ref }) => !hidden.has(ref));
+  return { ...test, tickets, counts: countsOf(tickets), scope: { ...test.scope, tickets: test.scope.tickets?.filter((ref) => !hidden.has(ref)) ?? null } };
+}
 
 function keptTests(store: WorkspaceStore, flowId: string): LastTest[] {
   try {

@@ -256,17 +256,15 @@ describe("moving one ticket", () => {
     store.releaseIssue(holds.id, "bot");
     store.addKind({ id: "milestone", label: "Milestone" });
     store.updateIssue(holds.id, { kind: "milestone" }, "sam");
-    store.db.exec("ALTER TABLE issues ADD COLUMN voided_at TEXT");
-    store.db.prepare("UPDATE issues SET voided_at = created_at WHERE id = ?").run(voided.id);
+    // Voided on another device while it was worked here: in sight until the claim ends, and open to no write.
+    store.db.prepare("UPDATE issues SET voided_at = created_at, void_root = id WHERE id = ?").run(voided.id);
     draft(checked);
     publish();
     expect(read("moves", { flow }).tickets).toEqual([]);
-    for (const [issue, why] of [[holds, /holds work and follows no flow itself/], [voided, /was voided/]] as const) {
-      expect(refusal(() => write("move", { version: "current", moves: [as(issue)] }))).toMatchObject({ code: "conflict", message: expect.stringMatching(why) });
+    for (const [issue, code, why] of [[holds, "conflict", /holds work and follows no flow itself/], [voided, "validation", /was voided/]] as const) {
+      expect(refusal(() => write("move", { version: "current", moves: [as(issue)] }))).toMatchObject({ code, message: expect.stringMatching(why) });
     }
-    // Its place and history are hidden with it.
-    expect(store.context(voided.id)).not.toHaveProperty("flow");
-    expect(read("resolve", { ref: voided.id })).not.toHaveProperty("history");
+    expect(store.context(voided.id).flow).toMatchObject({ stage: "build" });
   });
 
   it("takes work in review that no claim ever started", () => {
@@ -323,7 +321,8 @@ describe("the holder of a ticket somebody moved", () => {
     const clock = (minutes: number) => vi.setSystemTime(Date.now() + minutes * 60_000);
     const told = () => store.context(issue.id).flowMoved !== undefined;
     const move = (stage: string) => {
-      draft({ ...(stage === "build" ? buildAndReview : rebuilt), name: `To ${stage}` });
+      // No version takes back an id another removed, so each stage here is new.
+      draft({ ...JSON.parse(JSON.stringify(rebuilt).replaceAll('"make"', `"${stage}"`)) as Flow, name: `To ${stage}` });
       publish();
       write("move", { version: "current", moves: [as(issue, { stage })] });
     };
@@ -334,20 +333,20 @@ describe("the holder of a ticket somebody moved", () => {
       store.checkoutIssue(issue.id, "bot");
       expect(told()).toBe(false);
       clock(-60);
-      move("build");
+      move("second");
       expect(told()).toBe(true);
       clock(60);
       store.checkoutIssue(issue.id, "thief", undefined, { stealIfIdleSeconds: 0 });
       expect(told()).toBe(false);
       store.releaseIssue(issue.id, "thief");
       clock(60);
-      move("make");
+      move("third");
       clock(-60);
       store.checkoutIssue(issue.id, "bot");
       expect(told()).toBe(false);
       store.updateIssue(issue.id, { status: "todo" }, "sam");
       store.checkoutIssue(issue.id, "bot");
-      move("build");
+      move("fourth");
       expect(told()).toBe(true);
       // Somebody else's status ends the claim as a release does.
       store.updateIssue(issue.id, { status: "todo" }, "sam");
