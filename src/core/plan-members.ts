@@ -114,7 +114,7 @@ function plainEpicsOwned(records: readonly RecordRow[], links: ReadonlyArray<{ i
  * changed, so a caller that wrote the facts can re-derive their status; a device applying a pull
  * receives that re-derivation from the device that made the change.
  */
-export function rebuildPlanMembers(db: DatabaseSync, trackMoves?: (ids: string[]) => () => void): string[] {
+export function rebuildPlanMembers(db: DatabaseSync, trackMoves?: (ids: string[]) => void | (() => void)): string[] {
   const exists = stmt(db, "SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'plan_members'").get() !== undefined;
   if (!exists) return [];
   const next = derivePlanMembers(db);

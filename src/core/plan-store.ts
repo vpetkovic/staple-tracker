@@ -22,7 +22,7 @@
  *  - Derived facts are never stored: stage beyond maturity, progress, actual dates, forecast,
  *    lateness and a horizon's members are read or rebuilt from the work every time.
  */
-import { trackInstructionMoves } from "./instructions.js";
+import { horizonInstructionRoots, instructionMoves, trackInstructionMoves } from "./instructions.js";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -1180,8 +1180,9 @@ export class PlanStore {
    * milestone whose membership moved re-derives its status as one that gained or lost a member does.
    * Then every horizon whose plan hold the write changed re-derives (`rederivePlanHolds`).
    */
-  private settleMembership(actor: string | null): void {
-    const changed = rebuildPlanMembers(this.db, (ids) => trackInstructionMoves(this.store, ids, actor));
+  private settleMembership(actor: string | null, moves = instructionMoves(this.store)): void {
+    const changed = rebuildPlanMembers(this.db, (ids) => moves.capture(ids, actor));
+    moves.report();
     if (changed.length > 0) this.store.rederiveMilestones(changed, "plan", actor);
     this.store.rederivePlanHolds("plan", actor);
   }
@@ -1263,12 +1264,16 @@ export class PlanStore {
     const legacy = this.horizonRows().filter(row => row.title === "Later" && row.target_date === null);
     if (legacy.length === 0) return;
     this.store.journaled(() => {
+      // Clearing rank removes the rules before the derived members move. Compare once
+      // through the rebuild, including members placed by hand that never move.
+      const moves = instructionMoves(this.store);
+      moves.capture(legacy.flatMap(row => horizonInstructionRoots(this.db, row.id)), null);
       for (const row of legacy) {
         const ideas = this.store.stmt("SELECT id FROM issues WHERE plan_horizon_id = ?").all(row.id) as Array<{ id: string }>;
         for (const idea of ideas) this.write(idea.id, { plan_horizon_id: null }, null, "idea_updated", { fields: ["plan_horizon_id"], upgrade: "unscheduled" });
         this.write(row.id, { plan_rank: null }, null, "horizon_updated", { fields: ["plan_rank"], upgrade: "unscheduled" });
       }
-      this.settleMembership(null);
+      this.settleMembership(null, moves);
     });
   }
 
@@ -3943,7 +3948,11 @@ export class PlanStore {
     const name = patch.name === undefined ? undefined : oneLine(patch.name, "A horizon's name");
     if (name !== undefined) this.assertHorizonNameFree(name, row.id);
     this.store.journaled(() => {
-      if (name !== undefined) this.store.updateIssue(row.id, { title: name }, actor, undefined, { plan: true });
+      if (name !== undefined) {
+        const report = trackInstructionMoves(this.store, horizonInstructionRoots(this.db, row.id), actor);
+        this.store.updateIssue(row.id, { title: name }, actor, undefined, { plan: true });
+        report();
+      }
       if (patch.date !== undefined) {
         this.store.milestones().update(row.id, { targetDate: patch.date === null ? null : parsePlanDate(patch.date) }, actor, { plan: true });
       }
@@ -3966,8 +3975,10 @@ export class PlanStore {
       throw new StapleError("validation", `A horizon runs ${RUN_MODE_IDS.map((id) => `${id} (${RUN_MODES[id].label.toLowerCase()})`).join(", ")}; not "${String(patch.mode)}".`);
     }
     this.store.journaled(() => {
+      const report = trackInstructionMoves(this.store, horizonInstructionRoots(this.db, row.id), actor);
       if (patch.mode !== undefined && patch.mode !== row.plan_run_mode) this.write(row.id, { plan_run_mode: patch.mode }, actor, "horizon_updated", { fields: ["plan_run_mode"] });
       if (patch.goal !== undefined) this.store.milestones().update(row.id, { acceptanceCriteria: [...patch.goal] }, actor, { plan: true });
+      report();
     });
     return this.horizonOf(row.id);
   }

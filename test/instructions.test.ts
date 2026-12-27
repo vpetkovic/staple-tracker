@@ -518,6 +518,58 @@ it.each([1, 500])("reports a synced move once, with no alert for identical rules
   expect(changes.find((change) => change.key === "checks")?.actor).toBe("vp");
 });
 
+it("reports one effective horizon edit across pull pages, including a later goal-only edit", async () => {
+  fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
+  const a = fleet.machine("a");
+  const b = fleet.machine("b");
+  a.use();
+  const plan = a.store.plan();
+  plan.upgradeRecords();
+  const horizon = plan.view().horizons[0]!;
+  const task = a.store.createIssue({ title: "Ledger" });
+  a.store.milestones().addMember(horizon.id, task.id, {}, "vp");
+  await a.sync();
+  await b.sync();
+  const run = b.store.runs().start({ actor: BOT, scope: "queue" });
+  const person = { person: { via: "plan_view" } } as const;
+  for (const goal of ["Ship", "Publish"]) {
+    a.use();
+    plan.setHorizonRun(horizon.id, { mode: "epic", goal: [goal] }, "vp", person);
+    await a.sync();
+    b.use();
+    await b.sync({ pullLimit: 1 });
+    expect(b.store.instructions(task.id).find(rule => rule.key === "horizon-run")?.body).toContain(goal);
+  }
+  const changes = b.store.runs().status(run.id).instructionsChanged.filter(c => c.issueId === task.id);
+  expect(changes.map(c => [c.key, c.instructions, c.actor])).toEqual([["horizon-run", true, "vp"], ["horizon-run", true, "vp"]]);
+});
+
+it("reports the loss of planning from a partial sync, then its restoration on setup", async () => {
+  fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
+  const a = fleet.machine("a");
+  const b = fleet.machine("b");
+  a.use();
+  const horizon = a.store.plan().view().horizons[0]!;
+  const task = a.store.createIssue({ title: "Ledger" });
+  a.store.milestones().addMember(horizon.id, task.id, {}, "vp");
+  await a.sync();
+  await b.sync();
+  const run = b.store.runs().start({ actor: BOT, scope: "queue" });
+  // An older peer can remove a kind that the current writer protects.
+  a.use();
+  a.store.journaled(() => {
+    a.store.journal.record({ entity: "kind", entityId: "idea", verb: "delete", payload: { migrateTo: "task" }, actor: "peer" });
+  });
+  await a.sync();
+  b.use();
+  await b.sync();
+  expect(b.store.instructions(task.id)).toEqual([]);
+  b.store.plan().upgradeRecords();
+  expect(b.store.instructions(task.id)).toMatchObject([{ key: "horizon-plan" }]);
+  const changes = b.store.runs().status(run.id).instructionsChanged.filter(c => c.issueId === task.id);
+  expect(changes.map(c => [c.key, c.instructions])).toEqual([["horizon-plan", false], ["horizon-plan", true]]);
+});
+
 it("reports the chosen parent on the resolving and receiving devices", async () => {
   fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
   const a = fleet.machine("a");

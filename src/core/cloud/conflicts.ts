@@ -115,7 +115,7 @@ import { reemitEvents, STATUS_MOVING } from "./reemit.js";
 import { releaseWithheldEvents } from "./withheld-events.js";
 import { blockerFacts, coordinationRows, milestoneCheckpointLinks, milestoneReferences, milestoneStreams, readTypedEdges } from "./coordination.js";
 import { milestoneFields, observedBlockers, reconcileStreams, typedEdges } from "./coordination-fields.js";
-import { trackInstructionMoves } from "../instructions.js";
+import { horizonInstructionRoots, trackInstructionMoves } from "../instructions.js";
 import { WorkspaceStore } from "../store.js";
 import { writeEventRow } from "../event-row.js";
 import { createHash } from "node:crypto";
@@ -1643,8 +1643,15 @@ function resolutionVerb(entity: string, field: string): SyncVerb {
   return "update";
 }
 
+const HORIZON_INSTRUCTION_COLUMNS = new Set(["plan_run_mode", "acceptance_criteria", "plan_rank", "title", "identifier"]);
+
 /** A resolution and the ordinary write it accompanies can each be the one that lands. */
 export function instructionMoveRoots(db: DatabaseSync, entity: string, id: string, payload: Record<string, unknown>): string[] {
+  if (entity === "kind" && (id === IDEA_KIND || id === MILESTONE_KIND)) return horizonInstructionRoots(db);
+  if (entity === "issue" && Object.keys(payload).some(key => HORIZON_INSTRUCTION_COLUMNS.has(ISSUE_COLUMNS[key]?.column ?? ""))) {
+    const milestone = db.prepare("SELECT plan_rank FROM issues WHERE id = ? AND kind = ?").get(id, MILESTONE_KIND);
+    if (milestone && (milestone.plan_rank !== null || "planRank" in payload || "plan_rank" in payload)) return horizonInstructionRoots(db, id);
+  }
   if (entity === "issue" && ("parentId" in payload || "parent_id" in payload)) return [id];
   if (entity !== "milestone" || !Array.isArray(payload.members)) return [];
   const changed = new Set(payload.members.filter((member): member is string => typeof member === "string"));

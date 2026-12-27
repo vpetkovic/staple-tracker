@@ -12,7 +12,7 @@ import { withHub, type PeerReaders } from "./hub-read.js";
 import { relationScopes } from "./cloud/apply.js";
 import { blockerFacts, readTypedEdges } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
-import { type ResolvedInstruction, resolveInstructions, trackInstructionMoves } from "./instructions.js";
+import { horizonInstructionRoots, type ResolvedInstruction, resolveInstructions, trackInstructionMoves } from "./instructions.js";
 import { existsSync } from "node:fs";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { StatementCache } from "./db.js";
@@ -2480,9 +2480,14 @@ export class WorkspaceStore {
         this.settingsCache = null;
         order = this.insertionOrder(this.settings().kinds, input.after);
       }
+      // Setup can restore a missing kind while the horizons and their members remain.
+      const report = id === IDEA_KIND || id === MILESTONE_KIND
+        ? trackInstructionMoves(this, horizonInstructionRoots(this.db), actor ?? null)
+        : null;
       this.stmt("INSERT INTO workspace_kinds (id, label, sort_order, is_builtin) VALUES (?, ?, ?, 0)")
         .run(id, label, order);
       this.bumpSettingsRevision();
+      report?.();
       this.emitEvent({
         kind: "kind_config_changed",
         actor: actor ?? null,
