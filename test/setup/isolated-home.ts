@@ -36,8 +36,8 @@
  *     row every 300 s, and with live polling on the launch agent writes a `usage_poll`
  *     row per bound account every 5 minutes, so a row count would fail nearly every run.
  *     A new sample counts only when a live status line or live poll could not have
- *     written it: its source is neither of those, its account is not one the real
- *     `config.json` binds, its
+ *     written it: its source is neither of those, its account is neither locally
+ *     bound nor (for a poll) listed by an enabled proxy in that home, its
  *     `recorded_at` lies outside this run's wall-clock window (tests inject fixed
  *     clocks), or its `session_ref` is the hash of any session id the suites use
  *     (`FIXTURE_SESSION_IDS`). A new window counts
@@ -50,11 +50,14 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { TestProject } from "vitest/node";
 import { scrubInheritedStapleEnv } from "./scrub-env.js";
 import { sessionRefOf } from "../../src/core/telemetry/formats.js";
+import { proxyFamilyOf } from "../../src/core/telemetry/polling/cliproxy.js";
+import { asRecord } from "../../src/core/telemetry/polling/types.js";
+import { listProxySources } from "../../src/core/telemetry/proxy-sources.js";
 import { FIXTURE_SESSION_IDS } from "../fixtures/budget-support.js";
 
 declare module "vitest" {
@@ -146,7 +149,33 @@ function workspaceDatabases(root: string): string[] {
 }
 
 /**
- * Budget rows added after the snapshot that a live status line could not have written.
+ * A poll can first discover an account during the run. Check this hub's saved list
+ * at teardown, without calling proxySourcesStatus (which also reads management keys).
+ */
+function proxyAccountsIn(home: string): Set<string> {
+  const refs = new Set<string>();
+  try {
+    const state = asRecord(JSON.parse(readFileSync(join(home, "telemetry", "cliproxy-state.json"), "utf8")));
+    const sources = asRecord(state?.sources);
+    if (state?.version !== 1 || !sources) return refs;
+    for (const source of listProxySources(home)) {
+      const entry = asRecord(sources[source.id]);
+      if (!source.enabled || entry?.url !== source.url || !Array.isArray(entry.accounts)) continue;
+      for (const raw of entry.accounts) {
+        const account = asRecord(raw);
+        if (typeof account?.accountRef !== "string" || typeof account.provider !== "string") continue;
+        const family = proxyFamilyOf(account.provider);
+        if (family && new RegExp(`^${source.id}-${family}-[0-9a-f]{8}$`).test(account.accountRef)) refs.add(account.accountRef);
+      }
+    }
+  } catch {
+    // Missing or unreadable state/config cannot establish a live proxy account.
+  }
+  return refs;
+}
+
+/**
+ * Budget rows added after the snapshot that a live status line or poll could not have written.
  * Read-only, like the snapshot.
  */
 export function testWrittenBudgetRows(path: string, before: HubSnapshot, live: LiveBudgetContext): string[] {
@@ -155,6 +184,7 @@ export function testWrittenBudgetRows(path: string, before: HubSnapshot, live: L
   const found: string[] = [];
   try {
     const bound = new Set(live.boundAccounts);
+    const pollAccounts = new Set([...bound, ...proxyAccountsIn(dirname(path))]);
     const endedAt = live.endedAt ?? new Date().toISOString();
     const outside = (at: string) => at < live.startedAt || at > endedAt;
     if (before.budgetHighWater.budget_samples !== undefined) {
@@ -162,10 +192,11 @@ export function testWrittenBudgetRows(path: string, before: HubSnapshot, live: L
         .prepare("SELECT source_kind, account_ref, recorded_at, session_ref FROM budget_samples WHERE rowid > ?")
         .all(before.budgetHighWater.budget_samples) as Array<{ source_kind: string; account_ref: string; recorded_at: string; session_ref: string | null }>;
       for (const row of rows) {
+        const accounts = row.source_kind === "usage_poll" ? pollAccounts : bound;
         const why =
           !LIVE_SOURCES.has(row.source_kind)
             ? `source ${row.source_kind}`
-            : !bound.has(row.account_ref)
+            : !accounts.has(row.account_ref)
               ? `unbound account ${row.account_ref}`
               : outside(row.recorded_at)
                 ? `recorded_at ${row.recorded_at} outside the run`
@@ -180,7 +211,7 @@ export function testWrittenBudgetRows(path: string, before: HubSnapshot, live: L
         .prepare("SELECT account_ref, created_at FROM limit_windows WHERE rowid > ?")
         .all(before.budgetHighWater.limit_windows) as Array<{ account_ref: string; created_at: string }>;
       for (const row of rows) {
-        const why = !bound.has(row.account_ref)
+        const why = !pollAccounts.has(row.account_ref)
           ? `unbound account ${row.account_ref}`
           : outside(row.created_at)
             ? `created_at ${row.created_at} outside the run`
