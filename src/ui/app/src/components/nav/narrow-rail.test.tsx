@@ -185,6 +185,12 @@ describe("the narrow rail", () => {
     expect(working).not.toContain("data-nav-run=");
   });
 
+  it("counts what agents work, not the agents: three on one epic are 1 live", () => {
+    const three = ["a", "b", "c"].map((id) => liveRun(id));
+    for (const entry of three) entry.run.scope = { kind: "issue", issueId: "epic", identifier: "APP-7" };
+    expect(button(narrow({}, [], three), "autopilot")).toMatch(/aria-label="Autopilot, 1 live/);
+  });
+
   it("draws no sub-rows and no row actions: no projects, no New project", () => {
     const rows: ProjectRow[] = [{ workspace: "staple", project: { id: "p-1", slug: "docs", name: "Docs" } as ProjectRow["project"] }];
     const markup = narrow({ projects: { data: rows, error: undefined, loading: false, reload: noop } });
