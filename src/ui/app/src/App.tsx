@@ -52,6 +52,7 @@ import {
   getAttention,
   getFlowsWaiting,
   getStartedFeatures,
+  getQueueSummary,
   getRuns,
   hasToken,
   searchIssues,
@@ -63,6 +64,8 @@ import { triageInbox } from "@/lib/inbox-triage";
 import { inboxReminders } from "@/lib/inbox-snooze";
 import { NOTHING_OPEN, readFlowsPlace, setFlowsPlace } from "@/lib/flows-place";
 import { leaving } from "@/lib/leave-guard";
+import { queueStatus } from "@/lib/nav-status";
+import { QueueStatusContext } from "@/lib/queue-status";
 import { FlowsWaitingContext, waitingInScope, type FlowsWaiting } from "@/lib/flows-waiting";
 import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
 import { reconcileInboxCleared } from "@/lib/inbox-cleared-store";
@@ -653,6 +656,17 @@ export function App() {
     const read = flowsRead.data ?? (flowsRead.error ? NOTHING_WAITING : undefined);
     return read && { ...read, inScope: waitingInScope(read, bootstrap.data?.mode === "hub" ? ws : "") };
   }, [flowsRead.data, flowsRead.error, bootstrap.data?.mode, ws]);
+
+  /**
+   * THE QUEUE IN NUMBERS for the scope on screen (lib/queue-status.ts): Queue's mark and next pick.
+   * Asked once per change, as the runs are. A read that failed says nothing, not the numbers before it.
+   */
+  const loadQueueSummary = useCallback((signal?: AbortSignal) => getQueueSummary(ws ? { ws } : {}, signal), [ws]);
+  const queueRead = useResource(loadQueueSummary, [ws, version], onAuthError, ws, !startupResolved, { stable: true });
+  const queueNow = useMemo(
+    () => queueStatus(queueRead.error ? [] : (queueRead.data?.workspaces ?? []), planWorkspace || null),
+    [queueRead.error, queueRead.data, planWorkspace],
+  );
 
   /**
    * THE FEATURES IN PROGRESS the rail and the More sheet list under Features (lib/started-features.ts):
@@ -1396,12 +1410,14 @@ export function App() {
       <RunsContext value={runsState}>
       <AttentionContext value={attention}>
       <FlowsWaitingContext value={flowsWaiting}>
+      <QueueStatusContext value={queueNow}>
       <StartedFeaturesContext value={startedFeatures}>
         <RefreshContext value={track}>
           {overlays}
           {shell}
         </RefreshContext>
       </StartedFeaturesContext>
+      </QueueStatusContext>
       </FlowsWaitingContext>
       </AttentionContext>
       </RunsContext>

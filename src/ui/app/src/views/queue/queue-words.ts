@@ -8,7 +8,7 @@ import type { SelectOption } from "@/components/ui/searchable-select";
 import { formatAgo, isStaleClaim } from "@/lib/claim";
 import type { EffectiveQueueRow, IssueKind, IssueRow, IssueStatus, QueueEntry, QueueRowCoordination, QueueView } from "@/lib/types";
 import { blockersOf } from "./queue-model";
-import { BUCKET_OF, type QueueBucket } from "./queue-summary";
+import { BUCKET_OF, type QueueBucket } from "../../../../../core/queue-summary";
 
 export type Counts = Record<QueueBucket, number>;
 

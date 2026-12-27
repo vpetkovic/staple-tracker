@@ -90,8 +90,8 @@ highlighted. Top to bottom (`components/nav/NavRail.tsx`):
   (see [Plan](#plan-navigation-and-horizon-cues)).
 - **What agents do**, 12px below: *Autopilot*, with "n live" and up to four live
   groups, then "n more". Each worker links to its run and shows its state dot, name
-  and current ticket or state. *Queue* follows, then *Flows*, with a purple dot and a
-  count while tickets wait on a person.
+  and current ticket or state. *Queue* follows, with how much of the plan is ready,
+  then *Flows*, with a purple dot and a count while tickets wait on a person.
 - **The foot**, above a hairline at the bottom: *Workspaces* (all-workspaces
   page only, with an amber dot and a count when a workspace needs attention),
   *Usage*, *Integrations*, *Analytics* (`FOOT_VIEWS`: it reads every workspace on this computer, so it
@@ -132,7 +132,22 @@ colours (`forced-color-adjust: none`).
 count is a plain number. Something new or waiting is a 6px accent dot before the
 number: the Inbox's new rows, Settings' waiting join requests. Live is the run's
 state dot before "n live", breathing while a run works. *Integrations* shows an
-amber dot when a connection needs attention.
+amber dot when a connection needs attention. *Queue* says "8 ready", or an amber dot
+and "none ready" while the plan holds open work and none of it can be taken; without
+open work in a plan it has no mark, and on *All workspaces* it is the total.
+
+**One module writes what the navigation says about the runs and the queue**
+(`lib/nav-status.ts`), so the rail, *More* and their tooltips cannot count or word
+one thing two ways. A **scope** is what agents work: an epic, a milestone or one
+workspace's queue, however many agents are on it, and "n live" counts scopes. A scope
+works while any of its agents does; otherwise it waits, is paused or is stopping. A
+milestone shared across workspaces only says working or paused. The dot is green while
+any scope works or is stopping and amber while every one is held. The narrow rail's
+tooltips read the same words: "Autopilot · 4 live · 1 waiting, 3 working · Waiting on
+APP-3", "Queue · 8 ready · next APP-12 Draw the form". The queue's numbers are one read
+per change for the scope on screen (`GET /api/queues?summary=1`,
+`lib/queue-status.ts`), never one per poll; a read that fails leaves no mark, not a
+zero.
 
 **While the server does not answer.** The page polls every 1.5s; when its polls
 have gone unanswered for 5 seconds (`useConnection` in `lib/useStaple.ts`) the
@@ -303,7 +318,7 @@ never a tab, even while it is on. A tab wears the mark its view has.
 - with the unified workflow on, **Features in progress**: up to three, each with its
   percent done;
 - the scope's views that are not tabs, in the rail's order: *Graph*, *Autopilot* with
-  its state dot and "n live", *Queue* and *Flows* with its count;
+  its state dot and "n live", *Queue* with "n ready" and *Flows* with its count;
 - **Projects**: each project of the scope with its open count and a settings
   gear, captioned with its workspace when the rows span several, then *New
   project*. Tapping one narrows Tasks to it, and it is marked while Tasks shows
@@ -733,7 +748,8 @@ The Queue view (`views/queue/`) is the editor for the [pickup queue](queue.md): 
 order agents take work in, as one dense list the full width of the content card, in
 the Inbox's register (sticky sunken headers, one scroller, one tab stop). Everything on
 it is the store's answer: `GET /api/queue?all=1&pickup=1` for a workspace, or
-`GET /api/queues` for every workspace at once (`use-workspace-queue.ts`). Resolved plan
+`GET /api/queues` for every workspace at once (`use-workspace-queue.ts`). The rail's
+"n ready" is this page's own count (`core/queue-summary.ts`). Resolved plan
 rows stay in place, dimmed and struck through, so the plan's numbering has no gaps.
 The page's own width decides its layout (a container query at 860px), not the window's.
 
@@ -2028,7 +2044,7 @@ continues one. The page shares one `GET /api/runs` per change fingerprint
 - **The rail and the tab bar.** One line per live run under *Autopilot* in the
   full rail; a dot on the narrow rail's *Autopilot* icon while a run is live. A
   phone has the dot and "n live" on *Autopilot*'s row in *More*. The number is the
-  same everywhere: live groups (`liveRunItems`), not agents.
+  same everywhere: live scopes (`liveScopes` in `lib/nav-status.ts`), not agents.
 - **The badge.** A task a live run holds, the run's scope row and a folded
   parent hiding held work wear an *Autopilot* badge; the task's detail says
   which run is working on it and links to the run. A shared scope links to each worker.

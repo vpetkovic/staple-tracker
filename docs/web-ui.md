@@ -66,7 +66,7 @@ the name is in that workspace:
   [unified workflow](unified-workflow.md) on, *Plan* is *Features* (with up to four
   features in progress under it), Graph is a lens of Tasks and projects are a filter;
 - what agents do: *Autopilot* (live workers grouped by epic or milestone), *Queue* (what
-  they take next) and *Flows* (the steps a ticket goes through, with a count when some
+  they take next, with how much of the plan is ready) and *Flows* (the steps a ticket goes through, with a count when some
   wait on you).
 
 At the foot are the things about this computer: *Workspaces* (with an amber
@@ -77,7 +77,7 @@ on, or the project or run inside it.
 
 Press `[`, or the button at the left of the top bar, to shrink the rail to
 icons. The Inbox count and the Autopilot dot stay on the icons, and hovering one
-says its name. On a narrower desk or a tablet (under 1024 px) the rail starts as
+says its name and what it knows, such as what runs are doing or the next pick. On a narrower desk or a tablet (under 1024 px) the rail starts as
 icons. This browser remembers your choice for each of the two sizes.
 
 The **top bar** names the page, and the workspace too while the rail is icons.

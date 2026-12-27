@@ -21,7 +21,10 @@ const { AttentionContext } = await import("@/lib/attention");
 const { buildRunsState, RunsContext } = await import("@/lib/runs");
 const { SessionContext } = await import("@/lib/session");
 const { DEFAULT_SORT } = await import("@/lib/sort-modes");
+const { QueueStatusContext } = await import("@/lib/queue-status");
+const { NO_QUEUE_STATUS } = await import("@/lib/nav-status");
 const { NavRail } = await import("./NavRail");
+import type { QueueStatus } from "@/lib/nav-status";
 import type { StapleSession, ViewName } from "@/lib/session";
 import type { AttentionRow, ProjectRow, RunEntry } from "@/lib/types";
 
@@ -70,7 +73,7 @@ function liveRun(id: string, state: "active" | "paused" = "active"): RunEntry {
     workspace: "staple",
     title: `Run ${id}`,
     issues: [],
-    run: { id, actor: "opus", state, scope: { kind: "queue" }, tickets: [], counts: { tickets: 0, taken: 0, done: 0, failed: 0, open: 0 }, stop: null },
+    run: { id, actor: "opus", state, scope: { kind: "issue", issueId: `epic-${id}`, identifier: null }, startedAt: "2026-11-26T12:00:00.000Z", tickets: [], counts: { tickets: 0, taken: 0, done: 0, failed: 0, open: 0 }, stop: null },
     decision: { stop: false },
   } as unknown as RunEntry;
 }
@@ -82,12 +85,14 @@ function inbox(keys: readonly string[], others: readonly string[] = []) {
   return { data: { rows, workspaces: ["staple", "pinecone"], failed: [], now: "2026-11-26T12:00:00.000Z" }, error: undefined, loading: false, reload: noop };
 }
 
-function narrow(over: Partial<StapleSession> = {}, keys: readonly string[] = [], runs: RunEntry[] = [], others: readonly string[] = []) {
+function narrow(over: Partial<StapleSession> = {}, keys: readonly string[] = [], runs: RunEntry[] = [], others: readonly string[] = [], queue: QueueStatus = NO_QUEUE_STATUS) {
   return renderToStaticMarkup(
     <SessionContext.Provider value={session(over)}>
       <AttentionContext value={inbox(keys, others)}>
         <RunsContext value={buildRunsState(runs)}>
-          <NavRail mode="narrow" />
+          <QueueStatusContext value={queue}>
+            <NavRail mode="narrow" />
+          </QueueStatusContext>
         </RunsContext>
       </AttentionContext>
     </SessionContext.Provider>,
@@ -180,9 +185,17 @@ describe("the narrow rail", () => {
     expect(idle).not.toContain("rounded-full");
     const working = narrow({}, [], [liveRun("a"), liveRun("b", "paused")]);
     expect(tag(working, "data-nav-autopilot-live")).toContain("var(--plain-ok-fg)");
-    expect(button(working, "autopilot")).toContain('aria-label="Autopilot, 2 live"');
+    expect(button(working, "autopilot")).toContain('aria-label="Autopilot, 2 live · 1 paused, 1 working · Paused"');
     expect(tag(narrow({}, [], [liveRun("b", "paused")]), "data-nav-autopilot-live")).toContain("var(--plain-tight-fg)");
     expect(working).not.toContain("data-nav-run=");
+  });
+
+  it("says Queue's count and next pick in its name, and draws no mark on the icon", () => {
+    const row = (queue: QueueStatus) => /<button[^>]*data-nav-item="view:queue"[\s\S]*?<\/button>/.exec(narrow({}, [], [], [], queue))![0];
+    const ready = row({ mark: "8 ready", warn: false, next: { ref: "APP-12", title: "Draw the form", lead: "Next", why: "First in the order" } });
+    expect(ready).toContain('aria-label="Queue, 8 ready · next APP-12 Draw the form"');
+    expect(ready).not.toContain("data-nav-mark");
+    expect(row(NO_QUEUE_STATUS)).toContain('aria-label="Queue"');
   });
 
   it("draws no sub-rows and no row actions: no projects, no New project", () => {

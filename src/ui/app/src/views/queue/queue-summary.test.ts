@@ -1,7 +1,8 @@
+/** The one rule behind the Queue page's counts and the navigation's (`core/queue-summary.ts`). */
 import { describe, expect, it } from "vitest";
 import { QUEUE_ELIGIBILITIES } from "@/lib/types";
+import { BUCKET_OF, queueSummary } from "../../../../../core/queue-summary";
 import { effective } from "./fixtures";
-import { BUCKET_OF, queueSummary } from "./queue-summary";
 
 describe("queue summary counts", () => {
   it("files every eligibility the resolver can send in exactly one bucket", () => {

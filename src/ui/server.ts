@@ -76,6 +76,7 @@ import {
 import { REQUIRED_STATUS_CATEGORIES, STATUS_CATEGORIES, type StatusCategory } from "../core/types.js";
 import type { SettingOp, UpdateIssueInput, VocabularyOp, WorkspaceStore } from "../core/store.js";
 import type { QueueVerb } from "../core/queue-store.js";
+import { workspaceQueueSummary } from "../core/queue-summary.js";
 import type { QueuePolicy } from "../core/settings-registry.js";
 // R6a (STA-176): the settings registry and the global values it defines, served
 // beside the workspace ones so the page can say which scope each setting has.
@@ -1530,14 +1531,25 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    */
   function queueListing(handle: StoreHandle, params: URLSearchParams) {
     return {
-      ...withOrigins(handle.store, handle.store.queue().view({
-        all: params.get("all") === "1",
-        actor: queryActor(params.get("actor")),
-        pickup: params.get("pickup") === "1" ? handle.store.members() : null,
-      })),
+      ...withOrigins(handle.store, handle.store.queue().view({ all: params.get("all") === "1", ...queueReader(handle, params) })),
       policy: queuePolicyOf(handle),
       followUps: handle.store.getSetting("queue.followUps"),
     };
+  }
+
+  /** Whose eligibility a queue read answers for: the actor asking, and the member rung with `pickup=1`. */
+  function queueReader(handle: StoreHandle, params: URLSearchParams) {
+    return { actor: queryActor(params.get("actor")), pickup: params.get("pickup") === "1" ? handle.store.members() : null };
+  }
+
+  /** One workspace's section of `GET /api/queues`. */
+  function queueSection(handle: StoreHandle, params: URLSearchParams) {
+    return { slug: handle.slug, prefix: handle.prefix, ...queueListing(handle, params) };
+  }
+
+  /** The same workspace as `summary=1` answers it. */
+  function queueNumbers(handle: StoreHandle, params: URLSearchParams) {
+    return workspaceQueueSummary(handle, handle.store.queue().effectiveQueue(queueReader(handle, params)));
   }
 
   /**
@@ -8156,15 +8168,19 @@ export function startUiServer(options: UiServerOptions): UiHandle {
        * costs the others nothing. Nothing is merged: each section is that workspace's
        * own `/api/queue` answer, with its own revision, so every write stays per
        * workspace and carries its own base.
+       *
+       * `summary=1` answers each plan in numbers instead, with the next pick (`core/queue-summary.ts`):
+       * what the navigation says about the queue, counted by the page's own rule.
        */
       if (url.pathname === "/api/queues") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
-        const workspaces: Array<{ slug: string; prefix: string } & ReturnType<typeof queueListing>> = [];
+        const read = url.searchParams.get("summary") === "1" ? queueNumbers : queueSection;
+        const workspaces: Array<ReturnType<typeof read>> = [];
         const failed: Array<{ workspace: string; message: string }> = [];
         for (const handle of targets) {
           try {
-            workspaces.push({ slug: handle.slug, prefix: handle.prefix, ...queueListing(handle, url.searchParams) });
+            workspaces.push(read(handle, url.searchParams));
           } catch (error) {
             failed.push({ workspace: handle.slug, message: error instanceof Error ? error.message : String(error) });
           }

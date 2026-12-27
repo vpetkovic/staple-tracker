@@ -344,6 +344,38 @@ describe("the rail while the server does not answer", () => {
   }, 40_000);
 });
 
+describe("Queue's mark", () => {
+  it("follows the plan with one read per change and none per poll, and goes when a read fails", async () => {
+    const { store } = openWorkspace(dbPath);
+    const refs = ["Queued first", "Queued second"].map((title) => store.createIssue({ title }).identifier);
+    try {
+      await withPage(DESK, async (page) => {
+        const mark = page.locator("[data-nav-queue-ready]");
+        let reads = 0;
+        page.on("request", (request) => { if (request.url().includes("/api/queues?")) reads += 1; });
+        const polls = async (n: number) => { for (let i = 0; i < n; i += 1) await page.waitForResponse((response) => response.url().includes("/api/poll")); };
+        await polls(2);
+        expect(await mark.count()).toBe(0);
+        expect(reads).toBe(0);
+        store.queue().enqueue(refs[0]!, {}, "setup");
+        await expect.poll(() => mark.textContent(), { timeout: 10_000 }).toBe("1 ready");
+        await polls(2);
+        expect(reads).toBe(1);
+        await page.route("**/api/queues?*", (route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
+        store.queue().enqueue(refs[1]!, {}, "setup");
+        await expect.poll(() => mark.count(), { timeout: 10_000 }).toBe(0);
+        await page.unroute("**/api/queues?*");
+        store.queue().dequeue(refs[1]!, {}, "setup");
+        await expect.poll(() => mark.textContent(), { timeout: 10_000 }).toBe("1 ready");
+      });
+    } finally {
+      store.queue().dequeue(refs[0]!, {}, "setup");
+      for (const ref of refs) store.updateIssue(ref, { status: "cancelled" });
+      store.db.close();
+    }
+  }, 60_000);
+});
+
 describe("the rail in a short window", () => {
   /** The rail's rows a person can see and press now, by name, whether the one filled row is among them, and how far the column is scrolled. */
   const rail = (page: Page) =>

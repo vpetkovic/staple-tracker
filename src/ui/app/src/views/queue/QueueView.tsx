@@ -48,7 +48,7 @@ import { useEntryDrag } from "./queue-drag";
 import { nestedRowKey } from "./queue-keys";
 import { NO_FOLDS, revealKey, revealOf, rowKey, sectionLayout, takesPlace, withReveal, type RowPlace, type SectionFolds } from "./queue-lines";
 import { queuePageParts, queuePageState } from "./queue-page-state";
-import { queueSummary } from "./queue-summary";
+import { queueSummary } from "../../../../../core/queue-summary";
 import { issueFromEffective } from "./queue-tree";
 import { addableOptions, deferFor, hasOpenWork, isReviewRow, moveAnnouncement, nothingPickable, whyNext } from "./queue-words";
 import { openReviewTask } from "@/components/review/review-task";

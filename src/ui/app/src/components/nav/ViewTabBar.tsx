@@ -28,7 +28,9 @@ import { type ReactNode, useRef, useState } from "react";
 import { useInboxBadge } from "@/lib/attention";
 import { useBackToClose } from "@/lib/back-to-close";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
-import { liveRunItems, useRuns } from "@/lib/runs";
+import { autopilotStatus, liveScopes, type AutopilotStatus } from "@/lib/nav-status";
+import { useQueueStatus } from "@/lib/queue-status";
+import { useRuns } from "@/lib/runs";
 import { useConnection } from "@/lib/useStaple";
 import { useFlowsAttention } from "@/lib/flows-waiting";
 import { isAllWorkspaces, machineName, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
@@ -41,13 +43,13 @@ import { openProjectDialog, openSettings, openUpdate } from "@/lib/shell-events"
 import { cn } from "@/lib/utils";
 import { BottomSheet } from "./BottomSheet";
 import { projectCaption, viewIcon } from "./nav-model";
-import { AccentDot, AttentionMark, AutopilotLiveMark, countBadgeClass, FlowsWaitingMark, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
+import { AccentDot, AttentionMark, AutopilotLiveMark, countBadgeClass, FlowsWaitingMark, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, QueueReadyMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
 import { openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
 import { UpdateAnnouncer, UpdateRowContent } from "@/components/update/UpdateRailRow";
 import { WrappedSheetRow } from "@/components/wrapped/WrappedCue";
 import { useUpdateState } from "@/lib/update";
 import { railRow } from "@/lib/update-text";
-import { autopilotTabLabel, inboxTabLabel, liveDotTone, moreIsCurrent, moreSheetViews, phoneTabs, tabBadgeText } from "./top-nav-model";
+import { autopilotTabLabel, inboxTabLabel, moreIsCurrent, moreSheetViews, phoneTabs, tabBadgeText } from "./top-nav-model";
 
 const TAB_CLASS = cn(
   "flex min-h-[3.25rem] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 pt-1.5 pb-1 outline-none",
@@ -109,7 +111,7 @@ function TabDot({ color, ...rest }: { color: string } & Record<`data-${string}`,
 
 /**
  * The bar, from what it is given — presentational, so a test renders it to markup. `waiting`
- * is the Inbox badge's count in the page's scope, `live` how many groups of runs are live (the
+ * is the Inbox badge's count in the page's scope, `live` how many scopes agents work (the
  * rail's "n live"), `liveTone` their dot's tone and `flows` what waits on a person in Flows.
  */
 export function ViewTabs({
@@ -244,6 +246,7 @@ function ViewRow({ entry, view, onChoose, unified = false }: { entry: ViewName; 
         <Icon aria-hidden />
         <span className="truncate">{viewLabelFor(entry, unified)}</span>
         {entry === "autopilot" ? <AutopilotSheetMark /> : null}
+        {entry === "queue" ? <QueueSheetMark /> : null}
         {entry === "workspaces" ? <WorkspacesSheetMark /> : null}
         {entry === "flows" ? <FlowsWaitingMark /> : null}
       </button>
@@ -253,8 +256,18 @@ function ViewRow({ entry, view, onChoose, unified = false }: { entry: ViewName; 
 
 /** Autopilot's mark in the sheet, as on the rail: the runs' state dot and "n live". */
 function AutopilotSheetMark() {
+  return <AutopilotLiveMark status={useAutopilotStatus()} />;
+}
+
+/** Queue's mark in the sheet, as on the rail. */
+function QueueSheetMark() {
+  return <QueueReadyMark status={useQueueStatus()} />;
+}
+
+/** What the live runs come to, from the page's read. */
+function useAutopilotStatus(): AutopilotStatus {
   const { live, groups } = useRuns();
-  return <AutopilotLiveMark live={live} groups={groups} />;
+  return autopilotStatus(liveScopes(live, groups));
 }
 
 /** Workspaces' mark in the sheet, as on the rail: the amber dot and how many need attention. */
@@ -551,7 +564,7 @@ export function ViewTabBar() {
   const page = useRecordPage();
   const { waiting, unseen } = useInboxBadge();
   const connection = useConnection();
-  const { live, groups } = useRuns();
+  const autopilot = useAutopilotStatus();
   const hidden = useLabs().hiddenViews;
   const [moreOpen, setMoreOpen] = useState(false);
   const closeMore = () => setMoreOpen(false);
@@ -588,8 +601,8 @@ export function ViewTabBar() {
         fresh={unseen > 0}
         moreMarked={moreMarked}
         stale={connection === "reconnecting" && update.restart === null}
-        live={liveRunItems(live, groups).length}
-        liveTone={liveDotTone(live)}
+        live={autopilot.count}
+        liveTone={autopilot.tone}
         flows={flows.words}
         moreOpen={moreOpen}
         onSelect={(view) => navigateTo(session, view)}

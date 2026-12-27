@@ -603,6 +603,16 @@ failed: [{workspace, message}]}`. Nothing is merged: a plan stays per
 workspace and every write names its workspace and base. (Pinned by
 `ui-queue-reads.test.ts`.)
 
+`GET /api/queues?summary=1` (also with `ws` and `pickup=1`) answers each plan in
+numbers instead, for the page's navigation: `{slug, prefix, planned, ready,
+active, waiting, next}`, with `next` `{ref, title, fromPlan, position}` or null.
+The counts are the Queue page's: both call `queueSummary` in
+`src/core/queue-summary.ts`, so the rail's "8 ready" and the page's cannot
+disagree. `next` is what `/api/queue/next` hands an actor with no scope;
+`fromPlan` is false, and `position` null, for a pick from the open work after
+the plan. The resolver runs once per workspace, and other workspaces' members of
+a milestone, which the listing shows and nothing counts, are not read.
+
 ## Worked example: STA-31 → STA-66 → STA-146
 
 VP queues three things, in this order: **STA-31** (A1, a task, `done`),

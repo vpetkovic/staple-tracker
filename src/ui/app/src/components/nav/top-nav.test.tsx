@@ -7,6 +7,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ViewName } from "@/lib/session";
 import type { RunEntry } from "@/lib/types";
+import { NO_QUEUE_STATUS, autopilotStatus, liveScopes, type QueueStatus } from "@/lib/nav-status";
+import { QueueStatusContext } from "@/lib/queue-status";
 import { RunsContext, buildRunsState } from "@/lib/runs";
 import type { RailFeature } from "@/lib/started-features";
 import { InboxRowMark, RailAutopilotRow } from "./NavRail";
@@ -27,7 +29,8 @@ function run(id: string, over: { state?: "active" | "paused"; ticket?: string; w
       id,
       actor: "opus",
       state: over.state ?? "active",
-      scope: { kind: "queue" },
+      scope: { kind: "issue", issueId: `epic-${id}`, identifier: `APP-${id}` },
+      startedAt: "2026-11-26T12:00:00.000Z",
       budget: { maxTickets: null, until: null, ceilingPercent: null, ceilingAccount: null },
       goal: null,
       tickets,
@@ -48,6 +51,7 @@ const rows = (over: Partial<Parameters<typeof RailAutopilotRow>[0]> = {}) =>
   renderToStaticMarkup(
     <RailAutopilotRow
       entry={AUTOPILOT}
+      status={autopilotStatus(liveScopes(over.live ?? [], over.groups ?? []))}
       view="tree"
       run={null}
       live={[]}
@@ -127,7 +131,7 @@ describe("the rail's Autopilot row", () => {
     const link = tag(markup, 'data-nav-run="a"');
     expect(link).toMatch(/^<a /);
     expect(link).toContain('href="/?view=autopilot&amp;run=a"');
-    expect(link).toMatch(/title="Autopilot · Queue · [^"]*"/);
+    expect(link).toMatch(/title="Autopilot · APP-a · [^"]*"/);
   });
 
   it("name a run's workspace on All workspaces, and only there", () => {
@@ -234,10 +238,12 @@ describe("the phone's tab bar", () => {
 });
 
 describe("the More sheet's views", () => {
-  const sheet = (over: Partial<Parameters<typeof MoreSheetRows>[0]> = {}, live: readonly RunEntry[] = []) =>
+  const sheet = (over: Partial<Parameters<typeof MoreSheetRows>[0]> = {}, live: readonly RunEntry[] = [], queue: QueueStatus = NO_QUEUE_STATUS) =>
     renderToStaticMarkup(
       <RunsContext value={buildRunsState([...live])}>
-        <MoreSheetRows view="tree" onChoose={noop} {...over} />
+        <QueueStatusContext value={queue}>
+          <MoreSheetRows view="tree" onChoose={noop} {...over} />
+        </QueueStatusContext>
       </RunsContext>,
     );
   const listed = (markup: string) => [...markup.matchAll(/data-more-(?:view|feature)="([^"]+)"/g)].map((match) => match[1]);
@@ -266,5 +272,11 @@ describe("the More sheet's views", () => {
     expect(/data-more-view="autopilot"[\s\S]*?<\/button>/.exec(sheet({}, workers))?.[0]).toMatch(mark);
     expect(rows({ live: workers })).toMatch(mark);
     expect(sheet()).not.toContain("data-nav-autopilot-live");
+  });
+
+  it("says on Queue's row how much is ready, and nothing without a plan", () => {
+    const row = (queue: QueueStatus) => /data-more-view="queue"[\s\S]*?<\/button>/.exec(sheet({}, [], queue))![0];
+    expect(row({ mark: "8 ready", warn: false, next: null })).toMatch(/data-nav-queue-ready="true" data-nav-mark="true"[^>]*>8 ready</);
+    expect(row(NO_QUEUE_STATUS)).not.toContain("data-nav-mark");
   });
 });

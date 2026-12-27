@@ -13,6 +13,8 @@ import type { ReactElement } from "react";
 import { AppShell, TopBar } from "@/components/AppShell";
 import { buildFilterContext } from "@/lib/filter-dimensions";
 import { emptyFilters } from "@/lib/filters";
+import { NO_QUEUE_STATUS, type QueueStatus } from "@/lib/nav-status";
+import { QueueStatusContext } from "@/lib/queue-status";
 import { AttentionContext } from "@/lib/attention";
 import type { AttentionList, AttentionRow } from "@/lib/types";
 import type { Resource } from "@/lib/useStaple";
@@ -343,6 +345,19 @@ describe("the rail", () => {
     expect(inboxRow("idle")).toContain(">Inbox</span>");
     expect(inboxRow("idle")).not.toContain("data-nav-inbox-count");
     expect(inboxRow("idle")).not.toContain("waiting");
+  });
+
+  it("says on Queue's row how much of the plan is ready, amber when none is, and nothing without a plan", () => {
+    const row = (queue: QueueStatus) =>
+      /<button[^>]*data-nav-item="view:queue"[\s\S]*?<\/button>/.exec(inSession(<QueueStatusContext value={queue}><NavRail mode="full" /></QueueStatusContext>))![0];
+    const next = { ref: "APP-12", title: "Draw the form", lead: "Next", why: "First in the order" };
+    const ready = row({ mark: "8 ready", warn: false, next });
+    // The marks' register, dimmed with the rest while reconnecting. The next pick has no line of its own here.
+    expect(ready).toMatch(/data-nav-queue-ready="true" data-nav-mark="true" class="ml-auto[^"]*text-label[^"]*">8 ready</);
+    expect(ready).not.toContain("--status-task-todo");
+    expect(ready).not.toContain("APP-12");
+    expect(row({ mark: "none ready", warn: true, next: null })).toMatch(/data-nav-queue-ready[^>]*><span aria-hidden="true" class="size-1.5[^"]*--status-task-todo[^"]*"><\/span>none ready</);
+    expect(row(NO_QUEUE_STATUS)).not.toContain("data-nav-mark");
   });
 
   it("always lists Plan: with planning not set up, and on All workspaces", () => {

@@ -91,6 +91,7 @@ import type {
   ProjectRow,
   QueueView,
   HubQueues,
+  QueueSummaries,
   RemoteBackup,
   RunEntry,
   RemoteDevice,
@@ -1431,6 +1432,13 @@ export const getQueues = (params: { all?: boolean; pickup?: boolean } = {}, sign
     `/api/queues${qs({ all: params.all ? "1" : undefined, pickup: params.pickup ? "1" : undefined })}`,
     signal ? { signal } : undefined,
   );
+
+/**
+ * `ws`'s plan in numbers with its next pick, or every workspace's in hub mode without one. Read with
+ * the member rung, as the Queue page reads, so the two count alike.
+ */
+export const getQueueSummary = (params: { ws?: string } = {}, signal?: AbortSignal) =>
+  request<QueueSummaries>(`/api/queues${qs({ ws: params.ws, summary: "1", pickup: "1" })}`, signal ? { signal } : undefined);
 
 /**
  * Every queue write answers with the same `QueueView` a read does, and every one of them

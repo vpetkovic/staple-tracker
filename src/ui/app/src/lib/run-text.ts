@@ -158,12 +158,17 @@ export function parkedFollowUps(
   });
 }
 
+/** References in words, at most three by name: "ABC-1, ABC-2 and ABC-3 and 2 more". */
+export function refsText(refs: readonly string[]): string {
+  return `${list(refs.slice(0, 3))}${refs.length > 3 ? ` and ${refs.length - 3} more` : ""}`;
+}
+
 /** Why a live run takes nothing now. */
 export function waitReasonText(wait: { reason: RunWaitReason; detail?: Record<string, unknown> }): string {
   if (wait.reason === "waiting_on_others") {
     const rows = Array.isArray(wait.detail?.rows) ? (wait.detail!.rows as Array<{ identifier?: string }>) : [];
     const refs = rows.map((row) => row.identifier).filter((ref): ref is string => Boolean(ref));
-    if (refs.length > 0) return `Waiting on ${list(refs.slice(0, 3))}${refs.length > 3 ? ` and ${refs.length - 3} more` : ""}`;
+    if (refs.length > 0) return `Waiting on ${refsText(refs)}`;
   }
   return WAIT_REASON_WORDS[wait.reason] ?? String(wait.reason);
 }
@@ -261,14 +266,17 @@ export function bannerLine(entry: Pick<RunEntry, "run" | "decision" | "facts">, 
 
 export type RunTone = "ok" | "tight" | "risk" | "unknown";
 
+/** What a live run is doing: held by a person, about to end, held by other work, or working. */
+export type LiveState = "paused" | "stopping" | "waiting" | "working";
+
 /** A live run's state, in a word or two, with the tone its pill wears (never colour alone). */
-export function liveStateText(entry: Pick<RunEntry, "run" | "decision">): { text: string; tone: RunTone } {
+export function liveStateText(entry: Pick<RunEntry, "run" | "decision">): { state: LiveState; text: string; tone: RunTone } {
   const { run, decision } = entry;
-  if (run.state === "paused") return { text: WAIT_REASON_WORDS.paused, tone: "tight" };
-  if (decision.stop) return { text: "Stopping", tone: "risk" };
-  if (decision.wait) return { text: waitReasonText(decision.wait), tone: "tight" };
-  if (decision.goalCheck) return { text: "Checking its goal", tone: "ok" };
-  return { text: "Working", tone: "ok" };
+  if (run.state === "paused") return { state: "paused", text: WAIT_REASON_WORDS.paused, tone: "tight" };
+  if (decision.stop) return { state: "stopping", text: "Stopping", tone: "risk" };
+  if (decision.wait) return { state: "waiting", text: waitReasonText(decision.wait), tone: "tight" };
+  if (decision.goalCheck) return { state: "working", text: "Checking its goal", tone: "ok" };
+  return { state: "working", text: "Working", tone: "ok" };
 }
 
 /** How an ended run ended: the reason in words, and a tone (a finished run is fine; a failure is not). */

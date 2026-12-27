@@ -12,8 +12,8 @@ export interface StaticDemoNode {
 export function demoReadKey(path: string, body?: {action?: unknown; ref?: unknown}): string {
   const url = new URL(path, 'https://demo.invalid');
   const params = new URLSearchParams();
-  // `root` selects one record's graph; `scope` and `summary` select the plan's other answers.
-  const selectors = ['ref', 'id', 'key', 'roleId', 'documents', 'parent', 'revision', 'issue', 'root', ...(url.pathname === '/api/plan' ? ['scope', 'summary'] : [])];
+  // `root` selects one record's graph; `scope` and `summary` select the plan's other answers, `summary` the queue's.
+  const selectors = ['ref', 'id', 'key', 'roleId', 'documents', 'parent', 'revision', 'issue', 'root', ...(url.pathname === '/api/plan' ? ['scope', 'summary'] : []), ...(url.pathname === '/api/queues' ? ['summary'] : [])];
   if (url.pathname === '/api/sources/detect') {
     selectors.push('type', 'repo', 'branch', 'tagPattern', 'prereleases');
     for (const path of url.searchParams.getAll('path')) params.append('path', path);

@@ -4,7 +4,8 @@
  * (`lib/runs.ts` `useRuns`). Every fact comes from those reads and `lib/run-text.ts`; this
  * file only decides how the navigation words and marks them, so it is tested without a DOM.
  */
-import { liveStateText, type RunTone } from "@/lib/run-text";
+import { agentsAtWork, liveText, openTicket } from "@/lib/nav-status";
+import { liveStateText } from "@/lib/run-text";
 import { navOrder, tabViews, type ViewName } from "@/lib/session";
 import type { InboxBadge } from "@/lib/attention";
 import { viewGateFor } from "@/lib/labs";
@@ -27,15 +28,9 @@ export function inboxMarkWords(badge: InboxBadge): string | null {
   return `${badge.waiting} waiting${badge.unseen > 0 ? `, ${badge.unseen} new` : ""}`;
 }
 
-/** "2 live" beside Autopilot, `live` being the live items (`liveRunItems`) wherever it is said; nothing while no run is live. */
-export function autopilotLiveText(live: number): string | null {
-  return live > 0 ? `${live} live` : null;
-}
-
 /** A milestone group's rail mark: `3 at work`, the runs holding a ticket when none is counted at work. */
 export function groupAtWork(group: Pick<MilestoneRunGroup, "tiles" | "runs">): string {
-  const n = group.tiles.atWork || group.runs.filter((run) => run.currentTicket !== null).length;
-  return `${n} at work`;
+  return `${agentsAtWork(group)} at work`;
 }
 
 /** How many live groups the rail lists under Autopilot before the rest fold into "n more". */
@@ -46,27 +41,20 @@ export function runSubRows<T>(live: readonly T[], limit: number = RUN_SUBROW_LIM
   return { shown: live.slice(0, limit), more: live.length - limit };
 }
 
-/** The ticket a live run has open, by its identifier now (a renumber moves it), else the one it was taken as. */
-function openTicketRef(entry: Pick<RunEntry, "run" | "issues">): string | null {
-  const open = [...entry.run.tickets].reverse().find((ticket) => ticket.outcome === null);
-  if (!open) return null;
-  return entry.issues.find((issue) => issue.issueId === open.issueId)?.identifier ?? open.identifier;
-}
-
 /**
  * The words on a sub-row's right: the ticket a working run is on, otherwise its state
  * ("Paused", or why it waits).
  */
 export function runSubRowAside(entry: Pick<RunEntry, "run" | "decision" | "issues">): string {
   const state = liveStateText(entry);
-  const ref = state.tone === "ok" ? openTicketRef(entry) : null;
+  const ref = state.tone === "ok" ? openTicket(entry)?.ref ?? null : null;
   return ref ?? state.text;
 }
 
 /** A sub-row's accessible name: the run, its state in words, its ticket, and its workspace on All workspaces. */
 export function runSubRowLabel(entry: Pick<RunEntry, "run" | "decision" | "issues" | "title" | "workspace">, showWorkspace: boolean): string {
   const state = liveStateText(entry);
-  const ref = state.tone === "ok" ? openTicketRef(entry) : null;
+  const ref = state.tone === "ok" ? openTicket(entry)?.ref ?? null : null;
   return [entry.title, state.text, ref, showWorkspace ? entry.workspace : null].filter(Boolean).join(", ");
 }
 
@@ -110,14 +98,8 @@ export function inboxTabLabel(waiting: number): string {
   return waiting > 0 ? `Inbox, ${waiting} waiting` : "Inbox";
 }
 
-/** The Autopilot tab's dot: ok while any live run works, tight when every one waits or is paused. */
-export function liveDotTone(live: readonly Pick<RunEntry, "run" | "decision">[]): Extract<RunTone, "ok" | "tight"> | null {
-  if (live.length === 0) return null;
-  return live.some((entry) => liveStateText(entry).tone === "ok") ? "ok" : "tight";
-}
-
 export function autopilotTabLabel(live: number): string {
-  return ["Autopilot", autopilotLiveText(live)].filter(Boolean).join(", ");
+  return ["Autopilot", liveText(live)].filter(Boolean).join(", ");
 }
 
 /** No view left out: what the tabs and the More sheet are given when nothing in scope is hidden. */

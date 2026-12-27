@@ -196,11 +196,12 @@ describe("the banner", () => {
 
 describe("state, driver and history words", () => {
   it("a live run is working, paused, waiting or about to stop", () => {
-    expect(liveStateText({ run: run(), decision: { stop: false } })).toEqual({ text: "Working", tone: "ok" });
-    expect(liveStateText({ run: run({ state: "paused" }), decision: { stop: false } })).toEqual({ text: "Paused", tone: "tight" });
+    expect(liveStateText({ run: run(), decision: { stop: false } })).toEqual({ state: "working", text: "Working", tone: "ok" });
+    expect(liveStateText({ run: run({ state: "paused" }), decision: { stop: false } })).toEqual({ state: "paused", text: "Paused", tone: "tight" });
     expect(liveStateText({ run: run(), decision: { stop: false, wait: { reason: "out_of_order", detail: {}, message: "" } } }).tone).toBe("tight");
-    expect(liveStateText({ run: run(), decision: { stop: true, reason: "budget", state: "stopped", detail: {}, message: "" } })).toEqual({ text: "Stopping", tone: "risk" });
+    expect(liveStateText({ run: run(), decision: { stop: true, reason: "budget", state: "stopped", detail: {}, message: "" } })).toEqual({ state: "stopping", text: "Stopping", tone: "risk" });
     expect(liveStateText({ run: run(), decision: { stop: false, goalCheck: { counts: { met: 0, unmet: 1, unknown: 0, total: 1 }, message: "" } } })).toEqual({
+      state: "working",
       text: "Checking its goal",
       tone: "ok",
     });
