@@ -11,7 +11,7 @@
  * hooks follow the version at most once per `LIVE_INTERVAL_MS`, and immediately on any change
  * of their own query, on `reload()`, and after `saveCostModel` from this module.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { AuthError } from "./api";
 import { useSession } from "./session";
 import { useResource, type Resource } from "./useStaple";
@@ -38,26 +38,43 @@ export const LIVE_INTERVAL_MS = 30_000;
 const saved = new Set<() => void>();
 
 /**
- * `version`, slowed to at most one change per `interval`. The first change after a quiet
- * interval passes at once; changes inside the interval are folded into one trailing change.
+ * Hands on what it is given, at most once per `interval`. The first after a quiet interval passes at
+ * once. Those inside one are folded into its end, as the newest of them: a later one never puts the end
+ * off, however often they come and whatever the clock says meanwhile.
  */
-export function useThrottled(version: number, interval: number = LIVE_INTERVAL_MS): number {
+export function paced<T>(emit: (value: T) => void, interval: number): { next: (value: T) => void; stop: () => void } {
+  let last = -Infinity;
+  let newest: T;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pass = (): void => {
+    timer = undefined;
+    last = Date.now();
+    emit(newest);
+  };
+  return {
+    next: (value) => {
+      newest = value;
+      if (timer !== undefined) return;
+      // A clock set back must not make the wait longer than one interval.
+      const wait = Math.min(last + interval - Date.now(), interval);
+      if (wait <= 0) pass();
+      else timer = setTimeout(pass, wait);
+    },
+    stop: () => {
+      clearTimeout(timer);
+      timer = undefined;
+    },
+  };
+}
+
+/** `version`, slowed to at most one change per `LIVE_INTERVAL_MS` ({@link paced}). */
+function useThrottled(version: number): number {
   const [held, setHeld] = useState(version);
-  const last = useRef(0);
+  const [pacer] = useState(() => paced(setHeld, LIVE_INTERVAL_MS));
   useEffect(() => {
-    if (version === held) return;
-    const wait = last.current + interval - Date.now();
-    if (wait <= 0) {
-      last.current = Date.now();
-      setHeld(version);
-      return;
-    }
-    const timer = setTimeout(() => {
-      last.current = Date.now();
-      setHeld(version);
-    }, wait);
-    return () => clearTimeout(timer);
-  }, [version, held, interval]);
+    if (version !== held) pacer.next(version);
+  }, [version, held, pacer]);
+  useEffect(() => pacer.stop, [pacer]);
   return held;
 }
 

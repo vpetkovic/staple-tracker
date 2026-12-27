@@ -25,7 +25,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openReview } from "@/components/review/SeeWhatChanged";
 import { personActor } from "@/detail/parts/person";
-import { dismissAttention, resolveCloudConflict } from "@/lib/api";
+import { allowFlowRound, dismissAttention, dismissFlowProposal, recordDecision, resolveCloudConflict } from "@/lib/api";
 import { scopeAttention, useAttentionRead, useInboxDecisions } from "@/lib/attention";
 import { markInboxCleared, markInboxUnread, useInboxCleared } from "@/lib/inbox-cleared-store";
 import { unseenKeys } from "@/lib/inbox-seen";
@@ -35,7 +35,7 @@ import { groupKeyOfRun, viewRunTarget } from "@/lib/run-link";
 import { useRuns } from "@/lib/runs";
 import { useOptionalSession, useSession } from "@/lib/session";
 import { markStopsSeen } from "@/lib/stop-seen-store";
-import type { AttentionList, AttentionRow } from "@/lib/types";
+import type { AttentionList, AttentionRow, StageDecision } from "@/lib/types";
 import type { Resource } from "@/lib/useStaple";
 import { afterRowLeft, attentionGo, dismissTarget, inboxOrder, rowStopKey } from "./attention-model";
 import { type InboxRow, type InboxView, canSnooze, rowWorkspaces } from "@/lib/inbox-triage";
@@ -47,6 +47,11 @@ export interface AttentionHandlers {
   link?: (row: AttentionRow) => void;
   resolve: (row: AttentionRow, take: "local" | "remote") => void;
   dismiss: (row: AttentionRow) => void;
+  /** Record what the person decided of a ticket at their stage. */
+  decide?: (row: AttentionRow, decision: StageDecision, note?: string) => void;
+  allowRound?: (row: AttentionRow) => void;
+  /** Turn a proposed version down. `note` says why. */
+  dismissProposal?: (row: AttentionRow, note?: string) => void;
   acknowledge?: (row: AttentionRow & Partial<InboxRow>) => void;
   /** Mark rows as read: they move to the Cleared list. Absent, the page offers no read controls. */
   clear?: (rows: readonly AttentionRow[]) => void;
@@ -86,6 +91,12 @@ export interface AttentionState {
 export function dismissBody(row: AttentionRow, actor?: string): Parameters<typeof dismissAttention>[0] | null {
   if (row.kind === "overlap" || !row.dismissible) return null;
   return { ws: row.workspace, target: dismissTarget(row), ...(actor ? { actor } : {}) };
+}
+
+/** What a decision at a stage sends, judged against the ticket as the row showed it. Sent back at the round cap, it takes the round that needs. */
+export function decisionBody(row: AttentionRow, { outcome, back }: StageDecision, note?: string, actor?: string): Parameters<typeof recordDecision>[0] {
+  const { atCap, stateVersion } = row.stage!;
+  return { ws: row.workspace, ref: row.ref!, outcome, stateVersion, ...(note?.trim() ? { note: note.trim() } : {}), ...(back && atCap ? { allowRound: true } : {}), ...(actor ? { actor } : {}) };
 }
 
 /** How long Undo stays, as the page's other notice does. */
@@ -172,6 +183,12 @@ export function useAttention(): AttentionState {
       if (!canDismissNotice(row)) return;
       const body = dismissBody(row, personActor());
       if (body) void write(row.key, () => dismissAttention(body), () => seenFor(row));
+    },
+    decide: (row, decision, note) => void write(row.key, () => recordDecision(decisionBody(row, decision, note, personActor()))),
+    allowRound: (row) => void write(row.key, () => allowFlowRound({ ws: row.workspace, ref: row.ref!, actor: personActor() })),
+    dismissProposal: (row, note) => {
+      const { flowId: flow, proposalId: proposal } = row.proposal!;
+      void write(row.key, () => dismissFlowProposal({ ws: row.workspace, flow, proposal, note: note?.trim() || undefined, actor: personActor() }));
     },
     acknowledge: row => {
       if (row.lane !== "needs" || !row.acknowledgeable || !row.rawKey) return;

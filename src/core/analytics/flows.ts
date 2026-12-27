@@ -19,7 +19,7 @@
 import { categoryAt, gatesHolding } from "../flow-outcomes.js";
 import type { StageBlock } from "../flows/model.js";
 import { flowBlock } from "../flows/registry.js";
-import { capStanding } from "../ticket-flow.js";
+import { capBlockIn } from "../ticket-flow.js";
 import { StapleError } from "../types.js";
 import type { AnalyticsWorkspaceRef, FlowCapRow, FlowGateRow, FlowMoveRow, FlowsReport, FlowStageTime, FlowWaitingRow } from "./contract.js";
 import type { FlowLine, FlowRows, FlowTicket, FlowVersionRow, Work } from "./flow-rows.js";
@@ -256,7 +256,7 @@ export function flowsReport(
         const stage = stageAt(ticket.flowId, ticket.versionId, ticket.stage);
         waiting.push({
           workspace: slug, identifier: ref, title: ticket.title, stage: stage?.name ?? ticket.stage, person: stage?.kind === "person", round: ticket.round,
-          atCap: ticket.category === "blocked" && capStanding(ticket.lines, ticket) !== null,
+          atCap: ticket.category === "blocked" && capBlockIn(ticket, ticket.lines) !== null,
           since: new Date(since).toISOString(), waitedHours: round2(Math.max(0, now - since) / HOUR),
         });
       }

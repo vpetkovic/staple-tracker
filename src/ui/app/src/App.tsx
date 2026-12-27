@@ -49,6 +49,7 @@ import {
   getMilestones,
   getProjects,
   getAttention,
+  getFlowsWaiting,
   getStartedFeatures,
   getRuns,
   hasToken,
@@ -59,6 +60,8 @@ import { AttentionContext, forViewer } from "@/lib/attention";
 import { personActor, subscribePersonName } from "@/detail/parts/person";
 import { triageInbox } from "@/lib/inbox-triage";
 import { inboxReminders } from "@/lib/inbox-snooze";
+import { readFlowsPlace, setFlowsPlace } from "@/lib/flows-place";
+import { FlowsWaitingContext, waitingInScope, type FlowsWaiting } from "@/lib/flows-waiting";
 import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
 import { reconcileInboxCleared } from "@/lib/inbox-cleared-store";
 import { reconcileInboxSeen } from "@/lib/inbox-seen-store";
@@ -165,6 +168,7 @@ const QueueViewChunk = lazyNamed(() => import("@/views/queue/QueueView"), "Queue
 const AttentionViewChunk = lazyNamed(() => import("@/views/attention/AttentionView"), "AttentionView", opening);
 const AutopilotViewChunk = lazyNamed(() => import("@/views/autopilot/AutopilotView"), "AutopilotView", opening);
 const AnalyticsViewChunk = lazyNamed(() => import("@/views/analytics/AnalyticsView"), "AnalyticsView", opening);
+const FlowsViewChunk = lazyNamed(() => import("@/views/flows/FlowsView"), "FlowsView", opening);
 const BudgetViewChunk = lazyNamed(() => import("@/views/budget/BudgetView"), "BudgetView", opening);
 const WorkspacesViewChunk = lazyNamed(() => import("@/components/workspaces/WorkspacesView"), "WorkspacesView", opening);
 
@@ -175,6 +179,7 @@ const QueueView = QueueViewChunk.Component;
 const AttentionView = AttentionViewChunk.Component;
 const AutopilotView = AutopilotViewChunk.Component;
 const AnalyticsView = AnalyticsViewChunk.Component;
+const FlowsView = FlowsViewChunk.Component;
 const BudgetView = BudgetViewChunk.Component;
 const WorkspacesView = WorkspacesViewChunk.Component;
 
@@ -188,6 +193,7 @@ const VIEW_CHUNKS: Partial<Record<ViewName, () => Promise<unknown>>> = {
   autopilot: AutopilotViewChunk.preload,
   analytics: AnalyticsViewChunk.preload,
   calibration: AnalyticsViewChunk.preload,
+  flows: FlowsViewChunk.preload,
   budget: BudgetViewChunk.preload,
   workspaces: WorkspacesViewChunk.preload,
 };
@@ -203,12 +209,14 @@ const VIEW_COMPONENTS: Record<ViewName, ViewComponent> = {
   analytics: AnalyticsView,
   // Never on screen: Estimates is a lens of Analytics, and `viewLanding` sends this id there.
   calibration: AnalyticsView,
+  flows: FlowsView,
   budget: BudgetView,
   workspaces: WorkspacesView,
 };
 
 /** The answers to a read with nothing to ask: constants, so a poll re-answering them is no change. */
 const NO_SEARCH = { q: "", ids: [] as string[] };
+const NOTHING_WAITING: FlowsWaiting = { workspaces: [] };
 const NO_MILESTONE_MEMBERS: MilestoneView[] = [];
 
 /** The figure an address opens Tasks on, with the address's filters over its tickets (lib/figure-link.ts). */
@@ -631,6 +639,12 @@ export function App() {
     || (typeof machineName === "string" ? machineName : undefined);
   const attentionData = useMemo(() => attentionRead.data && forViewer(attentionRead.data, viewer), [attentionRead.data, viewer]);
   const attention = { ...attentionRead, data: attentionData };
+  /** How many tickets wait on a person at a stage, in every workspace: the Flows mark (lib/flows-waiting.ts). */
+  const flowsRead = useResource(getFlowsWaiting, [version], onAuthError, undefined, false, { stable: true });
+  const flowsWaiting = useMemo(() => {
+    const read = flowsRead.data ?? (flowsRead.error ? NOTHING_WAITING : undefined);
+    return read && { ...read, inScope: waitingInScope(read, bootstrap.data?.mode === "hub" ? ws : "") };
+  }, [flowsRead.data, flowsRead.error, bootstrap.data?.mode, ws]);
 
   /**
    * THE FEATURES IN PROGRESS the rail and the More sheet list under Features (lib/started-features.ts):
@@ -699,6 +713,8 @@ export function App() {
       setMilestoneFocus(null);
       setRun(null);
       setFigure(null);
+      // Flows opens on the flow it was on, with nothing beside it.
+      setFlowsPlace({ stage: null, ticket: null });
       const landing = viewLanding(next, ws, (landingSeq.current += 1));
       setAnalyticsLanding(landing.analytics);
       setView(landing.view);
@@ -825,10 +841,12 @@ export function App() {
   const hubMode = bootstrap.data?.mode === "hub";
 
   // Read when the switch happens, so the callback keeps one identity while the filters move.
-  const switchFrom = useRef({ view, filters, hubMode });
-  switchFrom.current = { view, filters, hubMode };
+  const switchFrom = useRef({ ws, view, filters, hubMode });
+  switchFrom.current = { ws, view, filters, hubMode };
   const setWs = useCallback((next: string) => {
     const landing = afterWorkspaceSwitch({ view: switchFrom.current.view }, next, () => switchFrom.current.filters);
+    // What is open on the Flows page is the workspace's that is left.
+    if (next !== switchFrom.current.ws) setFlowsPlace({ flow: null, stage: null, ticket: null });
     setWsState(landing.ws);
     setView(landing.view);
     setMilestoneFocus(landing.focus);
@@ -1080,6 +1098,7 @@ export function App() {
       }
       setWsState(next.ws);
       setView(next.view);
+      if (next.view === "flows") setFlowsPlace(readFlowsPlace(window.location.search));
       setMilestoneFocus(next.focus);
       setRun(next.run);
       setFigure(figureOf(next));
@@ -1370,12 +1389,14 @@ export function App() {
       <SessionNavContext value={sessionNav}>
       <RunsContext value={runsState}>
       <AttentionContext value={attention}>
+      <FlowsWaitingContext value={flowsWaiting}>
       <StartedFeaturesContext value={startedFeatures}>
         <RefreshContext value={track}>
           {overlays}
           {shell}
         </RefreshContext>
       </StartedFeaturesContext>
+      </FlowsWaitingContext>
       </AttentionContext>
       </RunsContext>
       </SessionNavContext>
