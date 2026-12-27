@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MEMBERS_CACHE_VERSION, writeMembersCache } from "../src/core/cloud/members-cache.js";
 import { QueueStore } from "../src/core/queue-store.js";
-import { queueSummary } from "../src/core/queue-summary.js";
+import { queueSummary, unfinishedAhead } from "../src/core/queue-summary.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 
@@ -151,7 +151,7 @@ describe("every workspace's queue", () => {
 });
 
 describe("every workspace's queue in numbers", () => {
-  type Row = { slug: string; prefix: string; planned: number; ready: number; active: number; waiting: number; next: { ref: string; title: string; fromPlan: boolean; position: number | null } | null };
+  type Row = { slug: string; prefix: string; planned: number; ready: number; active: number; waiting: number; next: { ref: string; title: string; fromPlan: boolean; position: number | null; ahead: number } | null };
   const summary = async (slug: string, query = "&pickup=1") => {
     const { workspaces } = (await get(`/api/queues?summary=1&ws=${slug}${query}`)) as { workspaces: Row[] };
     expect(workspaces.map((row) => row.slug)).toEqual([slug]);
@@ -177,7 +177,11 @@ describe("every workspace's queue in numbers", () => {
     expect(own).toMatchObject({ prefix: store.prefix, planned: 4, ready: 1, active: 1, waiting: 1 });
     expect(own).toMatchObject(await page("busy"));
     const { next } = await get("/api/queue/next?ws=busy");
-    expect(own.next).toEqual({ ref: next.identifier, title: "Send the receipt", fromPlan: true, position: next.position });
+    expect(own.next).toEqual({ ref: next.identifier, title: "Send the receipt", fromPlan: true, position: next.position, ahead: 1 });
+    // As the page counts off its own read: one unfinished row is ahead, and the finished one is not.
+    const section = await get("/api/queue?ws=busy&all=1&pickup=1");
+    expect(unfinishedAhead(section.effective.slice(0, next.position - 1))).toHaveLength(1);
+    expect(next.position).toBe(3);
 
     // Nothing in the plan can be taken: the pick comes from the open work after it.
     store.checkoutIssue(free1!.id, "sol");
@@ -193,6 +197,17 @@ describe("every workspace's queue in numbers", () => {
     expect(await summary("shared")).toMatchObject({ ready: 1, waiting: 1, next: { ref: free, fromPlan: true } });
     expect(await summary("shared")).toMatchObject(await page("shared"));
     expect(await summary("shared", "")).toMatchObject({ ready: 2, waiting: 0 });
+  });
+
+  it("answers for the actor asking, and refuses the names the listing refuses", async () => {
+    const asked = "&actor=goal-run:somebody";
+    const listing = await get(`/api/queues?ws=solo${asked}`);
+    expect(listing.failed[0].message).toMatch(/not a usable actor name/);
+    expect(await get(`/api/queues?summary=1&ws=solo${asked}`)).toEqual({ workspaces: [], failed: listing.failed });
+    const read = vi.spyOn(QueueStore.prototype, "effectiveQueue");
+    await get("/api/queues?summary=1&ws=solo&actor=opus");
+    expect(read.mock.calls[0]![0]).toMatchObject({ actor: "opus", pickup: null });
+    read.mockRestore();
   });
 
   it("answers every workspace without a ws, and names one that cannot be read without losing the rest", async () => {

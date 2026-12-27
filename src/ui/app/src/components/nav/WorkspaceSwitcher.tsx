@@ -228,7 +228,7 @@ function SwitcherFooter({ phone, onChosen }: { phone: boolean; onChosen: () => v
  * one. `bar`: the phone top bar's pill. `crumb`: the desk top bar's scope, "All workspaces ›",
  * which opens the same list.
  */
-export function WorkspaceSwitcher({ variant, compact = false, tile = false }: { variant: "head" | "bar" | "crumb"; compact?: boolean; /** The crumb of a page that belongs to one workspace: with its tile, in the foreground tone. */ tile?: boolean }) {
+export function WorkspaceSwitcher({ variant, compact = false }: { variant: "head" | "bar" | "crumb"; compact?: boolean }) {
   const session = useSessionNav();
   const phone = useCompactHeader();
   const [open, setOpen] = useState(false);
@@ -254,10 +254,9 @@ export function WorkspaceSwitcher({ variant, compact = false, tile = false }: { 
         title={hub ? `${label} — switch workspace` : label}
         data-workspace-switcher="crumb"
         data-scope-name
-        className={cn("relative -ml-1.5 flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-[''] text-body text-text-secondary transition-colors hover:bg-surface-hover hover:text-foreground focus-ring data-[state=open]:bg-surface-selected", tile && "gap-1.5 font-medium text-foreground")}
+        className="relative -ml-1.5 flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-[''] text-body text-text-secondary transition-colors hover:bg-surface-hover hover:text-foreground focus-ring data-[state=open]:bg-surface-selected"
       >
-        {tile ? <WorkspaceTile workspace={currentWorkspace(session)} small /> : null}
-        <span className={cn("truncate", tile && "@max-[600px]/top-bar:sr-only")}>{label}</span>
+        <span className="truncate">{label}</span>
         <ChevronsUpDown aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />
       </button>
     ) : variant === "head" ? (

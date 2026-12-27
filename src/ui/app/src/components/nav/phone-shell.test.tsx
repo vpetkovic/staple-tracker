@@ -330,11 +330,13 @@ describe("what More's rows say", () => {
   const sheet = (over: { live?: readonly RunEntry[]; queue?: QueueStatus } & Partial<Parameters<typeof MoreSheetRows>[0]> = {}) => {
     const { live = [], queue = NO_QUEUE_STATUS, ...rest } = over;
     return renderToStaticMarkup(
-      <RunsContext value={buildRunsState([...live])}>
-        <QueueStatusContext value={queue}>
-          <MoreSheetRows view="tree" onChoose={noop} {...rest} />
-        </QueueStatusContext>
-      </RunsContext>,
+      <SessionContext value={session({ ws: "acme" })}>
+        <RunsContext value={buildRunsState([...live])}>
+          <QueueStatusContext value={queue}>
+            <MoreSheetRows view="tree" onChoose={noop} {...rest} />
+          </QueueStatusContext>
+        </RunsContext>
+      </SessionContext>,
     );
   };
   const row = (markup: string, view: string) => /^[\s\S]*?<\/button>/.exec(markup.slice(markup.indexOf(`<button type="button" data-more-view="${view}"`)))![0];

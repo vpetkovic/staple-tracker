@@ -40,6 +40,15 @@ export function queueSummary(effective: readonly Pick<EffectiveQueueRow, "unqueu
   return { planned, counts };
 }
 
+/**
+ * What the order puts ahead of a pick (`skipped`) and is still to do: none, and the pick is first in
+ * the order. A finished row is behind the pick whatever its number, the open work after the plan is
+ * not in the order, and another workspace's member is taken from its own queue.
+ */
+export function unfinishedAhead<Row extends Pick<EffectiveQueueRow, "unqueued" | "foreign" | "eligibility">>(skipped: readonly Row[]): Row[] {
+  return skipped.filter((row) => row.eligibility !== "resolved" && !row.unqueued && !row.foreign);
+}
+
 /** One workspace of `GET /api/queues?summary=1`: its plan in numbers, and what an agent asking now is handed. */
 export interface WorkspaceQueueSummary {
   slug: string;
@@ -49,11 +58,14 @@ export interface WorkspaceQueueSummary {
   ready: number;
   active: number;
   waiting: number;
-  /** `fromPlan` false: it comes from the open work after the plan, and has no `position` in it. */
-  next: { ref: string; title: string; fromPlan: boolean; position: number | null } | null;
+  /**
+   * `fromPlan` false: it comes from the open work after the plan, and has no `position` in it.
+   * `ahead`: how many of the plan's rows are still to do before it (`unfinishedAhead`).
+   */
+  next: { ref: string; title: string; fromPlan: boolean; position: number | null; ahead: number } | null;
 }
 
-export function workspaceQueueSummary(workspace: Pick<WorkspaceQueueSummary, "slug" | "prefix">, { rows, next }: Pick<EffectiveQueue, "rows" | "next">): WorkspaceQueueSummary {
+export function workspaceQueueSummary(workspace: Pick<WorkspaceQueueSummary, "slug" | "prefix">, { rows, next, skipped }: Pick<EffectiveQueue, "rows" | "next" | "skipped">): WorkspaceQueueSummary {
   const { planned, counts } = queueSummary(rows);
   return {
     slug: workspace.slug,
@@ -62,6 +74,6 @@ export function workspaceQueueSummary(workspace: Pick<WorkspaceQueueSummary, "sl
     ready: counts.ready,
     active: counts.active,
     waiting: counts.waiting,
-    next: next && { ref: next.identifier, title: next.title, fromPlan: !next.unqueued, position: next.unqueued ? null : next.position },
+    next: next && { ref: next.identifier, title: next.title, fromPlan: !next.unqueued, position: next.unqueued ? null : next.position, ahead: unfinishedAhead(skipped).length },
   };
 }

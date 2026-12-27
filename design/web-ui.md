@@ -141,13 +141,17 @@ open work in a plan it has no mark, and on *All workspaces* it is the total.
 one thing two ways. A **scope** is what agents work: an epic, a milestone or one
 workspace's queue, however many agents are on it, and "n live" counts scopes. A scope
 works while any of its agents does; otherwise it waits, is paused or is stopping. A
-milestone shared across workspaces only says working or paused. The dot is green while
+milestone shared across workspaces follows its runs the same way while the page holds
+every one of them, so the rail and a run's own page never disagree; with some of them in
+a workspace the page does not read, it says what the milestone reports, working or
+paused. The dot is green while
 any scope works or is stopping and amber while every one is held. The narrow rail's
 tooltips read the same words: "Autopilot · 4 live · 1 waiting, 3 working · Waiting on
-APP-3", "Queue · 8 ready · next APP-12 Draw the form". The queue's numbers are one read
+APP-3", "Queue · 8 ready · next: APP-12 Draw the form". The queue's numbers are one read
 per change for the scope on screen (`GET /api/queues?summary=1`,
 `lib/queue-status.ts`), never one per poll; a read that fails leaves no mark, not a
-zero.
+zero, and on *All workspaces* one workspace that fails leaves no total rather than a low
+one. (A workspace this computer cannot open is not part of that total to begin with.)
 
 **While the server does not answer.** The page polls every 1.5s; when its polls
 have gone unanswered for 5 seconds (`useConnection` in `lib/useStaple.ts`) the
@@ -197,7 +201,8 @@ look and get 44px through an invisible hit area.
 the `short:` variant in `styles/theme-tokens.css`) the rail scrolls as one column,
 head to foot, instead of holding the foot over a strip of rows. The row of the page
 you are on is brought into view when the page or the window's size changes and when
-the lists above it first arrive, and at no other time: a change in the data, or the
+the lists above it first arrive (unless the person has scrolled the rail on that page),
+and at no other time: a change in the data, or the
 current line leaving its list, leaves the rail where a person scrolled it. The frame, and the notices in
 its corner, keep clear of a phone's notch and rounded corners
 (`safe-area-inset-left`, `-right`).

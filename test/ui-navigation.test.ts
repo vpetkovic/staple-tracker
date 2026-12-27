@@ -163,6 +163,18 @@ describe("the rail's Tasks row", () => {
   });
 });
 
+describe("a view the page does not offer", () => {
+  it("is Tasks, in the address too, with no step left to go Back to: Workspaces on a page for one workspace", async () => {
+    await withPage(DESK, async (page) => {
+      await expect.poll(() => new URL(page.url()).searchParams.get("view")).toBe("tasks");
+      expect(await page.locator("[data-top-bar] h1").innerText()).toBe("Tasks");
+      expect(await page.locator('[data-nav-rail] [aria-current="page"]').getAttribute("data-nav-item")).toBe("view:tree");
+      // The blank tab and this page: the correction replaced the entry.
+      expect(await page.evaluate(() => history.length)).toBe(2);
+    }, { search: "&view=workspaces" });
+  }, 30_000);
+});
+
 describe("Plan where the page for every workspace has only one", () => {
   it("is that workspace's plan: there is nothing to choose", async () => {
     await withPage(DESK, async (page) => {
@@ -351,16 +363,22 @@ describe("Queue's mark", () => {
     try {
       await withPage(DESK, async (page) => {
         const mark = page.locator("[data-nav-queue-ready]");
-        let reads = 0;
-        page.on("request", (request) => { if (request.url().includes("/api/queues?")) reads += 1; });
+        const reads: string[] = [];
+        page.on("request", (request) => { if (request.url().includes("/api/queues?")) reads.push(new URL(request.url()).search); });
         const polls = async (n: number) => { for (let i = 0; i < n; i += 1) await page.waitForResponse((response) => response.url().includes("/api/poll")); };
         await polls(2);
         expect(await mark.count()).toBe(0);
-        expect(reads).toBe(0);
+        expect(reads).toEqual([]);
         store.queue().enqueue(refs[0]!, {}, "setup");
         await expect.poll(() => mark.textContent(), { timeout: 10_000 }).toBe("1 ready");
         await polls(2);
-        expect(reads).toBe(1);
+        // As the Queue page reads: with the member rung.
+        expect(reads).toEqual(["?summary=1&pickup=1"]);
+        // One workspace's page names none in its address, and still has that one's next pick.
+        await page.keyboard.press("[");
+        await expect.poll(() => page.locator('[data-nav-item="view:queue"]').getAttribute("aria-label")).toBe(`Queue, 1 ready · next: ${refs[0]} Queued first`);
+        await page.keyboard.press("[");
+        await mark.waitFor();
         await page.route("**/api/queues?*", (route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
         store.queue().enqueue(refs[1]!, {}, "setup");
         await expect.poll(() => mark.count(), { timeout: 10_000 }).toBe(0);
@@ -374,6 +392,31 @@ describe("Queue's mark", () => {
       store.db.close();
     }
   }, 60_000);
+});
+
+describe("a tooltip on the narrow rail", () => {
+  it("wraps a long title, one with no spaces in it too, inside a narrow window", async () => {
+    const { store } = openWorkspace(dbPath);
+    const ref = store.createIssue({ title: `Rename ${"checkoutFormDraftRestorer".repeat(8)} and every one of the places in the app that ask for it by its old name` }).identifier;
+    store.queue().enqueue(ref, {}, "setup");
+    try {
+      await withPage({ viewport: { width: 820, height: 700 } }, async (page) => {
+        const queue = page.locator('[data-nav-item="view:queue"]');
+        await expect.poll(() => queue.getAttribute("aria-label"), { timeout: 10_000 }).toContain(ref);
+        await queue.hover();
+        const tip = page.locator('[data-slot="tooltip-content"]').filter({ hasText: ref });
+        await tip.waitFor();
+        const box = await tip.evaluate((element) => ({ width: element.clientWidth, spills: element.scrollWidth > element.clientWidth, right: element.getBoundingClientRect().right }));
+        expect(box.width).toBeLessThanOrEqual(320);
+        expect(box.spills).toBe(false);
+        expect(box.right).toBeLessThan(820);
+      });
+    } finally {
+      store.queue().dequeue(ref, {}, "setup");
+      store.updateIssue(ref, { status: "cancelled" });
+      store.db.close();
+    }
+  }, 30_000);
 });
 
 describe("the rail in a short window", () => {
@@ -390,7 +433,10 @@ describe("the rail in a short window", () => {
       return { rows, current: shown(nav.querySelector("[aria-current]:not([data-child-current])")!), scrolled: nav.firstElementChild!.scrollTop };
     });
   const LANDSCAPE = { viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true } satisfies BrowserContextOptions;
-  const plan = { search: "&view=plan", ready: (page: Page) => page.locator("[data-plan-view]").waitFor() };
+  /** The page whose row is the last before the foot, under the live runs: out of sight in a short window unless the rail shows it. */
+  const flows = { search: "&view=flows", ready: (page: Page) => page.locator('[data-nav-item="view:flows"][aria-current="page"]').waitFor() };
+  /** The page whose row leads the rail, and stays where it is whatever arrives under it. */
+  const inbox = { search: "&view=attention", ready: (page: Page) => page.locator("[data-attention-view]").waitFor() };
   const toFoot = (page: Page) => page.locator("[data-nav-settings]").scrollIntoViewIfNeeded();
   /** Stop answering the page's polls, until the rail says so. */
   const disconnect = async (page: Page) => {
@@ -412,7 +458,7 @@ describe("the rail in a short window", () => {
       const end = await rail(page);
       expect(end.rows).toContain("settings");
       expect(end.scrolled).toBeGreaterThan(0);
-    }, plan);
+    }, flows);
   }, 30_000);
 
   it("brings the current row back when the window gets shorter or another page opens", async () => {
@@ -425,7 +471,7 @@ describe("the rail in a short window", () => {
       await page.keyboard.press("Enter");
       await page.locator('[data-nav-item="view:attention"][aria-current="page"]').waitFor();
       await expect.poll(async () => (await rail(page)).current).toBe(true);
-    }, plan);
+    }, flows);
   }, 30_000);
 
   let made = 0;
@@ -447,21 +493,87 @@ describe("the rail in a short window", () => {
     }
   };
 
+  /** Load the page again with its runs held back until `answer`: the rail is up without their lines. */
+  const reloadWithoutRuns = async (page: Page): Promise<{ answer: () => void }> => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    await page.route("**/api/runs*", async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.reload();
+    await page.locator('[data-nav-rail] [aria-current="page"]').waitFor();
+    expect(await page.locator("[data-nav-run]").count()).toBe(0);
+    return { answer };
+  };
+
   it("shows it once the live runs, read after the page is up, have pushed it down", async () => {
     await withRuns(4, async () => {
       await withPage({ viewport: { width: 1280, height: 420 } }, async (page) => {
-        await page.route("**/api/runs*", async (route) => {
-          await new Promise((resolve) => setTimeout(resolve, 1_000));
-          await route.continue();
-        });
-        await page.reload();
-        await page.locator('[data-nav-item="view:plan"][aria-current="page"]').waitFor();
-        expect(await page.locator("[data-nav-run]").count()).toBe(0);
+        const { answer } = await reloadWithoutRuns(page);
+        answer();
         await page.locator("[data-nav-run]").nth(3).waitFor();
         expect((await rail(page)).current).toBe(true);
-      }, plan);
+      }, flows);
     });
   }, 30_000);
+
+  it("shows it then too when the person scrolled the rail only before opening the page", async () => {
+    await withRuns(4, async () => {
+      await withPage({ viewport: { width: 1280, height: 370 } }, async (page) => {
+        const { answer } = await reloadWithoutRuns(page);
+        await wheel(page);
+        await expect.poll(async () => (await rail(page)).scrolled).toBeGreaterThan(0);
+        await page.mouse.wheel(0, -2_000);
+        await expect.poll(async () => (await rail(page)).scrolled).toBe(0);
+        await page.locator('[data-nav-item="view:flows"]').click();
+        await page.locator('[data-nav-item="view:flows"][aria-current="page"]').waitFor();
+        answer();
+        await page.locator("[data-nav-run]").nth(3).waitFor();
+        expect((await rail(page)).current).toBe(true);
+      }, inbox);
+    });
+  }, 30_000);
+
+  /** The ways a person scrolls the rail to its foot: a wheel, a finger, and the keyboard on a row. */
+  const wheel = async (page: Page) => {
+    await page.locator("[data-nav-rail]").hover();
+    await page.mouse.wheel(0, 2_000);
+  };
+  const swipe = async (page: Page) => {
+    const devtools = await page.context().newCDPSession(page);
+    for (let i = 0; i < 4; i++) {
+      await devtools.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 26, y: 340 }] });
+      for (let y = 300; y >= 60; y -= 40) await devtools.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 26, y }] });
+      await devtools.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    }
+  };
+  const endKey = async (page: Page) => {
+    await page.locator('[data-nav-item="view:attention"]').focus();
+    await page.keyboard.press("End");
+  };
+  it.each([
+    ["the full rail, by a wheel", { viewport: { width: 1280, height: 420 } }, wheel],
+    ["the full rail, by the keyboard", { viewport: { width: 1280, height: 420 } }, endKey],
+    ["the narrow rail, by a wheel", { viewport: { width: 960, height: 420 } }, wheel],
+    ["the narrow rail, by a finger", LANDSCAPE, swipe],
+  ] satisfies [string, BrowserContextOptions, (page: Page) => Promise<void>][])("a list that arrives late does not pull it back from where a person scrolled it: %s", async (_name, options, scroll) => {
+    await withRuns(1, async () => {
+      await withPage(options, async (page) => {
+        const { answer } = await reloadWithoutRuns(page);
+        await scroll(page);
+        await expect.poll(async () => (await rail(page)).rows).toContain("settings");
+        const { scrolled } = await rail(page);
+        expect((await rail(page)).current).toBe(false);
+        answer();
+        await page.locator("[data-nav-autopilot-live]").waitFor({ state: "attached" });
+        // Down by the line that arrived above, at most: never back up to the current row.
+        const after = await rail(page);
+        expect(after.scrolled).toBeGreaterThanOrEqual(scrolled);
+        expect(after.current).toBe(false);
+      }, inbox);
+    });
+  }, 40_000);
 
   it("stays where a person scrolled it while the data changes, even when the current line leaves the list", async () => {
     await withRuns(2, async ([first], store) => {
@@ -514,7 +626,7 @@ describe("the rail in a short window", () => {
       await page.locator("[data-nav-rail] > div").evaluate((column) => { column.scrollTop = column.scrollHeight; });
       expect(await gap()).toBe(start);
       expect((await rail(page)).rows).toContain("settings");
-    }, plan);
+    }, flows);
   }, 40_000);
 
   it("keeps a row the keyboard reaches clear of Reconnecting, and leaves a rail scrolled elsewhere alone", async () => {
@@ -525,13 +637,13 @@ describe("the rail in a short window", () => {
       await disconnect(page);
       expect((await rail(page)).scrolled).toBe(scrolled);
       await page.locator('[data-nav-item="view:attention"]').focus();
-      for (const view of ["autopilot", "queue", "tree", "graph", "milestones", "plan"]) {
+      for (const view of ["tree", "plan", "milestones", "graph", "autopilot", "queue", "flows"]) {
         const row = `[data-nav-item="view:${view}"]`;
         // Past the row actions between two rows (New project, a project's settings).
         while (!(await page.evaluate((selector) => document.activeElement?.matches(selector) ?? false, row))) await page.keyboard.press("Tab");
         expect((await rail(page)).rows, view).toContain(`view:${view}`);
       }
-    }, { search: "&view=attention", ready: (page) => page.locator("[data-attention-view]").waitFor() });
+    }, inbox);
   }, 40_000);
 
   it("stays clear of the notch and the rounded corners on a phone on its side", async () => {

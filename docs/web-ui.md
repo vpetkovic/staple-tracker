@@ -473,7 +473,7 @@ to open that run. Earlier workers stay with the same initiative. Queue runs
 stay separate.
 
 While a run is live, a dot marks *Autopilot*
-on the icon rail and on a phone's tab. When a run stops, open pages say why and link to what needs you and to
+on the icon rail, and its row in a phone's *More* says how much is live. When a run stops, open pages say why and link to what needs you and to
 the run. Agents start runs; the web UI watches, pauses and stops them.
 
 ## 9. Workspaces and adding one

@@ -250,7 +250,7 @@ function ViewRow({
       <button
         type="button"
         data-more-view={entry}
-        aria-current={view === entry ? "page" : undefined}
+        aria-current={navOwnerOf(view, unified) === entry ? "page" : undefined}
         aria-label={spoken}
         onClick={onChoose}
         className={status ? SHEET_STATUS_ROW_CLASS : SHEET_ROW_CLASS}
@@ -305,7 +305,7 @@ function QueueRow(row: { view: ViewName; onChoose: () => void }) {
 /** What the live runs come to, from the page's read. */
 function useAutopilotStatus(): AutopilotStatus {
   const { live, groups } = useRuns();
-  return autopilotStatus(liveScopes(live, groups));
+  return autopilotStatus(liveScopes(live, groups, { allWorkspaces: isAllWorkspaces(useSessionNav()) }));
 }
 
 /**
@@ -343,7 +343,7 @@ export function MoreSheetRows({
           .map((feature) => <FeatureSheetRow key={`${feature.workspace}/${feature.ref}`} feature={feature} showWorkspace={unified.allWorkspaces} onOpen={onOpenFeature} />);
   return (
     <>
-      {featureRows.length > 0 && !views.includes("plan") ? (
+      {featureRows.length > 0 && phoneTabs(hidden, true).includes("plan") ? (
         <SheetSection id="features" label="Features in progress">
           {featureRows}
         </SheetSection>
@@ -658,8 +658,8 @@ export function ViewTabBar() {
   const integrations = useIntegrationsAttention();
   const workspaces = useWorkspaceAttention();
   const flows = useFlowsAttention();
-  // Flows' waiting tickets mark More only while Flows is in it; as a tab it wears its own dot.
-  const flowsInMore = !phoneTabs(hidden, unified).includes("flows");
+  // Flows' waiting tickets mark More only while Flows is in it: as a tab it wears its own dot.
+  const flowsInMore = moreSheetViews(hidden, unified).views.includes("flows");
   const moreMarked = railRow(update)?.kind === "raised" || pending > 0 || integrations || workspaces.count > 0 || (flowsInMore && flows.count > 0);
   return (
     <>
