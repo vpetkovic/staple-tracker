@@ -46,17 +46,25 @@ export function sameCheckout(a: string | null, b: string | null): boolean {
   return names.size > 0 && [...remotes(b)].some(name => names.has(name));
 }
 
-const diffs = new Map<string, string[]>();
-function changedFiles(dir: string, base: string, head: string) {
-  const key = JSON.stringify([dir, base, head]);
+const diffs = new Map<string, Set<string>>();
+function changedFiles(dir: string, base: string, head: string, compareTrees = false) {
+  const key = JSON.stringify([dir, base, head, compareTrees]);
   const cached = diffs.get(key);
   if (cached) return cached;
-  const output = git(dir, ["diff", "--name-only", "-z", "--no-ext-diff", base + "..." + head, "--"]);
-  if (output === null) return [];
-  const paths = output.split("\0").filter(Boolean);
+  const range = compareTrees ? ["--no-renames", base, head] : [base + "..." + head];
+  const output = git(dir, ["diff", "--name-only", "-z", "--no-ext-diff", ...range, "--"]);
+  if (output === null) return null;
+  const paths = new Set(output.split("\0").filter(Boolean));
   if (diffs.size >= 256) diffs.delete(diffs.keys().next().value!);
   diffs.set(key, paths);
   return paths;
+}
+
+export interface StackParent {
+  branch: string;
+  head: string;
+  parentBranch: string;
+  parentHead: string;
 }
 
 /** Resolve all local and remote-tracking names once per scan, including packed refs. */
@@ -76,13 +84,31 @@ export function branchReader(dir: string | null) {
     const name = /^refs\/remotes\/[^/]+\/(.+)$/.exec(ref)?.[1];
     if (name && (!tracking.has(name) || ref.startsWith("refs/remotes/origin/"))) tracking.set(name, sha);
   }
-  return (branch: TicketBranch, review: boolean) => {
-    const head = refs.get("refs/heads/" + branch.name) ?? tracking.get(branch.name);
+  const resolve = (name: string) => refs.get("refs/heads/" + name) ?? tracking.get(name);
+  return (branch: TicketBranch, review: boolean, inbox?: { parent?: StackParent }) => {
+    const head = resolve(branch.name);
     if (!dir || !head) return null;
     const merged = review && !!main && git(dir, ["merge-base", "--is-ancestor", head, main]) !== null;
-    if (merged) return { merged, paths: [] };
+    if (merged) return { merged, paths: [], head };
     const base = (branch.base && /^[0-9a-f]{7,64}$/i.test(branch.base)
       ? git(dir, ["rev-parse", "--verify", branch.base + "^{commit}"])?.trim() : null) || main;
-    return { merged, paths: base ? changedFiles(dir, base, head) : [] };
+    const paths = base && changedFiles(dir, base, head);
+    if (!paths) return null;
+    // Three-dot history can include a squash already on main or a stack parent's edits.
+    // Only attach context to Inbox reads. Do not subtract paths from pickup predictions.
+    const inherited = new Map<string, string>();
+    if (inbox && paths.size) {
+      const parent = inbox.parent;
+      const hasParent = parent && parent.branch === branch.name && parent.head === head
+        && resolve(parent.parentBranch) === parent.parentHead && parent.parentHead !== head
+        && git(dir, ["merge-base", "--is-ancestor", parent.parentHead, head]) !== null;
+      const targetChanges = main && changedFiles(dir, main, head, true);
+      const parentChanges = hasParent && changedFiles(dir, parent.parentHead, head, true);
+      for (const path of paths) {
+        if (targetChanges && !targetChanges.has(path)) inherited.set(path, "default branch");
+        else if (parentChanges && !parentChanges.has(path)) inherited.set(path, parent.parentBranch);
+      }
+    }
+    return { merged, paths, inherited, head };
   };
 }

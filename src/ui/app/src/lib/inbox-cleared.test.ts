@@ -62,6 +62,12 @@ describe("the Inbox's cleared rows", () => {
     expect(reconciledInboxCleared(state, list([GATE], { workspaces: ["app"] }))).toBe(state);
   });
 
+  it("keeps a read overlap through a partial refresh until a complete read confirms it is gone", () => {
+    const state = withInboxCleared(none, ["app/overlap/a/files@pair"]);
+    expect(reconciledInboxCleared(state, list([], { failed: [{ workspace: "web", message: "offline" }] }))).toBe(state);
+    expect(reconciledInboxCleared(state, list([]))).toEqual(none);
+  });
+
   it("are kept in storage; a corrupt value reads as nothing cleared, and a repeated key once", () => {
     const storage = memoryStorage();
     const state = withInboxCleared(none, [GATE, REVIEW]);

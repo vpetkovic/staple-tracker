@@ -779,9 +779,9 @@ const definitions: SettingDefinition[] = [
     version: 1,
     sensitivity: "normal",
     ui: {
-      label: "Notify me when the Inbox gains a row",
+      label: "Notify me when a decision needs me",
       description:
-        "An open Staple page raises a desktop notification naming the ticket and the kind of row when a new one waits on a person. The Inbox stays the record; the notification only taps your shoulder.",
+        "An open Staple page sends a desktop notification when a decision enters Needs you.",
       control: "toggle",
       order: 50,
       browserWritable: true,
