@@ -370,7 +370,7 @@ describe("one item per group in the run list and the rail", () => {
     const drawn = (live: RunEntry[], shown = g) => {
       const html = renderToStaticMarkup(
         <RunsContext.Provider value={buildRunsState(live, () => {}, null, undefined, [shown])}>
-          <AutopilotLayout entries={live} groups={[shown]} selectedRunId={groupRunTarget(shown.groupKey)} onSelectRun={() => {}} onOpenTicket={() => {}} showWorkspace={false} loading={false} error={null} now={NOW} wide />
+          <AutopilotLayout entries={live} groups={[shown]} selectedRunId={groupRunTarget(shown.groupKey)} onSelectRun={() => {}} hrefFor={(target) => `/?run=${target}`} onOpenTicket={() => {}} showWorkspace={false} loading={false} error={null} now={NOW} wide />
         </RunsContext.Provider>,
       );
       return { pills: [...html.matchAll(/data-run-state="(\w+)" title="([^"]*)"/g)].map(([, tone, words]) => `${tone}: ${words}`), pulses: html.includes("autopilot-pulse") };
