@@ -7,24 +7,27 @@
  *                   `Overlaps: warn|hold` when they differ
  *   absent          a workspace the milestone needs that this computer cannot read: named,
  *                   never read as done
- *   Working now     one row per run, in stream order: what each is on, for how long, and
- *                   whether it is speculative or overlaps another ticket
+ *   the runs        titled with the group's state (Working now, Waiting, Paused, Stopping), one
+ *                   row per run, in stream order: what each is on, for how long, and whether it
+ *                   is speculative or overlaps another ticket; with no ticket, its own state
  *   Overlap panel   OverlapPanel.tsx
  *   tiles           Done, At work, Ready, Held by the graph, In review, Time
  *   Tickets taken   every take of every run, oldest first; Speculative stays on a ticket built
  *                   against an agreed contract even once its producer is done
  *   Up next         ready tickets in pickup order, then `Held by the graph · N` with each reason
  *
- * Every fact is the server's (`/api/runs` `groups`); ./run-group-text.ts words it.
+ * Every fact is the server's (`/api/runs`: `groups`, and the runs themselves for their states);
+ * ./run-group-text.ts words it.
  */
 import { Check, ChevronLeft, ChevronRight, Info, Pause, Square, X } from "lucide-react";
 import { useState } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { RunStatePill } from "@/components/autopilot/RunParts";
 import { Button } from "@/components/ui/button";
+import { milestoneDoing } from "@/lib/nav-status";
 import { clockText, durationText } from "@/lib/run-text";
 import { useRuns } from "@/lib/runs";
-import type { GroupedRun, MilestoneRunGroup, OverlapDecisionInput } from "@/lib/types";
+import type { GroupedRun, MilestoneRunGroup, OverlapDecisionInput, RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "@/settings/form/ConfirmDialog";
 import { AgentBadge, BlockHeading, GroupTicketChip, OverlapCue, OverlapsTag, RunDot, SpeculativeCue, WorkspaceTile } from "./autopilot-parts";
@@ -32,19 +35,21 @@ import { timeOfDay } from "./autopilot-text";
 import { decideAndRefresh, pauseGroupAndRefresh, stopGroupAndRefresh, usePendingAct } from "./group-actions";
 import { OverlapPanel } from "./OverlapPanel";
 import {
+  PANEL_WORD,
   absentNote,
   andList,
   groupPill,
   groupTiles,
   groupTitle,
   heldByGraphLabel,
+  idleText,
+  panelTitle,
   secondsText,
   speculativeTitle,
   startedLine,
   streamOrder,
   takenInOrder,
   takenOutcome,
-  workingHeader,
 } from "./run-group-text";
 
 type OpenTicket = (workspace: string, ref: string) => void;
@@ -196,7 +201,7 @@ function AbsentWorkspaces({ group }: { group: MilestoneRunGroup }) {
   );
 }
 
-function WorkingRow({ run, open, onOpenRun }: { run: GroupedRun; open?: OpenTicket; onOpenRun?: (runId: string) => void }) {
+function WorkingRow({ run, entry, open, onOpenRun }: { run: GroupedRun; /** The run as the page read it; absent when it is in a workspace the page does not read. */ entry?: RunEntry; open?: OpenTicket; onOpenRun?: (runId: string) => void }) {
   const ticket = run.currentTicket;
   const streamWorkspace = run.stream?.workspace ?? run.workspace;
   return (
@@ -227,8 +232,8 @@ function WorkingRow({ run, open, onOpenRun }: { run: GroupedRun; open?: OpenTick
             ))}
           </>
         ) : (
-          <span className="text-body text-text-tertiary" data-group-picking="">
-            {run.state === "paused" ? "Paused" : "Picking the next ticket"}
+          <span className="text-body text-text-tertiary" data-group-idle="">
+            {idleText(run, entry)}
           </span>
         )}
       </span>
@@ -240,16 +245,17 @@ function WorkingRow({ run, open, onOpenRun }: { run: GroupedRun; open?: OpenTick
 }
 
 function WorkingNow({ group, open, onOpenRun }: { group: MilestoneRunGroup; open?: OpenTicket; onOpenRun?: (runId: string) => void }) {
-  const pill = groupPill(group, useRuns().live);
+  const { live } = useRuns();
+  const { state, tone } = milestoneDoing(group, live);
   return (
-    <section data-group-working="" aria-label="Working now" className="flex flex-col gap-2 rounded-xl border bg-surface-sunken pt-3">
+    <section data-group-working="" aria-label={PANEL_WORD[state]} className="flex flex-col gap-2 rounded-xl border bg-surface-sunken pt-3">
       <p className={cn(EYEBROW, "px-4")}>
-        <RunDot tone={pill.tone} pulse={pill.tone === "ok"} />
-        <span>{workingHeader(group.runs.length)}</span>
+        <RunDot tone={tone} pulse={tone === "ok"} />
+        <span>{panelTitle(state, group.runs.length)}</span>
       </p>
       <ul className="m-0 list-none p-0">
         {streamOrder(group.runs).map((run) => (
-          <WorkingRow key={run.runId} run={run} open={open} onOpenRun={onOpenRun} />
+          <WorkingRow key={run.runId} run={run} entry={live.find((entry) => entry.run.id === run.runId)} open={open} onOpenRun={onOpenRun} />
         ))}
       </ul>
     </section>
