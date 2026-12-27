@@ -64,7 +64,7 @@ import { triageInbox } from "@/lib/inbox-triage";
 import { inboxReminders } from "@/lib/inbox-snooze";
 import { NOTHING_OPEN, readFlowsPlace, setFlowsPlace } from "@/lib/flows-place";
 import { leaving } from "@/lib/leave-guard";
-import { queueStatus } from "@/lib/nav-status";
+import { NO_QUEUE_STATUS, queueStatus } from "@/lib/nav-status";
 import { QueueStatusContext } from "@/lib/queue-status";
 import { FlowsWaitingContext, waitingInScope, type FlowsWaiting } from "@/lib/flows-waiting";
 import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
@@ -664,7 +664,7 @@ export function App() {
   const loadQueueSummary = useCallback((signal?: AbortSignal) => getQueueSummary(ws ? { ws } : {}, signal), [ws]);
   const queueRead = useResource(loadQueueSummary, [ws, version], onAuthError, ws, !startupResolved, { stable: true });
   const queueNow = useMemo(
-    () => queueStatus(queueRead.error ? [] : (queueRead.data?.workspaces ?? []), planWorkspace || null),
+    () => (queueRead.data && !queueRead.error ? queueStatus(queueRead.data, planWorkspace || null) : NO_QUEUE_STATUS),
     [queueRead.error, queueRead.data, planWorkspace],
   );
 

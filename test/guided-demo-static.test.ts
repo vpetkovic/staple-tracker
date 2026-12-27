@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {StaticDemoSession, demoReadKey, type StaticDemoNode} from '../scripts/demo/static-contract.js';
+import {describe, expect, it, vi} from 'vitest';
+import {EXPORTED_READS, StaticDemoSession, demoReadKey, type StaticDemoNode} from '../scripts/demo/static-contract.js';
 import type {DemoSnapshot} from '../scripts/demo/protocol.js';
 
 function fixture() {
@@ -11,6 +11,9 @@ function fixture() {
   }]));
   return {nodes, create: () => new StaticDemoSession(async id => nodes[id]!)};
 }
+
+/** The page's own read, by a path the Node-side compiler leaves alone: the module is the page's. */
+const API: string = '../src/ui/app/src/lib/api.js';
 
 describe('static site walkthrough navigation', () => {
   it('restores the conversation position and complete Back history', async () => {
@@ -71,6 +74,16 @@ describe('static site walkthrough navigation', () => {
     expect(new Set(selections.map(query => demoReadKey(change + query))).size).toBe(selections.length);
     expect(demoReadKey(change + '&for=APP-2&for=APP-3')).toBe(demoReadKey(change + '&for=APP-2,APP-3'));
     expect(demoReadKey('/api/flow-gates/check?ref=APP-2&blocks=checkpoints-met')).not.toBe(demoReadKey('/api/flow-gates/check?ref=APP-2'));
+  });
+
+  it('exports the queue’s numbers the navigation asks for, apart from the queue itself', async () => {
+    const {getQueueSummary} = await import(API) as {getQueueSummary: (params: {ws?: string}) => Promise<unknown>};
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (path: string) => { asked.push(path); return new Response('{}', {status: 200, headers: {'content-type': 'application/json'}}); });
+    try { await getQueueSummary({ws: 'launchpad'}); } finally { vi.unstubAllGlobals(); }
+    expect(asked).toHaveLength(1);
+    expect(new Set(EXPORTED_READS.map(path => demoReadKey(path)))).toContain(demoReadKey(asked[0]!));
+    expect(demoReadKey(asked[0]!)).not.toBe(demoReadKey('/api/queues?ws=launchpad&all=1&pickup=1'));
   });
 
   it('keeps the unified workflow’s plan and graph answers apart', () => {

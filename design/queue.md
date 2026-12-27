@@ -605,12 +605,14 @@ workspace and every write names its workspace and base. (Pinned by
 
 `GET /api/queues?summary=1` (also with `ws` and `pickup=1`) answers each plan in
 numbers instead, for the page's navigation: `{slug, prefix, planned, ready,
-active, waiting, next}`, with `next` `{ref, title, fromPlan, position}` or null.
+active, waiting, next}`, with `next` `{ref, title, fromPlan, position, ahead}` or null.
 The counts are the Queue page's: both call `queueSummary` in
 `src/core/queue-summary.ts`, so the rail's "8 ready" and the page's cannot
 disagree. `next` is what `/api/queue/next` hands an actor with no scope;
 `fromPlan` is false, and `position` null, for a pick from the open work after
-the plan. The resolver runs once per workspace, and other workspaces' members of
+the plan. `ahead` counts the plan's unfinished rows before the pick
+(`unfinishedAhead`, which the page's own "First in the order" asks too): 0 is
+first, whatever finished rows stand above it. The resolver runs once per workspace, and other workspaces' members of
 a milestone, which the listing shows and nothing counts, are not read.
 
 ## Worked example: STA-31 → STA-66 → STA-146

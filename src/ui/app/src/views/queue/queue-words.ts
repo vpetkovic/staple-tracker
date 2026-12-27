@@ -8,7 +8,7 @@ import type { SelectOption } from "@/components/ui/searchable-select";
 import { formatAgo, isStaleClaim } from "@/lib/claim";
 import type { EffectiveQueueRow, IssueKind, IssueRow, IssueStatus, QueueEntry, QueueRowCoordination, QueueView } from "@/lib/types";
 import { blockersOf } from "./queue-model";
-import { BUCKET_OF, type QueueBucket } from "../../../../../core/queue-summary";
+import { BUCKET_OF, unfinishedAhead, type QueueBucket } from "../../../../../core/queue-summary";
 
 export type Counts = Record<QueueBucket, number>;
 
@@ -321,7 +321,7 @@ function whyNextAlone(next: EffectiveQueueRow, skipped: readonly EffectiveQueueR
       : "No plan, so agents take open work in list order";
     return { wide: text, narrow: text };
   }
-  const ahead = skipped.filter((row) => row.eligibility !== "resolved" && !row.unqueued);
+  const ahead = unfinishedAhead(skipped);
   // A review ticket says why it is safe to take: it checks a ticket, which stays as it is.
   if (isReviewRow(next)) {
     const at = ahead.length === 0 ? "First in the order" : `#${next.position} in the order`;

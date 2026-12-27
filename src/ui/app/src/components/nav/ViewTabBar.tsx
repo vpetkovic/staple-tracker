@@ -267,7 +267,7 @@ function QueueSheetMark() {
 /** What the live runs come to, from the page's read. */
 function useAutopilotStatus(): AutopilotStatus {
   const { live, groups } = useRuns();
-  return autopilotStatus(liveScopes(live, groups));
+  return autopilotStatus(liveScopes(live, groups, { allWorkspaces: isAllWorkspaces(useSessionNav()) }));
 }
 
 /** Workspaces' mark in the sheet, as on the rail: the amber dot and how many need attention. */

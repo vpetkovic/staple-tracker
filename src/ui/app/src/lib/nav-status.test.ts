@@ -117,15 +117,35 @@ describe("several agents on a scope", () => {
 
   it("on one workspace's queue are one scope, named for the queue; each workspace's queue is its own", () => {
     const queue = (id: string, over: Agent = {}) => run(id, { scope: { kind: "queue" }, title: `Queue: work of ${id}`, ticket: `APP-${id}`, ...over });
-    expect(only(queue("1"))).toMatchObject({ title: "Queue: work of 1", target: "1" });
+    expect(only(queue("1"))).toMatchObject({ title: "Queue", sentence: "Working on APP-1 · Do APP-1", target: "1" });
     expect(only(queue("1"), queue("2"))).toMatchObject({ title: "Queue", agents: 2, aside: "2 at work", target: null });
     expect(liveScopes([queue("1"), queue("2", { workspace: "globex" })], [])).toHaveLength(2);
     expect(liveScopes([queue("1"), queue("2", { scope: { kind: "follow_ups" } })], [])).toHaveLength(2);
   });
+
+  it("names a queue with its workspace on All workspaces", () => {
+    const live = [run("1", { scope: { kind: "queue" }, at: 3 }), run("2", { scope: { kind: "queue" }, workspace: "globex", at: 2 }), run("3", { scope: { kind: "follow_ups" }, at: 1 }), run("4", { title: "Checkout", at: 0 })];
+    expect(liveScopes(live, [], { allWorkspaces: true }).map((scope) => scope.title)).toEqual(["acme queue", "globex queue", "acme follow-ups", "Checkout"]);
+    expect(liveScopes(live.filter((entry) => entry.workspace === "acme"), []).map((scope) => scope.title)).toEqual(["Queue", "Follow-ups", "Checkout"]);
+  });
 });
 
 describe("a milestone shared across workspaces", () => {
-  it("is worked or paused, never waiting, and opens its group", () => {
+  it("does what its runs do while the page holds every one of them", () => {
+    const at = (...agents: Agent[]) => liveScopes(agents.map((agent, i) => run(`g${i}`, { ...agent, workspace: i ? "globex" : "acme" })), [shared(agents.map((agent) => agent.ticket ?? null), { atWork: 5 })]);
+    // The one run on it waits: amber, and what it waits on, though the milestone reports active.
+    const stuck = at({ doing: "waiting", waitsOn: ["GLX-8"] });
+    expect(stuck).toHaveLength(1);
+    expect(stuck[0]).toMatchObject({ title: "Spring release", agents: 1, state: "waiting", aside: "Waiting", sentence: "Waiting on GLX-8", target: "group:repo:m-1" });
+    expect(autopilotStatus(stuck)).toMatchObject({ tone: "tight", line: "Waiting on GLX-8 · Spring release" });
+    expect(at({ doing: "waiting", waitsOn: ["GLX-8"] }, { doing: "paused" })[0]).toMatchObject({ state: "waiting", agents: 2 });
+    expect(at({ doing: "paused" }, { doing: "stopping", ticket: "GLX-5" })[0]).toMatchObject({ state: "paused", sentence: "Paused" });
+    expect(at({ doing: "stopping", ticket: "APP-2" }, { doing: "stopping" })[0]).toMatchObject({ state: "stopping", sentence: "Stopping after APP-2" });
+    // Its agents are the ones counted, not whoever else holds a ticket of the milestone.
+    expect(at({ doing: "waiting" }, { ticket: "GLX-5" })[0]).toMatchObject({ state: "working", aside: "1 at work", sentence: "1 at work · GLX-5" });
+  });
+
+  it("says what the milestone reports, worked or paused, while some of its runs are not on the page", () => {
     expect(liveScopes([], [shared(["APP-2", "GLX-5", null], { atWork: 2 })])).toEqual([{
       key: "group/repo:m-1",
       title: "Spring release",
@@ -138,8 +158,10 @@ describe("a milestone shared across workspaces", () => {
       startedAt: "2026-12-27T01:00:00.000Z",
     }]);
     expect(liveScopes([], [shared(["APP-2", null], { state: "paused" })])[0]).toMatchObject({ state: "paused", aside: "Paused", sentence: "Paused" });
-    // Its own runs are in the read too, one of them waiting: they are not listed again.
-    expect(liveScopes([run("g0", { doing: "waiting" })], [shared(["APP-2", null])])).toHaveLength(1);
+    // One of its two is, and waits: the other may be at work, so it is not said to wait. It is not listed again.
+    const partly = liveScopes([run("g0", { doing: "waiting" })], [shared(["APP-2", null])]);
+    expect(partly).toHaveLength(1);
+    expect(partly[0]!.state).toBe("working");
   });
 
   it("has no number to say between tickets, and with one agent is named by its ticket", () => {
@@ -181,7 +203,8 @@ describe("Autopilot's row", () => {
       run("wait", { doing: "waiting", waitsOn: ["APP-3"] }),
     );
     expect(many).toMatchObject({ count: 5, countText: "5 live", line: "1 waiting, 1 paused, 2 working, 1 stopping · Waiting on APP-3", soleRun: null });
-    expect(status(run("p", { doing: "paused" }), run("w")).line).toBe("1 paused, 1 working · Paused");
+    // With none waiting, the paused one by name: the count has said that it is paused.
+    expect(status(run("p", { doing: "paused", title: "Checkout: faster first load" }), run("w")).line).toBe("1 paused, 1 working · Checkout: faster first load");
     expect(status(run("s", { doing: "stopping" }), run("w")).line).toBe("1 working, 1 stopping");
   });
 
@@ -195,42 +218,54 @@ describe("Autopilot's row", () => {
 
 describe("Queue's row", () => {
   const plan = (slug: string, over: Partial<WorkspaceQueueSummary> = {}): WorkspaceQueueSummary => ({ slug, prefix: "APP", planned: 0, ready: 0, active: 0, waiting: 0, next: null, ...over });
-  const pick = (over: Partial<NonNullable<WorkspaceQueueSummary["next"]>> = {}) => ({ ref: "APP-12", title: "Draw the form", fromPlan: true, position: 1, ...over });
+  const pick = (over: Partial<NonNullable<WorkspaceQueueSummary["next"]>> = {}) => ({ ref: "APP-12", title: "Draw the form", fromPlan: true, position: 1, ahead: 0, ...over });
+  const read = (workspaces: WorkspaceQueueSummary[], ...failed: string[]) => ({ workspaces, failed: failed.map((workspace) => ({ workspace, message: "database is locked" })) });
 
   it("says how much of the plan is ready", () => {
-    expect(queueStatus([plan("acme", { planned: 12, ready: 8, active: 1, waiting: 2 })], "acme")).toEqual({ mark: "8 ready", warn: false, next: null });
+    expect(queueStatus(read([plan("acme", { planned: 12, ready: 8, active: 1, waiting: 2 })]), "acme")).toEqual({ mark: "8 ready", warn: false, next: null });
   });
 
   it("says none is ready while the plan holds open work, amber", () => {
-    for (const over of [{ planned: 3, waiting: 3 }, { planned: 1, active: 1 }]) expect(queueStatus([plan("acme", over)], "acme")).toMatchObject({ mark: "none ready", warn: true });
+    for (const over of [{ planned: 3, waiting: 3 }, { planned: 1, active: 1 }]) expect(queueStatus(read([plan("acme", over)]), "acme")).toMatchObject({ mark: "none ready", warn: true });
   });
 
   it("says nothing without a plan, with a finished one, or with none answered", () => {
-    expect(queueStatus([plan("acme", { next: pick({ fromPlan: false, position: null }) })], "acme")).toMatchObject({ mark: null, warn: false });
-    expect(queueStatus([plan("acme", { planned: 4 })], "acme")).toMatchObject({ mark: null, warn: false });
-    expect(queueStatus([], "acme")).toEqual({ mark: null, warn: false, next: null });
-    expect(queueStatus([plan("globex", { ready: 3 })], "acme").mark).toBeNull();
+    expect(queueStatus(read([plan("acme", { next: pick({ fromPlan: false, position: null }) })]), "acme")).toMatchObject({ mark: null, warn: false });
+    expect(queueStatus(read([plan("acme", { planned: 4 })]), "acme")).toMatchObject({ mark: null, warn: false });
+    expect(queueStatus(read([]), "acme")).toEqual({ mark: null, warn: false, next: null });
+    expect(queueStatus(read([plan("globex", { ready: 3 })]), "acme").mark).toBeNull();
   });
 
   it("names the next pick, where it stands, and when it is not in the plan", () => {
-    const next = (over = {}) => queueStatus([plan("acme", { next: pick(over) })], "acme").next;
+    const next = (over = {}) => queueStatus(read([plan("acme", { next: pick(over) })]), "acme").next;
     expect(next()).toEqual({ ref: "APP-12", title: "Draw the form", lead: "Next", why: "First in the order" });
-    expect(next({ position: 5 })).toMatchObject({ lead: "Next", why: "#5 in the order" });
+    expect(next({ position: 5, ahead: 2 })).toMatchObject({ lead: "Next", why: "#5 in the order" });
+    // Four finished rows stand above it: nothing left to do is ahead.
+    expect(next({ position: 5 })).toMatchObject({ why: "First in the order" });
     expect(next({ fromPlan: false, position: null })).toMatchObject({ lead: "Next, not in the plan", why: "Agents take open work when the plan has nothing ready" });
   });
 
   it("adds every plan up on All workspaces, and names no next pick there", () => {
-    const all = (...plans: WorkspaceQueueSummary[]) => queueStatus(plans, null);
+    const all = (...plans: WorkspaceQueueSummary[]) => queueStatus(read(plans), null);
     expect(all(plan("acme", { ready: 8, next: pick() }), plan("globex", { ready: 17 }), plan("initech", { waiting: 2 }), plan("hooli"))).toEqual({ mark: "25 ready", warn: false, next: null });
     expect(all(plan("acme", { waiting: 2 }), plan("hooli"))).toMatchObject({ mark: "none ready", warn: true });
     expect(all(plan("hooli", { next: pick({ fromPlan: false }) }), plan("acme", { planned: 2 }))).toEqual({ mark: null, warn: false, next: null });
   });
 
+  it("has no total while a workspace's read failed, and the others' own marks stay", () => {
+    const rest = [plan("acme", { waiting: 2 }), plan("globex", { ready: 3 })];
+    // Neither a low sum nor an untrue "none ready".
+    expect(queueStatus(read(rest, "api"), null)).toEqual({ mark: null, warn: false, next: null });
+    expect(queueStatus(read(rest.slice(0, 1), "api"), null)).toEqual({ mark: null, warn: false, next: null });
+    expect(queueStatus(read(rest, "api"), "globex").mark).toBe("3 ready");
+    expect(queueStatus(read(rest, "api"), "api").mark).toBeNull();
+  });
+
   it("puts the parts there are in one string", () => {
-    const at = (over: Partial<WorkspaceQueueSummary>) => queueHint(queueStatus([plan("acme", over)], "acme"));
-    expect(at({ ready: 8, next: pick() })).toBe("8 ready · next APP-12 Draw the form");
+    const at = (over: Partial<WorkspaceQueueSummary>) => queueHint(queueStatus(read([plan("acme", over)]), "acme"));
+    expect(at({ ready: 8, next: pick() })).toBe("8 ready · next: APP-12 Draw the form");
     expect(at({ waiting: 1 })).toBe("none ready");
-    expect(at({ next: pick({ fromPlan: false }) })).toBe("next APP-12 Draw the form");
+    expect(at({ next: pick({ fromPlan: false }) })).toBe("next, not in the plan: APP-12 Draw the form");
     expect(at({})).toBeNull();
   });
 });

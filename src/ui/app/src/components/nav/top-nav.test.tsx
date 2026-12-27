@@ -5,7 +5,8 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { ViewName } from "@/lib/session";
+import { SessionContext, type ViewName } from "@/lib/session";
+import { fakeSession } from "@/views/fake-session";
 import { NO_QUEUE_STATUS, autopilotStatus, liveScopes, type QueueStatus } from "@/lib/nav-status";
 import { QueueStatusContext } from "@/lib/queue-status";
 import { registerViewGate } from "@/lib/labs";
@@ -241,11 +242,13 @@ describe("the phone's tab bar", () => {
 describe("the More sheet's views", () => {
   const sheet = (over: Partial<Parameters<typeof MoreSheetRows>[0]> = {}, live: readonly RunEntry[] = [], groups: readonly MilestoneRunGroup[] = [], queue: QueueStatus = NO_QUEUE_STATUS) =>
     renderToStaticMarkup(
-      <RunsContext value={buildRunsState([...live], undefined, null, undefined, groups)}>
-        <QueueStatusContext value={queue}>
-          <MoreSheetRows view="tree" onChoose={noop} {...over} />
-        </QueueStatusContext>
-      </RunsContext>,
+      <SessionContext value={fakeSession()}>
+        <RunsContext value={buildRunsState([...live], undefined, null, undefined, groups)}>
+          <QueueStatusContext value={queue}>
+            <MoreSheetRows view="tree" onChoose={noop} {...over} />
+          </QueueStatusContext>
+        </RunsContext>
+      </SessionContext>,
     );
   const listed = (markup: string) => [...markup.matchAll(/data-more-(?:view|feature)="([^"]+)"/g)].map((match) => match[1]);
   const features: RailFeature[] = ["one", "two", "three", "four"].map((ref) => ({ workspace: "acme", ref, title: `Feature ${ref}`, percent: 25 }) as RailFeature);

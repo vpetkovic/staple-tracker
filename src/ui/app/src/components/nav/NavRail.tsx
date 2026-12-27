@@ -245,7 +245,7 @@ function useRailReads(): RailReads {
     badge: useInboxBadge(),
     live: runs.live,
     groups: runs.groups,
-    autopilot: autopilotStatus(liveScopes(runs.live, runs.groups)),
+    autopilot: autopilotStatus(liveScopes(runs.live, runs.groups, { allWorkspaces: isAllWorkspaces(useSessionNav()) })),
     queue: useQueueStatus(),
     pending: usePendingJoinRequests(),
     connections: useConnections(),
@@ -931,7 +931,7 @@ function IconRow({
             </span>
           </button>
         </TooltipTrigger>
-        <TooltipContent side="right" className="max-w-80">{hint ? `${label} · ${hint}` : label}</TooltipContent>
+        <TooltipContent side="right" className="max-w-80 break-words">{hint ? `${label} · ${hint}` : label}</TooltipContent>
       </Tooltip>
     </li>
   );
@@ -949,7 +949,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
   const workspaces = useWorkspaceAttention();
   const flows = useFlowsAttention();
   // What waits behind an icon, in words and as a mark on its corner: "Inbox · 23 waiting, 4 new",
-  // "Autopilot · 2 live · <what they do>", "Queue · 8 ready · next APP-12 <title>", "Workspaces · 2 need attention", "Flows · 1 needs you", and in words
+  // "Autopilot · 2 live · <what they do>", "Queue · 8 ready · next: APP-12 <title>", "Workspaces · 2 need attention", "Flows · 1 needs you", and in words
   // alone "Features · 3 in progress" (unified workflow).
   const markOf = (entry: NavItem): { hint?: string | null; corner?: ReactNode } => {
     if (entry.view === "attention") return { hint: inboxMarkWords(reads.badge), corner: badgeText ? <CountBadge text={badgeText} fresh={reads.badge.unseen > 0} data-nav-inbox-count /> : undefined };

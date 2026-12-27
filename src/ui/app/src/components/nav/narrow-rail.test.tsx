@@ -26,7 +26,7 @@ const { NO_QUEUE_STATUS } = await import("@/lib/nav-status");
 const { NavRail } = await import("./NavRail");
 import type { QueueStatus } from "@/lib/nav-status";
 import type { StapleSession, ViewName } from "@/lib/session";
-import type { AttentionRow, ProjectRow, RunEntry } from "@/lib/types";
+import type { AttentionRow, MilestoneRunGroup, ProjectRow, RunEntry } from "@/lib/types";
 
 const noop = () => {};
 
@@ -85,11 +85,11 @@ function inbox(keys: readonly string[], others: readonly string[] = []) {
   return { data: { rows, workspaces: ["staple", "pinecone"], failed: [], now: "2026-11-26T12:00:00.000Z" }, error: undefined, loading: false, reload: noop };
 }
 
-function narrow(over: Partial<StapleSession> = {}, keys: readonly string[] = [], runs: RunEntry[] = [], others: readonly string[] = [], queue: QueueStatus = NO_QUEUE_STATUS) {
+function narrow(over: Partial<StapleSession> = {}, keys: readonly string[] = [], runs: RunEntry[] = [], others: readonly string[] = [], queue: QueueStatus = NO_QUEUE_STATUS, groups: readonly MilestoneRunGroup[] = []) {
   return renderToStaticMarkup(
     <SessionContext.Provider value={session(over)}>
       <AttentionContext value={inbox(keys, others)}>
-        <RunsContext value={buildRunsState(runs)}>
+        <RunsContext value={buildRunsState(runs, undefined, null, undefined, groups)}>
           <QueueStatusContext value={queue}>
             <NavRail mode="narrow" />
           </QueueStatusContext>
@@ -185,7 +185,7 @@ describe("the narrow rail", () => {
     expect(idle).not.toContain("rounded-full");
     const working = narrow({}, [], [liveRun("a"), liveRun("b", "paused")]);
     expect(tag(working, "data-nav-autopilot-live")).toContain("var(--plain-ok-fg)");
-    expect(button(working, "autopilot")).toContain('aria-label="Autopilot, 2 live · 1 paused, 1 working · Paused"');
+    expect(button(working, "autopilot")).toContain('aria-label="Autopilot, 2 live · 1 paused, 1 working · Run b"');
     expect(tag(narrow({}, [], [liveRun("b", "paused")]), "data-nav-autopilot-live")).toContain("var(--plain-tight-fg)");
     expect(working).not.toContain("data-nav-run=");
   });
@@ -193,7 +193,7 @@ describe("the narrow rail", () => {
   it("says Queue's count and next pick in its name, and draws no mark on the icon", () => {
     const row = (queue: QueueStatus) => /<button[^>]*data-nav-item="view:queue"[\s\S]*?<\/button>/.exec(narrow({}, [], [], [], queue))![0];
     const ready = row({ mark: "8 ready", warn: false, next: { ref: "APP-12", title: "Draw the form", lead: "Next", why: "First in the order" } });
-    expect(ready).toContain('aria-label="Queue, 8 ready · next APP-12 Draw the form"');
+    expect(ready).toContain('aria-label="Queue, 8 ready · next: APP-12 Draw the form"');
     expect(ready).not.toContain("data-nav-mark");
     expect(row(NO_QUEUE_STATUS)).toContain('aria-label="Queue"');
   });
@@ -202,6 +202,17 @@ describe("the narrow rail", () => {
     const three = ["a", "b", "c"].map((id) => liveRun(id));
     for (const entry of three) entry.run.scope = { kind: "issue", issueId: "epic", identifier: "APP-7" };
     expect(button(narrow({}, [], three), "autopilot")).toMatch(/aria-label="Autopilot, 1 live/);
+    // Nor the runs of a milestone shared across workspaces.
+    const apart = ["x", "y"].map((id) => liveRun(id));
+    const shared = { groupKey: "repo:m-1", state: "active", startedAt: "2026-11-26T12:00:00.000Z", milestone: { title: "Spring release" }, workspaces: [], tiles: { atWork: 2 }, runs: apart.map((entry) => ({ runId: entry.run.id, currentTicket: null })) } as unknown as MilestoneRunGroup;
+    expect(button(narrow({}, [], apart, [], NO_QUEUE_STATUS, [shared]), "autopilot")).toMatch(/aria-label="Autopilot, 1 live · 2 at work · Spring release"/);
+  });
+
+  it("names a queue with its workspace on All workspaces, and plainly in one", () => {
+    const queue = liveRun("q");
+    queue.run.scope = { kind: "queue" };
+    expect(button(narrow({ ws: "" }, [], [queue]), "autopilot")).toContain("Working · staple queue");
+    expect(button(narrow({ ws: "staple" }, [], [queue]), "autopilot")).toContain("Working · Queue");
   });
 
   it("draws no sub-rows and no row actions: no projects, no New project", () => {
