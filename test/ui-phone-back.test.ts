@@ -184,9 +184,18 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
       await expect.poll(() => p.evaluate(() => document.activeElement?.getAttribute("data-view-tab"))).toBe("more");
       await expect.poll(() => overlayIds(p)).toBe(0);
     }
-    // A pull inside the rows is not one on the sheet.
-    await tap(p, '[data-view-tab="more"]');
+    // Opened from the keyboard, the focus is on Close, not on the dark-mode switch before it.
+    await p.locator('[data-view-tab="more"]').press("Enter");
     await settle(p);
+    expect(await p.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe("Close");
+    // The pull is taken away with the finger still down: the sheet settles, and is not left where it was.
+    const at = await top();
+    await p.evaluate(() => addEventListener("pointermove", ({ pointerId }) => document.querySelector("[data-sheet-handle]")!.releasePointerCapture(pointerId), { once: true }));
+    const taken = await drag(p, "[data-sheet-handle]", 120);
+    await settle(p, 220);
+    expect(await top()).toBeCloseTo(at, 0);
+    await taken();
+    // A pull inside the rows is not one on the sheet.
     await (await drag(p, '[data-more-view="graph"]', 120))();
     expect(await count(p, sheet)).toBe(1);
     expect(viewOf(p)).toBe("tasks");
@@ -303,8 +312,9 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
     ];
     for (const [trigger, surface] of cases) {
       await tap(p, trigger);
+      // The palette is a chunk of its own, loaded on its first opening.
+      await p.locator(surface).first().waitFor();
       await settle(p);
-      expect(await count(p, surface), `${trigger} opens`).toBeGreaterThan(0);
       await back(p);
       expect(await count(p, surface), `${trigger} closes on Back`).toBe(0);
       expect(viewOf(p)).toBe("tasks");
