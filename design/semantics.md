@@ -169,6 +169,11 @@ its descendants' are never counted twice in one ancestor total. The depth-1
 `childrenEstimatedSeconds` keeps its meaning beside it; the recursive figure is
 `subtreePlan` (see [Estimates vs actuals](cli.md#estimates-vs-actuals)).
 
+A **voided** child is no child ([Voided records](#voided-records)): it is on no rung. A
+parent whose only children were voided is back at rung 0, but it holds a status
+derivation gave it from work that should never have existed, so it returns to the start
+of the workable band, as when its last child moves away. A status a person set stays.
+
 The automatic close does not replace the summary. `children_complete` still
 fires when the last child lands (before the close, so the wake is never
 swallowed), and it is the cue to write what shipped.
@@ -552,16 +557,238 @@ AND gate_requested, in that order"*, *"emits status_changed and gate_approved"*,
 and request-changes all keep timing exact"*, *"parked time is not billed as
 active time"*.)
 
+## Voided records
+
+Cancelled means decided against, and stays readable as context. **Voided** means the
+record should never have existed: a person takes it, and everything under it, out of
+what agents read, in one write with a reason, and can put all of it back
+(`src/core/void-store.ts`, workspace migration 039). [What readers show](#what-readers-show)
+says what "out of what agents read" means.
+
+- **One write, one root.** Every row of the subtree gets `voided_at`, `voided_by`,
+  `void_reason` and `void_root`, the id of the record that was named. Work cancelled
+  before goes with it. A record voided on its own before keeps its own void.
+- **Status.** A ticket or an epic moves to the first status of the cancelled category. An
+  idea's status never moves, so a voided idea keeps it. Horizons and milestones are refused.
+- **What it was is on the row.** `void_prior` holds the status, whether derivation owned it,
+  the blocked descriptor, its assignee, and everything elsewhere that named the record: `blocks` edges,
+  its queue entry, milestone memberships and references, criterion evidence that cites it,
+  plan links and idea blockers in both directions, its horizon, and its cross-workspace
+  links. Each is taken out where it was, and kept once. Restoring reads these columns and
+  never `events`, which do not replicate, so any device can restore, one that joined by
+  snapshot included.
+- **Only what nobody acted on.** Refused with `validation`, naming every reason on every
+  record, when anything in the subtree is claimed, leased here, started (`started_at`, or an
+  active or review status), done, behind a pending or sent-back gate, under a stand-in `+`
+  number, on a branch (recorded, or named by a branch-pointer comment), linked to an external
+  issue or pull request, in a live run (its scope, or a ticket it took), or has an open
+  attempt. So is anything with a typed dependency or a source agreement, and anything a
+  ticket or a milestone checkpoint of another workspace on this machine depends on, which is
+  named. The whole subtree is asked, a record voided on its own before and the work under it
+  included, though that record keeps its own void. One voided on another device and open again
+  here is in the way too: it is in sight, and would stay so under a voided parent.
+- **A flow set on it rests.** It reads as retired while the record is voided and is back with it.
+  That is read off the record, so nothing of the flow is taken out or kept ([flows](sync.md#flows)).
+- **Nothing writes to it but a restore.** `requireTarget`, the one door every write goes
+  through, refuses a voided record, always. So do the writes that never asked it (a
+  branch, an external link, a run over it, an overlap decision, evidence that cites it), and
+  so does a new link to it from another workspace. The exceptions take a leftover away rather
+  than write to the record: removing its row from a queue or a milestone another device added
+  it to, and giving up a claim or a lease on it, which is also how a run that holds it stops.
+- **Restoring** takes the record that was named, not one beneath it, and brings back every
+  row with that root. Statuses come back, a removed one as where its tickets went; epics
+  re-derive. Everything taken out returns where both ends still stand, and the answer names
+  what could not. An edge whose other end is voided too passes to that record, and comes back
+  with it. An epic of the plan comes back under the idea it sat under. Refused: a scaffolded task whose idea is an idea again, or whose scaffold has been
+  [undone](plan.md#undoing-a-scaffold). That is decided by the generation in the task's origin
+  against the idea's `scaffold_generation` (`undoneScaffoldOf`), never by what is voided now.
+  Restoring the idea, or the epic scaffolded from it again, passes such tasks over, although they
+  share its root. A claim that lost to the void leaves nothing: the claim, its
+  start and its assignee go, and the assignee it had comes back.
+- **What it counts for.** Nothing. A parent whose only children were voided is an individual
+  ticket again: it may be held, and there is nothing under it to gate; converting it into an
+  idea leaves them behind, voided. In the plan a voided idea counts as a dropped one does, for
+  its umbrella, the shaped gate and its horizon's status and progress
+  ([plan.md](plan.md#accounting)).
+- **Its status stays a cancelled one.** Removing or recategorizing the status a void moved it
+  to sends it to the workspace's first cancelled status that remains, whatever
+  `--migrate-to` says of the rest, on every device.
+- **The hub is another database**, so its links are removed and restored after the write,
+  at best effort, and what failed is said.
+- **A person's.** Voiding and restoring need a person (`--person`, the web UI, the ticket
+  card's buttons) and the `retraction` experiment. The refusal of writes, the sync of these
+  columns and `doctor` never depend on the experiment.
+- **Two devices.** Who, why and what it was travel with `voided_at` as one decision
+  ([sync.md](sync.md#retractions)). One device voiding what another claims offline leaves
+  `voided_at` on an open row: that is shown, never hidden (`voidConflictSql`), refuses writes,
+  and is named by `staple doctor` until a person settles it. Nobody is handed it: pickup,
+  strict order and runs step over it as `voided_conflict` ([queue.md](queue.md)), and a run
+  that was working it records it as failed and gives the claim back.
+
+`issue_voided` and `retraction_restored` name the status they left the record on, so its
+timing replays exactly.
+
+### What readers show
+
+One predicate decides it, `visibleSql` in `src/core/visibility.ts`: a row is hidden when
+`voided_at` is set and it reads as voided, that is, nobody holds a claim on it and it is an
+idea or in a status of the cancelled category. Every core reader filters on it inside the query it already makes, so it
+costs no statement of its own, and none writes its own `voided_at IS NULL`.
+
+- **Always on.** It never asks whether the `retraction` experiment is on. Turning that off
+  brings nothing back.
+- **Left out of** lists and searches, the tree, graphs and boards, the inbox, attention, the
+  queue (plan, effective order, scopes) and gate checklists; of what is
+  read with another ticket: its ancestors, children, blockers, dependents, findings and origin,
+  sparked ideas, timing, plan, connections and source users, branch and pull requests; of the instructions a ticket inherits (a
+  voided ancestor is passed over, the one above it still reaches); of milestones (members,
+  progress, pace, references, criterion evidence) and runs (the scope, and the tickets a goal
+  run created, whose place under its cap comes back); of what a run says it took, stopped on or
+  is over (a list leaves the record out, a sentence says "a voided record"); of thread cards, project counts,
+  `show_about`, usage by harness, the poll fingerprint's count, and the check for work an
+  external issue already has; of the plan (its records, rollups, horizons and their steps,
+  features, and the plan files, where a voided import reads as never imported) and of plan
+  comparison, forecasts, calibration, timing quality and analytics, which take a voided ticket's
+  attempts, comments, documents and files out with it.
+- **An open or claimed row is shown.** `voided_at` beside an open status is two devices
+  disagreeing, and somebody may be working on it. It is listed like any other and handed to
+  nobody. A claim shows it whatever its status: where the void won the status, the ticket stays
+  in sight until its holder releases it, or anyone does with `--if-stale`, which leaves the
+  status as it is.
+- **What sits under a voided record is shown.** Filed there on another device, it is not voided
+  itself. The tree, the plan, the queue's scopes, runs and a milestone's members put it under the
+  nearest ancestor shown, or at the top. It adds nothing to that ancestor's status, estimates or time.
+- **By its own ref it still reads.** `show`, `idea show`, `get_task`, `get_idea`, `/api/issue`,
+  `/api/plan-idea` and the ticket card answer
+  for a voided record that is named, lead with the void, and offer the restore: hiding it
+  there would leave a person no way back. What they list beside it is filtered as anywhere else.
+- **`--voided` asks for them.** `ls`, `tree`, `board` and `inbox`, and `voided` on `list_tasks`,
+  list the voided records instead of the rest, whatever their status and ideas included, each
+  with who, when, why and with which record. `idea ls --voided` and `voided` on `list_ideas` list
+  the voided plan records; `/api/issues?voided=1` the voided tickets and `/api/plan?voided=1` the
+  voided plan records (and with the unified workflow the voided plain epics, `voidedEpics`), which
+  is what the web UI's **Show voided** draws. `--all` keeps its
+  meaning, done and cancelled work, and never lists one.
+- **Feeds keep the void.** `events`, `events_since` and `/api/events` leave out what happened to
+  a voided record, all but `issue_voided`, which tells a reader that already took it in to drop
+  it. The rows stay, and a record's own timeline shows them. **An event of a record that stands is
+  never filtered or rewritten, and may name a voided one**: `idea_blocked`, `blockers_changed`,
+  `idea_linked` and `milestone_member_added` say what was done to the record they are about, and
+  are its audit trail. The hub's feed holds no such trail of its own, so it and the hub's list of
+  links leave out what names one.
+- **Positions count what is shown.** An entry or a member left over from another device has no
+  position, a reorder does not ask for it, and removing it (or pruning the queue) still works.
+- **Older databases.** A sibling workspace opened read-only may predate `voided_at`. The
+  predicate is then true of every row: nothing there is voided.
+
+`test/voided-read-channels.test.ts` holds every reader to this at once: what it names, and the
+figures it shows, which are the same after a void as before the mistake was made. It takes the
+commands with their verbs, every tool and every GET route from the code, so a new one fails it until
+it is classified there, and it runs each command that writes with nothing to write, so a read inside
+one is found.
+
+What counts rows to protect them still counts these: how many tickets hold a status or a kind,
+before one is removed.
+
 ## Revisioned documents
 
 Documents are keyed per issue (`plan`, `notes`, `worklog`, …) and revisioned.
 Writes take a `baseRevision` for optimistic concurrency; a stale base is a
 `revision_conflict`, the one tracker-write error worth retrying (the others are
 cloud sync's `rate_limited`, `unavailable` and `offline`; see
-[sync.md](sync.md#error-taxonomy)). Any revision can be restored.
+[sync.md](sync.md#error-taxonomy)). Any revision can be restored: its body and its
+`instructions` flag are written forward as a new revision.
 
 This is the `plan.md` replacement: the plan lives *with* the ticket, so the
 agent that inherits the ticket inherits the plan.
+
+### Taking a document back
+
+Revert, retract and restore (`src/core/document-retraction.ts`, the Labs experiment
+`retraction`) each write **one new revision and change no old one**. Every read and every device
+learns of them as it learns of any revision, and the history keeps what was wrong.
+
+- **Revert** copies revision N's body and `instructions` flag forward, with a reason.
+- **Retract** writes an empty body with `retracted = 1` and `instructions = 0`; the change summary is
+  the reason. **A document is retracted while its head revision is**, and then it reads as absent:
+  no `get_document`, no list, no search, no plan section, no milestone evidence, no instruction
+  for anything beneath. A scaffold writes a retracted `plan` anew. Reading an old revision by its
+  number still works, and says the document is retracted.
+- **Restore** copies the newest revision that is not a retraction, forward. The record may have
+  changed under it (a ticket became an idea, whose `questions` are a checklist): a text that no longer
+  fits is refused and stays retracted. Retracting one is always allowed. It reads the revisions,
+  never the events: a device that joined from a snapshot has none.
+
+**Sync first.** Connected, a device refuses one of these (`validation`, `assertPlaced`) while its own
+work on the key is unplaced: not sent, or sent and not read back past
+([Two revisions written as one number](sync.md#conflicts-are-preserved-never-resolved-silently)).
+It may not name such a revision, whose number can still move. And it may not write the body and
+author one already has: the log takes the two for one sent twice, and every retraction by one person
+is the same empty body, so a second retraction was dropped and the text instructed again.
+`sameRevision` stays as it is, on the client and in the service.
+
+A later write on the key is a new head, so it takes the retracted document's place. It is a new
+document: it starts without the old one's title, sent as `""` because a null title keeps the title
+a device holds. That holds
+across devices too: of a retraction and a revision written at the same time, the one the log
+places last is the head on every device.
+
+**Whose it is.** The person may do all three; a restore is only theirs. An agent may revert or
+retract on a ticket it holds, when it wrote the head revision, and never undo another's work: every
+revision a revert would pass over, or every revision of a retracted key, must be its own. Nobody
+holds an idea, so an idea's documents are the person's. The keys the plan layer writes itself are
+refused for everybody (`PlanStore.assertDocumentWrite`).
+
+**The experiment gates the writes only.** Reading, hiding, sync and `--retracted` are the same
+with it off, so turning it off never shows a retracted document again. The plain restore of an
+old revision, which takes no reason, predates the experiment and is behind none; it refuses a
+document that is retracted.
+
+### Retracting an actor's work
+
+`src/core/actor-retraction.ts`, the same experiment: everything one actor wrote in a time window,
+taken back in one write. **It is a composition and adds no inverse of its own.** A record they created
+(`issues.created_by`) is voided, a comment (`comments.author`) retracted, a document whose head is
+theirs from the window (`document_revisions.author`) reverted or retracted, a scaffold they confirmed
+undone. There is no batch record: each piece is restored by its own restore, on any device.
+
+- **Found in replicated rows, never in `events`**, so a device that joined from a snapshot finds the
+  same. A scaffold is theirs when every task of the idea's current generation was created by them in the
+  window; one task that was not leaves the scaffold standing and their own tasks are voided one by one.
+  An epic with no task of its own, above sub-ideas scaffolded with it, is told by the `plan` revision
+  that scaffold wrote (`scaffold_promoted`, `scaffoldScope`).
+- **Covered once.** What is under a voided record goes with it, and so do comments and documents on it:
+  they are counted, not taken back again, so a restore of the record brings it back whole. Each root is a
+  void of its own (`VoidStore.writeEach`): `void_root` never names a batch. What they wrote on an undone
+  scaffold's tasks is counted apart (`onTasks`): those tasks are never restored, so it does not come back.
+- **What else is hidden is said** (`hidden`): every comment, document and file on a record that goes that is
+  not theirs from the window.
+- **A document goes back to the newest revision that is not theirs from the window.** A revision by
+  somebody else inside the window stays, and so does their own from before it. When that revision is a
+  retraction, or there is none, the document is retracted.
+- **Left, with why:** a head somebody else wrote since, their own head from after the window, a head that
+  is itself a retraction, the keys the plan layer writes, a comment that records a gate decision, a
+  milestone and a horizon. These have no inverse here and are not in the way.
+- **In the way:** every refusal of the void and unscaffold guards, a document that must sync first, a record
+  two devices disagree on. All are named by record, and any one refuses the write. A record under a
+  scaffold's task is one, whoever filed it, the actor included: voided with that task, no restore would
+  reach it.
+- **Left standing.** `except` names records that stand, one two devices disagree on included. What is above
+  one stands too. A scaffold is one thing they confirmed: when a task it made stands, wherever that was
+  moved, or a record under it does, all of it stands, what it wrote on its epic and tasks with it, and
+  so does what its other tasks sit under now. Each blocker says whether `except` clears it (`leave`), and
+  otherwise what has to happen first (`needs`): a refusal of a document or a comment is about writing to
+  the record, which leaving it standing does not change. A surface offers only what clears.
+- **One transaction.** The window is read again inside the write and compared with the preview's
+  fingerprint, which covers every item and its inverse; each record that goes or is an idea again as it
+  stands (`updated_at`, `status_version`), with every comment, document head, file, criterion mark and
+  recorded review on it, whoever wrote them; what blocks, what is left and the changes listed. A difference is `revision_conflict`; an empty fingerprint never passes.
+  Order: comments, documents, voids, scaffolds, because an epic that is an idea again takes no document
+  write in every state. The hub is another database, so its links are cut after the commit, best effort.
+- **`changes` is this device's event log** and says so in the answer (`CHANGES_DISCLOSURE`): only the kinds
+  a sync re-emits ([sync.md](sync.md#retractions)) reach another device, and none from before a snapshot.
+  A change made in the same instant as a record that goes is that record's own making, taken back with it.
+- **The person's**, like a void. An agent previews it (`retract_actor`).
 
 ## Duplicate and replay guards
 

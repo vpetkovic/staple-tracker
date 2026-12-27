@@ -7,6 +7,7 @@ import { parseFlow } from "./flows/stored-form.js";
 import type { FlowContext } from "./flows/validate.js";
 import { settingDefinition } from "./settings-registry.js";
 import type { WorkspaceStore } from "./store.js";
+import { visibleSql } from "./visibility.js";
 
 /** Whether publishing offers to move the tickets already in the flow. */
 const OFFER_BULK_MOVE = "flows.offerBulkMove";
@@ -34,12 +35,11 @@ export function flowEditorContext(store: WorkspaceStore, flowId?: string): FlowE
   };
 }
 
-/** Each label a ticket wears, once. A voided ticket's are nobody's, where this database can say one is. */
+/** Each label a ticket people see wears, once. */
 function labelsInUse({ db }: WorkspaceStore): string[] {
-  const voids = stmt(db, "SELECT 1 FROM pragma_table_info('issues') WHERE name = 'voided_at'").get() !== undefined;
   const rows = stmt(db, `SELECT DISTINCT each.value AS label FROM issues,
       json_each(CASE WHEN json_valid(issues.labels) THEN CASE json_type(issues.labels) WHEN 'array' THEN issues.labels ELSE '[]' END ELSE '[]' END) AS each
-      WHERE each.type = 'text'${voids ? " AND issues.voided_at IS NULL" : ""} ORDER BY each.value`).all() as Array<{ label: string }>;
+      WHERE each.type = 'text' AND ${visibleSql(db)} ORDER BY each.value`).all() as Array<{ label: string }>;
   return rows.map(({ label }) => label);
 }
 

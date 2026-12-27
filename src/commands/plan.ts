@@ -22,6 +22,9 @@ import { aKind } from "../core/plan.js";
 import { percentText } from "../core/plan-accounting.js";
 import { sparkedIdeaWords } from "../core/plan-provenance-words.js";
 import { unifiedWorkflowOn } from "../core/unified-workflow.js";
+import { unscaffoldPreviewText, unscaffoldedText } from "../core/unscaffold-words.js";
+import { voidedCues, voidedLine } from "../core/void-words.js";
+import type { WorkspaceStore } from "../core/store.js";
 
 const COMMON = {
   db: { type: "string" },
@@ -62,7 +65,7 @@ function planAndRootFor(values: { db?: string; ws?: string }) {
   const opened = resolveWorkspace({ db: values.db, ws: values.ws });
   const plan = opened.store.plan();
   plan.assertEnabled();
-  return { plan, root: workspaceRootOf(opened.dbPath) };
+  return { store: opened.store, plan, root: workspaceRootOf(opened.dbPath) };
 }
 
 const FILE_STATE_WORDS: Record<PlanFileView["state"], string> = { new: "new", imported: "imported", changed: "changed since import", ignored: "ignored" };
@@ -131,8 +134,10 @@ function horizonLine(horizon: HorizonView): string {
   return `${horizon.identifier.padEnd(9)} ${horizon.name.padEnd(24)} ${(horizon.date ?? "no date").padEnd(10)} ${horizon.state.padEnd(8)} ${String(leaves).padStart(3)} ${leaves === 1 ? "idea" : "ideas"}${parents}${progress}${risk ? `  ${risk}` : ""}${run}${horizon.awaitingApproval ? "  waiting for your approval" : ""}`;
 }
 
-function printDetail(detail: IdeaDetail): void {
+function printDetail(store: WorkspaceStore, detail: IdeaDetail): void {
   const { idea } = detail;
+  const voided = voidedLine(store, { id: idea.id, identifier: idea.identifier ?? idea.number ?? idea.id, voided: idea.voided });
+  if (voided !== null) console.log(voided);
   console.log(`${[idea.identifier, idea.number].filter((ref) => ref !== null).join(" · ") || `idea ${idea.id}`} · ${idea.title}`);
   console.log(`state ${idea.state} · stage ${idea.stage} · maturity ${idea.maturity} · horizon ${detail.horizon?.name ?? "unscheduled"}${detail.parent ? ` · part of ${detail.parent.identifier ?? detail.parent.title}` : ""}`);
   console.log(`planned ${idea.planned.start ?? "—"} → ${idea.planned.target ?? "—"}${idea.baseline ? ` · baseline ${idea.baseline.start ?? "—"} → ${idea.baseline.target ?? "—"}` : ""}`);
@@ -231,6 +236,9 @@ export function runIdeaCommand(rest: string[]): void {
       research: { type: "boolean" },
       "dismiss-proposal": { type: "boolean" },
       classified: { type: "boolean" },
+      voided: { type: "boolean" },
+      reason: { type: "string" },
+      expect: { type: "string" },
     },
   });
   const [sub = "ls", first, ...others] = positionals;
@@ -241,22 +249,27 @@ export function runIdeaCommand(rest: string[]): void {
   if (values["sparked-by"] !== undefined && sub !== "new") {
     throw new StapleError("validation", "--sparked-by goes with staple idea new: an idea names the ticket that sparked it when it is captured.");
   }
-  const { plan, root } = planAndRootFor(values);
+  if (values.voided && sub !== "ls") throw new StapleError("validation", "--voided goes with staple idea ls: it lists the voided ideas instead of the rest.");
+  if ((values.reason !== undefined || values.expect !== undefined) && sub !== "unscaffold") throw new StapleError("validation", "--reason and --expect go with staple idea unscaffold.");
+  const { store, plan, root } = planAndRootFor(values);
+  // Asked before the name: with the experiment off, setting a name first would be for nothing.
+  if (sub === "unscaffold") store.assertLabFlag("retraction");
   const { actor, options } = writer(values.person);
   const show = (ref: string) => {
     const detail = plan.detail(ref);
     if (values.json) console.log(JSON.stringify(detail));
-    else printDetail(detail);
+    else printDetail(store, detail);
   };
 
   switch (sub) {
     case "ls": {
-      const view = plan.view();
+      const view = plan.view({ voided: values.voided });
       let ideas = values.horizon ? ideasOnHorizon(view, values.horizon) : view.ideas;
       if (values.maturity) ideas = ideas.filter((idea) => idea.maturity === values.maturity);
       if (values.json) return console.log(JSON.stringify(ideas));
-      if (ideas.length === 0) return console.log("no ideas");
-      for (const idea of ideas) console.log(ideaLine(idea, view));
+      if (ideas.length === 0) return console.log(values.voided ? "(nothing is voided)" : "no ideas");
+      const cues = voidedCues(store, ideas);
+      for (const idea of ideas) console.log(`${ideaLine(idea, view)}${cues.get(idea.id) ?? ""}`);
       return;
     }
     case "new": {
@@ -431,6 +444,17 @@ export function runIdeaCommand(rest: string[]): void {
       }
       return;
     }
+    case "unscaffold": {
+      const ref = need(first, "an idea or epic reference");
+      if (!values.person) {
+        const preview = store.unscaffolds().preview(ref);
+        console.log(values.json ? JSON.stringify({ unscaffolded: false, ...preview }) : unscaffoldPreviewText(preview));
+        process.exitCode = 2;
+        return;
+      }
+      const result = store.unscaffolds().unscaffold(ref, { reason: values.reason ?? "", expect: values.expect }, actor, options);
+      return console.log(values.json ? JSON.stringify({ unscaffolded: true, ...result }) : unscaffoldedText(result));
+    }
     case "import": {
       const path = need(first, "a file to import (.md, .html or .jsx)");
       const result = plan.importPlan(
@@ -471,7 +495,7 @@ export function runIdeaCommand(rest: string[]): void {
       throw new StapleError("validation", `Unknown idea files verb "${verb}". Use: ls, import, ignore, unignore`);
     }
     default:
-      throw new StapleError("validation", `Unknown idea verb "${sub}". Use: ls, new, show, set, propose, plan, task, promote, scaffold, import, files, convert, adopt, unlink, block, unblock, ask, resolve, defer, decide, reset-baseline`);
+      throw new StapleError("validation", `Unknown idea verb "${sub}". Use: ls, new, show, set, propose, plan, task, promote, scaffold, unscaffold, import, files, convert, adopt, unlink, block, unblock, ask, resolve, defer, decide, reset-baseline`);
   }
 }
 

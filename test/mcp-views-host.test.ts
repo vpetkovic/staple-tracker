@@ -134,12 +134,15 @@ describe("the views over MCP", () => {
       labs: [
         { id: "unifiedWorkflow", scope: "computer", stage: "experimental", title: "Unified workflow", effective: false, source: "default", stored: null },
         { id: "coordination", scope: "workspace", stage: "experimental", title: "Cross-workspace coordination", effective: false, source: "default", stored: null, ws: slug },
+        { id: "retraction", scope: "workspace", stage: "experimental", title: "Retract mistaken output", effective: false, source: "default", stored: null, ws: slug },
       ],
       views: [
         { name: "about", uri: "ui://staple/about" },
         { name: "ticket", uri: "ui://staple/ticket" },
         { name: "progress", uri: "ui://staple/progress" },
         { name: "queue", uri: "ui://staple/queue" },
+        { name: "unscaffold", uri: "ui://staple/unscaffold" },
+        { name: "retract", uri: "ui://staple/retract" },
         { name: "thread", uri: "ui://staple/thread" },
       ],
     });
@@ -152,7 +155,7 @@ describe("the views over MCP", () => {
     expect(text).toContain(`staple ${version}`);
     expect(text).toContain(`Workspace ${slug} (${prefix}): 3 tickets: 1 todo, 1 in progress, 1 done.`);
     expect(text).toContain(`coordination off (${slug})`);
-    expect(text).toContain("Views: about (ui://staple/about), ticket (ui://staple/ticket), progress (ui://staple/progress), queue (ui://staple/queue), thread (ui://staple/thread).");
+    expect(text).toContain("Views: about (ui://staple/about), ticket (ui://staple/ticket), progress (ui://staple/progress), queue (ui://staple/queue), unscaffold (ui://staple/unscaffold), retract (ui://staple/retract), thread (ui://staple/thread).");
     expect(() => JSON.parse(text)).toThrow();
   });
 });

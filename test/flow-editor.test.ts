@@ -34,8 +34,7 @@ describe("the editor's context", () => {
     const [kept, voided, odd] = [["ui"], ["secret"], ["x"]].map((labels) => store.createIssue({ title: `Wears ${labels[0]}`, labels }).id) as [string, string, string];
     store.db.prepare("UPDATE issues SET labels = ? WHERE id = ?").run('{"a":"object"}', odd);
     expect(flowEditorContext(store).labels).toEqual(["secret", "ui"]);
-    store.db.exec("ALTER TABLE issues ADD COLUMN voided_at TEXT");
-    store.db.prepare("UPDATE issues SET voided_at = '2026-12-01T00:00:00.000Z' WHERE id = ?").run(voided);
+    store.db.prepare("UPDATE issues SET voided_at = '2026-12-01T00:00:00.000Z', status = 'cancelled' WHERE id = ?").run(voided);
     expect(flowEditorContext(store).labels).toEqual(["ui"]);
     store.db.prepare("UPDATE issues SET labels = 'no json' WHERE id = ?").run(kept);
     expect(flowEditorContext(store).labels).toEqual([]);

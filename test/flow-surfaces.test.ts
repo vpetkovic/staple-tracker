@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createFlow } from "../src/core/flow-store.js";
+import type { Stage } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
@@ -104,6 +105,54 @@ describe("a flow from the first copy to what a ticket follows", () => {
     const shown = await cliJson("show", ticket);
     expect(JSON.stringify(shown)).not.toMatch(/flow/i);
     expect(JSON.stringify((await http(`/api/issue?ref=${ticket}&ws=${WS}`)).body)).not.toContain(flow);
+  }, 60_000);
+});
+
+describe("a stage a version removed", () => {
+  it("does not come back under its old id, on the CLI, over MCP or over HTTP, unless a person restores it", async () => {
+    const { flow: { id, revision: first } } = await cliJson("flow", "duplicate", "staple-default", "--name", "Lint too");
+    const revision = async () => (await mcpRead("show", { flow: id })).revision as string;
+    const [start, build, ...rest] = buildAndReview.stages as [Stage, Stage, ...Stage[]];
+    /** Build, then a stage of this id and name, then what followed Build. */
+    const having = (stageId: string, name: string) => serializeFlow({ ...buildAndReview, name: "Lint too", stages: [start, { ...build, outcomes: build.outcomes.map((each) => ({ ...each, to: stageId })) }, { ...build, id: stageId, name }, ...rest] });
+    const put = (stored: string) => {
+      const path = join(home, "put.json");
+      writeFileSync(path, stored);
+      return path;
+    };
+    const draft = async (stored: string, ...args: string[]) => cli("flow", "draft", id, "--put", put(stored), "--base", await revision(), "--json", ...args);
+    const publish = async (note: string) => cliJson("flow", "publish", id, "--base", await revision(), "-m", note, "--person");
+
+    // v1 is without it, v2 adds it, v3 drops it.
+    await cliJson("flow", "draft", id, "--put", put(named("Lint too")), "--base", first);
+    await publish("One");
+    expect((await draft(having("lint", "Lint"))).status).toBe(0);
+    await publish("Two");
+    expect((await draft(serializeFlow({ ...buildAndReview, name: "Lint too", fields: { ...buildAndReview.fields, roundCap: 6 } }))).status).toBe(0);
+    await publish("Three");
+
+    // v4 would have it again, as something else.
+    const again = having("lint", "Load test");
+    const before = await revision();
+    const refused = { code: "validation", message: expect.stringMatching(/"Load test" has the id "lint", which a stage of v2 had.*Give it a new id/), detail: { stage: "lint" } };
+    for (const args of [[], ["--person"]]) {
+      const onCli = await draft(again, ...args);
+      expect([onCli.status === 0, cliEnvelope(onCli)]).toMatchObject([false, refused]);
+    }
+    for (const action of ["draft", "propose"]) {
+      expect(mcpEnvelope(await tool("flow_write", { action, flow: id, stored: again, note: "Load", baseRevision: before })), action).toMatchObject(refused);
+    }
+    expect(await post({ action: "draft", flow: id, stored: again, baseRevision: before, person: true })).toMatchObject({ status: 409, body: refused });
+    expect(await revision()).toBe(before);
+
+    // Under an id of its own it is saved and published, and the stages that stayed keep theirs.
+    expect((await draft(having("load-test", "Load test"))).status).toBe(0);
+    expect((await publish("Four")).version.number).toBe(4);
+
+    // Restored it is the stage it was: it is changed, saved and published under its id.
+    await cliJson("flow", "restore", id, "2", "--base", await revision(), "--person");
+    expect((await draft(having("lint", "Lint everything"), "--person")).status).toBe(0);
+    expect((await publish("Five")).version.number).toBe(5);
   }, 60_000);
 });
 

@@ -47,6 +47,9 @@ const SOURCES = {
   QueueStore: "src/core/queue-store.ts",
   ProjectStore: "src/core/project-store.ts",
   PlanStore: "src/core/plan-store.ts",
+  VoidStore: "src/core/void-store.ts",
+  UnscaffoldStore: "src/core/unscaffold.ts",
+  ActorRetractionStore: "src/core/actor-retraction.ts",
 } as const;
 type StoreName = keyof typeof SOURCES;
 
@@ -76,9 +79,11 @@ const READS: Record<StoreName, readonly string[]> = {
     "readScope", "inScope", "stmt",
     "listEvents", "members", "otherMemberAssignees", "blockersOf", "dependentsOf", "unresolvedBlockersOf", "unresolvedBlockersFor", "openDependentsFor",
     "blockingChildrenOf", "gate", "gateFor", "gateDecision", "queuedByFor", "gateQueueOf", "gateReleasesOf", "queuedBy", "claimActivity",
-    "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage",
-    "getDocument", "listDocuments", "listDocumentRevisions", "instructions", "listIssues", "listIssuesPage", "openSibling", "inbox", "context", "tree",
-    "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget",
+    "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage", "retractedOutput", "retractedCommentNotes", "listIssueEvents",
+    "getDocument", "listDocuments", "listDocumentRevisions", "retractedDocuments", "instructions", "listIssues", "listIssuesPage", "openSibling", "inbox", "context", "tree",
+    "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget", "liveTarget", "voids", "unscaffolds", "actorRetractions", "scaffoldUndone",
+    // What a comment and a document say to being taken back, asked for a preview.
+    "gateStanding", "takeBackRefusal",
     // The attempt ledger the mutators write through; its own writes are the store's methods below.
     "attempts",
     // The attempt read surfaces: pure reads, which write no stored orphan end either.
@@ -109,12 +114,17 @@ const READS: Record<StoreName, readonly string[]> = {
   // `criteriaCheck`: the goal check's criteria half, read by a goal run's stop rules.
   // `leafProgress`: the ticket leaves a horizon's accounting starts from.
   // `milestonesOf`: the task list's milestone axis, beside the horizon.
-  MilestoneStore: ["queueSeam", "get", "list", "listedIds", "milestoneOf", "effectiveMilestone", "criteriaCheck", "leafProgress", "milestonesOf", "streamMembers"],
+  MilestoneStore: ["queueSeam", "get", "list", "listedIds", "milestoneOf", "effectiveMilestone", "criteriaCheck", "leafProgress", "milestonesOf", "streamMembers", "holdingsOf"],
   // `scopeMembership`: which issues a scope holds, the same resolution a scoped `effectiveQueue` reads.
-  QueueStore: ["revision", "entries", "effectiveQueue", "milestoneNext", "view", "scopeMembership", "scopeContains", "resolveScopeWork", "pickupSteps", "scopeProgress"],
+  QueueStore: ["revision", "entries", "effectiveQueue", "milestoneNext", "view", "scopeMembership", "scopeContains", "holdsWork", "resolveScopeWork", "pickupSteps", "scopeProgress", "placesOf"],
   ProjectStore: ["list", "get", "issueCounts"],
   // The plan layer's reads, and the lifecycle checks the tracker asks of it: derived on every call, nothing stored.
-  PlanStore: ["assertEnabled", "today", "enabled", "view", "plainEpics", "plainEpicState", "startedFeatures", "allStartedFeatures", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles", "isPlainEpic", "epicHorizon", "epicScheduleRefusal", "horizonChoices"],
+  PlanStore: ["assertEnabled", "today", "enabled", "view", "plainEpics", "voidedEpics", "plainEpicState", "startedFeatures", "allStartedFeatures", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles", "isPlainEpic", "epicHorizon", "epicScheduleRefusal", "horizonChoices", "holdingsOf"],
+  // What a void would take, and why it may not.
+  // `cutCrossLinks` writes only this machine's hub, after the workspace's own write.
+  VoidStore: ["preview", "gather", "cutCrossLinks"],
+  UnscaffoldStore: ["preview", "scope", "gather"],
+  ActorRetractionStore: ["preview"],
 };
 
 /** A workspace root holding plan files, made once: the plan-file scenarios read it on device A. */
@@ -155,6 +165,9 @@ const issue = (w: World, title: string, extra: Record<string, unknown> = {}): st
   w.ids[title] = created.id;
   return created.id;
 };
+const PERSON = { person: { via: "cli" } } as const;
+const voidIt = (w: World, title: string): void => void w.a.store.voids().void(w.ids[title]!, { reason: "a mistake" }, "vp", PERSON);
+const restoreIt = (w: World, title: string): void => void w.a.store.voids().restore(w.ids[title]!, "vp", PERSON);
 const milestoneIdOf = (w: World, view: unknown): string =>
   w.a.store.getIssue((view as { milestone: { identifier: string } }).milestone.identifier).id;
 
@@ -406,6 +419,23 @@ const SCENARIOS: readonly Scenario[] = [
       w.a.store.addCommentResult(w.ids["Everything"]!, "Once", "alice", "user", { idempotencyKey: "comment-1" } as never);
     },
   },
+  {
+    method: "WorkspaceStore.retractComment",
+    name: "retract a comment",
+    run: (w) => {
+      w.a.store.setSetting("labs.retraction", true, "alice", { via: "test" });
+      const comment = w.a.store.addComment(w.ids["Everything"]!, "A mistaken comment", "alice");
+      w.a.store.retractComment(comment.id, { reason: "mistaken", person: { via: "test" } }, "alice");
+    },
+  },
+  {
+    method: "WorkspaceStore.restoreComment",
+    name: "restore a retracted comment",
+    run: (w) => {
+      const [retracted] = w.a.store.retractedOutput(w.ids["Everything"]!).comments;
+      w.a.store.restoreComment(retracted!.id, { person: { via: "test" } }, "alice");
+    },
+  },
   { method: "WorkspaceStore.putDocument", name: "write a document", run: (w) => void w.a.store.putDocument(w.ids["Everything"]!, "spec", "v1", { author: "alice", title: "Spec" }) },
   { method: "WorkspaceStore.putDocument", name: "revise a document", run: (w) => void w.a.store.putDocument(w.ids["Everything"]!, "spec", "v2", { author: "bob", changeSummary: "second" }) },
   {
@@ -419,6 +449,18 @@ const SCENARIOS: readonly Scenario[] = [
     },
   },
   { method: "WorkspaceStore.restoreDocumentRevision", name: "restore a revision", run: (w) => void w.a.store.restoreDocumentRevision(w.ids["Everything"]!, "spec", 1, "carol") },
+  {
+    method: "WorkspaceStore.revertDocument",
+    name: "revert a document, instruction flag and all",
+    prep: (w) => {
+      w.a.store.setSetting("labs.retraction", true, "alice", { via: "settings" });
+      w.a.store.putDocument(w.ids["Everything"]!, "house-rules", "agreed", { author: "alice", instructions: true });
+      w.a.store.putDocument(w.ids["Everything"]!, "house-rules", "not agreed", { author: "bob", instructions: false });
+    },
+    run: (w) => void w.a.store.revertDocument(w.ids["Everything"]!, "house-rules", 1, { reason: "not agreed", person: { via: "test" } }, "alice"),
+  },
+  { method: "WorkspaceStore.retractDocument", name: "retract a document", run: (w) => void w.a.store.retractDocument(w.ids["Everything"]!, "house-rules", { reason: "wrong ticket", person: { via: "test" } }, "alice") },
+  { method: "WorkspaceStore.restoreDocument", name: "restore a retracted document", run: (w) => void w.a.store.restoreDocument(w.ids["Everything"]!, "house-rules", { person: { via: "test" } }, "alice") },
 
   // ---- the plan layer: every write is issue fields, documents or a new issue
   { method: "PlanStore.migrateLegacyLater", name: "upgrade the undated Later bucket without losing hand membership", run: (w) => {
@@ -831,6 +873,121 @@ const SCENARIOS: readonly Scenario[] = [
     run: (w) => void w.a.store.removeFile(w.ids["note"]!, "alice"),
   },
 
+  // ---- voids: what each store gives up and takes back, driven by the one write that uses it
+  {
+    method: "VoidStore.void",
+    name: "void an epic with its subtree, between two tickets that depend on it",
+    prep: (w) => {
+      w.a.store.setSetting("labs.retraction", true, "vp", PERSON.person);
+      const epic = issue(w, "Mistaken epic", { kind: "epic" });
+      const child = issue(w, "Mistaken child", { parent: epic, status: "todo", blockParentUntilDone: true });
+      w.a.store.setBlockedBy(child, [issue(w, "Before the mistake")], "alice");
+      w.a.store.setBlockedBy(issue(w, "After the mistake"), [child], "alice");
+    },
+    run: (w) => voidIt(w, "Mistaken epic"),
+  },
+  { method: "VoidStore.restore", name: "restore it", run: (w) => restoreIt(w, "Mistaken epic") },
+  {
+    method: "QueueStore.withdraw",
+    name: "void queued work",
+    prep: (w) => {
+      for (const title of ["Queued before", "Queued mistake", "Queued after"]) w.a.store.queue().enqueue(issue(w, title), { note: title }, "alice");
+    },
+    run: (w) => voidIt(w, "Queued mistake"),
+  },
+  { method: "QueueStore.putBack", name: "restore queued work", run: (w) => restoreIt(w, "Queued mistake") },
+  {
+    method: "MilestoneStore.withdraw",
+    name: "void a milestone member that is evidence",
+    prep: (w) => {
+      const milestones = w.a.store.milestones();
+      const id = milestoneIdOf(w, milestones.create({ title: "Holds a mistake", acceptanceCriteria: ["It works"] }, "alice"));
+      for (const title of ["Member before", "Mistaken member", "Member after"]) milestones.addMember(id, issue(w, title), { note: title }, "alice");
+      milestones.markCriterion(id, 1, { verdict: "met", evidence: [w.a.store.getIssue(w.ids["Mistaken member"]!).identifier] }, "alice");
+    },
+    run: (w) => voidIt(w, "Mistaken member"),
+  },
+  { method: "MilestoneStore.putBack", name: "restore a milestone member that is evidence", run: (w) => restoreIt(w, "Mistaken member") },
+  {
+    method: "PlanStore.withdraw",
+    name: "void an idea with links and idea blockers",
+    prep: (w) => {
+      const plan = w.a.store.plan();
+      const [mistake, other] = ["Mistaken idea", "Idea it blocks"].map((title) => (w.ids[title] = plan.capture({ title }, "alice").id));
+      plan.block(other!, mistake!, "alice");
+      plan.adopt(mistake!, issue(w, "Research for a mistake"), "alice", { purpose: "exploration" });
+    },
+    run: (w) => voidIt(w, "Mistaken idea"),
+  },
+  { method: "PlanStore.putBack", name: "restore an idea with links and idea blockers", run: (w) => restoreIt(w, "Mistaken idea") },
+  // Undoing a scaffold is one write in three stores: the epic's row, its tasks' voids and its plan document.
+  ...(["UnscaffoldStore.unscaffold", "WorkspaceStore.undoScaffold", "VoidStore.write"] as const).map((method, index): Scenario => {
+    const title = `Scaffolded by mistake ${index + 1}`;
+    const confirm = (w: World): void => {
+      const plan = w.a.store.plan();
+      plan.scaffold(w.ids[title]!, plan.scaffoldPreview(w.ids[title]!).fingerprint, "vp", PERSON);
+    };
+    return {
+      method,
+      name: `undo a scaffold${["", " and scaffold it again", " whose epic was queued and waited on"][index]!}`,
+      prep: (w) => {
+        w.a.store.setSetting("labs.retraction", true, "vp", PERSON.person);
+        w.ids[title] = w.a.store.plan().capture({ title, maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
+        confirm(w);
+        if (index < 2) return;
+        w.a.store.queue().enqueue(w.ids[title]!, {}, "vp");
+        w.a.store.setBlockedBy(issue(w, "Waits for the epic"), [w.ids[title]!], "vp");
+      },
+      run: (w) => {
+        w.a.store.unscaffolds().unscaffold(w.ids[title]!, { reason: "a mistake" }, "vp", PERSON);
+        if (index === 1) confirm(w);
+      },
+    };
+  }),
+  // The batch is made of the inverses above, in one mutation: the voids of several roots at once, and an undo inside it.
+  ...(["ActorRetractionStore.retract", "VoidStore.writeEach", "UnscaffoldStore.within"] as const).map((method, index): Scenario => {
+    const [bot, title] = [`stray-agent-${index}`, `Astray ${index}`];
+    return {
+      method,
+      name: `take back everything an actor wrote${["", ", its records under several parents", ", its scaffold too"][index]!}`,
+      prep: (w) => {
+        const { store } = w.a;
+        store.setSetting("labs.retraction", true, "vp", PERSON.person);
+        const kept = issue(w, `Kept from ${bot}`);
+        store.putDocument(kept, "notes", "right", { author: "vp" });
+        store.putDocument(kept, "notes", "wrong", { author: bot });
+        store.addComment(kept, "wrong", bot, "agent");
+        store.createIssue({ title: `Stray of ${bot}`, createdBy: bot });
+        if (index === 0) return;
+        const under = store.createIssue({ title: `Stray child of ${bot}`, parent: kept, createdBy: bot });
+        store.setBlockedBy(kept, [under.id], bot);
+        if (index === 1) return;
+        const plan = store.plan();
+        const { id } = plan.capture({ title, maturity: "shaped", plan: READY_PLAN }, "vp", PERSON);
+        plan.scaffold(id, plan.scaffoldPreview(id).fingerprint, bot, PERSON);
+      },
+      run: (w) => {
+        const window = { actor: bot, since: "2020-01-01T00:00:00Z" };
+        const retractions = w.a.store.actorRetractions();
+        const shown = retractions.preview(window, "vp");
+        expect([shown.records.length, shown.scaffolds.length, shown.comments.length, shown.documents.length, shown.blockers]).toEqual([index === 0 ? 1 : 2, index === 2 ? 1 : 0, 1, 1, []]);
+        retractions.retract(window, { reason: "it went astray", expect: shown.fingerprint }, "vp", PERSON);
+      },
+    };
+  }),
+  {
+    method: "PlanStore.settle",
+    name: "rebuild a horizon's members after a restored idea",
+    prep: (w) => {
+      const plan = w.a.store.plan();
+      const id = (w.ids["Mistaken plan"] = plan.capture({ title: "Mistaken plan", plan: READY_PLAN }, "alice").id);
+      plan.update(id, { maturity: "shaped", horizon: plan.view().horizons[0]!.id }, "vp", PERSON);
+      plan.adopt(id, issue(w, "Delivers a mistake"), "alice");
+      voidIt(w, "Mistaken plan");
+    },
+    run: (w) => restoreIt(w, "Mistaken plan"),
+  },
+
   // ---- a claim through the service's lease, which checks out and releases through the store
   {
     method: "lease.acquireClaim",
@@ -898,9 +1055,11 @@ describe("every public mutation", () => {
     await setBackupConsent(a.home, REPO, true, { fetchImpl: fleet.server.fetch });
     let backupId: string | null = null;
 
+    // Named, so a scenario added at either end does not move what the restore rewinds.
+    const halfway = SCENARIOS.findIndex((scenario) => scenario.method === "PlanStore.noteDocumentWrite");
     for (const [index, scenario] of SCENARIOS.entries()) {
       const label = `${scenario.method} (${scenario.name})`;
-      if (index === Math.floor(SCENARIOS.length / 2)) {
+      if (index === halfway) {
         a.use();
         backupId = (await createBackup(a.home, REPO, null, { fetchImpl: fleet.server.fetch })).backupId;
       }

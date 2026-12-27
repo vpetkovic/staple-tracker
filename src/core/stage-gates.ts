@@ -79,7 +79,7 @@ export const UNREAD_STAGE = "stage";
 export function evaluateStageGates(store: WorkspaceStore, issueId: string, options: EvaluateOptions = {}): StageEvaluation | null {
   return store.readScope(() => {
     const row = flowRow(store.db, issueId);
-    if (!onFlow(row)) return null;
+    if (!onFlow(store, row)) return null;
     const at = ticketFlowState(store.db, row.id)!;
     const stage = stageIn(store, at.flowId!, at.flowVersionId!, at.flowStage!);
     const round = at.flowRound!;
@@ -198,7 +198,7 @@ export const judgeAgain = ({ gates, ...about }: GateAbout & Pick<StageEvaluation
 export async function checkStageGates(store: WorkspaceStore, issueId: string, options: EvaluateOptions & { readonly operations?: Pick<IntegrationOperations, "discover"> } = {}): Promise<StageEvaluation | null> {
   const { operations, ...rest } = options;
   const row = flowRow(store.db, issueId);
-  if (!onFlow(row)) return null;
+  if (!onFlow(store, row)) return null;
   const at = ticketFlowState(store.db, row.id)!;
   const stage = stageIn(store, at.flowId!, at.flowVersionId!, at.flowStage!);
   const asked = stage ? [...stage.gates.map(({ kind }) => kind), ...floorGates(store, stage)] : [];

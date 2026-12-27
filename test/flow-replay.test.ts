@@ -252,6 +252,18 @@ describe("a refusal", () => {
     expect(only()).toMatchObject({ result: "refused", missing: [{ gate: "branch-set" }] });
   });
 
+  it("takes a plan that was retracted by then for none", async () => {
+    publish(buildAndReview);
+    store.setSetting("labs.retraction", true, "sam", SAM.person!);
+    await finished("Taken back", {}, (id) => {
+      store.putDocument(id, "plan", "# Plan", { author: "bot" });
+      store.retractDocument(id, "plan", { reason: "wrong" }, "bot");
+    });
+    await finished("Kept", {}, (id) => store.putDocument(id, "plan", "# Plan", { author: "bot" }));
+    draft(withGates("build", ["worklog-current", "plan-present"]));
+    expect(test().tickets.map(({ title, missing }) => [title, missing.map(({ gate: id }) => id)])).toEqual([["Taken back", ["plan-present"]], ["Kept", []]]);
+  });
+
   it("is one of a gate that could not be verified, and of a history that was not whole as it was judged", async () => {
     publish(withStage("security", { fields: { reviewers: [reviewer("reviewer", { independence: "none" })] } }, withGates("security", ["worklog-current", "independent-review"], reviewed)));
     const id = claimed("Export the report");
@@ -511,7 +523,7 @@ describe("not testable", () => {
     await say(id, "done");
     await say(id, "pass");
     await say(id, "pass", SAM);
-    draft(buildAndReview);
+    write("restore", { flow, version: "1", baseRevision: revision() });
     const moved = only();
     expect(moved).toMatchObject({ result: "not_testable", why: "A person put it at Make, which the draft does not have, so where it would have gone cannot be told." });
   });
@@ -534,6 +546,18 @@ describe("which tickets it takes", () => {
     }
     write("discard", { flow, baseRevision: revision() });
     expect(() => test()).toThrow("has no draft to test");
+  });
+
+  it("is none that was voided, by another device since it was worked or since it was tested", async () => {
+    publish(buildAndReview);
+    const [stands, voided] = [store.getIssue(await finished("Stands")).identifier, store.getIssue(await finished("Voided")).identifier];
+    draft(withStage("build", { name: "Make" }));
+    expect(test({ tickets: [stands, voided] }).counts.same).toBe(2);
+    // One that was started is refused a void here. Another device's can arrive with it.
+    store.db.prepare("UPDATE issues SET voided_at = ?, status = (SELECT id FROM workspace_statuses WHERE category = 'cancelled' LIMIT 1) WHERE identifier = ?").run(new Date().toISOString(), voided);
+    expect(lastTests(store, flow).map(({ test: { tickets, counts, scope } }) => [tickets.map(({ ref }) => ref), counts.same, scope.tickets])).toEqual([[[stands], 1, [stands]]]);
+    expect(test().tickets.map(({ ref }) => ref)).toEqual([stands]);
+    expect(only({ tickets: [voided] })).toMatchObject({ result: "not_testable", why: "It was voided, so nothing recorded of it is gone by.", path: [] });
   });
 
   it("is the newest of more than it can take, and it says so", async () => {
@@ -561,6 +585,25 @@ it("says that the draft was begun before the version in effect", async () => {
   expect(test().draft.behind).toBe(2);
 });
 
+it("tests a version a person brought back as the draft, with the stage it had and the one in effect does not", async () => {
+  publish(buildAndReview);
+  await finished("On the first");
+  draft(without("checks", withStage("build", { outcomes: [path("pass", "security", { name: "done", when: [label("security")] }), path("pass", "approval", { name: "done" })] })));
+  write("publish", { flow, note: "No checks", baseRevision: revision() });
+  const second = claimed("On the second");
+  await say(second, "done");
+  await say(second, "pass", SAM);
+  write("restore", { flow, version: "1", baseRevision: revision() });
+  const { draft: held } = store.db.prepare("SELECT draft FROM flows WHERE id = ?").get(flow) as { draft: string };
+  expect(JSON.parse(held).restored).toEqual(expect.any(String));
+  const answer = test();
+  expect(answer.draft.behind).toBeNull();
+  expect(answer.tickets.map(({ title, version, result, why, path: steps }) => [title, version, result, why, way(steps)])).toEqual([
+    ["On the second", 2, "different", "In the draft done from Build goes to Checks, not to Approval.", "Build (Checks) Approval Finished"],
+    ["On the first", 1, "same", null, "Build Checks Approval Finished"],
+  ]);
+});
+
 describe("what it costs and keeps", () => {
   it("is the same few reads for one ticket and for many", async () => {
     publish(buildAndReview);
@@ -576,7 +619,7 @@ describe("what it costs and keeps", () => {
     for (const title of ["Two", "Three", "Four", "Five"]) await finished(title);
     expect(cost()).toBe(one);
     expect(test().tickets).toHaveLength(5);
-    expect(one).toBe(21);
+    expect(one).toBe(23);
     vi.restoreAllMocks();
   });
 

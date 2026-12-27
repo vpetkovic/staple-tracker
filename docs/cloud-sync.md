@@ -25,11 +25,12 @@ readings, autopilot runs, and file paths.
 
 ## Before you start
 
-Deploy the sync Worker with protocol 7 support first, then upgrade all the
-clients that share the workspace. An upgraded client does not sync with an older
-Worker. An older client stops syncing at the first change an upgraded computer
-sends, with `schema_ahead`, or with `protocol_unsupported` (HTTP 426) when that
-change is a verdict or a flow. Upgrade it and sync again. Each computer still needs its own
+Deploy the current sync Worker first, then upgrade all the clients that share the
+workspace. An upgraded client goes on syncing with an
+older Worker until you use a flow, then waits for the Worker to be updated. An
+older client stops syncing at the first change an upgraded computer sends, with
+`schema_ahead`, or with `protocol_unsupported` (HTTP 426) when that change is a
+verdict or a flow. Upgrade it and sync again. Each computer still needs its own
 [local clone](configuration.md#local-clones-for-tracked-sources) to compare Git revisions.
 
 The first machine needs the service's address (the endpoint) and the repository's

@@ -25,6 +25,7 @@ let home: string;
 const PLANS_HEADING = "### Plans and specs are staple records";
 const FINDINGS_HEADING = "## Findings and rulings on open work";
 const ROUTING_HEADING = "### Idea or ticket";
+const MISTAKE_HEADING = "## Correcting a mistake";
 const tempRoots: string[] = [];
 
 function scratch(label: string): string {
@@ -541,6 +542,62 @@ describe("the shipped skill teaches the same findings framework", () => {
   });
 });
 
+// An agent that treats its own mistake like any other write cancels it, which leaves it standing as
+// a decision, or takes back somebody else's words. The guide and the skill state the same rules.
+describe("the guide and the skill teach how a mistake is taken back", () => {
+  const skill = readFileSync(join(import.meta.dirname, "..", "skills", "staple", "SKILL.md"), "utf8");
+  describe.each([
+    ["the guide", renderAgentsGuide({ slug: "demo", prefix: "DEM" }), "DEM-42"],
+    ["the skill", skill, "<ref>"],
+  ])("%s", (_label, text, ref) => {
+    const words = () => sectionOf(text, MISTAKE_HEADING).replace(/\s+/g, " ");
+
+    it("says where to read the experiment, and that feature_off is told to the person, never retried", () => {
+      for (const read of ["`show_about`", "`get_setting` with `labs.retraction`", "`staple labs --json`"]) expect(words(), read).toContain(read);
+      expect(words()).toMatch(/On `feature_off` \(exit 22\), do not retry: tell the person/);
+    });
+
+    it("lets an agent take back its own comment or document, on a ticket it holds, with a reason", () => {
+      const own = words().slice(words().indexOf("**Yours to take back"), words().indexOf("**The person's"));
+      expect(own).toMatch(/your own comment or document, on a ticket you hold, with a reason/);
+      for (const [command, tool] of [
+        ['staple comment retract <comment-id> --reason "<why>"', "retract_comment"],
+        [`staple doc ${ref} <key> --revert <N> --reason "<why>"`, "revert_document"],
+        [`staple doc ${ref} <key> --retract --reason "<why>"`, "retract_document"],
+      ]) {
+        expect(own).toContain(`\`${command}\``);
+        expect(own).toContain(`\`${tool}\``);
+      }
+      expect(own).not.toContain("--person");
+    });
+
+    it("leaves void, unscaffold, an actor's work and every restore to the person, which the agent asks for", () => {
+      const theirs = words().slice(words().indexOf("**The person's"));
+      expect(theirs).toMatch(/Ask for it/);
+      for (const [command, tool] of [
+        ['staple void <ref> --reason "<why>" --person', "void_issue"],
+        ['staple idea unscaffold <ref> --reason "<why>" --person', "unscaffold_idea"],
+        ["staple retract --actor <name> --since 2h", "retract_actor"],
+      ]) {
+        expect(theirs).toContain(`\`${command}\``);
+        expect(theirs).toContain(`\`${tool}\``);
+      }
+      expect(theirs).toMatch(/writes? nothing/);
+      expect(theirs).toMatch(/Restoring anything is the person's too/);
+    });
+
+    it("forbids cancelling instead of voiding, touching another actor's output and passing --person", () => {
+      expect(words()).toMatch(/\*\*Never cancel a mistake\.\*\* Cancelled means decided against/);
+      expect(words()).toMatch(/\*\*Never take back another actor's output\.\*\*/);
+      expect(words()).toMatch(/Never pass `--person` yourself/);
+    });
+
+    it("reads a sync-first refusal as sync, read again, then decide", () => {
+      expect(words()).toMatch(/told to sync first[^.]*nothing was written\. Run `staple cloud sync`, read the document's revisions again, then decide/);
+    });
+  });
+});
+
 /** The text from `heading` up to the next heading. */
 function sectionOf(text: string, heading: string): string {
   const start = text.indexOf(`${heading}\n`);
@@ -553,7 +610,7 @@ function sectionOf(text: string, heading: string): string {
 // gains has to reach it too, or the repo that ships the rule is the one place agents never read it.
 describe("this repository's own guide", () => {
   it.each([
-    ROUTING_HEADING, PLANS_HEADING, FINDINGS_HEADING, "## Show your work in the thread",
+    ROUTING_HEADING, PLANS_HEADING, FINDINGS_HEADING, MISTAKE_HEADING, "## Show your work in the thread",
     "## Report your attempt", "## Labs experiments — read them, never switch them",
   ])("carries the template's %s section word for word", (heading) => {
     const own = readFileSync(join(import.meta.dirname, "..", ".staple", "AGENTS.md"), "utf8");
@@ -598,6 +655,22 @@ describe("the views the guide names are the server's", () => {
       expect(description("show_thread")).toMatch(/call it when a person asks what this conversation is tracking, what changed or what needs them here/);
       expect(description("show_thread")).toMatch(/Do not call it in a loop/);
       expect(description("follow_items")).toMatch(/create_task, capture_idea, create_milestone and checkout_task follow their item themselves when they carry thread/);
+    } finally {
+      await harness.close();
+    }
+  }, 60_000);
+});
+
+// What the guide says about taking a mistake back is a claim about the server too: the agent's three
+// tools write, and the person's three only propose.
+describe("the retraction tools the guide names are the server's", () => {
+  it("lists three that write and three that only read", async () => {
+    const harness = await startMcpClient({ home, cwd: scratch("retraction-cwd") });
+    try {
+      const tools = (await harness.client.listTools()).tools;
+      const readOnly = (name: string) => tools.find((candidate) => candidate.name === name)?.annotations?.readOnlyHint;
+      for (const own of ["retract_comment", "revert_document", "retract_document"]) expect(readOnly(own), own).toBe(false);
+      for (const proposal of ["void_issue", "unscaffold_idea", "retract_actor"]) expect(readOnly(proposal), proposal).toBe(true);
     } finally {
       await harness.close();
     }

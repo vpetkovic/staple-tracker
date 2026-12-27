@@ -343,7 +343,16 @@ describe("tool inventory", () => {
   // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
   // STA-780 added the read-only catch_up briefing tool: 109 -> 110.
-  it("exposes exactly these 123 tools with these annotations and output schemas", async () => {
+  // Marking any ticket's criterion added mark_criterion: 119 -> 120.
+  // Taking back a mistaken comment added retract_comment and the app-only restore_comment: 120 -> 122.
+  // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view: 122 -> 125.
+  // Taking a document back added revert_document, retract_document and the app-only restore_document: 125 -> 128.
+  // Agent flows added flow_read and flow_write: 128 -> 130.
+  // Reviews, checks and findings added record_flow_evidence: 130 -> 131.
+  // Recording what came of a stage added record_flow_outcome: 131 -> 132.
+  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 132 -> 134.
+  // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 134 -> 136.
+  it("exposes exactly these 136 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -585,6 +594,44 @@ describe("tool inventory", () => {
         },
         hasOutputSchema: true,
       },
+      // Voiding: the agent's proposal reads; the ticket card's Void and Restore are the person's, app-only.
+      {
+        name: "void_issue",
+        annotations: { title: "Propose a void", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "void_from_view",
+        annotations: { title: "Void (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "restore_from_view",
+        annotations: { title: "Restore (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      // Undoing a scaffold: the agent's proposal reads; the undo card's button is the person's, app-only.
+      {
+        name: "unscaffold_idea",
+        annotations: { title: "Propose undoing a scaffold", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "unscaffold_from_view",
+        annotations: { title: "Undo a scaffold (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      // Taking back everything one actor wrote: the agent's proposal reads; the card's button is the person's, app-only.
+      {
+        name: "retract_actor",
+        annotations: { title: "Propose taking an actor's work back", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "retract_actor_from_view",
+        annotations: { title: "Take an actor's work back (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
       /**
        * A person's comment and edit from the In this thread card: app-only, recorded under the
        * person. Idempotent: a comment names its retry key, an edit the values it started from.
@@ -639,6 +686,17 @@ describe("tool inventory", () => {
         annotations: { title: "List comments", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
         hasOutputSchema: true,
       },
+      // Hides what somebody wrote from every agent's read, so a host asks first; a person gives it back.
+      {
+        name: "retract_comment",
+        annotations: { title: "Retract comment", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "restore_comment",
+        annotations: { title: "Restore comment (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
       {
         name: "link_tasks",
         annotations: { title: "Relate tickets", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
@@ -675,6 +733,21 @@ describe("tool inventory", () => {
       {
         name: "list_document_revisions",
         annotations: { title: "List document revisions", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "revert_document",
+        annotations: { title: "Revert document", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "retract_document",
+        annotations: { title: "Retract document", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "restore_document",
+        annotations: { title: "Restore document (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
         hasOutputSchema: true,
       },
       {
@@ -1337,6 +1410,10 @@ describe("tool inventory", () => {
       "forecast",
       "source_change",
       "check_flow_gate",
+      // What a void, undoing a scaffold, and taking an actor's work back would take: reads.
+      "void_issue",
+      "unscaffold_idea",
+      "retract_actor",
       "list_comments",
       "get_document",
       "list_document_revisions",
@@ -1522,15 +1599,16 @@ describe("tool response shapes (31/31)", () => {
             reason: null,
             options: [{ id: "local", url: `http://127.0.0.1:4400/?ws=${WS}&issue=CON-3`, loopback: true }],
           },
-          actions: { approve: false, requestChanges: false },
+          actions: { approve: false, requestChanges: false, restoreComments: false },
           // CON-3 has no pull request of its own, and none in its subtree.
           pullRequests: [],
           subtreePullRequests: [],
           // What the In this thread card shows and edits: the description, the comments, the person.
           description: "Root of the contract fixture tree",
-          comments: { total: 0, latest: [] },
+          comments: { total: 0, latest: [], retracted: { total: 0, latest: [] } },
           person: null,
           // When the card was read: the snapshot time its Refresh reads again.
+          voided: null,
           asOf: ISO,
         },
       }),
@@ -2276,10 +2354,23 @@ describe("tool response shapes (31/31)", () => {
       // visibility) and through the views in test/mcp-views-ticket.test.ts and -queue.test.ts.
       "approve_gate_from_view",
       "request_changes_from_view",
+      // Voiding a mistake: pinned in test/void-surfaces.test.ts (preview, actor, fingerprint, gate).
+      "void_issue",
+      "void_from_view",
+      "restore_from_view",
+      // Undoing a scaffold: pinned in test/unscaffold-surfaces.test.ts.
+      "unscaffold_idea",
+      "unscaffold_from_view",
+      // Taking back everything one actor wrote: pinned in test/actor-retraction-surfaces.test.ts.
+      "retract_actor",
+      "retract_actor_from_view",
       // A person's comment and edit from the In this thread card: pinned in
       // test/mcp-view-thread-actions.test.ts (actor, retry, stale base, visibility).
       "comment_from_view",
       "edit_from_view",
+      // Taking back a comment, and the card's Restore: pinned in test/comment-retraction-surfaces.test.ts.
+      "retract_comment",
+      "restore_comment",
       // Remember on this machine: pinned in test/mcp-view-actions.test.ts (config write, refusals, visibility).
       "set_open_destination_from_view",
       "list_statuses",
@@ -2386,6 +2477,11 @@ describe("tool response shapes (31/31)", () => {
       "list_settings",
       "dismiss_attention",
       "list_acp_usage",
+      // Taking a document back: pinned in test/document-retraction-surfaces.test.ts, and the
+      // card's Restore through the view in test/mcp-views-ticket.test.ts.
+      "revert_document",
+      "retract_document",
+      "restore_document",
     ]);
     expect([...covered].sort()).toEqual([...tools].sort());
   });

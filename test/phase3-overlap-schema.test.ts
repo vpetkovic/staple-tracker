@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,7 +39,7 @@ function memory() {
 describe("scheduling storage", () => {
   it("creates a fresh workspace with the partial decision index and validated policy", () => {
     const store = memory();
-    expect(describeSchema(store.db, WORKSPACE_TARGET).current).toBe(39);
+    expect(describeSchema(store.db, WORKSPACE_TARGET).current).toBe(40);
     expect(store.db.prepare("SELECT sql FROM sqlite_master WHERE name='overlap_decisions_issue_idx'").get()?.sql).toContain("WHERE cleared_at IS NULL");
     expect(store.getSetting("queue.overlapPolicy")).toBe("warn");
     expect(() => store.setSetting("queue.overlapPolicy", "refuse")).toThrow(/warn, hold/);
@@ -56,7 +56,7 @@ describe("scheduling storage", () => {
         db.exec(`INSERT INTO runs(id,actor,scope_kind,scope_key,state,started_at,updated_at)
           VALUES ('run','worker','queue','queue','active','now','now')`);
         db.prepare("INSERT INTO run_tickets(run_id,seq,issue_id,identifier,taken_at) VALUES ('run',1,?,?,'now')").run(issue.id!, issue.identifier!);
-        expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([37, 38, 39]);
+        expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([37, 38, 39, 40]);
         runMigrations(db, WORKSPACE_TARGET);
         expect(db.prepare("SELECT id, identifier, paths FROM issues WHERE id=?").get(issue.id!)).toEqual({ ...issue, paths: null });
         expect(db.prepare("SELECT actor, started_by, scope_milestone_ref FROM runs").get()).toEqual({ actor: "worker", started_by: null, scope_milestone_ref: null });
@@ -149,6 +149,25 @@ describe("overlap policy and handoff", () => {
     writeCheckpoint(store, candidate.id, { filesTouched: "lib/b.ts" }, "ada");
     expect(predictOverlap(store, candidate)).toMatchObject({ checked: true, held: false, overlaps: [] });
     expect(detectObservedOverlaps(store, candidate).overlaps).toEqual([]);
+  });
+
+  it("takes no files from a retracted worklog, whatever text its row carries", () => {
+    const store = memory();
+    store.setSetting("labs.retraction", true, "vp", { via: "settings" });
+    const candidate = store.createIssue({ title: "Resume" });
+    const other = live(store, "worker", ["src/**"]);
+    writeCheckpoint(store, candidate.id, { filesTouched: "src/a.ts" }, "ada");
+    expect(predictOverlap(store, candidate).overlaps).toHaveLength(1);
+    const { body } = store.getDocument(candidate.id, "worklog");
+    store.retractDocument(candidate.id, "worklog", { reason: "wrong ticket", person: { via: "test" } }, "vp");
+    store.db.prepare("UPDATE document_revisions SET body = ? WHERE retracted = 1").run(body);
+    expect(predictOverlap(store, candidate)).toMatchObject({ checked: false, predictionSkipped: "no_declared_paths_or_branch", overlaps: [] });
+    // Nor does the queue read such a ticket's files at all.
+    const read = vi.spyOn(store, "issuesById");
+    store.queue().effectiveQueue();
+    const asked = read.mock.calls.flatMap(([ids]) => [...ids]);
+    expect(asked).toContain(other.id);
+    expect(asked).not.toContain(candidate.id);
   });
 
   it("keys Proceed by both tickets and the exact shared file set, including on prediction", () => {
@@ -326,6 +345,29 @@ describe("Git evidence and workspace boundaries", () => {
       expect(predictOverlap(store, candidate).uncheckedBranches).toEqual([{
         identifier: claim.identifier, workspace: store.slug, branch: "elsewhere", reason: "branch_not_on_this_computer",
       }]);
+    } finally { close(); }
+  });
+
+  it("reads a peer's worklog, not a retracted one, and still reads a peer nobody migrated", () => {
+    const { root, close, repo, workspace } = scratch();
+    try {
+      const dir = repo("app");
+      const sibling = join(root, "sibling");
+      git(dir, "worktree", "add", "-q", "-b", "side", sibling);
+      const store = workspace(dir, "app");
+      const candidate = live(store, "ada", ["src/**"]);
+      const peer = workspace(sibling, "side");
+      const theirs = live(peer, "side");
+      writeCheckpoint(peer, theirs.id, { filesTouched: "src/a.ts" }, "side");
+      const files = () => detectObservedOverlaps(store, candidate).overlaps.map((pair) => pair.files);
+      expect(files()).toEqual([["src/a.ts"]]);
+      const retracted = (to: 0 | 1) => peer.db.prepare("UPDATE document_revisions SET retracted = ?").run(to);
+      retracted(1);
+      expect(files()).toEqual([]);
+      retracted(0);
+      // As an older build left it: the column is not there to ask about.
+      peer.db.exec("ALTER TABLE document_revisions DROP COLUMN retracted");
+      expect(files()).toEqual([["src/a.ts"]]);
     } finally { close(); }
   });
 

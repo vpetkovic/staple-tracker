@@ -14,6 +14,7 @@ import { serializeFlow } from "./flows/stored-form.js";
 import { stageRole } from "./flows/validate.js";
 import { settingDefinition } from "./settings-registry.js";
 import type { WorkspaceStore } from "./store.js";
+import { visibleSql } from "./visibility.js";
 
 /** `made`: every flow but Staple's own. */
 export type FlowRowCue = "made" | "every" | "never";
@@ -62,7 +63,7 @@ const rowFlow = ({ flowId, state, stage, place, round, cap, version, newer, held
 function onStaplesFlow(store: WorkspaceStore, only: string | null = null): FlowTicket[] {
   const working = store.openStatusOrder().filter((status) => stapleStage(store, status) !== null);
   const rows = stmt(store.db, `SELECT * FROM issues WHERE flow_id IS NULL AND (?2 IS NULL OR id = ?2) AND status IN (SELECT value FROM json_each(?1))
-      AND NOT EXISTS (SELECT 1 FROM issues child WHERE child.parent_id = issues.id) ORDER BY created_at, rowid`)
+      AND ${visibleSql(store.db)} AND NOT EXISTS (SELECT 1 FROM issues child WHERE child.parent_id = issues.id AND ${visibleSql(store.db, "child")}) ORDER BY created_at, rowid`)
     .all(JSON.stringify(working), only) as unknown as FlowTicketRow[];
   return rows.flatMap((row) => stapleTicket(store, row) ?? []);
 }
@@ -75,7 +76,7 @@ function stapleStage(store: WorkspaceStore, status: string): StageBlock | null {
 
 function stapleTicket(store: WorkspaceStore, row: FlowTicketRow): FlowTicket | null {
   const stage = stapleStage(store, row.status);
-  if (!stage || row.voided_at) return null;
+  if (!stage) return null;
   const { id, name, kind } = stage;
   const stages = workedStages(STAPLE_DEFAULT_FLOW.stages);
   return {

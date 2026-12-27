@@ -127,14 +127,14 @@ export function rememberOpenDestination(
 }
 
 /**
- * Who a comment or an edit from a view is recorded under: the machine's humanName. There is no
+ * Who a comment, an edit or a restore from a view is recorded under: the machine's humanName. There is no
  * gate owner to fall back on, so an unset name is refused with the command that sets it.
  */
-export function personForWrite(configured: string | null = configuredHumanName()): string {
+export function personForWrite(configured: string | null = configuredHumanName(), what = "A comment or edit from a card"): string {
   if (!configured) {
     throw new StapleError(
       "validation",
-      'A comment or edit from a card is recorded as yours, so it needs your name: run `staple config set humanName "Your Name"`. Nothing was written.',
+      `${what} is recorded as yours, so it needs your name: run \`staple config set humanName "Your Name"\`. Nothing was written.`,
     );
   }
   assertNotReservedActor(configured);

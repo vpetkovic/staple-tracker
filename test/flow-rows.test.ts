@@ -92,6 +92,16 @@ describe("which rows wear a cue", () => {
   });
 });
 
+it("does not take a ticket for one worked through others because of one filed under it by mistake and voided", () => {
+  store.setSetting("labs.retraction", true, "sam", { via: "settings" });
+  const id = claim("Kept");
+  const under = store.createIssue({ title: "Filed under it", parent: id }).id;
+  expect(at(id, "every")).toBeUndefined();
+  store.voids().void(under, { reason: "Filed twice" }, "sam", { person: { via: "cli" } });
+  expect(at(id, "every")).toMatchObject({ stage: { name: "Work" }, heldBy: "claude" });
+  expect(stapleTrail(store, id, "every")?.ticket.title).toBe("Kept");
+});
+
 describe("what a row says", () => {
   it("is the stage among the flow's, the round of the cap, who has it, and the version once a newer one is out", async () => {
     const flow = publish(oneLine);
