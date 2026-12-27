@@ -122,8 +122,8 @@ export function scopeFactsOf(store: WorkspaceStore, workspace: string, ref: stri
         status: c.verdict === "met" ? "met" : c.marked === "met" && !c.waitingOn?.length ? "reverify" : "unmet" })),
     } : {};
     const rows = store.db
-      .prepare(`SELECT id, identifier, title, status, kind, parent_id, plan_maturity FROM issues WHERE (kind = ? OR plan_maturity IS NOT NULL) AND ${visibleSql(store.db)}`)
-      .all(IDEA_KIND) as Array<{ id: string; identifier: string; title: string; status: string; kind: string; parent_id: string | null; plan_maturity: string | null }>;
+      .prepare(`SELECT id, identifier, title, status, kind, parent_id, plan_maturity, scaffold_generation FROM issues WHERE (kind = ? OR plan_maturity IS NOT NULL) AND ${visibleSql(store.db)}`)
+      .all(IDEA_KIND) as Array<{ id: string; identifier: string; title: string; status: string; kind: string; parent_id: string | null; plan_maturity: string | null; scaffold_generation: number | null }>;
     const parentIds = [...new Set(rows.map((row) => row.parent_id).filter((id): id is string => id !== null))];
     const identifierOf = new Map<string, string>();
     for (const row of rows) identifierOf.set(row.id, row.identifier);
@@ -150,7 +150,7 @@ export function scopeFactsOf(store: WorkspaceStore, workspace: string, ref: stri
     const taskIds: string[] = [];
     for (const row of rows) {
       if (row.plan_maturity === null || row.plan_maturity === "dropped") continue;
-      for (const planRow of breakdowns.get(row.id) ?? []) taskIds.push(scaffoldTaskId(row.id, planRow.id));
+      for (const planRow of breakdowns.get(row.id) ?? []) taskIds.push(scaffoldTaskId(row.id, planRow.id, row.scaffold_generation));
     }
     // A voided task too: its row was scaffolded, so it is not planned work, and the graph has no node for it.
     const tasks = new Map<string, string>();
@@ -171,7 +171,7 @@ export function scopeFactsOf(store: WorkspaceStore, workspace: string, ref: stri
           title: planRow.title,
           estimate: planRow.estimate ?? null,
           dependsOn: [...planRow.dependsOn],
-          task: tasks.get(scaffoldTaskId(row.id, planRow.id)) ?? null,
+          task: tasks.get(scaffoldTaskId(row.id, planRow.id, row.scaffold_generation)) ?? null,
         })),
       });
     }

@@ -235,8 +235,10 @@ describe("the packed artifact", () => {
       "views/about.html",
       "views/progress.html",
       "views/queue.html",
+      "views/retract.html",
       "views/thread.html",
       "views/ticket.html",
+      "views/unscaffold.html",
     ]);
     expect(runtimeChunks.length).toBeGreaterThan(0);
     for (const entry of runtimeChunks) {
@@ -482,7 +484,9 @@ describe("the installed binary, run from outside this repository", () => {
     // Agent flows added flow_read and flow_write (130).
     // Reviews, checks and findings added record_flow_evidence (131).
     // Recording what came of a stage added record_flow_outcome (132).
-      expect(tools).toHaveLength(132);
+    // Undoing a scaffold added unscaffold_idea and unscaffold_from_view (134).
+    // Taking an actor's work back added retract_actor and retract_actor_from_view (136).
+      expect(tools).toHaveLength(136);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

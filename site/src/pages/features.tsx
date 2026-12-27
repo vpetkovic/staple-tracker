@@ -270,7 +270,7 @@ export default function FeaturesPage(): ReactNode {
                   On the <em>horizon</em>.
                 </h2>
                 <p className={styles.sectionLead}>
-                  Configure agent flows, retract mistaken output, write back to your tracker and host your own sync service.
+                  Configure agent flows, write back to your tracker and host your own sync service.
                 </p>
               </div>
 
