@@ -55,6 +55,7 @@ import {
   type ActionId,
   type WriteCall,
 } from "./plain-actions";
+import { UnscaffoldMenuItem } from "./UndoScaffold";
 import { VoidMenuItem, VoidedNotice, voidOffered } from "./VoidRecord";
 import { contextOf, type Feedback, type IssueActionsController } from "./use-issue-actions";
 
@@ -419,6 +420,7 @@ export function OverflowMenu({
             </DropdownMenuItem>
           );
         })}
+        <UnscaffoldMenuItem detail={detail} controller={controller} className={MENU_ITEM} />
         <VoidMenuItem detail={detail} controller={controller} className={MENU_ITEM} />
         {items.length > 0 || voidOffered(session, detail) ? <DropdownMenuSeparator /> : null}
         {relateOffered(session, detail) && (

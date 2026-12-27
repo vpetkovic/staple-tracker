@@ -147,8 +147,10 @@ import {
 import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, assertNotReservedActor, isGoalRunGate } from "./milestones.js";
 import { IDEA_KIND, PLAN_KINDS_MISSING_MESSAGE, PLAN_KINDS, assertPlanParent, assertPlanRekind, displayRef, isPlanKind, planKindRefusal, steeringRefusal } from "./plan.js";
 import { PlanStore } from "./plan-store.js";
-import { scaffoldedFromOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
+import { scaffoldedFromOf, undoneScaffoldOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
+import { ActorRetractionStore } from "./actor-retraction.js";
 import { isHidden, retractedSql, standingSql, visibleSql, voidedSql } from "./visibility.js";
+import { UnscaffoldStore } from "./unscaffold.js";
 import { VoidStore } from "./void-store.js";
 import { ExternalLinkStore } from "./integrations/link-store.js";
 import { LISTED_HORIZON } from "./plan-members.js";
@@ -535,6 +537,9 @@ interface IssueRow {
   plan_idea_number?: string | null;
   /** The ticket number a ticket converted into an idea keeps (migration 028); absent on a database from before it. */
   plan_ticket_number?: string | null;
+  /** Migration 039: how often its scaffold was undone, and whether a scaffold promoted it. */
+  scaffold_generation?: number | null;
+  scaffold_promoted?: number | null;
   /** The flow a ticket is on (migration 040, `ticket-flow.ts`); null on every ticket that is on none. */
   flow_id?: string | null;
   /** When it was voided, by whom, why, and with which record (migration 039); absent on a database from before it. */
@@ -591,7 +596,8 @@ function rowToIssue(row: IssueRow): Issue {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...ideaNumberOf(row),
-    ...(row.plan_ticket_number ? { ticketNumber: row.plan_ticket_number } : {}),
+    // The number it had before; an epic scaffolded again holds it once more.
+    ...(row.plan_ticket_number && row.plan_ticket_number !== row.identifier ? { ticketNumber: row.plan_ticket_number } : {}),
     ...(row.voided_at ? { voided: { at: row.voided_at, by: row.voided_by ?? null, reason: row.void_reason ?? null, root: row.void_root ?? row.id } } : {}),
   };
 }
@@ -615,6 +621,19 @@ interface EventRow {
   dedup_key: string | null;
   created_at: string;
   origin_device?: string | null;
+}
+
+/** A comment beside its ticket's gate, as {@link WorkspaceStore.gateStanding} reads them. */
+export interface GateComment {
+  id: string;
+  issue_id: string;
+  author: string;
+  created_at: string;
+  idempotency_key: string | null;
+  identifier: string;
+  gate_state: string | null;
+  gate_resolved_at: string | null;
+  gate_resolved_by: string | null;
 }
 
 interface CommentRow {
@@ -3216,12 +3235,24 @@ export class WorkspaceStore {
     if (!row.voided_at) return;
     const root = row.void_root && row.void_root !== row.id ? this.lookupRow(row.void_root) : undefined;
     const back = root ?? row;
+    const undone = this.scaffoldUndone(row.id);
     throw new StapleError(
       "validation",
       `${row.identifier} "${row.title}" was voided by ${row.voided_by ?? "somebody"} on ${row.voided_at.slice(0, 10)}${root ? ` with ${root.identifier}` : ""}: ${row.void_reason ?? "no reason recorded"}. ` +
-        `It should never have existed, so nothing is written to it. Stop any work on it. Only a person brings it back: staple void restore ${back.identifier} --person.`,
+        `It should never have existed, so nothing is written to it. Stop any work on it. ` +
+        (undone !== null ? `Its scaffold was undone: scaffolding ${undone} again makes the task afresh.` : `Only a person brings it back: staple void restore ${back.identifier} --person.`),
       { voided: { identifier: row.identifier, at: row.voided_at, by: row.voided_by ?? null, reason: row.void_reason ?? null, root: back.identifier } },
     );
+  }
+
+  /**
+   * The idea to scaffold again when the scaffold that made this voided ticket was undone, by the
+   * number it goes by now; null when a restore brings the ticket back.
+   */
+  scaffoldUndone(id: string): string | null {
+    const row = this.stmt("SELECT id, parent_id, origin_kind, origin_id, void_root, voided_at FROM issues WHERE id = ?").get(id) as (Pick<IssueRow, "id" | "parent_id" | "origin_kind" | "origin_id"> & { void_root: string | null; voided_at: string | null }) | undefined;
+    const from = row?.voided_at ? undoneScaffoldOf(this.db, row) : null;
+    return from === null ? null : (from.identifier ?? from.ideaNumber ?? `the idea "${from.title}"`);
   }
 
   /** The issue a write names that never goes through a renumber guard of its own (a branch, a link): refused when voided. */
@@ -9061,29 +9092,39 @@ export class WorkspaceStore {
   }
 
   /**
-   * Whether a comment is the one a gate decision wrote. One written by this build says so in its
-   * key; an older one is told by the gate's own columns (the decision it stands on), or by the
-   * decision's event where this device has it.
+   * What each of these comments may have to do with a gate decision, by comment id; one that has
+   * nothing to do with any is not in it. Read once for all of them.
+   *
+   * `decision`: the comment a gate decision wrote. One written by this build says so in its key; an
+   * older one is told by the gate's own columns (the decision it stands on), or by the decision's
+   * event where this device has it.
+   *
+   * `unknown`: it carries no key and its ticket stood behind a gate (its gate columns, which sync
+   * and are never cleared, or a gate event here), so it may be a decision's from before the key,
+   * and only the device that decided it could tell.
    */
-  private recordsGateDecision(comment: CommentRow, issue: IssueRow): boolean {
-    if (comment.idempotency_key?.startsWith(GATE_DECISION_KEY)) return true;
-    if (issue.gate_resolved_at === comment.created_at && (issue.gate_resolved_by ?? "unknown") === comment.author) return true;
-    return this.stmt(`SELECT 1 FROM events WHERE created_at = ? AND COALESCE(actor, 'unknown') = ?
-        AND ((issue_id = ? AND kind IN ('gate_approved', 'gate_changes_requested'))
-          OR (kind = 'gate_child_approved' AND json_extract(payload, '$.gate') = ?)) LIMIT 1`)
-      .get(comment.created_at, comment.author, issue.id, issue.identifier) !== undefined;
-  }
-
-  /**
-   * Whether the ticket ever stood behind a gate: its gate columns, which sync and are never
-   * cleared, or a gate event here. On one that did, a comment with no key may be a decision's
-   * from before the key, and only the device that decided it could tell.
-   */
-  private hasGateHistory(issue: IssueRow): boolean {
-    return (
-      issue.gate_state !== null ||
-      this.stmt("SELECT 1 FROM events WHERE issue_id = ? AND kind IN ('gate_requested', 'gate_approved', 'gate_changes_requested') LIMIT 1").get(issue.id) !== undefined
+  gateStanding(comments: ReadonlyArray<GateComment>): Map<string, "decision" | "unknown"> {
+    const out = new Map<string, "decision" | "unknown">();
+    if (comments.length === 0) return out;
+    const events = this.stmt(`SELECT issue_id AS issueId, kind, created_at AS at, COALESCE(actor, 'unknown') AS actor, json_extract(payload, '$.gate') AS gate
+        FROM events WHERE kind IN ('gate_requested', 'gate_approved', 'gate_changes_requested', 'gate_child_approved')`)
+      .all() as Array<{ issueId: string | null; kind: string; at: string; actor: string; gate: string | null }>;
+    const gated = new Set(events.filter((event) => event.kind !== "gate_child_approved").map((event) => event.issueId));
+    const decided = new Set(
+      events.filter((event) => event.kind !== "gate_requested").map((event) => JSON.stringify([event.kind === "gate_child_approved" ? event.gate : event.issueId, event.at, event.actor])),
     );
+    for (const comment of comments) {
+      const at = (gate: string) => decided.has(JSON.stringify([gate, comment.created_at, comment.author]));
+      if (
+        comment.idempotency_key?.startsWith(GATE_DECISION_KEY) ||
+        (comment.gate_resolved_at === comment.created_at && (comment.gate_resolved_by ?? "unknown") === comment.author) ||
+        at(comment.issue_id) ||
+        at(comment.identifier)
+      ) {
+        out.set(comment.id, "decision");
+      } else if (comment.idempotency_key === null && (comment.gate_state !== null || gated.has(comment.issue_id))) out.set(comment.id, "unknown");
+    }
+    return out;
   }
 
   /** A retraction or a restore is always somebody's. */
@@ -9103,7 +9144,7 @@ export class WorkspaceStore {
    * idea cannot be held, so a comment on one is a person's to retract.
    *
    * A comment known to record a gate decision is refused for everybody. One that may record one
-   * ({@link hasGateHistory}) is refused for an agent, and for a person until `acknowledgeGate`
+   * ({@link gateStanding}) is refused for an agent, and for a person until `acknowledgeGate`
    * says they were warned that the decision stands: the refusal is `conflict` with
    * `detail.gateHistory`, and its message is the warning.
    */
@@ -9140,14 +9181,16 @@ export class WorkspaceStore {
           retractedAt: comment.deleted_at,
         });
       }
-      if (this.recordsGateDecision(comment, issue)) {
+      const { identifier, gate_state, gate_resolved_at, gate_resolved_by } = issue;
+      const standing = this.gateStanding([{ ...comment, identifier, gate_state, gate_resolved_at, gate_resolved_by }]).get(comment.id);
+      if (standing === "decision") {
         throw new StapleError(
           "validation",
           `That comment records ${comment.author}'s decision on ${issue.identifier}'s gate. Retracting it would hide the words and leave the decision standing, so it stays; decide the gate again instead (staple gate, approve or request-changes).`,
           { ...detail, gateDecision: true },
         );
       }
-      if (comment.idempotency_key === null && !(input.person && input.acknowledgeGate) && this.hasGateHistory(issue)) {
+      if (standing === "unknown" && !(input.person && input.acknowledgeGate)) {
         const warning = `${issue.identifier} has been through a gate, and nothing on this comment says whether a gate decision wrote it. Retracting it hides the words; any gate decision it records stands.`;
         if (input.person) throw new StapleError("conflict", warning, { ...detail, gateHistory: true });
         throw new StapleError("validation", `Retraction refused: ${warning} That makes it a person's to retract: staple comment retract ${comment.id} --reason "..." --person.`, { ...detail, gateHistory: true });
@@ -9766,6 +9809,37 @@ export class WorkspaceStore {
   }
 
   /**
+   * Why a person could not take this document back, to `revision` or altogether (null), or null
+   * when they could: what the write itself asks, for a preview. Nothing is written.
+   */
+  takeBackRefusal(issueId: string, key: string, revision: number | null, by: string | null): StapleError | null {
+    const opts: TakeBackOptions = { reason: "preview", person: { via: "preview" } };
+    // Nobody named yet: a name no revision carries, so none reads as theirs already.
+    const actor = by ?? "";
+    try {
+      this.allowedDraft(this.requireTarget(issueId), key, actor, (row) => (revision === null ? retractDraft(this.db, row, key, opts, actor) : revertDraft(this.db, row, key, revision, opts, actor)));
+      return null;
+    } catch (error) {
+      if (error instanceof StapleError) return error;
+      throw error;
+    }
+  }
+
+  /** The revision a document's rules drafted, or their refusal. Reads only. */
+  private allowedDraft(row: IssueRow, key: string, actor: string | null, draft: (row: IssueRow, key: string) => RevisionDraft): RevisionDraft {
+    this.assertIdeaContentWrite(row);
+    this.plan().assertDocumentWrite(row.id, key, "");
+    const drafted = draft(row, key);
+    assertPlaced(this.db, row, key, { body: drafted.body, from: drafted.from }, actor);
+    try {
+      this.plan().assertDocumentWrite(row.id, key, drafted.body);
+    } catch (error) {
+      throw drafted.event === "retraction_restored" && error instanceof StapleError ? noLongerFits(row.identifier, key, error) : error;
+    }
+    return drafted;
+  }
+
+  /**
    * One of the three writes above: refused while the experiment is off, on a document the plan
    * writes itself and on an idea that takes no edit, then the revision its rules drafted.
    */
@@ -9780,15 +9854,7 @@ export class WorkspaceStore {
       this.assertLabFlag("retraction");
       const cleanKey = key.trim().toLowerCase();
       const row = this.requireTarget(ref);
-      this.assertIdeaContentWrite(row);
-      this.plan().assertDocumentWrite(row.id, cleanKey, "");
-      const { event, detail, from, ...revision } = draft(row, cleanKey);
-      assertPlaced(this.db, row, cleanKey, { body: revision.body, from }, actor);
-      try {
-        this.plan().assertDocumentWrite(row.id, cleanKey, revision.body);
-      } catch (error) {
-        throw event === "retraction_restored" && error instanceof StapleError ? noLongerFits(row.identifier, cleanKey, error) : error;
-      }
+      const { event, detail, from: _from, ...revision } = this.allowedDraft(row, cleanKey, actor, draft);
       const written = this.writeRevision(row, cleanKey, {
         ...revision,
         baseRevision: opts.baseRevision,
@@ -10343,20 +10409,29 @@ export class WorkspaceStore {
    * issue, which is a claim like a create's: two devices that promote offline settle by the log,
    * the earlier claim keeps the number and the later device renumbers its own (`claims.ts`).
    * Only the plan layer calls this, after its own rules (shaped, person, parent promoted).
+   *
+   * An idea whose scaffold was undone (`returnToIdea`) takes the ticket number it had, kept in
+   * `plan_ticket_number`, while no issue holds it: scaffolding it again burns no number, two
+   * devices that do so offline write the same one, and what was written about the epic by that
+   * number still names it. A number held elsewhere since is let go, so the record never claims
+   * another's. `scaffolding` says Scaffold promotes it (`scaffold_promoted`).
    */
-  promoteInPlace(issueId: string, kind: string, actor: string | null): Issue {
+  promoteInPlace(issueId: string, kind: string, actor: string | null, options: { scaffolding?: boolean } = {}): Issue {
     this.assertConfiguredKind(kind);
     return this.journaled(() => {
       const row = this.requireRow(issueId);
       const now = this.journal.mutationAt();
-      const identifier = `${this.prefix}-${this.nextIssueNumber()}`;
+      const released = (row.scaffold_generation ?? 0) > 0 ? (row.plan_ticket_number ?? null) : null;
+      const free = released !== null && this.stmt("SELECT 1 AS hit FROM issues WHERE identifier = ? OR (plan_ticket_number = ? AND id <> ?)").get(released, released, row.id) === undefined;
+      const identifier = free ? released! : `${this.prefix}-${this.nextIssueNumber()}`;
       /**
        * Its idea number stays on the row (`idea-numbers.ts`), written with the move in one
        * journaled update, so every device that receives the promotion, or hydrates after it,
        * reads the same number beside the ticket's. The alias below is this device's only.
        */
       const kept = row.plan_idea_number ?? (isIdeaNumber(row.identifier) ? row.identifier : null);
-      this.stmt("UPDATE issues SET identifier = ?, kind = ?, plan_idea_number = ?, updated_at = ? WHERE id = ?").run(identifier, kind, kept, now, row.id);
+      this.stmt("UPDATE issues SET identifier = ?, kind = ?, plan_idea_number = ?, scaffold_promoted = CASE WHEN ? THEN 1 ELSE scaffold_promoted END, plan_ticket_number = ?, updated_at = ? WHERE id = ?")
+        .run(identifier, kind, kept, options.scaffolding ? 1 : 0, released !== null && !free ? null : (row.plan_ticket_number ?? null), now, row.id);
       recordIdentifierMove(this.db, { issueId: row.id, from: row.identifier, to: identifier, at: now });
       // The kept number travels with the update as the column it is (`cloud/row-diff.ts`).
       this.journal.record({ entity: "issue", entityId: row.id, verb: "update", payload: { identifier, kind, updatedAt: now }, actor: actor ?? null });
@@ -10400,6 +10475,58 @@ export class WorkspaceStore {
         actor: actor ?? null,
       });
       this.emitEvent({ kind: "ticket_converted", issueId: row.id, actor, payload: { from: kept, identifier, kind: row.kind } });
+      return this.toIssue(this.requireRow(row.id));
+    });
+  }
+
+  /**
+   * Undo what a scaffold made of one record (`unscaffold.ts`, which asked everything first): the
+   * next scaffold is another generation, and the acceptance criteria it wrote go. `toIdea`, on a
+   * record Scaffold promoted, is that promotion run backwards: the same row takes back the idea
+   * number it kept, the kind `idea` and the status a captured idea has. No number is minted, and
+   * the kept one stays kept: it is the record's for good, so a promotion another device makes
+   * meanwhile finds it still there whichever write of the kind wins. The ticket number it gives up is kept in `plan_ticket_number`, for the next scaffold
+   * (`promoteInPlace`) and so that every device resolves it, unless a conversion's number is
+   * there already: that one stays, and this one is an alias on the devices that saw it move.
+   * What a person decided about the plan (its horizon, dates, baseline and maturity) stays.
+   */
+  undoScaffold(issueId: string, input: { toIdea: boolean; clearAcceptance: boolean; event: Record<string, unknown> }, actor: string | null): Issue {
+    return this.journaled(() => {
+      const row = this.requireRow(issueId);
+      const now = this.journal.mutationAt();
+      const columns: Record<string, unknown> = { scaffold_generation: (row.scaffold_generation ?? 0) + 1, updated_at: now };
+      if (input.clearAcceptance) {
+        columns.acceptance_criteria = null;
+        // And the marks on them: one left behind would read on the same criterion the next scaffold writes.
+        this.followMarks(row, { from: parseCriteria(row.acceptance_criteria), to: [] }, actor);
+      }
+      const number = row.plan_idea_number ?? null;
+      if (input.toIdea) {
+        if (number === null) throw new StapleError("conflict", `${row.identifier} keeps no idea number to go back to.`, { identifier: row.identifier });
+        const status = this.primaryStatusFor("unstarted");
+        Object.assign(columns, {
+          identifier: number,
+          kind: IDEA_KIND,
+          plan_ticket_number: row.plan_ticket_number ?? row.identifier,
+          scaffold_promoted: 0,
+          derived_status: null,
+          started_at: null,
+          completed_at: null,
+          cancelled_at: null,
+          blocked_transition_at: null,
+          unblock_owner: null,
+          unblock_action: null,
+          ...(status === row.status ? {} : { status, status_version: row.status_version + 1 }),
+        });
+      }
+      const names = Object.keys(columns);
+      this.db.prepare(`UPDATE issues SET ${names.map((name) => `${name} = ?`).join(", ")} WHERE id = ?`).run(...(names.map((name) => columns[name]) as never[]), row.id);
+      if (input.toIdea) recordIdentifierMove(this.db, { issueId: row.id, from: row.identifier, to: number!, at: now });
+      this.journal.record({ entity: "issue", entityId: row.id, verb: "update", payload: columns, actor });
+      if (typeof columns.status === "string") {
+        this.emitEvent({ kind: "status_changed", issueId: row.id, actor, payload: { identifier: number, from: row.status, to: columns.status } });
+      }
+      this.emitEvent({ kind: "idea_unscaffolded", issueId: row.id, actor, payload: { identifier: row.identifier, generation: columns.scaffold_generation, ...input.event } });
       return this.toIssue(this.requireRow(row.id));
     });
   }
@@ -10479,6 +10606,20 @@ export class WorkspaceStore {
     }
     this.maybeEmitBlockersResolved(row);
   }
+
+  /** Undoing a scaffold: its tasks voided, its epic an idea again (`unscaffold.ts`). Built on first use. */
+  unscaffolds(): UnscaffoldStore {
+    return (this.unscaffoldStore ??= new UnscaffoldStore(this));
+  }
+
+  private unscaffoldStore: UnscaffoldStore | null = null;
+
+  /** Taking back everything one actor wrote in a time window, in one write (`actor-retraction.ts`). Built on first use. */
+  actorRetractions(): ActorRetractionStore {
+    return (this.actorRetractionStore ??= new ActorRetractionStore(this));
+  }
+
+  private actorRetractionStore: ActorRetractionStore | null = null;
 
   /**
    * A child left this parent, moved away or voided. A milestone a child leaves reports and never
