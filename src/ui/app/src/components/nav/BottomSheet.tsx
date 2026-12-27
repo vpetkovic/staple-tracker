@@ -67,13 +67,6 @@ function usePullToClose(close: () => void) {
   const start = useRef(0);
   /** How far down it is, or null for a pointer that is not pulling: a mouse passing over, a second finger. */
   const pulled = (event: PointerEvent) => (event.isPrimary && event.currentTarget.hasPointerCapture(event.pointerId) ? Math.max(0, event.clientY - start.current) : null);
-  const letGo = (event: PointerEvent, closes: boolean) => {
-    const distance = pulled(event);
-    if (distance === null || !sheet.current) return;
-    sheet.current.removeAttribute("data-pulling");
-    sheet.current.style.transform = "";
-    if (closes && distance > CLOSE_PULL) close();
-  };
   return {
     sheet,
     grip: {
@@ -90,8 +83,15 @@ function usePullToClose(close: () => void) {
         sheet.current.setAttribute("data-pulling", "");
         sheet.current.style.transform = `translateY(${distance}px)`;
       },
-      onPointerUp: (event: PointerEvent) => letGo(event, true),
-      onPointerCancel: (event: PointerEvent) => letGo(event, false),
+      onPointerUp: (event: PointerEvent) => {
+        if ((pulled(event) ?? 0) > CLOSE_PULL) close();
+      },
+      // Every way a pull ends: let go, cancelled, or the capture taken away with neither.
+      onLostPointerCapture: (event: PointerEvent) => {
+        if (!event.isPrimary || !sheet.current) return;
+        sheet.current.removeAttribute("data-pulling");
+        sheet.current.style.transform = "";
+      },
     },
   };
 }
