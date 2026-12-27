@@ -523,9 +523,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       showing round it (`--shell-gutter`), rounded corners — so the pane reads as a sheet on
       the desk rather than a region ruled off it. Below 768px the gutter and the radius go:
       a phone has no desk to show. `h-dvh`: the frame is the DYNAMIC viewport, so a
-      collapsing browser toolbar never hides the foot.
+      collapsing browser toolbar never hides the foot. On its sides it keeps clear of a phone's
+      notch and rounded corners.
     */}
-    <div className="flex h-dvh bg-sidebar text-foreground" data-shell={wide ? "wide" : "phone"} inert={updating || undefined}>
+    <div className="flex h-dvh bg-sidebar pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] text-foreground" data-shell={wide ? "wide" : "phone"} inert={updating || undefined}>
       {wide ? <NavRail mode={railMode} /> : null}
 
       <div
@@ -655,7 +656,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           in one column in the bottom-right corner, so they stack rather than cover each other.
         */}
         {wide ? (
-          <div data-shell-corner className="pointer-events-none fixed right-4 bottom-4 z-[60] flex flex-col items-end gap-2">
+          <div data-shell-corner className="pointer-events-none fixed right-[calc(1rem+env(safe-area-inset-right))] bottom-4 z-[60] flex flex-col items-end gap-2">
             <WorkspaceNotices placement="corner" />
             <RunStopNotices placement="corner" />
             <UpdateNotice placement="corner" />

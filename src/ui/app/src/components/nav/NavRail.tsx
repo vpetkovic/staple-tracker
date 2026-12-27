@@ -56,7 +56,7 @@
  */
 import { ChevronDown, Cog, FolderKanban, Moon, Plus, Plug, Settings, Sun } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useInboxBadge, type InboxBadge } from "@/lib/attention";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
@@ -196,14 +196,15 @@ function RunDot({ tone }: { tone: ReturnType<typeof liveStateText>["tone"] }) {
 /**
  * RECONNECTING, said once, quietly: a row-shaped status in its own slot between the rail's
  * scrolling body and the foot, so however long the rail it is never scrolled out of sight,
- * while the server is not answering the page's polls. Not a control. The live
+ * while the server is not answering the page's polls. In a short window, where the rail is one
+ * scrolling column, it sticks to the bottom edge. Not a control. The live
  * region is always there and empty while the page is live, so a screen reader hears the change
  * when it comes. The full rail says the word; the narrow rail shows the dot, named and with a
  * tooltip.
  */
 function ConnectionStatus({ connection, narrow }: { connection: Connection; narrow: boolean }) {
   return (
-    <div role="status" aria-live="polite" className={cn("shrink-0", narrow ? "flex justify-center" : "px-3")}>
+    <div role="status" aria-live="polite" className={cn("shrink-0 short:sticky short:bottom-0 short:z-10 short:bg-sidebar", narrow ? "flex justify-center" : "px-3")}>
       {connection !== "reconnecting" ? null : narrow ? (
         <Tooltip>
           <TooltipTrigger asChild>
@@ -311,6 +312,7 @@ export function NavRail({ mode }: { mode: RailMode }) {
     const target = (selector && nav.current?.querySelector<HTMLElement>(`button${selector}`)) || document.querySelector<HTMLElement>("[data-nav-toggle]");
     target?.focus();
   }, [mode]);
+  useCurrentRowInView(nav);
   return (
     <nav
       ref={nav}
@@ -328,11 +330,47 @@ export function NavRail({ mode }: { mode: RailMode }) {
         width,
       )}
     >
-      <div className={cn("flex h-full shrink-0 flex-col", width)}>
+      <div className={cn("flex h-full shrink-0 flex-col short:overflow-y-auto short:overscroll-contain", width)}>
         {mode === "full" ? <FullRail reads={reads} /> : <NarrowRail reads={reads} />}
       </div>
     </nav>
   );
+}
+
+/**
+ * THE PAGE YOU ARE ON IS IN SIGHT. When another row becomes the place, and when the window changes
+ * size, the rail scrolls just far enough to show it. Nothing else moves it: where a person scrolled
+ * the rail is where it stays while the page goes on polling.
+ */
+function useCurrentRowInView(nav: RefObject<HTMLElement | null>): void {
+  // Read for the render: a feature's page opening over the view moves the place too.
+  useRailView();
+  const shown = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    const row = currentRow(nav.current);
+    if (row === shown.current) return;
+    shown.current = row;
+    showRow(row);
+  });
+  useEffect(() => {
+    const onResize = () => showRow(currentRow(nav.current));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [nav]);
+}
+
+/** The one filled row: a parent whose child is the place is not it. */
+const currentRow = (nav: HTMLElement | null): Element | null => nav?.querySelector("[aria-current]:not([data-child-current])") ?? null;
+
+/** Scroll whichever part of the rail scrolls, down or up only: `scrollIntoView` would also shift the rail sideways while its width eases. */
+function showRow(row: Element | null): void {
+  for (let box = row?.parentElement; row && box && !box.hasAttribute("data-nav-rail"); box = box.parentElement) {
+    if (box.scrollHeight <= box.clientHeight || getComputedStyle(box).overflowY !== "auto") continue;
+    const { top, bottom } = row.getBoundingClientRect();
+    const frame = box.getBoundingClientRect();
+    if (top < frame.top) box.scrollTop -= frame.top - top;
+    else if (bottom > frame.bottom) box.scrollTop += bottom - frame.bottom;
+  }
 }
 
 /**
@@ -359,7 +397,7 @@ function FullRail({ reads }: { reads: RailReads }) {
         <WorkspaceSwitcher variant="head" />
       </div>
 
-      <div className="staple-momentum flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-2 pb-3">
+      <div className="staple-momentum flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-2 pb-3 short:min-h-fit short:shrink-0 short:overflow-visible">
         <TopRows badge={reads.badge} live={reads.live} groups={reads.groups} />
         <ul role="list" data-nav-group="views" aria-label="Records" className="mt-3 flex flex-col gap-px">
           {zoneItems("views", scope).map((entry) => (
@@ -938,7 +976,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
         <WorkspaceSwitcher variant="head" compact />
       </div>
 
-      <div className="staple-momentum flex min-h-0 flex-1 flex-col items-center overflow-y-auto pt-2 pb-3">
+      <div className="staple-momentum flex min-h-0 flex-1 flex-col items-center overflow-y-auto pt-2 pb-3 short:min-h-fit short:shrink-0 short:overflow-visible">
         <ul role="list" data-nav-group="top" aria-label="Inbox, Autopilot and Queue" className="flex flex-col items-center gap-1 pointer-coarse:gap-2">
           <IconRow
             icon={inbox.icon}

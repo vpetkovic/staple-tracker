@@ -334,6 +334,85 @@ describe("the rail while the server does not answer", () => {
   }, 40_000);
 });
 
+describe("the rail in a short window", () => {
+  const NAV = "[data-nav-rail] [data-nav-item], [data-nav-rail] [data-nav-settings]";
+  /** The rail's rows a person can see and press now, by name, and whether the current page's is one. */
+  const seen = (page: Page) =>
+    page.evaluate((selector) => {
+      const shown = (row: Element) => {
+        const box = row.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return hit !== null && row.contains(hit);
+      };
+      const rows = [...document.querySelectorAll(selector)].filter(shown).map((row) => row.getAttribute("data-nav-item") ?? "settings");
+      return { rows, current: shown(document.querySelector('[data-nav-rail] [aria-current="page"]')!) };
+    }, NAV);
+  const LANDSCAPE = { viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true } satisfies BrowserContextOptions;
+  const plan = { search: "&view=plan", ready: (page: Page) => page.locator("[data-plan-view]").waitFor() };
+
+  it.each([
+    ["a phone on its side", LANDSCAPE],
+    ["a desk at 200% zoom", { viewport: { width: 960, height: 540 } }],
+    ["a short desk window", { viewport: { width: 1280, height: 440 } }],
+  ] satisfies [string, BrowserContextOptions][])("shows the page you are on, and scrolls to every other row: %s", async (_name, options) => {
+    await withPage(options, async (page) => {
+      const now = await seen(page);
+      expect(now.current).toBe(true);
+      expect(now.rows.filter((row) => row !== "settings").length).toBeGreaterThanOrEqual(5);
+      // One column: the foot is reached by scrolling the rail, not held over it.
+      await page.locator("[data-nav-settings]").scrollIntoViewIfNeeded();
+      expect((await seen(page)).rows).toContain("settings");
+      const scrolled = () => page.evaluate(() => Math.max(...[...document.querySelectorAll("[data-nav-rail] *")].map((part) => part.scrollTop)));
+      const at = await scrolled();
+      expect(at).toBeGreaterThan(0);
+      // Where a person scrolled it is where it stays while the page keeps polling.
+      await page.waitForResponse((response) => response.url().includes("/api/poll"));
+      expect(await scrolled()).toBe(at);
+    }, plan);
+  }, 30_000);
+
+  it("brings the current row back when the window gets shorter or another page opens", async () => {
+    await withPage({ viewport: { width: 1280, height: 900 } }, async (page) => {
+      await page.setViewportSize({ width: 1280, height: 260 });
+      await expect.poll(async () => (await seen(page)).current).toBe(true);
+      await page.keyboard.press("Control+k");
+      await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute("cmdk-input") ?? false)).toBe(true);
+      await page.keyboard.type("Go to Inbox");
+      await page.keyboard.press("Enter");
+      await page.locator('[data-nav-item="view:attention"][aria-current="page"]').waitFor();
+      await expect.poll(async () => (await seen(page)).current).toBe(true);
+    }, plan);
+  }, 30_000);
+
+  it("keeps the foot at the bottom when the rows leave room above it", async () => {
+    await withPage({ viewport: { width: 1280, height: 630 } }, async (page) => {
+      const gap = await page.locator("[data-nav-settings]").evaluate((row) => innerHeight - row.getBoundingClientRect().bottom);
+      expect(gap).toBeLessThan(12);
+    });
+  }, 30_000);
+
+  it("keeps Reconnecting in sight at the bottom edge", async () => {
+    await withPage(LANDSCAPE, async (page) => {
+      await page.route("**/api/poll*", (route) => route.abort());
+      const status = page.locator('[data-nav-connection="reconnecting"]');
+      await status.waitFor({ timeout: 15_000 });
+      expect(await status.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return element.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+      })).toBe(true);
+    }, plan);
+  }, 30_000);
+
+  it("stays clear of the notch and the rounded corners on a phone on its side", async () => {
+    await withPage(LANDSCAPE, async (page) => {
+      const devtools = await page.context().newCDPSession(page);
+      await devtools.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 59, right: 59, top: 0, bottom: 21 } });
+      await expect.poll(() => page.locator("[data-nav-rail]").evaluate((rail) => rail.getBoundingClientRect().left)).toBe(59);
+      expect(await page.locator("[data-top-new-task]").evaluate((button) => button.getBoundingClientRect().right)).toBeLessThanOrEqual(844 - 59);
+    });
+  }, 30_000);
+});
+
 describe("a workspace the hub does not have", () => {
   /**
    * Tasks filters remembered for each workspace ("" = All workspaces), searching `remembered-<ws or all>`.
