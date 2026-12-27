@@ -19,6 +19,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readStdinToEnd } from "./onboarding/prompts.js";
 import { readInputFile } from "./core/input-file.js";
 import { spawnSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { findWorkspaceDb, resolveWorkspace } from "./core/workspace.js";
@@ -336,11 +337,7 @@ function getStore(values: { db?: string; ws?: string; "ack-renumber"?: boolean }
 
 const SLEEP_LOCK = new Int32Array(new SharedArrayBuffer(4));
 
-/**
- * Blocking sleep. The CLI is synchronous end to end (one main(), one sync
- * try/catch owning the exit code); Atomics.wait keeps the polling commands that
- * way — no busy spin, no async colouring of the error path, no dependency.
- */
+/** Blocking sleep for synchronous retries and `wait`. */
 function sleep(ms: number): void {
   if (ms > 0) Atomics.wait(SLEEP_LOCK, 0, 0, ms);
 }
@@ -3927,7 +3924,12 @@ async function main() {
             if (emitted >= max) break;
           }
           if (emitted >= max) break;
-          sleep(intervalMs);
+          // Yield so the in-process launcher can handle signals and stdout can
+          // report EPIPE. Node turns timer delays above 2^31 - 1 into 1 ms.
+          const maxDelay = 2_147_483_647;
+          for (let remaining = intervalMs; remaining > 0; remaining -= maxDelay) {
+            await delay(Math.min(remaining, maxDelay));
+          }
         }
         break;
       }
