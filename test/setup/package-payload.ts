@@ -41,9 +41,12 @@ export function ensureUiBundle(root = repoRoot): void {
   const timeout = 180_000;
   try {
     guard.exec(`PRAGMA busy_timeout = ${timeout}; BEGIN IMMEDIATE`);
-    if (existsSync(join(root, "src", "ui", "app", "dist", "index.html"))) return;
+    const index = join(root, "src", "ui", "app", "dist", "index.html");
+    if (existsSync(index)) return;
     const built = spawnSync("npm", ["run", "build:ui"], { cwd: root, encoding: "utf8", timeout });
     if (built.status !== 0) {
+      // A waiting suite must rebuild if Vite wrote the index before failing.
+      rmSync(index, { force: true });
       throw new Error(`npm run build:ui failed (exit ${built.status}):\n${built.stderr}`);
     }
   } finally {

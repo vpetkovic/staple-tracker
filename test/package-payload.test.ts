@@ -24,7 +24,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import setup, { PAYLOAD_PREFIX } from "./setup/package-payload.js";
+import setup, { ensureUiBundle, PAYLOAD_PREFIX } from "./setup/package-payload.js";
 import { WORKSPACE_LATEST_VERSION } from "../src/core/migrations/workspace/index.js";
 import { HUB_LATEST_VERSION } from "../src/core/migrations/hub/index.js";
 import { REPO_ROOT, removeDir, tempDir } from "./fixtures/characterize-support.js";
@@ -77,6 +77,26 @@ describe("the suite's packaged payload (STA-250)", () => {
       for (const result of results) expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(join(root, "builds"), "utf8")).toBe("started\n");
       expect(readFileSync(join(root, "src/ui/app/dist/index.html"), "utf8")).toBe("ready");
+    } finally {
+      removeDir(root);
+    }
+  });
+
+  it("rebuilds after a failed UI build left a partial index", () => {
+    const root = tempDir("partial-ui");
+    try {
+      const index = join(root, "src/ui/app/dist/index.html");
+      writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { "build:ui": "node build.cjs" } }));
+      writeFileSync(join(root, "build.cjs"), `
+        const fs = require("node:fs");
+        fs.mkdirSync("src/ui/app/dist", { recursive: true });
+        fs.writeFileSync("src/ui/app/dist/index.html", "partial");
+        process.exit(1);
+      `);
+      expect(() => ensureUiBundle(root)).toThrow("build:ui failed");
+      writeFileSync(join(root, "build.cjs"), 'require("node:fs").writeFileSync("src/ui/app/dist/index.html", "complete")');
+      ensureUiBundle(root);
+      expect(readFileSync(index, "utf8")).toBe("complete");
     } finally {
       removeDir(root);
     }

@@ -365,8 +365,8 @@ describe.skipIf(Boolean(reason))("the Add workspace dialog", () => {
 
   // Search only an unlisted workspace. A stray Add must fail this test without
   // registering anything or repairing the fixtures used by Locate and Add.
-  async function withSearch(run: (page: Page, releasePoll: () => void) => Promise<void>): Promise<void> {
-    await withPage(DESK, "&view=workspaces", async (page) => {
+  async function withSearch(run: (page: Page, releasePoll: () => void) => Promise<void>, options: BrowserContextOptions = DESK) {
+    await withPage(options, "&view=workspaces", async (page) => {
       let registrations = 0;
       await page.route("**/api/hub/discover/register", async (route) => {
         registrations += 1;
@@ -380,16 +380,22 @@ describe.skipIf(Boolean(reason))("the Add workspace dialog", () => {
         await route.continue();
       });
       try {
-        await page.locator("[data-top-find-workspaces]").click();
+        if (options.isMobile) {
+          await page.locator("[data-workspaces-phone-add]").tap();
+          await page.locator('[data-workspace-tab="find"]').tap();
+        } else {
+          await page.locator("[data-top-find-workspaces]").click();
+        }
         await dialog(page).locator("[data-folder-list] [role=option]").first().waitFor();
         await typePath(page, "~/code/notes-app");
         await dialog(page).locator('[data-folder="notes-app"]').waitFor();
-        await verb(page).click();
+        await verb(page).press("Enter");
         await dialog(page).locator("[data-discover-progress]").getByText(/folders read · \d+ found/).waitFor();
         await run(page, releasePoll);
         await dialog(page).locator('[data-found-check$="/notes-app"]').waitFor();
         await dialog(page).locator("[data-discover-change]").click();
-        await dialog(page).locator('[data-discover="choose"]').waitFor();
+        await dialog(page).getByRole("button", { name: "Search this folder" }).waitFor();
+        expect(listed()).not.toContain("notes-app");
         expect(registrations).toBe(0);
       } finally {
         releasePoll();
@@ -397,14 +403,22 @@ describe.skipIf(Boolean(reason))("the Add workspace dialog", () => {
     });
   }
 
-  it("stops a search and keeps what it found", async () => {
+  it("shows Stopped and keeps what the cancelled search found", async () => {
     await withSearch(async (page) => {
-      await Promise.all([
+      // A small fixture can finish before the cancel request. Exercise the
+      // cancelled view with the real candidates even on a fast filesystem.
+      await page.route("**/api/hub/discover/cancel", async (route) => {
+        const response = await route.fetch();
+        const { job } = await response.json();
+        await route.fulfill({ response, json: { job: { ...job, state: "cancelled" } } });
+      }, { times: 1 });
+      const [cancelled] = await Promise.all([
         page.waitForResponse("**/api/hub/discover/cancel"),
         dialog(page).getByRole("button", { name: "Stop", exact: true }).click(),
       ]);
+      expect(cancelled.ok()).toBe(true);
       await dialog(page).locator('[data-discover="results"]').waitFor();
-      await dialog(page).locator("[data-preview-eyebrow]").getByText(/Stopped|Searched/).waitFor();
+      await dialog(page).locator("[data-preview-eyebrow]").getByText(/Stopped/).waitFor();
     });
   });
 
@@ -415,6 +429,43 @@ describe.skipIf(Boolean(reason))("the Add workspace dialog", () => {
       releasePoll();
       await dialog(page).getByRole("button", { name: "Add 1 workspace" }).waitFor();
       await page.mouse.up();
+    });
+  });
+
+  for (const [screen, options] of [["phone", PHONE], ["touch desktop", { ...DESK, hasTouch: true }]] as const) {
+    it(`does not turn a touch on Stop into Add on a ${screen}`, async () => {
+      await withSearch(async (page, releasePoll) => {
+        const box = (await verb(page).boundingBox())!;
+        const touch = await page.context().newCDPSession(page);
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+        });
+        releasePoll();
+        await dialog(page).getByRole("button", { name: "Add 1 workspace" }).waitFor();
+        await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      }, options);
+    });
+  }
+
+  it("keeps keyboard focus and does not turn a held Space on Stop into Add", async () => {
+    await withSearch(async (page, releasePoll) => {
+      expect(await verb(page).evaluate((el) => el === document.activeElement)).toBe(true);
+      await page.keyboard.down("Space");
+      releasePoll();
+      await dialog(page).getByRole("button", { name: "Add 1 workspace" }).waitFor();
+      expect(await verb(page).evaluate((el) => el === document.activeElement)).toBe(true);
+      await page.keyboard.up("Space");
+    });
+  });
+
+  it("does not add workspaces on the second click of a double-click on Stop", async () => {
+    await withSearch(async (page) => {
+      await verb(page).hover();
+      await page.mouse.down();
+      await page.mouse.up();
+      await dialog(page).getByRole("button", { name: "Add 1 workspace" }).waitFor();
+      await page.mouse.down({ clickCount: 2 });
+      await page.mouse.up({ clickCount: 2 });
     });
   });
 

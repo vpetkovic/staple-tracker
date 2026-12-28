@@ -260,11 +260,10 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
 
   it("starts each member as one line, and the chevron and the right arrow unfold an epic", async () => {
     const { page, context } = await open(refs.plan!);
-    expect(await membersOf(page, refs.plan!)).toEqual([refs.epic]);
+    await expect.poll(() => membersOf(page, refs.plan!), { timeout: 5000 }).toEqual([refs.epic]);
     await page.locator(`[data-member-row="${refs.epic}"]`).focus();
     await page.keyboard.press("ArrowRight");
-    await page.waitForTimeout(80);
-    expect(await membersOf(page, refs.plan!)).toEqual([refs.epic, refs.open]);
+    await expect.poll(() => membersOf(page, refs.plan!)).toEqual([refs.epic, refs.open]);
     await context.close();
   });
 
