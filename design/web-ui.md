@@ -124,8 +124,8 @@ row and truncates; the row's title has both.
 
 **Under forced colours** (Windows High Contrast and the like) backgrounds are
 replaced, so the place is an inset 2px outline in the system's `Highlight`
-instead of the fill: on the full and narrow rails, the More sheet's rows and the
-current tab's pill. State dots, badges and the reconnecting dot keep their own
+instead of the fill: on the full and narrow rails, the More sheet's rows, and the
+pill of the current tab or tile. State dots, badges and the reconnecting dot keep their own
 colours (`forced-color-adjust: none`).
 
 **Marks share one register:** right-aligned, `text-label`, tabular, tertiary. A
@@ -229,7 +229,7 @@ sheet on a phone. Each workspace is one line: its tile, its name, how much waits
 on a person there, and a check on the current one. The count is a plain number
 in the marks' register, from the Inbox's own read (every workspace's, so no
 second fetch); nothing shows at 0, and *All workspaces* shows the total. Rows
-are 36px on a desk and 48px on a phone. A workspace's task-number prefix is in
+are 36px on a desk and the sheet's 44px on a phone. A workspace's task-number prefix is in
 its row's title and still finds it in the search box, which leads the list past
 six workspaces. Two footer items close it, inside the same listbox: *Add
 workspace…*, which opens the Add workspace dialog, and *Manage workspaces*, which
@@ -319,19 +319,34 @@ experiment is off everywhere in scope, it is Graph while Graph is a lens of Task
 or it is Workspaces on a page for one workspace. A view behind an experiment is
 never a tab, even while it is on. A tab wears the mark its view has.
 
-*More* is a bottom sheet with the rest of the rail, in 48px rows:
+**Every bottom sheet shares one frame** (`components/nav/BottomSheet.tsx`): a 36x4 handle in
+a 16px zone, a 44px title row that ends in the close button, 8px at the sides, and 8px or the
+safe area below. Pulled down by its handle or its title the sheet follows the finger: let go
+past 80px it closes, before that it settles back in 0.18s (at once under reduced motion). Its
+content keeps its own scroll. The rows of *More* and the workspace list are one of two sizes,
+which that file exports: **44px** (a 20px icon, the name at 15px, a mark in the marks' register),
+or **52px** for a row that says its state on a second line. A group's label is 28px.
+
+*More* is a sheet with the rest of the rail. It is as tall with ten live runs as with one (385px
+with the experiment off) and fits a 320x568 phone without scrolling until projects lengthen it. The
+theme switch (`role="switch"`, *Dark mode*) is a 32px icon in its title row. Under it:
 
 - with the unified workflow on, **Features in progress**: up to three, each with its
-  percent done;
-- the scope's views that are not tabs, in the rail's order: *Graph*, *Autopilot* with
-  its state dot and "n live", *Queue* with "n ready" and *Flows* with its count;
+  percent done, and its workspace before it on *All workspaces*;
+- the scope's views that are not tabs, in the rail's order: *Graph*, *Autopilot*, *Queue*
+  and *Flows* with its count. While a run is live *Autopilot* is a 52px row: the state dot and
+  "n live", and under it what is going on. With one live run of one agent it opens that run,
+  otherwise the page. *Queue* is one while there is a next pick: "n ready", and under it the
+  ticket an agent asking now is handed. On *All workspaces* it is the total alone;
 - **Projects**: each project of the scope with its open count and a settings
-  gear, captioned with its workspace when the rows span several, then *New
-  project*. Tapping one narrows Tasks to it, and it is marked while Tasks shows
-  exactly it;
-- **This computer** (the host's name when remote): *Workspaces* (all-workspaces
-  page only), *Usage*, *Integrations*, *Analytics*, *Settings* and *Dark mode* (a
-  switch).
+  gear, its workspace before the count when the rows span several, then *New
+  project*, which stands alone with no heading while there are none. Tapping one narrows Tasks
+  to it, and it is marked while Tasks shows exactly it;
+- **This computer** (the host's name when remote): the update and the year's Wrapped while there
+  is one, then one row of 56px tiles, an icon over its name (`components/nav/NavTile.tsx`):
+  *Workspaces* (all-workspaces page only), *Usage*, *Integrations*, *Analytics* and *Settings*.
+  The current page's tile is drawn as the current tab is, and a mark sits on its icon's corner
+  and in its spoken name.
 
 The sheet closes before it opens a dialog, and the dialog opens with the focus
 on the *More* tab, so that is where the focus lands when the dialog closes (on a
