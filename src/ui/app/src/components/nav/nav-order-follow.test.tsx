@@ -76,7 +76,7 @@ describe("the editor", () => {
     expect(html("sheet")).toContain("The same order as the desk&#x27;s rail.");
     expect(html("sheet")).toContain("the desk rail&#x27;s second group starts here");
 
-    store(moveInNav("", "autopilot", "tree"));
+    store(moveInNav("", navRows("", () => true), "autopilot", "tree"));
     expect(rows(html()).slice(0, 2)).toEqual(["autopilot", "tree"]);
     expect(pilled(html())).toEqual(["autopilot", "tree", "plan"]);
     expect(html()).toContain("Saved for this computer; the phone follows.");

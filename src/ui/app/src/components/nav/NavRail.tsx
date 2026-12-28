@@ -645,6 +645,7 @@ function FeaturesRow({ entry, features }: { entry: NavItem; features: RailFeatur
       id={entry.id}
       name="Features in progress"
       items={features.features}
+      beyond={features.more}
       keyOf={(item) => `${item.workspace}/${item.ref}`}
       open={open}
       onOpenChange={setOpen}

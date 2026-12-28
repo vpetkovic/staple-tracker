@@ -28,7 +28,7 @@ export function inboxMarkWords(badge: InboxBadge): string | null {
 
 /** A live scope in words, for its line's spoken name and tooltip: its workspace on All workspaces, what it is, and what it is doing. */
 export function liveScopeWords(scope: Pick<LiveScope, "workspaces" | "title" | "sentence">, showWorkspace: boolean): string[] {
-  return [...(showWorkspace ? [scope.workspaces.join(", ")] : []), scope.title, scope.sentence];
+  return [showWorkspace ? scope.workspaces.join(", ") : "", scope.title, scope.sentence].filter(Boolean);
 }
 
 /**

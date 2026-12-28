@@ -186,6 +186,13 @@ describe("the full rail with the unified workflow on", () => {
     }
   });
 
+  it("counts the features the server did not list too: 80 moving are four lines and 76 more", () => {
+    const markup = rail({}, { features: Array.from({ length: 50 }, (_, i) => feature(`Feature ${i}`, 10)), more: 30 });
+    expect(markup).toContain(">76 more</span>");
+    expect(markup).toContain('aria-label="Features in progress, 80"');
+    expect(markup).not.toContain("46 more");
+  });
+
   it("shows each feature's workspace tile on All workspaces, and nothing under Features with none started", () => {
     const markup = rail(HUB, { features: [feature("Search", 50, "globex")], more: 0 });
     expect(markup).toContain('data-nav-feature-tile="globex"');

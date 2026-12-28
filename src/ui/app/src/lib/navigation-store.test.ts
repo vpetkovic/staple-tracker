@@ -20,7 +20,7 @@ describe("saving the navigation's order", () => {
     const { store, values, asked } = fixture();
     for (const value of [A, B, A, B]) {
       store.change(value);
-      expect(store.state()).toEqual({ value, saving: true, problem: null });
+      expect(store.state()).toMatchObject({ value, saving: true, problem: null });
       await vi.advanceTimersByTimeAsync(SAVE_AFTER_MS - 100);
     }
     expect(values()).toEqual([]);
@@ -28,7 +28,7 @@ describe("saving the navigation's order", () => {
     expect(values()).toEqual([B]);
     asked[0]!.done();
     await settle();
-    expect(store.state()).toEqual({ value: B, saving: false, problem: null });
+    expect(store.state()).toMatchObject({ value: B, saving: false, problem: null });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(values()).toEqual([B]);
   });
@@ -76,8 +76,31 @@ describe("saving the navigation's order", () => {
     void store.flush();
     asked[0]!.refuse("not from here");
     await settle();
-    expect(store.state()).toEqual({ value: A, saving: false, problem: "not from here" });
+    expect(store.state()).toMatchObject({ value: A, saving: false, problem: "not from here" });
     store.change(B);
+    expect(store.state().problem).toBeNull();
+  });
+});
+
+describe("a save refused once the editor is closed", () => {
+  it("is still to be said, until it is put away; what the open editor said is over when it closes", async () => {
+    const { store, asked } = fixture();
+    const leave = store.attend();
+    store.change(A);
+    void store.flush();
+    asked[0]!.refuse("no");
+    await settle();
+    expect(store.state()).toMatchObject({ problem: "no", attended: true });
+    leave();
+    expect(store.state()).toMatchObject({ problem: null, attended: false });
+
+    const leaveAgain = store.attend();
+    store.change(B);
+    leaveAgain();
+    asked[1]!.refuse("the disk is full");
+    await settle();
+    expect(store.state()).toMatchObject({ value: "", problem: "the disk is full", attended: false });
+    store.dismiss();
     expect(store.state().problem).toBeNull();
   });
 });

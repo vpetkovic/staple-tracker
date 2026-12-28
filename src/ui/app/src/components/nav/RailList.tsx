@@ -7,7 +7,8 @@
  *   the chevron   the tab stop after its row, always drawn. Right on the row opens, Left closes;
  *                 pressing the row itself still goes to its page.
  *   "n more"      opens the rest as a menu. It closes for good once nothing is left behind it.
- *   the order     holds while the pointer or the focus is in the list or its menu (`heldOrder`).
+ *   the order     holds while the pointer is in the list, the keyboard's focus is, or its menu is open
+ *                 (`heldOrder`). The focus a click leaves behind holds nothing: that hand is gone.
  *   the focus     is never lost to a change in the data: it goes to what took the place of the
  *                 line it was on, or to the row when the list is gone.
  *   the place     a current line fills only while it is in view, and the row steps back then
@@ -68,6 +69,8 @@ export interface RailListRowProps<T> {
   name: string;
   /** None: the row alone, with no chevron. */
   items: readonly T[];
+  /** How many more there are than `items` holds: counted, and found on the page the menu ends in. */
+  beyond?: number;
   keyOf: (item: T) => string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -87,11 +90,12 @@ export interface RailListRowProps<T> {
 /** The parts of a list the focus can be in, as `data-rail-part` on the element. The row and the chevron are not in it. */
 type Part = "line" | "more" | "menu" | "item";
 
-export function RailListRow<T>({ id, name, items, keyOf, open, onOpenChange, isCurrent, currentWords, row, actions, line, menuItem, menuEnd }: RailListRowProps<T>) {
+export function RailListRow<T>({ id, name, items, beyond = 0, keyOf, open, onOpenChange, isCurrent, currentWords, row, actions, line, menuItem, menuEnd }: RailListRowProps<T>) {
   const root = useRef<HTMLLIElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const menuBox = useRef<HTMLDivElement>(null);
   const [pointerIn, setPointerIn] = useState(false);
+  /** The keyboard is in the list: a focus the browser would not ring is a click's. */
   const [focusIn, setFocusIn] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -101,6 +105,7 @@ export function RailListRow<T>({ id, name, items, keyOf, open, onOpenChange, isC
   const ordered = held ? heldOrder(items, order.current, keyOf) : items;
   order.current = ordered.map(keyOf);
   const { shown, more } = railListLines(ordered);
+  const behindMore = more.length + beyond;
   // Closed for good: more items later do not bring back a menu nobody asked for.
   if (menuOpen && !(listed && more.length > 0)) setMenuOpen(false);
   useBackToClose(menuOpen, () => setMenuOpen(false));
@@ -110,7 +115,7 @@ export function RailListRow<T>({ id, name, items, keyOf, open, onOpenChange, isC
   const onFocus = (event: FocusEvent) => {
     const at = (event.target as Element).closest<HTMLElement>("[data-rail-part]");
     focused.current = { part: (at?.dataset.railPart as Part | undefined) ?? null, key: at?.dataset.railKey ?? null };
-    setFocusIn(at !== null);
+    setFocusIn(at !== null && event.target.matches(":focus-visible"));
   };
   const onBlur = (event: FocusEvent) => {
     const to = event.relatedTarget;
@@ -163,7 +168,7 @@ export function RailListRow<T>({ id, name, items, keyOf, open, onOpenChange, isC
         {has ? (
           <button
             type="button"
-            aria-label={`${name}, ${items.length}`}
+            aria-label={`${name}, ${items.length + beyond}`}
             aria-expanded={open}
             aria-controls={`${id}-list`}
             title={verb}
@@ -200,11 +205,11 @@ export function RailListRow<T>({ id, name, items, keyOf, open, onOpenChange, isC
                     type="button"
                     data-nav-list-more={id}
                     data-rail-part="more"
-                    aria-label={behind ? `${more.length} more, ${currentWords}` : undefined}
+                    aria-label={behind ? `${behindMore} more, ${currentWords}` : undefined}
                     className={cn(SUBROW_CLASS, "text-label data-[state=open]:bg-surface-hover", behind && "font-medium text-foreground")}
                   >
                     <LeadSlot />
-                    <span className="min-w-0 flex-1 truncate">{more.length} more</span>
+                    <span className="min-w-0 flex-1 truncate">{behindMore} more</span>
                     <ChevronRight aria-hidden className="size-3.5 shrink-0" />
                   </button>
                 </DropdownMenuTrigger>
@@ -220,7 +225,7 @@ export function RailListRow<T>({ id, name, items, keyOf, open, onOpenChange, isC
                   className="flex w-80 flex-col"
                 >
                   <DropdownMenuLabel className="shrink-0 text-label font-normal tracking-normal normal-case">
-                    {more.length} more {name.toLowerCase()}
+                    {behindMore} more {name.toLowerCase()}
                   </DropdownMenuLabel>
                   {/* Eight rows, then it scrolls in itself: the last item stays in view. */}
                   <DropdownMenuGroup className="max-h-72 min-h-0 overflow-y-auto overscroll-contain pointer-coarse:max-h-88">

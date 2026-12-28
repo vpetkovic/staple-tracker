@@ -155,9 +155,10 @@ features with work moving. They behave as one; the live runs, for example:
   closes, and it never opens by itself.
 - **With one live scope** there is no chevron: the row is that run and opens it, at every
   width and from the narrow rail's icon. With several agents on it, it opens the page.
-- **Nothing moves under a hand.** While the pointer or the focus is in the list or its menu
-  the order holds: a dot and a word change in place, a scope that starts joins at the end,
-  one that ends leaves. The order is taken again once both have left. Focus on a run that
+- **Nothing moves under a hand.** While the pointer is in the list, the keyboard's focus is in it
+  (`:focus-visible`) or its menu is open, the order holds: a dot and a word change in place, a scope
+  that starts joins at the end, one that ends leaves. The order is taken again once they have left; the
+  focus a mouse click leaves on a line holds nothing. Focus, either kind, on a run that
   ends goes to the line that takes its place, else the one before, else the row; on one now
   behind "more" it goes to "n more".
 - **The open run** fills its line only while that is in view. Folded away, or behind "more",
@@ -2336,7 +2337,7 @@ Autopilot, Queue and Flows with a fixed divider where the rail's second group st
 *Move down*, which cross the divider as a step; Alt with the arrows does the same. After a move the focus
 stays on the button, or goes to the row's other one at an end, and a live region says where the row is
 ("Milestones, 2 of 7, first group"). While Graph is a lens of Tasks it is not listed, a note says so, and
-it keeps its place.
+it stays with the page above it, so a move over it and back is no move.
 
 **Stored** as `machine.navigation` in this computer's `config.json`
 ([configuration.md](configuration.md)): page ids with one `/` between the groups,
@@ -2350,7 +2351,8 @@ default.
 closes, because each save makes every open page read its data again. The page itself follows each move at
 once. The order comes with `/api/bootstrap`, so it is known before the first paint, and a page open on
 another device follows with its next read. The last save wins. A refused save puts the saved order back
-and says why.
+and says why: in the editor, or, once that is closed, as a notice in the shell's corner (a strip on a
+phone, `components/nav/NavigationNotice.tsx`).
 
 **Narrow screens** (below 768px) stack the panes: the list first, then the
 section, with *Back to categories* in the header (and the phone's Back) that

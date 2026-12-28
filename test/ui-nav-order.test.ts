@@ -121,6 +121,8 @@ describe("Settings › Navigation", () => {
       await page.mouse.down();
       await page.mouse.move(from.x, from.y - 20, { steps: 4 });
       await page.mouse.move(from.x, to.y, { steps: 8 });
+      // The line says where it lands.
+      await page.locator('[data-reorder-row="plan"] [data-reorder-drop]').waitFor();
       await page.mouse.up();
       await expect.poll(() => listed(page)).toEqual(["tree", "queue", "plan", "milestones", "graph", "/", "autopilot", "flows"]);
       await expect.poll(() => spoken(page)).toBe("Queue, 2 of 7, first group");
@@ -134,6 +136,23 @@ describe("Settings › Navigation", () => {
       // Closing the sheet saves what the pause has not.
       await page.keyboard.press("Escape");
       await expect.poll(stored, { timeout: 550 }).toBe("tree,queue,plan,milestones,graph/autopilot,flows");
+    } finally {
+      await close();
+    }
+  });
+
+  it("says in the page's corner that a save sent as the editor closed was refused, and puts the order back", async () => {
+    const { page, close } = await open(DESK, "&settings=navigation");
+    try {
+      await page.route("**/api/settings", (route) => (route.request().method() === "POST" ? route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "The disk is full.", message: "The disk is full.", code: "conflict" }) }) : route.continue()));
+      await page.getByRole("button", { name: "Move Flows up", exact: true }).click();
+      await page.keyboard.press("Escape");
+      const notice = page.locator("[data-navigation-notice]");
+      await notice.filter({ hasText: "The disk is full." }).waitFor();
+      expect(await rail(page)).toEqual(DEFAULT.filter((id) => id !== "/"));
+      await notice.getByRole("button", { name: /^Dismiss/ }).click();
+      await notice.waitFor({ state: "detached" });
+      expect(stored()).toBe("");
     } finally {
       await close();
     }
@@ -175,6 +194,13 @@ describe("the phone's More › Edit", () => {
       expect(await phone.page.locator('[data-sheet="more-views"]').count()).toBe(0);
       expect(await sheet.evaluate((node) => [...node.querySelectorAll("*")].filter((child) => child.scrollHeight > child.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(child).overflowY)).length)).toBe(0);
       expect(await sheet.locator("[data-reorder-row]").first().evaluate((node) => node.getBoundingClientRect().height)).toBe(44);
+      // The handle is drawn 28x32 and answers a finger over 44x44.
+      const handle = await sheet.getByRole("button", { name: "Drag Plan to reorder" }).evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+        return { drawn: [box.width, box.height], reached: [[-21, 0], [21, 0], [0, -21], [0, 21]].map(([dx, dy]) => document.elementFromPoint(x + dx!, y + dy!)?.closest("button") === node) };
+      });
+      expect(handle).toEqual({ drawn: [28, 32], reached: [true, true, true, true] });
 
       await sheet.getByRole("button", { name: "Move Autopilot up", exact: true }).tap();
       for (let i = 0; i < 4; i += 1) await sheet.getByRole("button", { name: "Move Autopilot up", exact: true }).tap();
@@ -210,6 +236,7 @@ describe("the phone's More › Edit", () => {
       const at = (type: "touchStart" | "touchMove" | "touchEnd", y?: number) => touch.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x: from.x, y }] });
       await at("touchStart", from.y);
       for (let step = 1; step <= 10; step += 1) await at("touchMove", from.y + ((to.y - from.y) * step) / 10);
+      await page.locator('[data-reorder-row="tree"] [data-reorder-drop]').waitFor();
       await at("touchEnd");
       await expect.poll(() => listed(page)).toEqual(["flows", "tree", "plan", "milestones", "graph", "/", "autopilot", "queue"]);
       expect(await tabs(page)).toEqual(["attention", "flows", "tree", "plan", "more"]);

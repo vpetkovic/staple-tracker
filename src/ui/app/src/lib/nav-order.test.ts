@@ -7,6 +7,8 @@ const order = (value: unknown) => navOrderOf(readNavTokens(value));
 /** What a value reads as, written out: unknown ids included. */
 const repaired = (value: unknown) => readNavTokens(value).join(" ");
 const every = () => true;
+/** A move among the rows on screen: every page, or the ones `offered`. */
+const move = (value: string, moved: string, target: string, offered: Parameters<typeof navRows>[1] = every) => moveInNav(value, navRows(value, offered), moved, target);
 
 describe("reading a stored navigation order", () => {
   it("is the default when nothing is stored, or it was reset", () => {
@@ -42,7 +44,7 @@ describe("reading a stored navigation order", () => {
     expect(order(value)).toEqual(DEFAULT_NAV_ORDER);
     expect(isDefaultNavOrder(value)).toBe(true);
     expect(writeNavTokens(readNavTokens(value))).toBe(value);
-    expect(moveInNav(value, "flows", "queue")).toBe("tree,atlas,plan,milestones,graph/autopilot,radar,flows,queue");
+    expect(move(value, "flows", "queue")).toBe("tree,atlas,plan,milestones,graph/autopilot,radar,flows,queue");
   });
 
   it("does not take Inbox or one of the computer's pages for a page to order", () => {
@@ -52,27 +54,42 @@ describe("reading a stored navigation order", () => {
 
 describe("moving a page", () => {
   it("goes before the row above it and after the row below it, across the divider too", () => {
-    expect(moveInNav("", "plan", "tree")).toBe("plan,tree,milestones,graph/autopilot,queue,flows");
-    expect(moveInNav("", "tree", "plan")).toBe("plan,tree,milestones,graph/autopilot,queue,flows");
-    expect(moveInNav("", "autopilot", NAV_DIVIDER)).toBe("tree,plan,milestones,graph,autopilot/queue,flows");
-    expect(moveInNav("", "graph", NAV_DIVIDER)).toBe("tree,plan,milestones/graph,autopilot,queue,flows");
-    expect(moveInNav("", "flows", "tree")).toBe("flows,tree,plan,milestones,graph/autopilot,queue");
+    expect(move("", "plan", "tree")).toBe("plan,tree,milestones,graph/autopilot,queue,flows");
+    expect(move("", "tree", "plan")).toBe("plan,tree,milestones,graph/autopilot,queue,flows");
+    expect(move("", "autopilot", NAV_DIVIDER)).toBe("tree,plan,milestones,graph,autopilot/queue,flows");
+    expect(move("", "graph", NAV_DIVIDER)).toBe("tree,plan,milestones/graph,autopilot,queue,flows");
+    expect(move("", "flows", "tree")).toBe("flows,tree,plan,milestones,graph/autopilot,queue");
   });
 
   it("stores nothing once the pages are back where they ship", () => {
-    expect(moveInNav(moveInNav("", "plan", "tree"), "plan", "tree")).toBe("");
+    expect(move(move("", "plan", "tree"), "plan", "tree")).toBe("");
   });
 
   it("moves nothing for the divider, a page that is not there or a row onto itself", () => {
-    for (const [moved, target] of [[NAV_DIVIDER, "tree"], ["atlas", "tree"], ["tree", "atlas"], ["tree", "tree"]] as const) expect(moveInNav("", moved, target)).toBe("");
+    for (const [moved, target] of [[NAV_DIVIDER, "tree"], ["atlas", "tree"], ["tree", "atlas"], ["tree", "tree"]] as const) expect(move("", moved, target)).toBe("");
   });
 
-  it("keeps the place of a page not offered now", () => {
-    const rows = navRows("", (view) => view !== "graph");
+  it("takes a page not offered now along with the one above it, so there and back is no move", () => {
+    const noGraph = (view: string) => view !== "graph";
+    const rows = navRows("", noGraph);
     expect(rows).toEqual(["tree", "plan", "milestones", NAV_DIVIDER, "autopilot", "queue", "flows"]);
-    // Autopilot goes up over the divider, the row above it on screen: Graph stays before it.
-    expect(moveInNav("", "autopilot", NAV_DIVIDER)).toBe("tree,plan,milestones,graph,autopilot/queue,flows");
-    expect(moveInNav("", "tree", "milestones")).toBe("plan,milestones,tree,graph/autopilot,queue,flows");
+    expect(move("", "milestones", NAV_DIVIDER, noGraph)).toBe("tree,plan/milestones,graph,autopilot,queue,flows");
+    expect(move("", "autopilot", NAV_DIVIDER, noGraph)).toBe("tree,plan,milestones,graph,autopilot/queue,flows");
+    // Every move, over every distance, for every page left out: undone, it is the order it was, and nothing is stored.
+    for (const hidden of navRows("", every)) {
+      if (hidden === NAV_DIVIDER) continue;
+      const offered = (view: string) => view !== hidden;
+      const listed = navRows("", offered);
+      for (const [from, moved] of listed.entries()) {
+        for (const to of listed.keys()) {
+          if (moved === NAV_DIVIDER || to === from) continue;
+          const value = move("", moved, listed[to]!, offered);
+          const now = navRows(value, offered);
+          expect(now.indexOf(moved)).toBe(to);
+          expect(move(value, moved, now[from]!, offered), `${hidden} hidden, ${moved} ${from} to ${to} and back`).toBe("");
+        }
+      }
+    }
   });
 
   it("makes only values the setting takes and reads back as they were made", () => {
@@ -80,7 +97,7 @@ describe("moving a page", () => {
     for (let i = 0; i < 200; i += 1) {
       const rows = navRows(value, every);
       const moved = rows[(i * 7) % rows.length]!;
-      value = moveInNav(value, moved, rows[(i * 5 + 3) % rows.length]!);
+      value = move(value, moved, rows[(i * 5 + 3) % rows.length]!);
       expect(value).toMatch(NAVIGATION_PATTERN);
       expect(writeNavTokens(readNavTokens(value))).toBe(value);
       const { first, second } = order(value);

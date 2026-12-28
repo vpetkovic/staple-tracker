@@ -3,7 +3,7 @@
  * phone's More › Edit. The workspace's pages in one list with the divider between the rail's two
  * groups; each row drags by its handle, moves by its buttons and by Alt with the arrows, and wears
  * a pill while it is one of the phone's tabs. A page not offered now (Graph while it is a lens of
- * Tasks) is not listed and keeps its place.
+ * Tasks) is not listed and stays with the page above it.
  *
  * Every move is on the page at once and saved for this computer once the moves stop
  * (`lib/navigation-store.ts`), or when the editor closes.
@@ -40,7 +40,7 @@ const WORDS = {
 const LOOK = {
   row: "h-9 justify-center px-1 py-0 max-md:h-11 pointer-coarse:h-11",
   fixed: "flex h-6 items-center gap-2 px-1 text-caption text-text-tertiary before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border",
-  handle: "relative flex h-8 min-h-0 w-7 items-center justify-center p-0 focus-ring before:absolute before:-inset-y-1.5 before:-inset-x-1",
+  handle: "relative flex h-8 min-h-0 w-7 items-center justify-center p-0 focus-ring before:absolute before:-inset-y-1.5 before:-inset-x-2",
   control: "min-h-0 text-text-secondary max-md:size-11 pointer-coarse:size-11",
   arrows: true,
 } as const;
@@ -56,13 +56,14 @@ export function NavOrderEditor({ place }: { place: keyof typeof WORDS }) {
 
   // The last moves are saved as the editor closes, and as the page is left.
   useEffect(() => {
+    const leave = navigationStore.attend();
     const save = () => void navigationStore.flush();
     window.addEventListener("pagehide", save);
     document.addEventListener("visibilitychange", save);
     return () => {
       window.removeEventListener("pagehide", save);
       document.removeEventListener("visibilitychange", save);
-      save();
+      leave();
     };
   }, []);
 
@@ -73,7 +74,7 @@ export function NavOrderEditor({ place }: { place: keyof typeof WORDS }) {
         getId={(row) => row}
         getLabel={name}
         isFixed={(row) => row === NAV_DIVIDER}
-        onMove={(from, to) => navigationStore.change(moveInNav(value, rows[from]!, rows[to]!))}
+        onMove={(from, to) => navigationStore.change(moveInNav(value, rows, rows[from]!, rows[to]!))}
         announce={(row) => `${name(row)}, ${navPlace(rows, row)}`}
         look={LOOK}
         renderItem={(row) => {

@@ -5,7 +5,8 @@
  * order is known before the first paint and a change made on another device arrives with the next read.
  *
  * Moves not saved yet win over what is read. The last save wins between devices. A save that is
- * refused puts the saved order back and says why.
+ * refused puts the saved order back and says why: in the editor while one is open, and in the shell's
+ * corner when it was closed before the answer came (`components/nav/NavigationNotice.tsx`).
  */
 import { useSyncExternalStore } from "react";
 import { saveNavigation } from "./api";
@@ -22,6 +23,8 @@ export interface NavigationState {
   readonly saving: boolean;
   /** Why the last save was refused, until the next move. */
   readonly problem: string | null;
+  /** An editor is open: it says the problem, so nothing else does. */
+  readonly attended: boolean;
 }
 
 export function createNavigationStore(save: (value: string) => Promise<unknown>) {
@@ -30,13 +33,14 @@ export function createNavigationStore(save: (value: string) => Promise<unknown>)
   let draft: string | null = null;
   let problem: string | null = null;
   let sending = false;
+  let editors = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** Counts the saves that ended: a read asked before the last one may carry the order before it. */
   let saves = 0;
-  let state: NavigationState = { value: "", saving: false, problem: null };
+  let state: NavigationState = { value: "", saving: false, problem: null, attended: false };
   const listeners = new Set<() => void>();
   const emit = () => {
-    state = { value: draft ?? saved, saving: draft !== null, problem };
+    state = { value: draft ?? saved, saving: draft !== null, problem, attended: editors > 0 };
     for (const listener of listeners) listener();
   };
 
@@ -83,8 +87,24 @@ export function createNavigationStore(save: (value: string) => Promise<unknown>)
       }
       emit();
     },
-    /** Save now what waits to be saved: the editor closed, or the page is going away. */
+    /** Save now what waits to be saved: the page is going away. */
     flush,
+    /** An editor opened. Answers what to call when it closes: a problem it said is over, and what waits is saved. */
+    attend() {
+      editors += 1;
+      emit();
+      return () => {
+        editors -= 1;
+        problem = null;
+        emit();
+        void flush();
+      };
+    },
+    /** The problem was read, and put away. */
+    dismiss() {
+      problem = null;
+      emit();
+    },
     /** Taken before a read of the bootstrap and handed back with its answer (`heard`). */
     readMark: () => saves,
     /** The value a read of the bootstrap brought. */

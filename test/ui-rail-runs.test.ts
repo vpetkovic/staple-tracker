@@ -251,6 +251,27 @@ describe.skipIf(Boolean(reason))("the live runs under Autopilot", () => {
     });
   }, 60_000);
 
+  it("take the new order once a mouse that clicked has left, a line or \"n more\": only the keyboard's focus holds it", async () => {
+    await withRuns(7, async (runs) => {
+      const [first, second] = runs;
+      await withPage(DESK, 7, true, async (page) => {
+        expect(await idsIn(list(page))).toEqual(ids(...runs.slice(3).reverse()));
+        await line(page, runs[6]!).click();
+        await expect.poll(() => openRun(page)).toBe(runs[6]!.id);
+        expect(await focused(page)).toBe(runs[6]!.id);
+        await page.mouse.move(900, 400);
+        first!.pause();
+        await expect.poll(async () => (await idsIn(list(page)))[0], WAIT).toBe(first!.id);
+        await more(page).click();
+        await menu(page).waitFor();
+        await page.mouse.click(900, 400);
+        await menu(page).waitFor({ state: "detached" });
+        second!.pause();
+        await expect.poll(async () => (await idsIn(list(page))).slice(0, 2), WAIT).toEqual(ids(second!, first!));
+      });
+    });
+  }, 60_000);
+
   it("hand the focus on when its run ends: the next line, the one before, then the row, which is the last run", async () => {
     await withRuns(4, async ([a, b, c, d], start) => {
       await withPage(DESK, 4, true, async (page) => {
@@ -430,7 +451,7 @@ describe.skipIf(Boolean(reason))("the projects under Tasks", () => {
       // The settings of every project, at the menu's end; closing them gives the focus back.
       await rest.click();
       await box.getByText("Projects in Settings").click();
-      await page.locator("[data-settings-dialog]").waitFor();
+      await page.locator("[data-settings-dialog] [data-settings-projects]").getByText("Project 6").waitFor();
       await page.keyboard.press("Escape");
       await page.locator("[data-settings-dialog]").waitFor({ state: "detached" });
       await expect.poll(() => rest.evaluate((element) => element === document.activeElement)).toBe(true);

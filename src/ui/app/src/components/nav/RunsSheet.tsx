@@ -7,10 +7,9 @@
  */
 import { ArrowRight } from "lucide-react";
 import { useNow } from "@/detail/parts/RelativeTime";
-import { scopeTone, type LiveScope } from "@/lib/nav-status";
+import { autopilotStatus, scopeTone, type LiveScope } from "@/lib/nav-status";
 import { useQueueStatus } from "@/lib/queue-status";
 import { durationText } from "@/lib/run-text";
-import { useRuns } from "@/lib/runs";
 import { isAllWorkspaces, navigateTo, scopeName, useSessionNav, VIEW_LABELS } from "@/lib/session";
 import { runHref } from "@/lib/session-url";
 import { cn } from "@/lib/utils";
@@ -54,7 +53,7 @@ export function RunsSheetBody({ onClose }: { onClose: () => void }) {
   const session = useSessionNav();
   const all = isAllWorkspaces(session);
   const scopes = useLiveScopes();
-  const { entries } = useRuns();
+  const { countText } = autopilotStatus(scopes);
   const queue = useQueueStatus();
   const now = useNow();
   const { next } = queue;
@@ -103,7 +102,7 @@ export function RunsSheetBody({ onClose }: { onClose: () => void }) {
           <button type="button" data-runs-all onClick={() => go(() => session.openRun(null))} className={SHEET_ROW_CLASS}>
             <AutopilotIcon aria-hidden />
             <span className="truncate">All runs</span>
-            <span className={MARK_CLASS}>{entries.length}</span>
+            {countText ? <span className={MARK_CLASS}>{countText}</span> : null}
           </button>
         </li>
         {next ? null : (

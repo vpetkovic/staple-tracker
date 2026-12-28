@@ -13,8 +13,8 @@
  *   a page that is missing           goes after the page it follows by default, in that one's group
  *   anything unreadable              is the default
  *
- * Moves are made on the whole value, not on the rows on screen, so a page not offered now (Graph
- * while it is a lens of Tasks) keeps its place too.
+ * What is in the value and not on screen (a page not offered now, as Graph is while it is a lens of
+ * Tasks, or another version's) goes with the row above it, so a move over it and back is no move.
  */
 import type { ViewName } from "./session";
 
@@ -73,15 +73,23 @@ export function isDefaultNavOrder(value: string): boolean {
   return readNavTokens(value).filter((token) => token === NAV_DIVIDER || isOrderedView(token)).join() === DEFAULT_TOKENS.join();
 }
 
-/** The value after `moved` is put where `target` stands: after it going down the list, before it going up. */
-export function moveInNav(value: string, moved: string, target: string): string {
-  const tokens = readNavTokens(value);
-  const from = tokens.indexOf(moved);
-  const to = tokens.indexOf(target);
-  if (from === -1 || to === -1 || from === to || moved === NAV_DIVIDER) return value;
-  const rest = tokens.filter((token) => token !== moved);
-  rest.splice(rest.indexOf(target) + (from < to ? 1 : 0), 0, moved);
-  return writeNavTokens(rest);
+/**
+ * The value after `moved` is put where `target` stands among the editor's `rows`: after it going down
+ * the list, before it going up. A row takes along what stands behind it unseen.
+ */
+export function moveInNav(value: string, rows: readonly string[], moved: string, target: string): string {
+  if (moved === target || moved === NAV_DIVIDER || !rows.includes(moved) || !rows.includes(target)) return value;
+  /** What stands before the first row, then each row with the unseen that follow it. */
+  const unseenFirst: string[] = [];
+  const groups: string[][] = [];
+  for (const token of readNavTokens(value)) {
+    if (rows.includes(token)) groups.push([token]);
+    else (groups.at(-1) ?? unseenFirst).push(token);
+  }
+  const at = (row: string) => groups.findIndex((group) => group[0] === row);
+  const [from, to] = [at(moved), at(target)];
+  groups.splice(to, 0, ...groups.splice(from, 1));
+  return writeNavTokens([...unseenFirst, ...groups.flat()]);
 }
 
 /** What the editor lists: the pages `offered`, and the divider. */
