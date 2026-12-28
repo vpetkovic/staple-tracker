@@ -30,10 +30,8 @@ import { type ReactNode, useRef, useState } from "react";
 import { useInboxBadge } from "@/lib/attention";
 import { useBackToClose } from "@/lib/back-to-close";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
-import { autopilotStatus, liveScopes, type AutopilotStatus } from "@/lib/nav-status";
+import { autopilotStatus } from "@/lib/nav-status";
 import { useQueueStatus } from "@/lib/queue-status";
-import { useRuns } from "@/lib/runs";
-import { useConnection } from "@/lib/useStaple";
 import { useFlowsAttention } from "@/lib/flows-waiting";
 import { isAllWorkspaces, machineName, navigateTo, useSessionNav, VIEW_LABELS, type ViewName } from "@/lib/session";
 import { SHEET_FEATURE_LIMIT, useStartedFeatures, type RailFeature } from "@/lib/started-features";
@@ -47,6 +45,7 @@ import { BottomSheet, SHEET_LABEL_CLASS, SHEET_ROW_CLASS, SHEET_STATUS_ROW_CLASS
 import { projectCaption, viewIcon } from "./nav-model";
 import { NAV_TILES_CLASS, NavTile, navPillClass } from "./NavTile";
 import { AccentDot, AutopilotLiveMark, CornerDot, countBadgeClass, FlowsWaitingMark, MARK_CLASS, STALE_MARKS_CLASS, pendingWords, QueueReadyMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention } from "./nav-shared";
+import { useLiveScopes, useReconnecting } from "./phone-nav-model";
 import { openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
 import { UpdateAnnouncer, UpdateRowContent } from "@/components/update/UpdateRailRow";
 import { WrappedSheetRow } from "@/components/wrapped/WrappedCue";
@@ -272,7 +271,7 @@ function ViewRow({
 
 /** Autopilot: how much is live and, on its second line, what it is doing. With one run of one agent it opens that run. */
 function AutopilotRow({ onOpenRun, ...row }: { view: ViewName; onChoose: () => void; onOpenRun?: (target: string) => void }) {
-  const status = useAutopilotStatus();
+  const status = autopilotStatus(useLiveScopes());
   const { countText, line, soleRun } = status;
   return (
     <ViewRow
@@ -300,12 +299,6 @@ function QueueRow(row: { view: ViewName; onChoose: () => void }) {
       spoken={next ? `${["Queue", mark].filter(Boolean).join(", ")}. ${next.lead}: ${next.ref}, ${next.title}` : undefined}
     />
   );
-}
-
-/** What the live runs come to, from the page's read. */
-function useAutopilotStatus(): AutopilotStatus {
-  const { live, groups } = useRuns();
-  return autopilotStatus(liveScopes(live, groups, { allWorkspaces: isAllWorkspaces(useSessionNav()) }));
 }
 
 /**
@@ -632,8 +625,8 @@ export function ViewTabBar() {
   const unified = useUnifiedWorkflow();
   const page = useRecordPage();
   const { waiting, unseen } = useInboxBadge();
-  const connection = useConnection();
-  const autopilot = useAutopilotStatus();
+  const reconnecting = useReconnecting();
+  const autopilot = autopilotStatus(useLiveScopes());
   const hidden = useLabs().hiddenViews;
   const [moreOpen, setMoreOpen] = useState(false);
   const closeMore = () => setMoreOpen(false);
@@ -669,7 +662,7 @@ export function ViewTabBar() {
         waiting={waiting}
         fresh={unseen > 0}
         moreMarked={moreMarked}
-        stale={connection === "reconnecting" && update.restart === null}
+        stale={reconnecting}
         live={autopilot.count}
         liveTone={autopilot.tone}
         flows={flows.words}

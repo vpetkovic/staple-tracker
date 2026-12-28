@@ -169,9 +169,9 @@ while the page is live), not a control, with the waiting tone's dot breathing in
 the icon column and the word *Reconnecting*. The narrow rail shows the dot alone
 in a 36px slot, named *Reconnecting* and with a tooltip. In a short window it stays
 at the rail's bottom edge wherever the rail is scrolled, and no row is brought into
-view behind it. On a phone the Inbox
-badge and the Autopilot dot dim, and nothing else changes. All of it goes at
-the first answer.
+view behind it. On a phone the tab bar's marks dim, and the same word with the same
+dot takes the run chip's place in the top bar, in a region that is always there. All of it
+goes at the first answer.
 
 **Projects hang off Tasks.** The Tasks row carries a `+` (*New project*),
 visible on hover and focus and always in the tab order, that opens the project
@@ -359,6 +359,18 @@ New task get 44px through an invisible hit area rather than a bigger box.
 A view's own controls still grow to 44px on a touch screen at any width, except
 on the [Milestones](#milestones) page, which keeps each control's desk look and
 gives it a 32px tap.
+
+**The run chip.** While a run is live, and Autopilot is not one of the tabs, a 32px pill sits
+between the workspace and the sync state (`components/nav/RunChip.tsx`): the state dot and
+"n live", the count and the colour the rail has at desk width (under 360px the number alone).
+Its spoken name adds what is not working: "Autopilot, 4 live, 1 paused". It opens a sheet
+(`components/nav/RunsSheet.tsx`) with one 52px row per scope, in the order a person needs
+them: the scope, how long it has run, and what it is doing, after its workspace on *All
+workspaces*. A row is a link to the one agent's run, a shared milestone's group, or the
+Autopilot page where several agents are on it. Under *Next in the queue* is the ticket an
+agent asking now is handed and why, then *All runs*; without a next pick a *Queue* row stands
+there instead. The sheet outlives the chip: when the last run ends while it is open it says
+nothing is running, and the focus goes to search as it closes.
 
 **The address follows the page.** The workspace, the view, the search text, the
 done toggle, a milestone focus and every filter are written into the URL (`ws`,
@@ -2064,7 +2076,7 @@ continues one. The page shares one `GET /api/runs` per change fingerprint
   `POST /api/run/pause` and `/api/run/resume`.
 - **The rail and the tab bar.** One line per live run under *Autopilot* in the
   full rail; a dot on the narrow rail's *Autopilot* icon while a run is live. A
-  phone has the dot and "n live" on *Autopilot*'s row in *More*. The number is the
+  phone has them in the top bar's run chip and on *Autopilot*'s row in *More*. The number is the
   same everywhere: live scopes (`liveScopes` in `lib/nav-status.ts`), not agents.
 - **The badge.** A task a live run holds, the run's scope row and a folded
   parent hiding held work wear an *Autopilot* badge; the task's detail says

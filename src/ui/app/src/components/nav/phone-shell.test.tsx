@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 import { AppShell } from "@/components/AppShell";
+import { RunChip } from "@/components/nav/RunChip";
+import { RunsSheetBody } from "@/components/nav/RunsSheet";
 import { MoreSheetBody, MoreSheetRows, MoreThemeSwitch } from "@/components/nav/ViewTabBar";
 import { NavTile } from "@/components/nav/NavTile";
 import { FilterChipStrip } from "@/components/filters/FilterChips";
@@ -20,15 +22,18 @@ import { AttentionContext } from "@/lib/attention";
 import { autopilotStatus, liveScopes, NO_QUEUE_STATUS, type QueueStatus } from "@/lib/nav-status";
 import { QueueStatusContext } from "@/lib/queue-status";
 import { buildRunsState, RunsContext } from "@/lib/runs";
+import { registerViewGate } from "@/lib/labs";
 import { SessionContext, VIEW_LABELS, type StapleSession } from "@/lib/session";
 import { DEFAULT_SORT } from "@/lib/sort-modes";
 import { StartedFeaturesContext, type RailFeature } from "@/lib/started-features";
-import type { AttentionList, AttentionRow, Project, ProjectRow, RunEntry } from "@/lib/types";
+import type { AttentionList, AttentionRow, MilestoneRunGroup, Project, ProjectRow, RunEntry } from "@/lib/types";
 import type { Resource } from "@/lib/useStaple";
 import { setWorkspaceList, type ListedWorkspace } from "@/lib/workspace-list";
 import { Settings } from "lucide-react";
 
 const noop = () => {};
+/** A decision that a run waits for something only a person can move on. */
+const WAITS = { stop: false, wait: { reason: "waiting_on_others", detail: { rows: [{ identifier: "APP-9" }] }, message: "" } };
 const UNIFIED: StapleSession["labs"] = { computer: { unifiedWorkflow: true }, workspaces: {} };
 const WORKSPACES = [
   { slug: "aardvark", prefix: "AAR" },
@@ -87,6 +92,8 @@ afterEach(() => {
 
 function at(width: number, node: ReactElement, over: Partial<StapleSession> = {}, attention = NO_ATTENTION): string {
   globals.window = {
+    // A run's row is a link built from the page's address.
+    location: { href: "http://127.0.0.1/?view=tasks" },
     matchMedia: (query: string) => {
       const min = /min-width:\s*(\d+)px/.exec(query);
       const max = /max-width:\s*(\d+)px/.exec(query);
@@ -303,30 +310,32 @@ describe("the More sheet", () => {
   });
 });
 
-describe("what More's rows say", () => {
-  const run = (id: string, over: { scope?: string; state?: "active" | "paused" } = {}): RunEntry =>
-    ({
-      workspace: "acme",
-      title: "Release 2.0",
-      issues: [],
-      run: {
-        id,
-        actor: "opus",
-        state: over.state ?? "active",
-        scope: { kind: "issue", issueId: over.scope ?? "epic-1", identifier: "APP-1" },
-        startedAt: "2026-11-26T12:00:00.000Z",
-        budget: { maxTickets: null, until: null, ceilingPercent: null, ceilingAccount: null },
-        goal: null,
-        tickets: [],
-        counts: { tickets: 0, taken: 0, done: 0, failed: 0, open: 0 },
-        stop: null,
-      },
-      decision: { stop: false },
-      facts: null,
-      driver: null,
+/** A live run of `scope`, "Release 2.0" unless named. */
+const run = (id: string, over: { scope?: string; title?: string; state?: "active" | "paused"; workspace?: string; startedAt?: string; waits?: boolean } = {}): RunEntry =>
+  ({
+    workspace: over.workspace ?? "acme",
+    title: over.title ?? "Release 2.0",
+    issues: [],
+    run: {
+      id,
+      actor: "opus",
+      state: over.state ?? "active",
+      scope: { kind: "issue", issueId: over.scope ?? "epic-1", identifier: "APP-1" },
+      startedAt: over.startedAt ?? "2026-11-26T12:00:00.000Z",
+      budget: { maxTickets: null, until: null, ceilingPercent: null, ceilingAccount: null },
       goal: null,
-      instructionsChanged: [],
-    }) as unknown as RunEntry;
+      tickets: [],
+      counts: { tickets: 0, taken: 0, done: 0, failed: 0, open: 0 },
+      stop: null,
+    },
+    decision: over.waits ? WAITS : { stop: false },
+    facts: null,
+    driver: null,
+    goal: null,
+    instructionsChanged: [],
+  }) as unknown as RunEntry;
+
+describe("what More's rows say", () => {
   const sheet = (over: { live?: readonly RunEntry[]; queue?: QueueStatus } & Partial<Parameters<typeof MoreSheetRows>[0]> = {}) => {
     const { live = [], queue = NO_QUEUE_STATUS, ...rest } = over;
     return renderToStaticMarkup(
@@ -401,6 +410,131 @@ describe("what More's rows say", () => {
       expect(order(scope)).toEqual(["graph", ...pages, "new-project", ...computer]);
       expect(order({ ...scope, labs: UNIFIED })).toEqual(["APP-1", "APP-2", "APP-3", ...pages, ...computer]);
     }
+  });
+});
+
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 5_000).toISOString();
+const NEXT = { ref: "APP-12", title: "Draw the form", lead: "Next", why: "First in the order" };
+
+describe("the run chip", () => {
+  const bar = (live: readonly RunEntry[], width = 390) => {
+    const markup = at(width, <RunsContext value={buildRunsState([...live])}><AppShell><div data-the-view /></AppShell></RunsContext>);
+    return markup.slice(markup.indexOf("data-app-bar"), markup.indexOf("data-the-view"));
+  };
+  const chip = (live: readonly RunEntry[]) => /<button[^>]*data-run-chip[\s\S]*?<\/button>/.exec(bar(live))?.[0] ?? null;
+  const spoken = (live: readonly RunEntry[]) => / aria-label="([^"]*)"/.exec(chip(live) ?? "")?.[1];
+
+  it("sits between the workspace and search while a run is live, and is not there otherwise", () => {
+    expect(chip([])).toBeNull();
+    const markup = bar([run("a")]);
+    const order = ['data-workspace-switcher="bar"', "data-run-chip", "data-bar-search", "data-bar-new-task"].map((hook) => markup.indexOf(hook));
+    expect(order.every((position, i) => position > -1 && (i === 0 || position > order[i - 1]!))).toBe(true);
+    expect(chip([run("a")])).toMatch(/aria-haspopup="dialog" aria-expanded="false" aria-label="Autopilot, 1 live"/);
+    // A desk has the rail for it.
+    expect(bar([run("a")], 1440)).not.toContain("data-run-chip");
+  });
+
+  it("counts what is worked, not who works it, and adds what is not working to its name", () => {
+    expect(spoken([run("a"), run("b"), run("c")])).toBe("Autopilot, 1 live");
+    const mixed = [run("a"), run("b", { scope: "epic-2", waits: true }), run("c", { scope: "epic-3", state: "paused" })];
+    expect(spoken(mixed)).toBe("Autopilot, 3 live, 1 waiting, 1 paused");
+    // Green while anything works, amber only when nothing does.
+    expect(chip(mixed)).toContain('data-run-dot="ok"');
+    expect(chip(mixed.slice(1))).toContain('data-run-dot="tight"');
+  });
+
+  it("is the number alone under 360px, and keeps its name", () => {
+    expect(chip([run("a")])).toMatch(/<span>1<span class="max-\[359\.98px\]:hidden"> live<\/span><\/span>/);
+  });
+
+  it("is not there while Autopilot is a tab, which wears the dot itself", () => {
+    const back = (["plan", "milestones"] as const).map((view) => registerViewGate(view, `fixture-${view}`));
+    try {
+      expect(shell(390)).toContain('data-view-tab="autopilot"');
+      expect(chip([run("a")])).toBeNull();
+    } finally {
+      for (const undo of back) undo();
+    }
+  });
+
+  it("wears the tone it is given with nothing else read", () => {
+    const scopes = liveScopes([run("a", { state: "paused" })], []);
+    expect(renderToStaticMarkup(<RunChip scopes={scopes} open onOpen={noop} />)).toMatch(/data-run-chip="tight"[^>]*aria-expanded="true"/);
+  });
+});
+
+describe("the run chip's sheet", () => {
+  const sheet = (live: readonly RunEntry[], over: { queue?: QueueStatus; groups?: readonly MilestoneRunGroup[]; ended?: readonly RunEntry[] } & Partial<StapleSession> = {}) => {
+    const { queue = NO_QUEUE_STATUS, groups = [], ended = [], ...rest } = over;
+    return at(
+      390,
+      <RunsContext value={buildRunsState([...live, ...ended], undefined, null, undefined, groups)}>
+        <QueueStatusContext value={queue}>
+          <RunsSheetBody onClose={noop} />
+        </QueueStatusContext>
+      </RunsContext>,
+      { mode: "workspace", workspaces: [{ slug: "acme", prefix: "APP" }], ...rest },
+    );
+  };
+  const rows = (markup: string) => [...markup.matchAll(/<a [^>]*data-runs-scope[\s\S]*?<\/a>/g)].map((match) => match[0]);
+  const target = (row: string) => {
+    const url = new URL(/href="([^"]*)"/.exec(row)![1]!.replaceAll("&amp;", "&"));
+    return [url.searchParams.get("view"), url.searchParams.get("run")];
+  };
+  const hooks = (markup: string) => [...markup.matchAll(/ data-runs-(scope|next|all|queue|none)/g)].map((match) => match[1]);
+
+  it("lists what is worked in the order a person needs it, each with its state, how long, and what it does", () => {
+    const live = [run("a", { startedAt: minutesAgo(12) }), run("b", { scope: "epic-2", title: "Search", state: "paused", startedAt: minutesAgo(75) })];
+    const markup = sheet(live);
+    const [first, second] = rows(markup);
+    const scopes = liveScopes(live, []);
+    expect(rows(markup)).toHaveLength(2);
+    expect(markup).toContain(">Running now</h3>");
+    // The paused one first: a person can move it on.
+    expect(first).toContain(">Search<");
+    expect(first).toMatch(/data-run-dot="tight"[\s\S]*>1h 15m</);
+    expect(first).toContain(`>${scopes[0]!.sentence}</span>`);
+    expect(second).toMatch(/data-run-dot="ok"[\s\S]*>Release 2\.0<[\s\S]*>12m</);
+    for (const row of rows(markup)) expect(row).toMatch(/[ "]h-13[ "]/);
+  });
+
+  it("leads to the one agent's run, a shared milestone's group, and the page for several agents", () => {
+    expect(target(rows(sheet([run("a")]))[0]!)).toEqual(["autopilot", "a"]);
+    expect(target(rows(sheet([run("a"), run("b")]))[0]!)).toEqual(["autopilot", null]);
+    const held = [run("x", { waits: true }), run("y", { waits: true })];
+    const group = (runs: readonly { runId: string; currentTicket: null }[]) =>
+      ({ groupKey: "repo:m-1", state: "active", startedAt: minutesAgo(1), milestone: { title: "Spring release", identifier: "APP-7" }, workspaces: [{ slug: "acme" }], tiles: { atWork: 3 }, runs }) as unknown as MilestoneRunGroup;
+    const members = held.map((entry) => ({ runId: entry.run.id, currentTicket: null }));
+    const [shared] = rows(sheet(held, { groups: [group(members)] }));
+    expect(target(shared!)).toEqual(["autopilot", "group:repo:m-1"]);
+    // The page holds every run on it and none works: it waits, as the runs' own pages say.
+    expect(shared).toContain('data-run-dot="tight"');
+    const [apart] = rows(sheet(held, { groups: [group([...members, { runId: "elsewhere", currentTicket: null }])] }));
+    expect(apart).toMatch(/data-run-dot="ok"[\s\S]*>3 at work</);
+  });
+
+  it("says what is next and why, and leads to the queue for it", () => {
+    const markup = sheet([run("a")], { queue: { mark: "8 ready", warn: false, next: NEXT }, ended: [run("z", { scope: "epic-9", state: "ended" as "paused" })] });
+    expect(hooks(markup)).toEqual(["scope", "next", "all"]);
+    expect(markup).toMatch(/>Next in the queue<\/h3>[\s\S]*>8 ready<[\s\S]*>Draw the form<[\s\S]*font-mono[^>]*>APP-12<[\s\S]*>First in the order</);
+    // Every run the page lists, the ended one too.
+    expect(markup).toMatch(/>All runs<\/span><span[^>]*>2</);
+    const outside = sheet([run("a")], { queue: { mark: "none ready", warn: true, next: { ...NEXT, lead: "Next, not in the plan", why: "Agents take open work" } } });
+    expect(outside).toMatch(/>Next, not in the plan<\/h3>[\s\S]*--status-task-todo[\s\S]*none ready[\s\S]*>Agents take open work</);
+    expect(outside).not.toContain("Next in the queue");
+  });
+
+  it("names the workspaces on All workspaces, where the queue is a row with the total", () => {
+    const markup = sheet([run("a"), run("b", { scope: "epic-2", workspace: "globex", title: "Search" })], { mode: "hub", ws: "", queue: { mark: "12 ready", warn: false, next: null } });
+    expect(rows(markup).map((row) => /<span class="min-w-0 flex-1 truncate">(acme|globex) · /.exec(row)?.[1]).sort()).toEqual(["acme", "globex"]);
+    expect(hooks(markup)).toEqual(["scope", "scope", "all", "queue"]);
+    expect(markup).toMatch(/data-runs-queue[\s\S]*>Queue<[\s\S]*>12 ready</);
+  });
+
+  it("says nothing is running once the last run has ended", () => {
+    expect(sheet([])).toMatch(/data-runs-none[^>]*>Nothing is running in acme\.</);
+    expect(sheet([])).not.toContain("Running now");
+    expect(sheet([], { mode: "hub", ws: "" })).toContain(">Nothing is running.<");
   });
 });
 

@@ -189,18 +189,19 @@ export function withShellState(href: string, state: ShellUrlState, options: { un
 }
 
 /**
- * The address of one run on the Autopilot page, from the address the page is on: the same
+ * The address of one run on the Autopilot page, or (null) of the page itself, from the address the page is on: the same
  * workspace and every other feature's parameters, the view and the run set, and no open
  * ticket (the page is the run, not the ticket behind it). For a real link (open in a new
  * tab, copy); a click navigates with `session.openRun`, which writes the same address.
  */
-export function runHref(href: string, runId: string): string {
+export function runHref(href: string, runId: string | null): string {
   const url = new URL(href);
   const params = url.searchParams;
   for (const key of ["issue", "issue-ws", GRAPH_PARAM, "plan-lens", URL_PARAMS.focus, URL_PARAMS.text, URL_PARAMS.done, URL_PARAMS.figure, ...dimensionIds()]) params.delete(key);
   dropPageWords(params, viewFromSlug(params.get(URL_PARAMS.view)), "autopilot");
   params.set(URL_PARAMS.view, VIEW_SLUGS.autopilot);
-  params.set(URL_PARAMS.run, runId);
+  if (runId === null) params.delete(URL_PARAMS.run);
+  else params.set(URL_PARAMS.run, runId);
   return url.toString();
 }
 
