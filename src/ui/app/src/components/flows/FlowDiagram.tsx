@@ -131,6 +131,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
   const toggleMinimap = () => setMinimap(!minimap);
   const hideTickets = !!screen && !showTickets;
   const narrow = useStore((store) => store.width < 640);
+  const compact = narrow || !!screen?.compact;
   const at = useMemo(() => {
     const held = new Map<string, FlowTicket[]>();
     if (hideTickets) return held;
@@ -194,7 +195,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
     else if (event.key === "-") controls.zoomOut();
     else if (event.key === "0" || event.key === "1") controls.fit();
     else if (screen && event.key === "?") toggleKey();
-    else if (screen && event.key.toLowerCase() === "m") toggleMinimap();
+    else if (screen && !compact && event.key.toLowerCase() === "m") toggleMinimap();
     else if (!arrowed(event, layout.stages, host.current, editing)) return;
     event.preventDefault();
   };
@@ -213,14 +214,14 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
         data-flow-diagram="" data-editing={editing ? "" : undefined} data-flow-graph={screen ? "" : undefined}
         data-hide-labels={screen && !showLabels ? "" : undefined} onKeyDown={onKeyDown} onPointerLeave={() => onPeek?.(null)}>
         {screen ? (
-          <CanvasBar surface="flows" {...screen} compact={narrow || screen.compact} fullscreenTitle={flow.name} shortcut={screen.compact ? "F" : "Shift+F"}
+          <CanvasBar surface="flows" {...screen} compact={compact} fullscreenTitle={flow.name} shortcut={screen.compact ? "F" : "Shift+F"}
             summary={`${plural(stages, "stage")} · ${plural(links, "link")}`}>
-            <CanvasViewOptions compact={narrow || screen.compact} viewLabel={hideTickets || !showLabels ? "View: Custom" : "View"}>
+            <CanvasViewOptions compact={compact} viewLabel={hideTickets || !showLabels ? "View: Custom" : "View"}>
               <MenuButton label="Tickets" icon={<Ticket aria-hidden />} pressed={showTickets} onClick={() => setShowTickets(!showTickets)} />
               <MenuButton label="Outcome labels" icon={<Tags aria-hidden />} pressed={showLabels} onClick={() => setShowLabels(!showLabels)} />
             </CanvasViewOptions>
-            <GraphOverflow compact={narrow || screen.compact} showListToggle={false} keyOpen={keyOpen} onToggleKey={toggleKey}
-              minimapOpen={minimap} onToggleMinimap={toggleMinimap} />
+            <GraphOverflow compact={compact} showListToggle={false} keyOpen={keyOpen} onToggleKey={toggleKey}
+              showMinimapToggle={!compact} minimapOpen={minimap} onToggleMinimap={toggleMinimap} />
           </CanvasBar>
         ) : null}
         <div className={screen ? "staple-graph-stage focus-ring-inset" : "relative min-h-0 flex-1"}
@@ -235,7 +236,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
               minZoom={MIN_ZOOM} maxZoom={MAX_ZOOM} onMoveStart={moved} disableKeyboardA11y {...(editing ? canvas : {})}
             >
               <Background gap={20} size={1} />
-              {screen && minimap ? <MiniMap pannable zoomable nodeColor="var(--text-tertiary)" /> : null}
+              {screen && !compact && minimap ? <MiniMap pannable zoomable nodeColor="var(--text-tertiary)" /> : null}
             </ReactFlow>
           </div>
           <CanvasZoomControls onZoomIn={controls.zoomIn} onZoomOut={controls.zoomOut} onFit={controls.fit} />

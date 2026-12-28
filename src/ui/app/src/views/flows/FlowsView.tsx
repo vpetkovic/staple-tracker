@@ -34,6 +34,7 @@ import { replaceUrl, useBackToClose, whenHistoryIsFree } from "@/lib/back-to-clo
 import { NOTHING_OPEN, setFlowsPlace, useFlowsPlace, withFlowsPlace } from "@/lib/flows-place";
 import { useFlowsWaiting } from "@/lib/flows-waiting";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
+import { recordPageState } from "@/lib/record-page";
 import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
 import { isAllWorkspaces, useSession } from "@/lib/session";
 import { PAGE_SLOT, useTopBarLensSlot, VERBS_SLOT } from "@/lib/top-bar-lens-slot";
@@ -65,18 +66,7 @@ const PANEL_WIDTH = 384;
 const PANEL_BESIDE = 860;
 
 export function FlowsView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
-  const session = useSession();
   const workspace = useFlowsWorkspace();
-  const place = useFlowsPlace();
-  const all = isAllWorkspaces(session);
-
-  // Written after the shell's own address for the page, which may be arriving here now.
-  useEffect(() => whenHistoryIsFree(() => {
-    if (new URL(window.location.href).searchParams.get("view") !== "flows") return;
-    const href = withFlowsPlace(window.location.href, { ...place, workspace: workspace ?? "" }, all);
-    if (href !== window.location.href) replaceUrl(href);
-  }), [place, workspace, all]);
-
   const { ref, width } = useElementWidth<HTMLDivElement>();
   return (
     <div ref={ref} className="h-full min-h-0">
@@ -188,6 +178,15 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const canSwitch = !editor && worked.length > 0;
   const graphShown = desk ? !!drawn && !editor : canSwitch && phoneGraph;
   const fullscreen = graphShown && full;
+  const all = isAllWorkspaces(session);
+  // Full screen owns a history entry. When it closes, write the current selection
+  // back onto the page beneath it, after the shell has restored that entry.
+  useEffect(() => whenHistoryIsFree(() => {
+    if (new URL(window.location.href).searchParams.get("view") !== "flows") return;
+    const href = withFlowsPlace(window.location.href, { ...place, workspace }, all);
+    if (href !== window.location.href) replaceUrl(href);
+  }), [place, workspace, all, fullscreen]);
+
   useEffect(() => {
     if (!graphShown) setFull(false);
   }, [graphShown]);
@@ -195,7 +194,13 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const expandLabel = expanded ? "Restore flow graph" : "Expand flow graph";
   const keys = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
   keys.current = (event) => {
-    if (event.defaultPrevented || floatingSurfaceIsOpen()) return;
+    if (event.defaultPrevented || recordPageState() !== null) return;
+    if (fullscreen) {
+      // Clicking plain text or dismissing the Key can leave focus on the body.
+      // Menus and sheets portalled above the graph still own their own keys.
+      const root = frame.current;
+      if (!root || root.closest('[aria-hidden="true"]') || (event.target !== document.body && !root.contains(event.target as Node))) return;
+    } else if (floatingSurfaceIsOpen()) return;
     const chord = event.metaKey || event.ctrlKey;
     if (editor) {
       if (!editorKey(event, editor, () => void publishDraft())) return;
@@ -206,14 +211,16 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
     if (chord || isTyping(event.target)) return;
     if (event.key === "Escape") {
       if (place.ticket || place.stage || drawsProposal) close();
+      else if (fullscreen) setFull(false);
       else if (expanded) setFill(false);
       else setOnly(null);
+      if (fullscreen) event.preventDefault();
     } else if (graphShown && event.key.toLowerCase() === "f" && !event.altKey) {
       event.preventDefault();
       if (event.repeat) return;
-      if (!desk || event.shiftKey) setFull(true);
+      if (fullscreen || !desk || event.shiftKey) setFull(!fullscreen);
       else setFill(!expanded);
-    } else if (event.key === "e" && !event.altKey && detail.data) {
+    } else if (!fullscreen && event.key === "e" && !event.altKey && detail.data) {
       event.preventDefault();
       if (canEdit) edit();
       else if (flow?.builtIn) setDialog({ kind: "new", from: id, copy: true });
@@ -296,22 +303,12 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const page = (
     <div ref={frame} className={fullscreen ? "staple-graph-frame" : "relative flex h-full min-h-0 flex-col"}
       data-flows-page={flow.id} data-mode={editor ? "edit" : "view"} data-graph-fullscreen={fullscreen ? "on" : undefined}
-      role={fullscreen ? "dialog" : undefined} aria-modal={fullscreen || undefined} aria-label={fullscreen ? flowName(flow) : undefined}
-      onKeyDown={(event) => {
-        if (!fullscreen || event.defaultPrevented || !event.currentTarget.contains(event.target as Node) || isTyping(event.target)) return;
-        if (event.key === "Escape") {
-          if (place.ticket || place.stage || drawsProposal) close();
-          else setFull(false);
-        } else if (event.key.toLowerCase() === "f" && !event.ctrlKey && !event.metaKey && !event.altKey) {
-          if (!event.repeat) setFull(false);
-        } else return;
-        event.preventDefault();
-      }}>
+      role={fullscreen ? "dialog" : undefined} aria-modal={fullscreen || undefined} aria-label={fullscreen ? flowName(flow) : undefined}>
       {editor && verbsSlot ? createPortal(<div className="contents" inert={inert}><EditVerbs editor={editor} testing={test.running} onTest={() => { editor.openTab("test"); if (!hasNothingToTest(editor)) test.run(); }} onPublish={() => void publishDraft()} /></div>, verbsSlot) : null}
       {slot ? createPortal(desk ? controls : (
         <div className="flex min-w-0 items-center justify-end gap-1.5 max-[360px]:gap-1 [&_[data-flows-workspace]]:shrink-0">
           {canSwitch ? <LensControl label="Flows views" className="max-[360px]:[&_[data-lens]]:px-1.5" items={PHONE_VIEWS} active={phoneGraph ? "graph" : "list"} onChoose={(view) => setPhoneGraph(view === "graph")} /> : null}
-          {isAllWorkspaces(session) ? <FlowsWorkspaceMenu compact /> : null}
+          {all ? <FlowsWorkspaceMenu compact /> : null}
           {controls}
         </div>
       ), slot) : null}

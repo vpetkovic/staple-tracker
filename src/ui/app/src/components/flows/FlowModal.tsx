@@ -164,7 +164,7 @@ function DiagramScreen({ trail: { ticket, flow: { name }, steps, gates }, flow, 
           </header>
           <div className="relative h-[45%] shrink-0 border-b">
             <FlowDiagram className="size-full" flow={flow} tickets={tickets} selected={{ stage: tapped, ticket: ticket.ref }} steps={steps} onStage={setTapped} legible={LEGIBLE.phone} />
-            <p aria-hidden className="pointer-events-none absolute inset-x-0 bottom-3 z-10 m-0 text-center"><span className="rounded-full border bg-card px-3 py-1.5 text-label text-text-tertiary">Drag to move. Pinch to zoom.</span></p>
+            <p aria-hidden className="pointer-events-none absolute inset-x-0 top-3 z-10 m-0 text-center"><span className="rounded-full border bg-card px-3 py-1.5 text-label text-text-tertiary">Drag to move. Pinch to zoom.</span></p>
           </div>
           {stage ? <StageView key={stage.id} flow={flow} stage={stage} tickets={tickets.filter((each) => each.state !== "finished" && each.stage.id === stage.id)} now={now} judged={stage.id === ticket.stage.id && ticket.state !== "blocked" ? gates : null} /> : null}
         </DialogPrimitive.Content>

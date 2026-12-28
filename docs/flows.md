@@ -343,7 +343,8 @@ Staple reads the pull request to check that it is merged. It never merges one.
   **Full screen** hides the app navigation on either device. On a desktop use **Shift+F** to
   enter full screen. **Esc** closes details first, then returns to the previous layout.
   Drag to move around, pinch to zoom, or choose **Fit** to see the whole flow. **Key** explains
-  the lines. Use **View** to hide tickets or outcome labels, and **More** to show the minimap.
+  the lines. Use **View** to hide tickets or outcome labels. On wider screens, **More** also
+  offers a minimap.
 - **A ticket's row** shows a dot for each stage, the stage's name, and `r2` from the second round.
   Point at it for what the stage still takes, or click it for the diagram. The ticket's **Overview**
   has the same.

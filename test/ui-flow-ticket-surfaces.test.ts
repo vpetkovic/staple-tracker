@@ -398,6 +398,9 @@ describe.skipIf(Boolean(reason))("a ticket's stage on its row", () => {
       await soon(() => screen.count()).toBe(0);
     };
     await screen.locator('[data-flow-stage="approval"]').waitFor();
+    const hint = await screen.getByText("Drag to move. Pinch to zoom.").boundingBox();
+    const zoomBar = await screen.getByRole("group", { name: "Zoom" }).boundingBox();
+    expect(hint!.y + hint!.height).toBeLessThanOrEqual(zoomBar!.y);
     // At its own size, with the ticket's stage on the screen; another is read where it is tapped.
     await soon(() => screen.locator(".react-flow__viewport").evaluate((view) => new DOMMatrix(getComputedStyle(view).transform).a)).toBe(1);
     expect(await screen.locator('[data-flow-stage="approval"]').evaluate((button) => { const { left, right } = button.getBoundingClientRect(); return left >= 0 && right <= innerWidth; })).toBe(true);

@@ -278,8 +278,17 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     expect(await page.locator('tbody[data-flow-group="working"] button').getAttribute("aria-expanded")).toBe("false");
 
     await page.keyboard.press("f");
+    await diagram.locator(".react-flow__pane").hover({ position: { x: 50, y: 50 } });
+    await page.mouse.wheel(0, -180);
+    await soon(() => zoom(page)).toBeGreaterThan(1);
+    const center = () => diagram.locator(".react-flow__viewport").evaluate((view) => {
+      const { a, f } = new DOMMatrix(getComputedStyle(view).transform);
+      return (view.closest(".react-flow")!.clientHeight / 2 - f) / a;
+    });
+    const before = await center();
     await page.getByRole("button", { name: "Restore flow graph" }).click();
     await list.waitFor();
+    await soon(center).toBeCloseTo(before, 0);
     expect(errors).toEqual([]);
     await close();
   });
@@ -295,13 +304,23 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     const full = page.locator('[data-graph-fullscreen="on"]');
     await full.waitFor();
     expect(await full.boundingBox()).toMatchObject({ x: 0, y: 0, ...DESK.viewport });
+    await full.locator(".staple-flow-label").first().waitFor();
     await full.locator("[data-graph-view]").click();
+    await page.getByRole("button", { name: "Outcome labels" }).click();
+    expect(await full.locator(".staple-flow-label:visible").count()).toBe(0);
     await page.getByRole("button", { name: "Tickets", exact: true }).click();
     await page.keyboard.press("Escape");
     await soon(() => full.locator("[data-flow-token]").count()).toBe(0);
     await full.locator("[data-graph-more]").click();
     await page.getByRole("button", { name: "Minimap" }).click();
     await full.locator(".react-flow__minimap").waitFor();
+    const canvas = full.getByTestId("graph-canvas");
+    await canvas.press("m");
+    await full.locator(".react-flow__minimap").waitFor({ state: "hidden" });
+    await canvas.press("?");
+    await full.locator("[data-graph-key]").waitFor();
+    await canvas.press("?");
+    await full.locator("[data-graph-key]").waitFor({ state: "hidden" });
     await full.locator('[data-flow-stage="build"]').click();
     await full.locator("[data-flow-panel]").waitFor();
     await page.keyboard.press("Escape");
@@ -312,6 +331,41 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     await page.keyboard.press("Escape");
     await page.locator("[data-flow-list]").waitFor();
     expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("keeps full-screen shortcuts after clicking plain text in the inspector and toolbar", async () => {
+    const { page, close } = await open("ws=orchard&view=flows");
+    const full = page.locator('[data-graph-fullscreen="on"]');
+    await page.locator("[data-graph-fullscreen-toggle]").click();
+    await full.locator('[data-flow-stage="build"]').click();
+    await panel(page).getByText(/stage 1 of 4/).click();
+    await page.keyboard.press("Escape");
+    await soon(() => panel(page).count()).toBe(0);
+    await full.locator("[data-graph-counts]").click();
+    await page.keyboard.press("f");
+    await soon(() => full.count()).toBe(0);
+    await close();
+  });
+
+  it("keeps the address in sync with stages opened and closed in full screen", async () => {
+    const { page, close } = await open("ws=orchard&view=flows");
+    const toggle = page.locator("[data-graph-fullscreen-toggle]");
+    const noOverlay = () => soon(() => page.evaluate(() => history.state?.stapleOverlay?.length ?? 0)).toBe(0);
+    await toggle.click();
+    await page.locator('[data-flow-stage="build"]').click();
+    await soon(() => param(page, "stage")).toBe("build");
+    await toggle.click();
+    await noOverlay();
+    await soon(() => param(page, "stage")).toBe("build");
+    await page.reload();
+    await panel(page).locator('[data-stage-view="build"]').waitFor();
+    await toggle.click();
+    await page.keyboard.press("Escape");
+    await panel(page).waitFor({ state: "hidden" });
+    await page.keyboard.press("Escape");
+    await noOverlay();
+    await soon(() => param(page, "stage")).toBeNull();
     await close();
   });
 
@@ -353,6 +407,12 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     expect((await key.boundingBox())!.x).toBeLessThan(20);
     expect((await bar.boundingBox())!.x).toBeGreaterThan(190);
     expect(Math.abs((await key.boundingBox())!.y - (await bar.boundingBox())!.y)).toBeLessThan(2);
+    await full.locator("[data-graph-more]").tap();
+    const menu = page.locator('[data-graph-menu="more"]');
+    await menu.waitFor();
+    expect(await menu.innerText()).not.toContain("Minimap");
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
     await key.tap();
     expect(await full.locator("[data-graph-key]").innerText()).toContain("forward");
     await full.getByRole("button", { name: "Hide key" }).tap();
@@ -587,6 +647,11 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     await page.goBack();
     await soon(() => sheet.count()).toBe(0);
     expect(await views.getByRole("tab", { name: "Graph", selected: true }).count()).toBe(1);
+    await page.locator(`[data-flow-token="${refs["Being built"]}"]`).tap();
+    await sheet.getByText("What claude is told now").waitFor();
+    await soon(() => param(page, "ticket")).toBe(refs["Being built"]);
+    await page.goBack();
+    await soon(() => sheet.count()).toBe(0);
     const initial = await zoom(page);
     await page.getByRole("button", { name: "Fit", exact: true }).tap();
     await soon(() => zoom(page)).toBeLessThan(initial);
