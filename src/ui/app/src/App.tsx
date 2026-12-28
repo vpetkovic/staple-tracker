@@ -1144,19 +1144,21 @@ export function App() {
     setWsState("");
   }, [knownWorkspaces, hubMode, ws, view]);
 
-  /**
-   * A view this page does not offer (Workspaces, on a page opened for one workspace) lands on
-   * Tasks, and the address says Tasks too: corrected, not navigated, so no Back step is left.
-   */
   // Settings' "Add, find or remove workspaces": Settings closes itself, then the page moves.
   useEffect(() => onOpenWorkspacesPage(() => whenHistoryIsFree(() => setView("workspaces"))), []);
 
   const pageMode = bootstrap.data?.mode;
+  /**
+   * A view this page does not offer (Workspaces, on a page opened for one workspace; Plan, where it
+   * is not offered) lands on Tasks, and the address says Tasks too: corrected, not navigated, so no
+   * Back step is left. The page IS on Tasks from then on: a workspace that offers the view, or the
+   * experiment turned on, does not bring it back by itself.
+   */
   useEffect(() => {
-    if (!pageMode || viewOffered(view, pageMode)) return;
+    if (!pageMode || (viewOffered(view, pageMode) && (view !== "plan" || featuresOk))) return;
     correcting.current = true;
     showView(DEFAULT_VIEW);
-  }, [pageMode, view]);
+  }, [pageMode, view, featuresOk]);
 
   /*
    * Cmd/Ctrl+Enter on a feature's or a milestone's row, in any list, opens its page (unified

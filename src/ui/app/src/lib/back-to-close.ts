@@ -27,6 +27,14 @@
  * entries — and only then pushes the new page, so Back from the new page returns to the
  * old page rather than to a stale overlay entry of it.
  *
+ * ── A RELOAD CLOSES MOST OVERLAYS ─────────────────────────────────────────────────────
+ *
+ * A reload keeps `history.state` but not the sheet or menu that was open, so its entry would be a
+ * Back step onto the same page. The hook's entries are marked for it, and the page steps back past
+ * the ones it finds on top when it starts. What was chosen while they were open was written on their
+ * entry alone, so its address goes with the step onto the entry landed on. An overlay the address brings back (Settings, a ticket, a
+ * feature's page) pushes its own entry with `pushOverlayEntry` and keeps it.
+ *
  * ── REPLACING KEEPS THE TAG ───────────────────────────────────────────────────────────
  *
  * A filter tweak replaces the current entry. `replaceUrl` keeps `history.state` — the
@@ -46,10 +54,20 @@ export function openIds(state: unknown): readonly string[] {
   return Array.isArray(ids) ? (ids as string[]) : [];
 }
 
+/** Ends the id of an overlay a reload closes. */
+const UNTIL_RELOAD = ":until-reload";
+
 /** A fresh overlay id. */
-function newId(): string {
+function newId(untilReload: boolean): string {
   nextId += 1;
-  return `${SESSION}:${nextId}`;
+  return `${SESSION}:${nextId}${untilReload ? UNTIL_RELOAD : ""}`;
+}
+
+/** How many entries on top belong to overlays a reload closed. Asked once, as the page starts: none of them is this load's. */
+function closedByReload(ids: readonly string[]): number {
+  let count = 0;
+  while (count < ids.length && ids[ids.length - 1 - count]!.endsWith(UNTIL_RELOAD)) count += 1;
+  return count;
 }
 
 // ---------------------------------------------------------------- the traversal queue
@@ -73,6 +91,11 @@ export type TraversalKind = "navigation" | "close" | "overlay-back" | null;
 let pending: ("navigation" | "close")[] = [];
 let queue: (() => void)[] = [];
 let current: TraversalKind = null;
+/**
+ * While the page steps back past the overlays a reload closed (`install`): the address they had
+ * written, which the entry landed on is given before anyone reads it. Null at every other time.
+ */
+let carriedHref: string | null = null;
 /** The overlay ids of the entry the browser is on, as this module last saw them. */
 let knownIds: readonly string[] = [];
 let safety: ReturnType<typeof setTimeout> | undefined;
@@ -105,6 +128,10 @@ function install(): void {
       const landed = openIds(window.history.state);
       current = pending.length > 0 ? pending.shift()! : isPrefix(landed, knownIds) ? "overlay-back" : null;
       knownIds = landed;
+      if (carriedHref !== null) {
+        window.history.replaceState(window.history.state, "", carriedHref);
+        carriedHref = null;
+      }
       // Every other listener for this event runs before the timer: `current` describes
       // exactly this event, and the queue runs once the app has reacted to it.
       setTimeout(() => {
@@ -117,6 +144,10 @@ function install(): void {
     },
     true,
   );
+  const closed = closedByReload(knownIds);
+  if (closed === 0) return;
+  carriedHref = window.location.href;
+  traverse(-closed, "close");
 }
 
 /** Step `delta` entries through history, counted so writes queued behind it wait. */
@@ -130,6 +161,7 @@ function traverse(delta: number, kind: "navigation" | "close"): void {
   safety = setTimeout(() => {
     pending = [];
     current = null;
+    carriedHref = null;
     flush();
   }, 1000);
 }
@@ -172,6 +204,7 @@ export function pushPage(href: string): void {
 /** Replace the current entry's address, keeping its state — the overlay ids on it. */
 export function replaceUrl(href: string): void {
   window.history.replaceState(window.history.state, "", href);
+  if (carriedHref !== null) carriedHref = window.location.href;
 }
 
 /**
@@ -179,9 +212,9 @@ export function replaceUrl(href: string): void {
  * overlay whose open state lives in the URL (Settings); `useBackToClose` is the usual way in.
  * Call it through `afterHistorySettles`.
  */
-export function pushOverlayEntry(href: string = window.location.href): string {
+export function pushOverlayEntry(href: string = window.location.href, { untilReload = false }: { untilReload?: boolean } = {}): string {
   install();
-  const id = newId();
+  const id = newId(untilReload);
   const below = openIds(window.history.state);
   window.history.pushState({ ...(window.history.state ?? {}), [KEY]: [...below, id] }, "", href);
   knownIds = [...below, id];
@@ -248,7 +281,7 @@ export function useBackToClose(open: boolean, close: () => void): void {
     };
     whenHistoryIsFree(() => {
       if (cancelled) return;
-      id = pushOverlayEntry();
+      id = pushOverlayEntry(undefined, { untilReload: true });
       window.addEventListener("popstate", onPop);
     });
     return () => {
