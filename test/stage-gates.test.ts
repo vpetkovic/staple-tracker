@@ -714,6 +714,16 @@ describe("an independent review", () => {
     expect(independent()).toMatchObject({ state: "missing", message: expect.stringContaining("the provider that did the work"), facts: { unverifiedSessions: "refuse" } });
   });
 
+  it.each(["custom", "moonshot/kimi", "deepseek-r1", "opus-5.6"])("cannot verify an Antigravity review on %s", (model) => {
+    publish(gated([reviewer("security", { independence: "provider" })]));
+    built(claude("builder"));
+    review({ env: acpEnv({ harness: "antigravity", model }), process: "critic-program" });
+    expect(independent()).toMatchObject({
+      state: "unverifiable",
+      facts: { unverifiedSessions: "refuse", reviewers: [{ reviews: [{ provider: null }] }] },
+    });
+  });
+
   it("comes from another provider, or from anyone, where the stage says so", () => {
     publish(gated([reviewer("security", { independence: "provider" })]));
     built();

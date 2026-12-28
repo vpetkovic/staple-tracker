@@ -121,6 +121,7 @@ describe("the session a record is stamped with", () => {
     ["Claude Code", { CLAUDE_CODE_SESSION_ID: RAW }, "claude_code", "anthropic"],
     ["Codex", { CODEX_THREAD_ID: RAW }, "codex", "openai"],
     ["Gemini CLI", { GEMINI_SESSION_ID: RAW }, "gemini", "google"],
+    // The shell exports no model. Assuming Google can miss a same-provider review when Antigravity runs another vendor's model.
     ["Antigravity", { ANTIGRAVITY_CONVERSATION_ID: RAW }, "antigravity", "google"],
   ])("is %s's, hashed", (_name, env, harness, provider) => {
     expect(review({}, "reviewer", { env, process: "program" })).toMatchObject({ session: sessionRefOf(harness, RAW), process: "program", provider, model: null });

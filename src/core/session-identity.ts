@@ -63,17 +63,27 @@ export function identityOptions(reported: IdentityOptions = {}, { clientName, en
   };
 }
 
-/** Defaults for flow evidence only. Gemini CLI and Antigravity do not identify a billing account. */
-const MODEL_PROVIDER = new Map([...HARNESS_PROVIDER, ["gemini", "google"], ["antigravity", "google"]]);
+/** Defaults for single-provider harnesses. Gemini CLI does not identify a billing account. */
+const MODEL_PROVIDER = new Map([...HARNESS_PROVIDER, ["gemini", "google"]]);
 
-/** A bridge can name the active model (sometimes as provider/model) even when the harness runs several providers' models. */
-function providerForModel(model: string | undefined): string | undefined {
-  const name = model?.split("/").at(-1)?.trim().toLowerCase();
-  if (!name) return undefined;
-  if (name.startsWith("claude")) return "anthropic";
-  if (name.startsWith("gemini")) return "google";
-  if (/^(gpt|codex|o[134]\b)/.test(name)) return "openai";
+/** Keep vendor tokens in qualified model IDs such as us.anthropic.claude-opus and openai/o5. */
+function providerForModel(model: string): string | undefined {
+  const tokens = model.toLowerCase().split(/[/:._\s-]+/);
+  const vendor = tokens.find((token) => token === "anthropic" || token === "openai" || token === "google");
+  if (vendor) return vendor;
+  if (tokens.includes("claude")) return "anthropic";
+  if (tokens.includes("gemini")) return "google";
+  if (tokens.some((token) => /^(gpt|chatgpt|codex|o[1345])$/.test(token))) return "openai";
   return undefined;
+}
+
+function sessionProvider({ harness, provider, model }: SessionIdentity): string | null {
+  if (provider !== undefined) return provider;
+  const fallback = MODEL_PROVIDER.get(harness) ?? null;
+  if (model?.trim()) return providerForModel(model) ?? fallback;
+  // Antigravity shells export only a conversation ID. Assume Google only when no model is
+  // reported, since Antigravity can also run other providers' models.
+  return harness === "antigravity" ? "google" : fallback;
 }
 
 /**
@@ -102,10 +112,10 @@ export function sessionStamp({ clientName, env = process.env, process: program =
   const bridge = bridgeIdentity(env);
   const session = bridge ?? (client === undefined || client === exported?.harness ? exported : undefined);
   if (session === undefined) return { session: null, sharedSession: false, process: program, provider: null, model: null };
-  const { harness, sessionRef, provider, model } = session;
+  const { harness, sessionRef, model } = session;
   return {
     session: sessionRef, sharedSession: !bridge && sharesSession(harness, env), process: program,
-    provider: provider ?? providerForModel(model) ?? MODEL_PROVIDER.get(harness) ?? null,
+    provider: sessionProvider(session),
     model: model ?? null,
   };
 }

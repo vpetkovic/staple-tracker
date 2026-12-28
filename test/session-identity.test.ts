@@ -63,11 +63,31 @@ describe("the provider of an Antigravity review", () => {
     ["o3-mini", "openai"],
     ["o4-mini", "openai"],
     ["gemini-4-neon", "google"],
-    ["custom", "google"],
+    ["anthropic/opus-5.6", "anthropic"],
+    ["us.anthropic.claude-opus-5-5-v1:0", "anthropic"],
+    ["anthropic:claude-x", "anthropic"],
+    ["MODEL_CLAUDE_4_5_SONNET", "anthropic"],
+    ["openai/chatgpt-4o", "openai"],
+    ["openai/o5", "openai"],
+    ["openai:custom", "openai"],
+    ["chatgpt-4o", "openai"],
+    ["o5", "openai"],
+    ["google/gemini-4-neon", "google"],
+    ["google:custom", "google"],
+    ["models/gemini-4", "google"],
+    ["anthropic/gpt-5", "anthropic"],
+    ["  ", "google"],
   ])("stamps %s as %s when the bridge gives no provider", (model, provider) => {
     const env = acpEnv({ harness: "antigravity", model });
     expect(sessionStamp({ env, process: null })).toMatchObject({ provider, model });
   });
+
+  it.each(["opencode", "moonshot/kimi", "deepseek-r1", "custom", "opus-5.6", "codexter", "gptish", "o50"])(
+    "leaves the provider unknown for %s", (model) => {
+      const env = acpEnv({ harness: "antigravity", model });
+      expect(sessionStamp({ env, process: null })).toMatchObject({ provider: null, model });
+    },
+  );
 
   it("keeps an explicit provider ahead of both the model and harness", () => {
     const env = acpEnv({ harness: "antigravity", model: "claude-opus-5-5", provider: "custom" });
@@ -113,6 +133,15 @@ describe("what is stated, against what is detected", () => {
     } finally {
       removeDir(home);
     }
+  });
+
+  it.each([
+    ["claude_code", "anthropic"],
+    ["codex", "openai"],
+    ["gemini", "google"],
+  ])("keeps the %s default for an unrecognized model on a single-provider harness", (harness, provider) => {
+    const env = acpEnv({ harness, model: "custom" });
+    expect(sessionStamp({ env, process: null }).provider).toBe(provider);
   });
 
   it("recognizes Gemini even on a bridge without a default provider", () => {
