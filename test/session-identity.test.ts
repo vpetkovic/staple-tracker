@@ -4,9 +4,11 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { attemptOptionsFrom } from "../src/commands/attempt.js";
-import { envSessionIdentity, identityOptions } from "../src/core/session-identity.js";
+import { providerIndependence } from "../src/core/flows/independence.js";
+import { envSessionIdentity, identityOptions, sessionStamp } from "../src/core/session-identity.js";
 import { assertAttemptOptions } from "../src/core/telemetry/attempts.js";
 import { sessionRefOf } from "../src/core/telemetry/formats.js";
+import { acpEnv } from "./fixtures/acp.js";
 import { bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
@@ -38,6 +40,38 @@ describe("the session an environment names", () => {
   ])("is unknown when %s", (_why, env) => {
     expect(envSessionIdentity(env)).toBeUndefined();
     expect(identityOptions({}, { env })).toEqual({});
+  });
+});
+
+describe("the provider of an Antigravity review", () => {
+  it("defaults to Google for an exported session and leaves billing alone", () => {
+    const env = { ANTIGRAVITY_CONVERSATION_ID: RAW };
+    const stamp = sessionStamp({ env, process: null });
+    expect(stamp).toMatchObject({ session: sessionRefOf("antigravity", RAW), provider: "google", model: null });
+    expect(providerIndependence(stamp.provider, ["anthropic", "openai"])).toBe("independent");
+    expect(providerIndependence(stamp.provider, ["google"])).toBe("same");
+    expect(identityOptions({}, { env })).not.toHaveProperty("provider");
+    expect(sessionStamp({ env: {}, clientName: "antigravity", process: null })).toMatchObject({ session: null, provider: null });
+  });
+
+  it.each([
+    ["claude-opus-5-5", "anthropic"],
+    ["anthropic/claude-sonnet-4", "anthropic"],
+    ["gpt-5", "openai"],
+    ["codex-mini", "openai"],
+    ["o1", "openai"],
+    ["o3-mini", "openai"],
+    ["o4-mini", "openai"],
+    ["gemini-4-neon", "google"],
+    ["custom", "google"],
+  ])("stamps %s as %s when the bridge gives no provider", (model, provider) => {
+    const env = acpEnv({ harness: "antigravity", model });
+    expect(sessionStamp({ env, process: null })).toMatchObject({ provider, model });
+  });
+
+  it("keeps an explicit provider ahead of both the model and harness", () => {
+    const env = acpEnv({ harness: "antigravity", model: "claude-opus-5-5", provider: "custom" });
+    expect(sessionStamp({ env, process: null }).provider).toBe("custom");
   });
 });
 
@@ -79,6 +113,11 @@ describe("what is stated, against what is detected", () => {
     } finally {
       removeDir(home);
     }
+  });
+
+  it("recognizes Gemini even on a bridge without a default provider", () => {
+    const env = acpEnv({ harness: "opencode", model: "gemini-4-neon" });
+    expect(sessionStamp({ env, process: null }).provider).toBe("google");
   });
 
   it("adds nothing to a command run outside an agent", () => {

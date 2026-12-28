@@ -63,8 +63,18 @@ export function identityOptions(reported: IdentityOptions = {}, { clientName, en
   };
 }
 
-/** Whose models a harness runs, where it runs one provider's. Gemini CLI says nothing about who is billed, so attempts leave it out. */
-const MODEL_PROVIDER = new Map([...HARNESS_PROVIDER, ["gemini", "google"]]);
+/** Defaults for flow evidence only. Gemini CLI and Antigravity do not identify a billing account. */
+const MODEL_PROVIDER = new Map([...HARNESS_PROVIDER, ["gemini", "google"], ["antigravity", "google"]]);
+
+/** A bridge can name the active model (sometimes as provider/model) even when the harness runs several providers' models. */
+function providerForModel(model: string | undefined): string | undefined {
+  const name = model?.split("/").at(-1)?.trim().toLowerCase();
+  if (!name) return undefined;
+  if (name.startsWith("claude")) return "anthropic";
+  if (name.startsWith("gemini")) return "google";
+  if (/^(gpt|codex|o[134]\b)/.test(name)) return "openai";
+  return undefined;
+}
 
 /**
  * Who wrote a record, as far as its environment says. The harness reports it about itself and
@@ -93,7 +103,11 @@ export function sessionStamp({ clientName, env = process.env, process: program =
   const session = bridge ?? (client === undefined || client === exported?.harness ? exported : undefined);
   if (session === undefined) return { session: null, sharedSession: false, process: program, provider: null, model: null };
   const { harness, sessionRef, provider, model } = session;
-  return { session: sessionRef, sharedSession: !bridge && sharesSession(harness, env), process: program, provider: provider ?? MODEL_PROVIDER.get(harness) ?? null, model: model ?? null };
+  return {
+    session: sessionRef, sharedSession: !bridge && sharesSession(harness, env), process: program,
+    provider: provider ?? providerForModel(model) ?? MODEL_PROVIDER.get(harness) ?? null,
+    model: model ?? null,
+  };
 }
 
 /** `process`: the agent program to stamp, in place of the one this process runs under. */
