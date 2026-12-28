@@ -63,8 +63,28 @@ export function identityOptions(reported: IdentityOptions = {}, { clientName, en
   };
 }
 
-/** Whose models a harness runs, where it runs one provider's. Gemini CLI says nothing about who is billed, so attempts leave it out. */
+/** Defaults for single-provider harnesses. Gemini CLI does not identify a billing account. */
 const MODEL_PROVIDER = new Map([...HARNESS_PROVIDER, ["gemini", "google"]]);
+
+/** Keep vendor tokens in qualified model IDs such as us.anthropic.claude-opus and openai/o5. */
+function providerForModel(model: string): string | undefined {
+  const tokens = model.toLowerCase().split(/[/:._\s-]+/);
+  const vendor = tokens.find((token) => token === "anthropic" || token === "openai" || token === "google");
+  if (vendor) return vendor;
+  if (tokens.includes("claude")) return "anthropic";
+  if (tokens.includes("gemini")) return "google";
+  if (tokens.some((token) => /^(gpt|chatgpt|codex|o[1345])$/.test(token))) return "openai";
+  return undefined;
+}
+
+function sessionProvider({ harness, provider, model }: SessionIdentity): string | null {
+  if (provider !== undefined) return provider;
+  const fallback = MODEL_PROVIDER.get(harness) ?? null;
+  if (model?.trim()) return providerForModel(model) ?? fallback;
+  // Antigravity shells export only a conversation ID. Assume Google only when no model is
+  // reported, since Antigravity can also run other providers' models.
+  return harness === "antigravity" ? "google" : fallback;
+}
 
 /**
  * Who wrote a record, as far as its environment says. The harness reports it about itself and
@@ -92,8 +112,12 @@ export function sessionStamp({ clientName, env = process.env, process: program =
   const bridge = bridgeIdentity(env);
   const session = bridge ?? (client === undefined || client === exported?.harness ? exported : undefined);
   if (session === undefined) return { session: null, sharedSession: false, process: program, provider: null, model: null };
-  const { harness, sessionRef, provider, model } = session;
-  return { session: sessionRef, sharedSession: !bridge && sharesSession(harness, env), process: program, provider: provider ?? MODEL_PROVIDER.get(harness) ?? null, model: model ?? null };
+  const { harness, sessionRef, model } = session;
+  return {
+    session: sessionRef, sharedSession: !bridge && sharesSession(harness, env), process: program,
+    provider: sessionProvider(session),
+    model: model ?? null,
+  };
 }
 
 /** `process`: the agent program to stamp, in place of the one this process runs under. */

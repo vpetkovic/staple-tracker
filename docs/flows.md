@@ -358,6 +358,10 @@ Flows keep honest agents from skipping steps. They are not a security boundary.
   each one ran under. It catches an agent that reviews its own work by accident. Someone who sets
   the variables by hand can get past it. Where nothing is reported the gate says `unverifiable` and
   stays shut, unless you allow it in Settings.
+  For provider independence, Staple uses the bridge's explicit provider, then a recognized model
+  name, then the default for a single-provider harness. When an Antigravity shell reports only a
+  conversation ID, Staple assumes `google` and can miss a same-provider review. An unrecognized
+  model on a multi-provider harness leaves the gate `unverifiable` by default.
 - **A check's result is what the agent recorded.** Staple did not run the command. To go by the
   provider's own result, use *Pull request checks pass*, which reads the checks on the head commit of
   the ticket's pull request, also once it is merged.
