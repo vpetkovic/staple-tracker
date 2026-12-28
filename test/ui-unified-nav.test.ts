@@ -174,7 +174,7 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     await quiet.page.locator("[data-nav-item]").first().waitFor();
     await quiet.page.waitForTimeout(800);
     expect(asked.some((url) => url.includes("/api/plan"))).toBe(false);
-    expect(await quiet.page.locator("[data-nav-features]").count()).toBe(0);
+    expect(await quiet.page.locator('[data-nav-list="view:plan"]').count()).toBe(0);
     await quiet.close();
   }, 60_000);
 
@@ -184,8 +184,8 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     const features = page.locator('[data-nav-item="view:plan"]');
     expect(await features.innerText()).toBe("Features");
     await expect.poll(() => page.locator("[data-nav-feature]").count(), { timeout: 10_000 }).toBe(2);
-    expect(await page.locator("[data-nav-features]").innerText()).toContain("Checkout");
-    expect(await page.locator("[data-nav-projects], [data-nav-action]").count()).toBe(0);
+    expect(await page.locator('[data-nav-list="view:plan"]').innerText()).toContain("Checkout");
+    expect(await page.locator('[data-nav-list="view:tree"], [data-nav-action]').count()).toBe(0);
     await features.click();
     // Not a dead end: every workspace's features on one page, a section each, and no card asking to pick one.
     await page.locator("[data-plan-all]").waitFor();
@@ -331,11 +331,11 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     }
   }, 30_000);
 
-  it("keeps the focus in the rail when [ is pressed on a feature or its fold: Features takes it", async () => {
+  it("keeps the focus in the rail when [ is pressed on a feature or its chevron: Features takes it", async () => {
     setUnified(true);
     const { page, close } = await open(hub, "/?ws=acme&view=tasks");
     const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-nav-item"));
-    for (const hook of ["[data-nav-feature]", "[data-nav-features-fold]"]) {
+    for (const hook of ["[data-nav-feature]", '[data-nav-list-toggle="view:plan"]']) {
       await page.locator(hook).first().focus();
       await page.keyboard.press("[");
       await page.locator('[data-nav-rail][data-rail-mode="narrow"]').waitFor();

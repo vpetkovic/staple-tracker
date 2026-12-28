@@ -166,7 +166,7 @@ describe.skipIf(Boolean(reason))("old addresses with the unified workflow on", (
     await page.getByText("Write the install page").first().waitFor({ timeout: 10_000 });
     expect(params(page, "project")).toEqual([refs.project]);
     expect(await page.getByText("Card form (acme)").count()).toBe(0);
-    expect(await page.locator("[data-nav-projects]").count()).toBe(0);
+    expect(await page.locator("[data-nav-project]").count()).toBe(0);
     expect(errors).toEqual([]);
     await close();
   }, 60_000);

@@ -58,7 +58,7 @@ export function WrappedRailRow({ narrow = false }: { narrow?: boolean }) {
       )}
     </button>
   );
-  if (!narrow) return <li className="pb-1.5">{row}</li>;
+  if (!narrow) return <li>{row}</li>;
   return (
     <li>
       <Tooltip>

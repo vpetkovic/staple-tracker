@@ -29,6 +29,7 @@ These stay on this computer and never sync.
 | `humanName` | a name, up to 80 characters on one line | empty | Who you are on this computer: Approve, Request changes, a comment, an edit, a new idea and an idea's question or answer clicked in a [view in the thread](mcp-apps.md) are recorded under it. Empty means the gate's owner for a gate decision; the other writes wait until it is set |
 | `attentionNotifications` | `true`, `false` | `false` | Whether an open web page raises a desktop notification when a decision enters [Needs you](web-ui.md#inbox-what-waits-on-you), including a reminder coming due. Editable in the web UI's Settings, where turning it on asks the browser for permission |
 | `startupWorkspace` | `last`, `all`, `workspace:<slug>` | `last` | Which workspace a fresh all-workspaces page opens on when the address names neither a workspace nor a view: `last` (the last workspace or *All workspaces* this browser opened), `all` (*All workspaces*), or `workspace:<slug>` (that workspace, falling back to *All workspaces* if unregistered). Editable in the web UI under **Settings → General → Workspace on open** |
+| `navigation` | page ids in order, one `/` between the two groups | empty | The order of the web UI's pages: in the rail, on a phone and in the command palette. Empty is the default, `tree,plan,milestones,graph/autopilot,queue,flows` (`tree` is Tasks, `plan` is Plan or Features). A page left out goes back to its usual neighbour, so none can be lost. Editable in the web UI under **Settings → Navigation** |
 | `openScope` | `all`, `workspace` | `all` | What `staple open`, `staple ui` and bare `staple` serve when no flag says: `all` (every workspace on this computer's list, opening on the one you are in) or `workspace` (only the current one, as `--single` does). `--hub` overrides it. Set from the CLI only; the web UI does not show it |
 | `tailnetUrl` | an `http://` or `https://` address other devices reach, such as `https://studio.example.ts.net/` | empty | Where Open in Staple on an agent's card goes for a reader on another device of your tailnet ([Where Open in Staple goes](#where-open-in-staple-goes)). Refused when it is a loopback address, carries a user name, password, query or fragment, has a path that is not plain segments, or is not written in full (`https://studio.example.ts.net/`, with the trailing `/`). Empty means links stay local |
 | `openDestination` | `ask`, `local`, `tailnet` | `ask` | Which address that card opens without asking once `tailnetUrl` is set. `ask` lets the reader choose in the card, and **Remember on this machine** there sets this key |
@@ -48,6 +49,7 @@ setup         incomplete  (default)
 human         (unset: the gate's owner)  (default)
 notify        off  (default)
 startup       last  (default)
+navigation    (the default order)  (default)
 open          all  (default)
 tailnet       (unset: links stay local)  (default)
 destination   ask  (default)

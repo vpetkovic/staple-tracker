@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { autopilotHint, autopilotStatus, liveScopes, queueHint, queueStatus, scopeTone, type LiveScope } from "./nav-status";
+import { liveScopeWords } from "@/components/nav/top-nav-model";
 import type { MilestoneRunGroup, RunEntry, RunScope, WorkspaceQueueSummary } from "./types";
 
 type Doing = "working" | "checking" | "waiting" | "paused" | "stopping";
@@ -126,6 +127,13 @@ describe("several agents on a scope", () => {
   it("names a queue with its workspace on All workspaces", () => {
     const live = [run("1", { scope: { kind: "queue" }, at: 3 }), run("2", { scope: { kind: "queue" }, workspace: "globex", at: 2 }), run("3", { scope: { kind: "follow_ups" }, at: 1 }), run("4", { title: "Checkout", at: 0 })];
     expect(liveScopes(live, [], { allWorkspaces: true }).map((scope) => scope.title)).toEqual(["acme queue", "globex queue", "acme follow-ups", "Checkout"]);
+    // The title says the workspace, so what is written beside it does not say it again.
+    expect(liveScopes(live, [], { allWorkspaces: true }).map((scope) => liveScopeWords(scope, true).join(" · "))).toEqual([
+      "acme queue · Working",
+      "globex queue · Working",
+      "acme follow-ups · Working",
+      "acme · Checkout · Working",
+    ]);
     expect(liveScopes(live.filter((entry) => entry.workspace === "acme"), []).map((scope) => scope.title)).toEqual(["Queue", "Follow-ups", "Checkout"]);
   });
 });

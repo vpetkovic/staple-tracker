@@ -24,7 +24,7 @@ export interface LiveScope {
   /** The same scope from one read to the next: a list keyed by it keeps its focus. */
   key: string;
   title: string;
-  /** The workspaces it is worked in: one, or each of a shared milestone's. */
+  /** The workspaces it is worked in: one, or each of a shared milestone's. None where the title names it already ("acme queue"). */
   workspaces: readonly string[];
   /** How many agents are on it, working or not. */
   agents: number;
@@ -86,7 +86,7 @@ function workedScope(key: string, workers: readonly [RunEntry, ...RunEntry[]], a
   return {
     key,
     title: "issueId" in first.run.scope ? first.title : queueName(first, allWorkspaces),
-    workspaces: [first.workspace],
+    workspaces: allWorkspaces && !("issueId" in first.run.scope) ? [] : [first.workspace],
     agents: workers.length,
     ...inWords(doingOf(workers), workers.length),
     target: workers.length === 1 ? first.run.id : null,

@@ -42,6 +42,7 @@ interface ShowJson {
     humanName: { value: unknown; source: string };
     attentionNotifications: { value: unknown; source: string };
     startupWorkspace: { value: unknown; source: string };
+    navigation: { value: unknown; source: string };
     openScope: { value: unknown; source: string };
   };
   unknownKeys: string[];
@@ -127,7 +128,7 @@ describe("config show", () => {
       .trimEnd()
       .split("\n")
       .map((l) => l.slice(0, 14).trimEnd());
-    expect(keys).toEqual(["home", "config", "locator", "browser", "port", "setup", "human", "notify", "startup", "open", "tailnet", "destination"]);
+    expect(keys).toEqual(["home", "config", "locator", "browser", "port", "setup", "human", "notify", "startup", "navigation", "open", "tailnet", "destination"]);
   });
 
   it("lists unknown future keys instead of hiding them", () => {
@@ -189,6 +190,16 @@ describe("config set", () => {
     const refused = config(home, ["set", "startupWorkspace", "staple"]);
     expect(refused.status).toBe(2);
     expect(refused.stderr).toContain("startupWorkspace");
+  });
+
+  it("sets the navigation's order, and an empty value is the default again", () => {
+    const home = freshHome("setnavigation");
+    expect(config(home, []).stdout).toMatch(/^navigation\s+\(the default order\)\s+\(default\)$/m);
+    expect(config(home, ["set", "navigation", "graph,tree/queue"]).status).toBe(0);
+    expect(showJson(home).settings.navigation).toEqual({ value: "graph,tree/queue", source: "config" });
+    expect(config(home, ["set", "navigation", "graph,tree"]).status).toBe(2);
+    expect(config(home, ["set", "navigation", ""]).status).toBe(0);
+    expect(showJson(home).settings.navigation).toEqual({ value: "", source: "config" });
   });
 
   it("sets openScope to all or workspace and defaults to all", () => {

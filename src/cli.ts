@@ -966,6 +966,7 @@ async function runConfigCommand(rest: string[]): Promise<void> {
     console.log(
       configLine("startup", effective.settings.startupWorkspace.value, effective.settings.startupWorkspace.source),
     );
+    console.log(configLine("navigation", effective.settings.navigation.value || "(the default order)", effective.settings.navigation.source));
     console.log(configLine("open", effective.settings.openScope.value, effective.settings.openScope.source));
     console.log(configLine("tailnet", effective.settings.tailnetUrl.value || "(unset: links stay local)", effective.settings.tailnetUrl.source));
     console.log(configLine("destination", effective.settings.openDestination.value, effective.settings.openDestination.source));
@@ -1285,7 +1286,9 @@ Workspace
               attentionNotifications (true: an open web page notifies when the
               Inbox gains a row; off by default) | startupWorkspace (last | all |
               workspace:<slug>; which workspace a fresh hub page opens on; last
-              by default) | openScope (all | workspace; what staple open serves
+              by default) | navigation (the order of the web UI's pages, one / between
+              the two groups: tree,plan,milestones,graph/autopilot,queue,flows;
+              empty for the default) | openScope (all | workspace; what staple open serves
               when no flag says: all workspaces, or only the current one as
               --single does; all by default) | tailnetUrl (the web UI address
               other devices reach, for Open in Staple on an agent's card; no

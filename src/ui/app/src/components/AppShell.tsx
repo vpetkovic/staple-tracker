@@ -68,6 +68,7 @@ import { refreshSharedWorkspaces } from "@/lib/shared-workspaces";
 import { RunStopNotices } from "@/components/autopilot/RunStopNotices";
 import { RecoveryStrip } from "@/components/update/RecoveryStrip";
 import { UpdateNotice } from "@/components/update/UpdateNotice";
+import { NavigationNotice } from "@/components/nav/NavigationNotice";
 import { UpdatingOverlay } from "@/components/update/UpdatingOverlay";
 import { useUpdating } from "@/lib/update";
 import { WorkspaceNotices } from "@/components/workspaces/WorkspaceNotice";
@@ -654,7 +655,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         {/*
           A run that ended: a notice naming why and what needs a person, on every view. A
           workspace that left the list: one calm notice with "Add it back". A release seen for the
-          first time, and an update that finished: one notice each. On a desk they all sit
+          first time, and an update that finished: one notice each. An order of the pages that
+          could not be saved. On a desk they all sit
           in one column in the bottom-right corner, so they stack rather than cover each other.
         */}
         {wide ? (
@@ -662,12 +664,14 @@ export function AppShell({ children }: { children: ReactNode }) {
             <WorkspaceNotices placement="corner" />
             <RunStopNotices placement="corner" />
             <UpdateNotice placement="corner" />
+            <NavigationNotice placement="corner" />
           </div>
         ) : (
           <>
             <WorkspaceNotices placement="strip" />
             <RunStopNotices placement="strip" />
             <UpdateNotice placement="strip" />
+            <NavigationNotice placement="strip" />
           </>
         )}
         {/* a join request toast, polled only with automatic sync on (JoinRequestToast). */}

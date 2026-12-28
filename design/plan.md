@@ -1465,7 +1465,7 @@ is on, and pinned flag-off by `test/unified-workflow-flag.test.ts`:
   and Shaped as one dashed span captioned *No plan*.
 - **Every workspace at once.** `?scope=all` answers one section per workspace, with or without a
   workspace selected, so Features on *All workspaces* is never a "pick a workspace" card.
-- **The rail's features with work moving.** `?summary=started` answers at most four started
+- **The rail's features with work moving.** `?summary=started` answers at most fifty started
   features whose work is moving (a leaf in progress, in review or checked out, or a change beneath
   it in the last `RAIL_ACTIVITY_DAYS` = 7 days), newest activity first, with a count of the rest,
   each naming its workspace across workspaces. Rows show the whole title, cut by CSS.

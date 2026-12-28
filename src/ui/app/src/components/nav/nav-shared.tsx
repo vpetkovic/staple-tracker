@@ -142,15 +142,13 @@ export const FORCED_CURRENT_CLASS =
 
 /**
  * Where the focus goes in the other shape of the rail when it switches width (`[` pressed in
- * it): the same destination by its hook, the row a sub-row is under for a project or a feature, the
- * row a list and its chevron name for a run, and "" for anything else (the caller then falls back
- * to the top bar's toggle).
+ * it): the same destination by its hook, the row a list and its chevron name for what is in one, Tasks
+ * for its New project, and "" for anything else (the caller then falls back to the top bar's toggle).
  */
 export function railFocusSelector(element: Pick<Element, "closest">): string {
   const item = element.closest("[data-nav-item]")?.getAttribute("data-nav-item");
   if (item) return `[data-nav-item="${item}"]`;
-  if (element.closest("[data-nav-project], [data-nav-project-settings], [data-nav-action]")) return '[data-nav-item="view:tree"]';
-  if (element.closest("[data-nav-feature], [data-nav-features-more], [data-nav-features-fold]")) return '[data-nav-item="view:plan"]';
+  if (element.closest("[data-nav-action]")) return '[data-nav-item="view:tree"]';
   const list = element.closest("[data-nav-list], [data-nav-list-toggle]");
   if (list) return `[data-nav-item="${list.getAttribute("data-nav-list") ?? list.getAttribute("data-nav-list-toggle")}"]`;
   if (element.closest("[data-workspace-switcher]")) return '[data-workspace-switcher="head"]';
@@ -207,32 +205,6 @@ export function CornerDot({ color, ...rest }: { color: string } & Record<`data-$
       style={{ backgroundColor: color }}
       {...rest}
     />
-  );
-}
-
-/** How many join requests are waiting, as the dot and the number. Nothing when none. */
-export function PendingMark({ pending, className }: { pending: number; className?: string }) {
-  if (pending === 0) return null;
-  return (
-    <span
-      data-settings-badge={pending}
-      data-nav-mark
-      aria-label={pendingWords(pending) ?? undefined}
-      className={cn(MARK_CLASS, className)}
-    >
-      <AccentDot />
-      <span aria-hidden>{pending}</span>
-    </span>
-  );
-}
-
-/** The Integrations dot: a connection needs attention. */
-export function AttentionMark({ className }: { className?: string }) {
-  return (
-    <>
-      <span aria-hidden data-integrations-attention data-nav-mark className={cn("ml-auto size-1.5 shrink-0 rounded-full bg-[var(--status-task-todo)] forced-color-adjust-none", className)} />
-      <span className="sr-only">, needs attention</span>
-    </>
   );
 }
 

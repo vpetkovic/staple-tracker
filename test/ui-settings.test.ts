@@ -477,6 +477,7 @@ describe("registered settings on /api/settings", () => {
       "flows.defaultsForNew:workspace",
       "machine.startupWorkspace:global",
       "queue.overlapPolicy:workspace",
+      "machine.navigation:global",
       "flows.floor:workspace",
       "kinds.appearance:workspace",
       "machine.port:global",
@@ -708,5 +709,24 @@ describe("the browser-writable global setting on /api/settings", () => {
     const restored = await write("global", [{ op: "set", key: "machine.startupWorkspace", value: "last" }]);
     expect(restored.status).toBe(200);
     expect((await bootstrap()).startupWorkspace).toBe("last");
+  });
+
+  it("persists machine.navigation, serves it on /api/bootstrap, and an empty value is the default again", async () => {
+    const served = async () =>
+      ((await (await fetch(`${origin}/api/bootstrap`, { headers: { "x-staple-token": token } })).json()) as { navigation?: string }).navigation;
+    const order = "graph,tree/atlas,queue";
+    expect(await served()).toBe("");
+
+    expect((await write("global", [{ op: "set", key: "machine.navigation", value: order }])).status).toBe(200);
+    expect(configFile().navigation).toBe(order);
+    expect(await served()).toBe(order);
+
+    expect((await refuse("global", [{ op: "set", key: "machine.navigation", value: "tree,plan" }])).refusal.message).toMatch(/one \/ between the two groups/);
+    expect(configFile().navigation).toBe(order);
+
+    // A page cannot take a stored key out, so Reset stores nothing in it.
+    expect((await write("global", [{ op: "set", key: "machine.navigation", value: "" }])).status).toBe(200);
+    expect(configFile().navigation).toBe("");
+    expect(await served()).toBe("");
   });
 });

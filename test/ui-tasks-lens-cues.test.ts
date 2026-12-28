@@ -200,7 +200,7 @@ describe.skipIf(Boolean(reason))("Tasks with the unified workflow on", () => {
 });
 
 describe.skipIf(Boolean(reason))("Tasks with the unified workflow off", () => {
-  it("draws the one marker, keeps the graph's own filters, and has no Project grouping or Projects section", async () => {
+  it("draws the one marker, keeps the graph's own filters, and has no Project grouping; projects are edited in Settings all the same", async () => {
     setUnified(false);
     const { page, errors, close } = await open("/?view=tasks");
     const row = rowOf(page, "Card form");
@@ -222,9 +222,7 @@ describe.skipIf(Boolean(reason))("Tasks with the unified workflow off", () => {
     await close();
 
     const settings = await open("/?view=tasks&settings=projects");
-    await settings.page.getByRole("dialog").waitFor();
-    await settings.page.waitForTimeout(500);
-    expect(await settings.page.locator("[data-settings-projects]").count()).toBe(0);
+    await settings.page.locator("[data-settings-projects]").waitFor();
     expect(settings.errors).toEqual([]);
     await settings.close();
   }, 60_000);

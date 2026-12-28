@@ -572,8 +572,8 @@ export interface StartedFeatures {
   more: number;
 }
 
-/** How many started features the rail lists before it says how many more there are. */
-export const RAIL_FEATURE_LIMIT = 4;
+/** The most started features the rail is sent: it draws a few and holds the rest in a menu, so it needs them all. */
+export const RAIL_FEATURE_LIMIT = 50;
 
 /** How far back a change under a started feature still counts as its work moving, for the rail. */
 export const RAIL_ACTIVITY_DAYS = 7;

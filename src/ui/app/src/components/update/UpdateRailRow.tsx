@@ -1,5 +1,5 @@
 /**
- * AN UPDATE, ON THE RAIL: the first row of the foot, while there is something to say.
+ * AN UPDATE, ON THE RAIL: a row above the foot's icons, while there is something to say.
  *
  * The rail is flat, so one row with the card's surface, a hairline and the smallest shadow reads as
  * something that was put there, without spending colour: the accent is on the 16px icon alone. Up to
@@ -123,7 +123,7 @@ export function UpdateRailRow({ narrow = false }: { narrow?: boolean }) {
   if (!row) return null;
   if (row.kind === "raised") {
     return (
-      <li className={narrow ? undefined : "pb-1.5"}>
+      <li>
         <RailHint row={row} narrow={narrow}>
           <RowButton row={row} narrow={narrow} onClick={() => openUpdate(row.step)} />
         </RailHint>
@@ -131,7 +131,7 @@ export function UpdateRailRow({ narrow = false }: { narrow?: boolean }) {
     );
   }
   return (
-    <li className={narrow ? undefined : "pb-1.5"}>
+    <li>
       <Popover open={asking} onOpenChange={setAsking}>
         <RailHint row={row} narrow={narrow}>
           <PopoverTrigger asChild>

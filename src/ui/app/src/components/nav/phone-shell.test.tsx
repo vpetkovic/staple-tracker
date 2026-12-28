@@ -517,8 +517,8 @@ describe("the run chip's sheet", () => {
     const markup = sheet([run("a")], { queue: { mark: "8 ready", warn: false, next: NEXT }, ended: [run("z", { scope: "epic-9", state: "ended" as "paused" })] });
     expect(hooks(markup)).toEqual(["scope", "next", "all"]);
     expect(markup).toMatch(/>Next in the queue<\/h3>[\s\S]*>8 ready<[\s\S]*>Draw the form<[\s\S]*font-mono[^>]*>APP-12<[\s\S]*>First in the order</);
-    // Every run the page lists, the ended one too.
-    expect(markup).toMatch(/>All runs<\/span><span[^>]*>2</);
+    // As the chip above it and the desk's menu count: what is live, not the agents or the ended run.
+    expect(markup).toMatch(/>All runs<\/span><span[^>]*>1 live</);
     const outside = sheet([run("a")], { queue: { mark: "none ready", warn: true, next: { ...NEXT, lead: "Next, not in the plan", why: "Agents take open work" } } });
     expect(outside).toMatch(/>Next, not in the plan<\/h3>[\s\S]*--status-task-todo[\s\S]*none ready[\s\S]*>Agents take open work</);
     expect(outside).not.toContain("Next in the queue");

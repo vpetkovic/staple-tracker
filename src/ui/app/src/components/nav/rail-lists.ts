@@ -25,6 +25,12 @@ export function heldOrder<T>(items: readonly T[], keys: readonly string[], keyOf
 /** Set while the live runs are open under Autopilot: they start closed. */
 export const AUTOPILOT_OPEN_KEY = "staple:rail:autopilot-open:v1";
 
+/** Set while the projects are closed under Tasks: they start open. */
+export const PROJECTS_CLOSED_KEY = "staple:rail:projects-closed:v1";
+
+/** Set while the features with work moving are closed under Features (unified workflow): they start open. */
+export const FEATURES_CLOSED_KEY = "staple:rail:features-folded:v1";
+
 /** A per-browser yes: only when this browser said so; storage that cannot be read is a no. */
 export function loadRailFlag(key: string): boolean {
   try {

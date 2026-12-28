@@ -529,6 +529,15 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
     });
   }
 
+  commands.push({
+    id: "settings:navigation",
+    group: "view",
+    label: "Customize navigation",
+    hint: "order the pages",
+    keywords: "settings navigation customise reorder order pages menu rail sidebar tabs more move",
+    action: { type: "settings", section: "navigation" },
+  });
+
   for (const [what, label, keywords] of [
     ["check", "Check for updates", "update version release newer registry upgrade"],
     ["whats-new", "What's new", "release notes changelog highlights version update"],

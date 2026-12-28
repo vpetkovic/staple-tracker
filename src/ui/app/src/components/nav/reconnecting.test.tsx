@@ -27,6 +27,7 @@ const { ViewTabs } = await import("./ViewTabBar");
 const { PhoneRunStatus } = await import("./RunChip");
 const { STALE_MARKS_CLASS } = await import("./nav-shared");
 const { resetUpdateStore } = await import("@/lib/update");
+const { navigationStore } = await import("@/lib/navigation-store");
 import type { StapleSession, ViewName } from "@/lib/session";
 import type { AttentionRow, ProjectRow, RunEntry } from "@/lib/types";
 
@@ -214,6 +215,19 @@ describe("the phone's tab bar while reconnecting", () => {
 
 describe("the run chip's place while reconnecting", () => {
   const region = (markup: string) => /<span role="status" aria-live="polite" data-phone-connection="true"[^>]*>([\s\S]*)<\/span>/.exec(markup)?.[1];
+
+  it("has no chip while an order makes Autopilot a tab, which wears the dot itself", () => {
+    const order = (value: string) => navigationStore.heard(value, navigationStore.readMark());
+    try {
+      expect(render(<PhoneRunStatus />, "live")).toContain("data-run-chip");
+      order("autopilot,tree/plan,milestones,graph,queue,flows");
+      expect(render(<PhoneRunStatus />, "live")).not.toContain("data-run-chip");
+      // The word that the server is gone still stands in its place.
+      expect(render(<PhoneRunStatus />, "reconnecting")).toContain("Reconnecting");
+    } finally {
+      order("");
+    }
+  });
 
   it("says Reconnecting there instead of the chip, in a region that was empty before", () => {
     const live = render(<PhoneRunStatus />, "live");

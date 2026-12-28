@@ -67,6 +67,8 @@ export interface StapleConfig {
   attentionNotifications: boolean;
   /** Which workspace a fresh hub page opens on (`machine.startupWorkspace`). */
   startupWorkspace: StartupWorkspacePreference;
+  /** The order of the web UI's pages (`machine.navigation`); empty for the default. */
+  navigation: string;
   /** What `staple open` serves when no flag says (`machine.openScope`). */
   openScope: OpenScope;
   /** The web UI address other devices reach, for Open in Staple on an MCP card (`machine.tailnetUrl`); empty when none. */
@@ -113,6 +115,7 @@ export const SETTING_KEYS = GLOBAL_SETTINGS.map((definition) => definition.confi
   "humanName",
   "attentionNotifications",
   "startupWorkspace",
+  "navigation",
   "openScope",
   "tailnetUrl",
   "openDestination",
@@ -377,6 +380,7 @@ export interface ConfigPatch {
   humanName?: string;
   attentionNotifications?: boolean;
   startupWorkspace?: StartupWorkspacePreference;
+  navigation?: string;
   openScope?: OpenScope;
   tailnetUrl?: string;
   openDestination?: OpenDestinationPreference;

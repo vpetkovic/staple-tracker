@@ -63,20 +63,21 @@ the name is in that workspace:
 
 - *Inbox* (what waits on you, with a count and a dot when something is new), then the
   work: *Tasks* with your projects under it, *Plan*, *Milestones* and *Graph*. With the
-  [unified workflow](unified-workflow.md) on, *Plan* is *Features* (with up to four
+  [unified workflow](unified-workflow.md) on, *Plan* is *Features* (with the
   features in progress under it), Graph is a lens of Tasks and projects are a filter;
 - what agents do: *Autopilot* (how much is live and what it is doing), *Queue* (how much of
   the plan is ready, and what an agent would take next) and *Flows* (the steps a ticket goes through, with a count when some
   wait on you).
 
-With one run live, *Autopilot* opens that run. With more, the arrow at the end of its row
-opens the list: up to five lines, what needs you first, each a click away from its run. The
-rest are behind *more*, in a menu beside the rail. Staple remembers whether you left the
-list open.
+Your projects and the live runs are lists: the arrow at the end of the row opens and closes
+one. A list takes up to five lines, and the rest are behind *more*, in a menu beside the rail.
+Staple remembers which lists you left open. The runs that need you come first, and with one
+run live *Autopilot* opens that run.
 
-At the foot are the things about this computer: *Workspaces* (with an amber
+At the foot, a row of icons holds the things about this computer: *Workspaces* (with an amber
 mark when one needs attention), *Usage*, *Integrations*,
-[*Analytics*](analytics.md), *Settings* and the dark-mode switch. The page follows your system's light or dark
+[*Analytics*](analytics.md), *Settings* and the dark-mode switch. Point at one for its name; on
+a touch screen the names are written under them. The page follows your system's light or dark
 setting until you use that switch. One row is highlighted: the page you are
 on, or the project or run inside it.
 
@@ -112,7 +113,7 @@ tap it to switch. The tab bar holds *Inbox*, *Tasks*, *Plan* (or *Features*),
 with how much is live and what it is doing, *Queue* with how much is ready and what is next,
 *Flows*, your projects (and *New project*), then a row of icons for *Workspaces*, *Usage*,
 *Integrations*, *Analytics* and *Settings*. With one agent running, *Autopilot* there opens its
-run. The dark-mode switch is at the top. Pull a sheet down by its handle to close it. With the
+run. *Edit*, which [reorders the pages](#11-settings), and the dark-mode switch are at the top. Pull a sheet down by its handle to close it. With the
 unified workflow on it starts with the features in progress and lists no projects. The address
 always describes the page, filters included, so you can bookmark or share a view.
 
@@ -568,8 +569,18 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   to check delivery on this computer, change a client between Observe, Assist and
   Autopilot, and expand it for setup and recovery. [Budget capture](budget-and-estimates.md) has separate controls.
   On a desk Settings opens here, on *General*; a phone opens on the list.
+  - *Navigation* puts the pages of the menu in your own order: drag a row by its handle, or
+    use its arrows (Alt-↑ and Alt-↓ also work). The rail, the phone's tabs and *More*, and
+    the palette's *Go to* list follow at once. *Inbox* is always first, the next three pages
+    are a phone's tabs, and nothing can be hidden. On a phone the same list is under
+    *More → Edit*, and `⌘K` finds it as *Customize navigation*. The order is saved for this
+    computer, so every browser and phone that opens its staple shows it; another computer
+    keeps its own. *Reset to default* undoes it.
+
+    ![Settings on its Navigation page: the pages in one list with drag handles and arrows, a Phone tab mark on the first three, and the line where the rail's second group starts](../site/static/img/screens/settings-navigation-light.webp)
+
 - **Workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
-  milestones here), *Queue* (the queue's advisory or strict policy) and *Flows*, for
+  milestones here), *Projects* (add, rename, re-point or remove one), *Queue* (the queue's advisory or strict policy) and *Flows*, for
   the workspace you pick in the row under the heading. [Planning](plan.md) has no
   switch: every workspace has it.
   - *Flows* holds the [`flows.*` settings](configuration.md#workspace-settings): the

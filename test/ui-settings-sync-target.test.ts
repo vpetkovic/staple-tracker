@@ -104,6 +104,19 @@ describe("a Settings write in hub mode", () => {
     expect(server.writes()).toEqual([]);
   });
 
+  it("takes a write to this machine's config.json that names no workspace, and answers with this machine's halves alone", async () => {
+    const server = await serve();
+    const response = await server.post({ target: "global", ops: [{ op: "set", key: "machine.navigation", value: "graph,tree/queue" }] });
+    expect(response.status, await response.clone().text()).toBe(200);
+    const body = (await response.json()) as { workspaces: unknown[]; global: { values: Record<string, { value: unknown }> } };
+    expect(body.workspaces).toEqual([]);
+    expect(body.global.values["machine.navigation"]!.value).toBe("graph,tree/queue");
+    await settle();
+    expect(server.writes()).toEqual([]);
+    // A workspace's own settings still need its name.
+    expect((await server.post({ target: "statuses", ops: [{ op: "rename", id: "todo", label: "To do" }] })).status).not.toBe(200);
+  });
+
   it("syncs nothing when the store refuses the batch", async () => {
     const server = await serve();
     const response = await server.post({ ws: "bbb", target: "statuses", ops: [{ op: "remove", id: "nope" }] });

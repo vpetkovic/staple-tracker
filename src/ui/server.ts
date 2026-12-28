@@ -2393,7 +2393,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    *   order the server lists them, `{ scope: "all", workspaces: [{ workspace, prefix, plan }] }`.
    *   It works with no workspace named and on a server with one workspace; a workspace where
    *   planning is not set up is a section whose plan is not `enabled`. Never "name one with ws".
-   * - `summary=started`: the rail's started features (`PlanStore.startedFeatures`), at most four,
+   * - `summary=started`: the rail's started features (`PlanStore.startedFeatures`), at most fifty,
    *   newest activity first, `{ features, more }`; with `scope=all` across every workspace, each
    *   naming its `workspace`.
    *
@@ -3716,9 +3716,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
 
       if (url.pathname === "/api/bootstrap") {
         const handles = allHandles();
-        let startupWorkspace = DEFAULT_CONFIG.startupWorkspace;
+        let { startupWorkspace, navigation } = DEFAULT_CONFIG;
         try {
-          startupWorkspace = readConfig(stapleHome()).config.startupWorkspace;
+          ({ startupWorkspace, navigation } = readConfig(stapleHome()).config);
         } catch {
           // A corrupt config.json surfaces on /api/settings and `staple config`; do not block page boot.
         }
@@ -3756,6 +3756,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
            */
           labs: labsBootstrap(handles, labsRunning),
           startupWorkspace,
+          /** The order of the pages a person saved for this computer (`machine.navigation`): known before first paint. */
+          navigation,
           /**
            * The origins a write is accepted from (the Origin check below). A page compares
            * its own origin against these to know, before pressing anything, that it is
@@ -6686,9 +6688,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
          * before anything is written.
          */
         if (target === "global") {
-          // Nothing on the list: this computer's settings are still this computer's to change.
-          const none = options.hub && !body.ws && openListed().length === 0;
-          const answer = none ? null : handleFor((body.ws as string) ?? undefined);
+          // They are this computer's to change whichever workspaces are on its list, none of them
+          // included: a write that names no workspace is answered with this computer's halves alone.
+          const computerAlone = options.hub && !body.ws && openListed().length !== 1;
+          const answer = computerAlone ? null : handleFor((body.ws as string) ?? undefined);
           updateConfig(stapleHome(), coerceGlobalBrowserOps(ops));
           // config.json is this machine's and journals nothing: there is nothing to sync.
           syncTargets(res, []);

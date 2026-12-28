@@ -202,10 +202,8 @@ describe("Group: Project", () => {
 describe("Settings → Projects", () => {
   const registry: SettingCategoryView[] = [{ id: "statuses", label: "Statuses", description: "", scope: "workspace", editor: "statuses", order: 10 }];
 
-  it("is a workspace section only while the experiment is on", () => {
-    expect(withShellCategories(registry).map((c) => c.id)).not.toContain("projects");
-    const on = withShellCategories(registry, { unifiedWorkflow: true });
-    expect(on.find((c) => c.id === "projects")).toMatchObject({ scope: "workspace", label: "Projects" });
+  it("is a workspace section, with the experiment off as with it on", () => {
+    expect(withShellCategories(registry).find((c) => c.id === "projects")).toMatchObject({ scope: "workspace", label: "Projects" });
     expect(settingsIcon("projects")).not.toBe(settingsIcon("unknown-section"));
   });
 });

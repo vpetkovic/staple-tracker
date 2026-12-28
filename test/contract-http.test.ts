@@ -347,6 +347,7 @@ describe("read shapes", () => {
       // Every experiment's effective value: the unified workflow, off on a fresh computer (fixtures in labs-surfaces.test.ts).
       labs: { computer: { unifiedWorkflow: false }, workspaces: { [WS]: { coordination: false, retraction: false } } },
       startupWorkspace: "last",
+      navigation: "",
       workspaces: [{ slug: WS, prefix: "CON" }],
       writeOrigins: [origin, origin.replace("127.0.0.1", "localhost")],
       host: { name: hostname(), remote: false },

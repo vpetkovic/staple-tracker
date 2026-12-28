@@ -66,9 +66,9 @@ describe.skipIf(Boolean(reason))("the Workspaces page", () => {
       await withPage(DESK, "", async (page) => {
         await page.locator("[data-workspaces-onboarding]").waitFor();
         expect(param(page, "view")).toBe("workspaces");
-        // Inside the shell: the rail is live, and the Workspaces row is the place.
+        // Inside the shell: the rail is live, and the Workspaces icon is the place.
         await page.locator("[data-nav-rail]").waitFor();
-        await expect.poll(() => page.locator('[data-nav-rail] [aria-current="page"]').textContent()).toContain("Workspaces");
+        await expect.poll(() => page.locator('[data-nav-rail] [aria-current="page"]').getAttribute("aria-label")).toContain("Workspaces");
         expect(await page.getByRole("heading", { name: "Add your first workspace" }).count()).toBe(1);
         expect(await page.locator("[data-onboarding-add]").textContent()).toContain("Add a folder");
         expect(await page.locator("[data-onboarding-way]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-onboarding-way")))).toEqual([

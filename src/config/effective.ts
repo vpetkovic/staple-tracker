@@ -32,6 +32,7 @@ export interface EffectiveConfig {
     humanName: SettingView<string>;
     attentionNotifications: SettingView<boolean>;
     startupWorkspace: SettingView<StapleConfig["startupWorkspace"]>;
+    navigation: SettingView<string>;
     openScope: SettingView<StapleConfig["openScope"]>;
     tailnetUrl: SettingView<string>;
     openDestination: SettingView<StapleConfig["openDestination"]>;
@@ -69,6 +70,7 @@ export function effectiveConfig(): EffectiveConfig {
       humanName: { value: loaded.config.humanName, source: sourceOf("humanName") },
       attentionNotifications: { value: loaded.config.attentionNotifications, source: sourceOf("attentionNotifications") },
       startupWorkspace: { value: loaded.config.startupWorkspace, source: sourceOf("startupWorkspace") },
+      navigation: { value: loaded.config.navigation, source: sourceOf("navigation") },
       openScope: { value: loaded.config.openScope, source: sourceOf("openScope") },
       tailnetUrl: { value: loaded.config.tailnetUrl, source: sourceOf("tailnetUrl") },
       openDestination: { value: loaded.config.openDestination, source: sourceOf("openDestination") },

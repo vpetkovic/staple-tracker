@@ -1133,8 +1133,8 @@ export function putSettings(
  * `global`: this machine's config.json, for the settings the registry marks `browserWritable`
  * (the Inbox notification); every other global key is refused, its write path being
  * `staple config set`. Answered with the envelope of the workspace named (or the page's), or,
- * on a page for every workspace with none on the list and none named, with this computer's
- * halves alone (`ComputerSettingsAnswer`).
+ * on a page for every workspace where none is named (and the list is not just one), with this
+ * computer's halves alone (`ComputerSettingsAnswer`).
  */
 export function putSettings(
   target: "global",
@@ -1152,6 +1152,15 @@ export function putSettings(
     body: JSON.stringify({ actor: "ui", ...params, target, ops }),
   });
 }
+
+/** Save the navigation's order for this computer (`machine.navigation`). It may be the page's last word, so it outlives the page. */
+export const saveNavigation = (value: string) =>
+  request<unknown>("/api/settings", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ actor: "ui", target: "global", ops: [{ op: "set", key: "machine.navigation", value }] }),
+    keepalive: true,
+  });
 
 // ---------- milestones (R3c / STA-173) ----------
 

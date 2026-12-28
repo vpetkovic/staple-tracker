@@ -209,7 +209,7 @@ describe("the rail's started features", () => {
     return id;
   };
 
-  it("lists started plan records and plain epics at the top, newest activity first, at most four, and counts the rest", () => {
+  it("lists started plan records and plain epics at the top, newest activity first, every one of them", () => {
     const idea = plan.capture({ title: "Audit log", maturity: "shaped", brief: "b", plan: READY_PLAN }, "vp", PERSON).id;
     const promoted = plan.promote(idea, "vp", PERSON).identifier!;
     const titles = ["Alpha", "Bravo", "Charlie", "Delta"];
@@ -227,8 +227,8 @@ describe("the rail's started features", () => {
     touch(epics[3]!);
     touch(shipped);
     const read = plan.startedFeatures();
-    expect(read.features.map((feature) => feature.title)).toEqual(["Delta", "Charlie", "Audit log", "Bravo"]);
-    expect(read.more).toBe(1);
+    expect(read.features.map((feature) => feature.title)).toEqual(["Delta", "Charlie", "Audit log", "Bravo", "Alpha"]);
+    expect(read.more).toBe(0);
     expect(read.features.find((feature) => feature.title === "Audit log")).toMatchObject({ identifier: promoted, number: expect.stringMatching(/^I-TST-\d+$/) });
     expect(read.features.find((feature) => feature.title === "Delta")).toMatchObject({ identifier: epics[3], number: null, percent: 50 });
     const all = plan.allStartedFeatures().map((feature) => feature.title);
@@ -236,6 +236,13 @@ describe("the rail's started features", () => {
     expect(all).not.toContain("Shipped");
     // The sub-feature's change is its parent's activity.
     expect(plan.allStartedFeatures().find((feature) => feature.title === "Alpha")?.lastActivityAt).toBe(store.getIssue(sub)!.updatedAt);
+  });
+
+  it("sends the rail at most fifty, and counts the rest", () => {
+    for (let i = 0; i < 52; i += 1) begun(`Feature ${i}`);
+    const read = plan.startedFeatures();
+    expect(read.features).toHaveLength(50);
+    expect(read.more).toBe(2);
   });
 
   it("prints the same percent the plan's own view of a started record prints", () => {

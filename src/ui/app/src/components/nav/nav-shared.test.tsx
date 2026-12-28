@@ -1,13 +1,11 @@
 /**
  * What the rail and the More sheet share: the corner badge's two states, the marks' one
- * register, and that every view row goes through `navigateTo`. Pure
- * helpers and presentational marks, so no session and no DOM.
+ * register, and that every view row goes through `navigateTo`. Pure helpers, so no session and no DOM.
  */
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { AttentionMark, MARK_CLASS, PendingMark, countBadgeClass, pendingWords, railFocusSelector } from "./nav-shared";
+import { MARK_CLASS, countBadgeClass, pendingWords, railFocusSelector } from "./nav-shared";
 
 describe("the corner badge", () => {
   it("is quiet by default: the selected tint laid on the surface it sits on, foreground text", () => {
@@ -35,19 +33,10 @@ describe("the marks' register", () => {
     for (const cls of ["ml-auto", "text-label", "tabular-nums", "text-text-tertiary"]) expect(MARK_CLASS).toContain(cls);
   });
 
-  it("says Settings' waiting join requests as the accent dot and the number, named in words", () => {
-    const two = renderToStaticMarkup(<PendingMark pending={2} />);
-    expect(two).toContain('data-settings-badge="2"');
-    expect(two).toContain('aria-label="2 join requests waiting"');
-    expect(two).toMatch(/bg-\[var\(--status-task-in_progress\)\][^>]*><\/span><span aria-hidden="true">2<\/span>/);
-    expect(renderToStaticMarkup(<PendingMark pending={1} />)).toContain('aria-label="1 join request waiting"');
-    expect(renderToStaticMarkup(<PendingMark pending={0} />)).toBe("");
+  it("words how many join requests wait", () => {
+    expect(pendingWords(2)).toBe("2 join requests waiting");
+    expect(pendingWords(1)).toBe("1 join request waiting");
     expect(pendingWords(0)).toBeNull();
-  });
-
-  it("marks Settings' count and the Integrations dot as marks, so they dim with the rest while reconnecting", () => {
-    expect(renderToStaticMarkup(<PendingMark pending={2} />)).toMatch(/^<span[^>]* data-nav-mark="true"/);
-    expect(renderToStaticMarkup(<AttentionMark />)).toMatch(/^<span[^>]* data-nav-mark="true"/);
   });
 });
 
@@ -70,12 +59,10 @@ describe("where the focus goes when the rail changes width", () => {
   });
 
   it("takes a sub-row or a row's action to its parent row, and anything else to the fallback", () => {
-    for (const hook of ["data-nav-project", "data-nav-project-settings", "data-nav-action"]) {
-      expect(railFocusSelector(at({ [hook]: "p-1" }))).toBe('[data-nav-item="view:tree"]');
-    }
+    expect(railFocusSelector(at({ "data-nav-action": "new-project" }))).toBe('[data-nav-item="view:tree"]');
     // A list and its chevron name the row they belong to.
     for (const hook of ["data-nav-list", "data-nav-list-toggle"]) {
-      expect(railFocusSelector(at({ [hook]: "view:autopilot" }))).toBe('[data-nav-item="view:autopilot"]');
+      for (const view of ["autopilot", "plan", "tree"]) expect(railFocusSelector(at({ [hook]: `view:${view}` }))).toBe(`[data-nav-item="view:${view}"]`);
     }
     expect(railFocusSelector(at({}))).toBe("");
   });
@@ -86,8 +73,8 @@ describe("where a navigation row goes", () => {
     // The clicks cannot run without a DOM; what is pinned is that no row goes around the one way to a view.
     const source = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
     const rail = source("./NavRail.tsx");
-    // The full rail's rows and its Queue, the narrow rail's, and the full rail's Autopilot with its runs.
-    expect(rail.match(/navigateTo\(session, entry\.view\)/g)).toHaveLength(3);
+    // The full rail's plain rows, Tasks, Features and Queue, the narrow rail's, both feet's pages, and the full rail's Autopilot with its runs.
+    expect(rail.match(/navigateTo\(session, entry\.view\)/g)).toHaveLength(6);
     expect(rail).toContain("onSelect={(view) => navigateTo(session, view)}");
     const sheet = source("./ViewTabBar.tsx");
     expect(sheet).toContain("onSelect={(view) => navigateTo(session, view)}");

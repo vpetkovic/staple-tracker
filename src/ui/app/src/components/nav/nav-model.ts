@@ -34,7 +34,7 @@ export interface NavItem {
   action?: { id: "new-project"; label: string };
   /**
    * What the row lists beneath itself: `projects`, the tracked projects, each a sub-row with its
-   * own settings gear; or, while the unified workflow is on, `features`, the features in progress
+   * own settings gear; or, while the unified workflow is on, `features`, the features with work moving
    * under Features (`lib/started-features.ts`).
    */
   subItems?: "projects" | "features";
@@ -88,7 +88,7 @@ function item(view: ViewName, unified: boolean): NavItem {
  *   foot     under Integrations, at the very foot: what reads every workspace on this computer.
  *
  * The first two are the order (`navOrder`). While the unified workflow is on (`unified`) the rows
- * stand where they stood: Plan is Features, with the features in progress under it, and Graph is a
+ * stand where they stood: Plan is Features, with the features moving under it, and Graph is a
  * lens of Tasks, so it has no row.
  */
 export function navGroups(unified = false): readonly NavGroup[] {
@@ -176,27 +176,4 @@ export const RAIL_STORAGE_KEY = "staple:rail:v1";
 /** The old value: `"collapsed"`, or anything else, which was the rail shown. */
 export function decodeRailCollapsed(raw: string | null): boolean {
   return raw === "collapsed";
-}
-
-// ---------------------------------------------------------------- the Features fold
-
-/** Where this browser keeps whether the features in progress are folded under Features (unified workflow). */
-export const FEATURES_FOLD_KEY = "staple:rail:features-folded:v1";
-
-/** Folded only when this browser said so; storage that cannot be read is unfolded. */
-export function loadFeaturesFolded(): boolean {
-  try {
-    return typeof window !== "undefined" && window.localStorage.getItem(FEATURES_FOLD_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function saveFeaturesFolded(folded: boolean): void {
-  try {
-    if (folded) window.localStorage.setItem(FEATURES_FOLD_KEY, "1");
-    else window.localStorage.removeItem(FEATURES_FOLD_KEY);
-  } catch {
-    /* A per-browser preference, best effort. */
-  }
 }

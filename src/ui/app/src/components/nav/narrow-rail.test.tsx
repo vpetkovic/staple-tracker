@@ -218,7 +218,7 @@ describe("the narrow rail", () => {
   it("draws no sub-rows and no row actions: no projects, no New project", () => {
     const rows: ProjectRow[] = [{ workspace: "staple", project: { id: "p-1", slug: "docs", name: "Docs" } as ProjectRow["project"] }];
     const markup = narrow({ projects: { data: rows, error: undefined, loading: false, reload: noop } });
-    expect(markup).not.toContain("data-nav-projects");
+    expect(markup).not.toContain("data-nav-project=");
     expect(markup).not.toContain("data-nav-action");
   });
 

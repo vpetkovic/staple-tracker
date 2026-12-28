@@ -5,7 +5,7 @@
  * Which features are listed, in what order and how far along, is the server's answer
  * (`/api/plan?summary=started`, `PlanStore.startedFeatures`): started plan records and plain epics
  * alike whose work is moving (work underway or claimed, or a change in the last week), newest
- * activity first, a feature beneath a listed one left to it, at most four and how many more. The Features page prints the same rollup, so the two never disagree. App reads it once per
+ * activity first, a feature beneath a listed one left to it, at most fifty and how many more. The Features page prints the same rollup, so the two never disagree. App reads it once per
  * data change, only while the experiment is on (and, in one workspace, planning is), and hands it to the rail
  * and the sheet through `StartedFeaturesContext`; with the experiment off nothing is asked.
  *
@@ -15,7 +15,7 @@
 import { createContext, use } from "react";
 import type { StartedFeaturesData } from "./plan-types";
 
-/** How many features in progress the phone's More sheet lists (the rail lists what the server sends, at most four). */
+/** How many features in progress the phone's More sheet lists. The rail cuts its own list (`rail-lists.ts`). */
 export const SHEET_FEATURE_LIMIT = 3;
 
 export interface RailFeature {
@@ -61,7 +61,8 @@ export function railFeatures(data: StartedFeaturesData | undefined, workspace: s
   return { features, more: data.more };
 }
 
-/** "3 in progress", for the narrow rail's tooltip and the row's spoken name; null with none. */
-export function featuresInProgressWords(count: number): string | null {
-  return count > 0 ? `${count} in progress` : null;
+/** "3 moving", on the Features row while its list is closed and in the narrow rail's tooltip; null with none. */
+export function featuresMovingWords({ features, more }: RailFeatures): string | null {
+  const count = features.length + more;
+  return count > 0 ? `${count} moving` : null;
 }

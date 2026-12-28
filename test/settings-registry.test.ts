@@ -61,7 +61,7 @@ describe("the registered set", () => {
     }
   });
 
-  it("registers the nine machine preferences as global and workspace field settings", () => {
+  it("registers the ten machine preferences as global and workspace field settings", () => {
     expect(settingDefinitionsFor("global").map((d) => [d.key, d.configKey])).toEqual([
       ["machine.browser", "browser"],
       ["machine.port", "port"],
@@ -69,6 +69,7 @@ describe("the registered set", () => {
       ["machine.humanName", "humanName"],
       ["machine.attentionNotifications", "attentionNotifications"],
       ["machine.startupWorkspace", "startupWorkspace"],
+      ["machine.navigation", "navigation"],
       ["machine.openScope", "openScope"],
       ["machine.tailnetUrl", "tailnetUrl"],
       ["machine.openDestination", "openDestination"],
@@ -345,6 +346,7 @@ describe("wire views", () => {
       "flows.defaultsForNew",
       "machine.startupWorkspace",
       "queue.overlapPolicy",
+      "machine.navigation",
       "flows.floor",
       "kinds.appearance",
       "machine.port",
@@ -470,6 +472,7 @@ describe("the machine settings the web page writes", () => {
       "machine.humanName",
       "machine.attentionNotifications",
       "machine.startupWorkspace",
+      "machine.navigation",
     ]);
   });
 
@@ -503,5 +506,12 @@ describe("the machine settings the web page writes", () => {
     expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.startupWorkspace", value: "staple" }])).toThrow(/last, all, or workspace:<slug>/);
     expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.startupWorkspace", value: "workspace:" }])).toThrow();
     expect(() => coerceGlobalBrowserOps([{ op: "set", key: "machine.setupComplete", value: true }])).toThrow(/not set from the web page/);
+  });
+
+  it("takes a navigation order by its shape: empty, or page ids around one divider", () => {
+    const set = (value: unknown) => coerceGlobalBrowserOps([{ op: "set", key: "machine.navigation", value }]);
+    // A page this version has no name for is another version's: kept.
+    for (const value of ["", "/", "graph,tree/atlas,queue", "tree/", "/flows"]) expect(set(value)).toEqual({ navigation: value });
+    for (const value of ["tree,plan", "tree/plan/queue", "tree,,plan/", ",/", "tree, plan/", "<b>/", `${"a,".repeat(600)}a/`, null, ["tree"]]) expect(() => set(value)).toThrow();
   });
 });

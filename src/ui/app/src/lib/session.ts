@@ -14,6 +14,8 @@ import type { GroupBy } from "./view-prefs";
 import type { Resource } from "./useStaple";
 import { unifiedWorkflowOn } from "./unified-workflow";
 import { recordPageState } from "./record-page";
+import { DEFAULT_NAV_ORDER, type NavOrder } from "./nav-order";
+import { navigationOrder } from "./navigation-store";
 
 /**
  * The views. FIRST IS THE DEFAULT.
@@ -32,24 +34,15 @@ export const VIEWS = ["tree", "queue", "attention", "autopilot", "graph", "miles
 export type ViewName = (typeof VIEWS)[number];
 
 /**
- * THE ORDER OF THE NAVIGATION, one for the rail, the phone and the palette. Inbox always leads and
- * is not in it. `first` is the work a person does, `second` what agents do. The computer's views
- * (`MACHINE_VIEWS`) stay at the foot. The unified workflow renames and folds (Plan is Features,
- * Graph a lens of Tasks); it does not move a row.
+ * THE ORDER OF THE NAVIGATION in use, one for the rail, the phone and the palette: the default, or
+ * what a person saved for this computer (`lib/nav-order.ts`). Inbox always leads and is not in it,
+ * and the computer's views (`MACHINE_VIEWS`) stay at the foot. The unified workflow renames and folds
+ * (Plan is Features, Graph a lens of Tasks); it does not move a row. Ask when drawing, never once per
+ * module: it changes under an open page.
  */
-export interface NavOrder {
-  readonly first: readonly ViewName[];
-  readonly second: readonly ViewName[];
-}
-
-export const DEFAULT_NAV_ORDER: NavOrder = {
-  first: ["tree", "plan", "milestones", "graph"],
-  second: ["autopilot", "queue", "flows"],
-};
-
-/** The order in use. Ask when drawing, never once per module. */
+export { DEFAULT_NAV_ORDER, type NavOrder };
 export function navOrder(): NavOrder {
-  return DEFAULT_NAV_ORDER;
+  return navigationOrder();
 }
 
 /**

@@ -423,14 +423,15 @@ describe("the sections split out of Cloud", () => {
    * workspace. So the shell files it under "Across all workspaces", after "Workspaces on
    * this computer", with no workspace picker and no "Applies to <workspace> only".
    */
-  it("files Integrations as the computer's, after General and Updates", () => {
+  it("files Integrations as the computer's, after General, Navigation and Updates", () => {
     const served = [...CATEGORIES, category("integrations", { label: "Integrations", order: 35 }), TELEMETRY_CATEGORY, CLOUD_CATEGORY];
     const merged = withShellCategories(served);
     const integrations = merged.find((c) => c.id === "integrations")!;
     expect(integrations.scope).toBe("global");
     const ids = merged.map((c) => c.id);
     expect(ids.indexOf("integrations")).toBe(ids.indexOf("updates") + 1);
-    expect(ids.indexOf("updates")).toBe(ids.indexOf("machine") + 1);
+    expect(ids.indexOf("navigation")).toBe(ids.indexOf("machine") + 1);
+    expect(ids.indexOf("updates")).toBe(ids.indexOf("navigation") + 1);
     expect(needsWorkspaceChoice(integrations, "")).toBe(false);
     expect(withShellCategories(merged)).toEqual(merged);
 
@@ -472,8 +473,8 @@ describe("the navigation is the placement table", () => {
 
   it("is the approved arrangement: This computer, Workspace, Sync & sharing, Experimental", () => {
     expect(settingsNav(sheet()).map(({ group, categories }) => [group.id, categories.map((c) => c.id)])).toEqual([
-      ["computer", ["machine", "updates", "integrations", "telemetry"]],
-      ["workspace", ["statuses", "kinds", "queue"]],
+      ["computer", ["machine", "navigation", "updates", "integrations", "telemetry"]],
+      ["workspace", ["statuses", "kinds", "projects", "queue"]],
       // Directly under Workspace, so the picker sits above every row it governs: the picked
       // workspace's rows, then this computer's, then the sync service's.
       ["sync", ["workspace-cloud", "members", "cloud", "hub-registry", "computers"]],
@@ -482,8 +483,8 @@ describe("the navigation is the placement table", () => {
     ]);
     // And the flat list is the nav read top to bottom, so "the first section" means the first one shown.
     expect(sheet().map((c) => c.id)).toEqual([
-      "machine", "updates", "integrations", "telemetry",
-      "statuses", "kinds", "queue",
+      "machine", "navigation", "updates", "integrations", "telemetry",
+      "statuses", "kinds", "projects", "queue",
       "workspace-cloud", "members", "cloud", "hub-registry", "computers",
       "labs",
     ]);
@@ -505,10 +506,9 @@ describe("the navigation is the placement table", () => {
   });
 
   it("orders Workspace by what the work is, then how it is picked up, and names the sync pages for what they do", () => {
-    const unified = withShellCategories([...SERVED, CLOUD_CATEGORY, TELEMETRY_CATEGORY], { unifiedWorkflow: true });
-    expect(settingsNav(unified)[1]!.categories.map((c) => c.id)).toEqual(["statuses", "kinds", "projects", "queue"]);
+    expect(settingsNav(sheet())[1]!.categories.map((c) => c.id)).toEqual(["statuses", "kinds", "projects", "queue"]);
     // A phone shows a section's name with no group heading above it, so the name says sync itself.
-    const names = Object.fromEntries(unified.map((c) => [c.id, settingsName(c)]));
+    const names = Object.fromEntries(sheet().map((c) => [c.id, settingsName(c)]));
     expect(names["workspace-cloud"]).toBe("Workspace sync");
     expect(names.cloud).toBe("Sync overview");
   });
@@ -529,10 +529,10 @@ describe("the navigation is the placement table", () => {
     const nav = settingsNav(sheet(), table, groups);
     expect(nav.map(({ group, categories }) => [group.id, categories.map((c) => c.id)])).toEqual([
       // Unplaced workspace sections close their scope's group, in registry order.
-      ["workspace", ["statuses", "kinds", "queue", "members"]],
+      ["workspace", ["statuses", "kinds", "queue", "projects", "members"]],
       ["sync", ["cloud", "workspace-cloud"]],
       // No group is called "global" here: unplaced computer sections close the last group.
-      ["computer", ["machine", "computers", "hub-registry", "integrations", "updates", "telemetry", "labs"]],
+      ["computer", ["machine", "navigation", "computers", "hub-registry", "integrations", "updates", "telemetry", "labs"]],
     ]);
     // Nothing the registry serves is ever dropped from the nav.
     expect(nav.flatMap(({ categories }) => categories).length).toBe(sheet().length);
@@ -557,7 +557,7 @@ describe("the navigation is the placement table", () => {
     expect(resolveCategory(sheet(), "")).toBe("machine");
     expect(resolveCategory(sheet(), "nope")).toBe("machine");
     // With nothing in the computer's group, the first section that needs no workspace.
-    expect(landingCategory(sheet().filter((c) => !["machine", "updates", "integrations", "telemetry"].includes(c.id)))).toBe("cloud");
+    expect(landingCategory(sheet().filter((c) => !["machine", "navigation", "updates", "integrations", "telemetry"].includes(c.id)))).toBe("cloud");
     // With nothing about the computer at all, the first section shown.
     expect(landingCategory(sheet().filter((c) => c.scope === "workspace"))).toBe("statuses");
     // Before the registry loads there is nothing to land on.
@@ -599,10 +599,10 @@ describe("the Flows section", () => {
     category("statuses", { editor: "statuses", order: 10 }), category("machine", { scope: "global", order: 90 }),
   ];
 
-  it("is the fourth of the Workspace group, under the picker, with its own icon", () => {
+  it("is the last of the Workspace group, under the picker, with its own icon", () => {
     const workspace = settingsNav(withShellCategories(served)).find(({ group }) => group.id === "workspace")!;
     expect(workspace.group.picker).toBe(true);
-    expect(workspace.categories.map(({ id }) => id)).toEqual(["statuses", "kinds", "queue", "flows"]);
+    expect(workspace.categories.map(({ id }) => id)).toEqual(["statuses", "kinds", "projects", "queue", "flows"]);
     expect(settingsIcon("flows")).not.toBe(settingsIcon("unknown"));
   });
 

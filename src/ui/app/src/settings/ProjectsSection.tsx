@@ -1,5 +1,5 @@
 /**
- * Settings → Projects (unified workflow): the workspace's projects as rows, each opening the
+ * Settings → Projects: the workspace's projects as rows, each opening the
  * project dialog, and New project. The list is the page's own `/api/projects` read, refetched
  * on the fingerprint, so a save in the dialog shows here a moment later. See projects-settings.ts.
  */
@@ -39,7 +39,7 @@ export function ProjectsSection({ ws }: { ws: string }) {
   if (session.projects.data && rows.length === 0) {
     return (
       <EmptyState icon={FolderKanban} title="No projects yet" action={create} data-settings-projects="">
-        A project is a repository or a folder this workspace's tasks belong to. Tasks filters and groups by it.
+        A project is a repository or a folder this workspace's tasks belong to. Tasks can show one project alone.
       </EmptyState>
     );
   }
