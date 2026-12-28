@@ -229,6 +229,8 @@ describe("the phone's More › Edit", () => {
       await page.getByRole("button", { name: "Edit navigation" }).tap();
       const handle = page.getByRole("button", { name: "Drag Flows to reorder" });
       await handle.waitFor();
+      // Where the list does scroll (Settings on a short phone), the browser would take the drag for a scroll.
+      expect(await handle.evaluate((node) => getComputedStyle(node).touchAction)).toBe("none");
       await page.waitForTimeout(350); // The sheet has risen.
       const from = await centre(handle);
       const to = await centre(page.locator('[data-reorder-row="tree"]'));
