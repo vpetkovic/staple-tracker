@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { armRowCapture, CAPTURED_TABLES, takeRowChanges } from "../src/core/cloud/row-diff.js";
+import { armRowCapture, CAPTURED_TABLES, ensureRowCapture, takeRowChanges } from "../src/core/cloud/row-diff.js";
 import { bindJournal } from "../src/core/journal.js";
 import { writeStoredRepositoryId } from "../src/core/repo-identity.js";
 import { migrateWorkspace } from "../src/core/schema.js";
@@ -32,6 +32,34 @@ it("captures every issue column, including nulls, on update and delete with a 12
     db.prepare("DELETE FROM issues WHERE id = ?").run(id);
     expect(before()).toEqual(changed);
     expect(takeRowChanges(db)).toEqual([]);
+  } finally {
+    db.close();
+  }
+});
+
+it("keeps each JSON call within 127 arguments even on SQLite builds with a higher limit", () => {
+  // Node 22 ignores limits.functionArg. Count the arguments SQLite actually passes
+  // to each function, independently of the before-image test using real JSON above.
+  const db = openSqlite(":memory:");
+  try {
+    migrateWorkspace(db);
+    const store = new WorkspaceStore(db, "test", "TST");
+    const { id } = store.createIssue({ title: "Original" });
+    const arities: number[] = [];
+    for (const name of ["json_object", "json_set"]) {
+      db.function(name, { varargs: true }, (...args) => {
+        arities.push(args.length);
+        return "{}";
+      });
+    }
+    ensureRowCapture(db);
+    armRowCapture(db, true, true);
+    for (const statement of ["UPDATE issues SET title = 'Changed'", "DELETE FROM issues"]) {
+      db.prepare(`${statement} WHERE id = ?`).run(id);
+      expect(arities.length).toBeGreaterThan(0);
+      expect(Math.max(...arities)).toBeLessThanOrEqual(127);
+      arities.length = 0;
+    }
   } finally {
     db.close();
   }
