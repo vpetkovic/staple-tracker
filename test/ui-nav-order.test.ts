@@ -99,8 +99,11 @@ describe("Settings › Navigation", () => {
       await page.getByText("Saved for this computer; the phone follows.").waitFor();
       // Moves made in one go are one save, however long the ones above took.
       const before = saves().length;
-      await page.evaluate(() => {
-        for (let i = 0; i < 3; i += 1) document.querySelector<HTMLElement>('[data-reorder-row="graph"] [data-reorder-control="up"]')!.click();
+      await page.evaluate(async () => {
+        for (let i = 0; i < 3; i += 1) {
+          document.querySelector<HTMLElement>('[data-reorder-row="graph"] [data-reorder-control="up"]')!.click();
+          await new Promise(requestAnimationFrame);
+        }
       });
       await expect.poll(stored).toBe("tree,plan,milestones/graph,autopilot,queue,flows");
       await page.waitForTimeout(1_000);
