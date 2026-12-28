@@ -23,7 +23,7 @@
  * token, an email or a response body. Each run that asked a hub appends one line to
  * `logs/budget-collect.log`.
  */
-import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../../../config/atomic.js";
 import { readConfig } from "../../../config/file.js";
@@ -316,7 +316,8 @@ export async function runProxyPollers(options: { readonly manual?: boolean; read
     message: null,
     ...patch,
   });
-  if (!acquireLockFile(proxyLockPath(deps.home), Date.parse(at))) return done(true, due.map((source) => outcomeOf(source, "busy")));
+  const release = acquireLockFile(proxyLockPath(deps.home), Date.parse(at));
+  if (!release) return done(true, due.map((source) => outcomeOf(source, "busy")));
   try {
     // Read under the lock: a run that finished just before this one took it has written what it asked.
     const state = readState(deps.home);
@@ -374,7 +375,7 @@ export async function runProxyPollers(options: { readonly manual?: boolean; read
     }
     return done(true, outcomes);
   } finally {
-    rmSync(proxyLockPath(deps.home), { force: true });
+    release();
   }
 }
 

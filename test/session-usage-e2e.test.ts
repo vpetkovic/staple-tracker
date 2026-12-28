@@ -262,6 +262,8 @@ it("keeps parallel sessions in sibling worktrees each on their own ticket, and a
   expect(await usage()).toMatchObject({ tokens: 83, costs: [nativeCost(3)] });
 }, 60_000);
 
+// This checks the result of two real concurrent Stops. The lock-edge tests in
+// budget-collection force the precise interleaving during owner publication.
 it("settles two sessions of one client that stop at the same moment, each on its own ticket", async () => {
   await staple(["budget", "capture", "on"]);
   const workers = await Promise.all(["left", "right"].map(async (name) => ({ name, ref: await newTicket(name), ...agent("codex", name, { name }) })));
@@ -286,6 +288,8 @@ it("settles two sessions of one client that stop at the same moment, each on its
   expect((await hookStatus("codex")).sessions.map((row: Json) => [row.code, row.connected]).sort())
     .toEqual(workers.map(({ code }) => [code, true]).sort());
   expect(await usageOf("codex")).toMatchObject({ tokens: 61, sessions7d: 2, turns7d: 2 });
+  expect(stored().requests.map((row) => [row.session_ref, row.total_tokens]).sort())
+    .toEqual(workers.map(({ name }, i) => [sessionRefOf("codex", name), 30 + i]).sort());
 }, 60_000);
 
 it("shows a ticket finished before its session's first stop as ended, with the usage it was worked with", async () => {

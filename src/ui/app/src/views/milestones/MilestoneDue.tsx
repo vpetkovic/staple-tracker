@@ -10,7 +10,7 @@
  * projection again. The projection itself is never stored.
  */
 import { CalendarDays } from "lucide-react";
-import { useCallback, useEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -99,8 +99,8 @@ export function MilestoneDueControl({
   onOpenChange?: (open: boolean) => void;
   /** False: no calendar button; the field opens from `open` and sits under the words. */
   button?: boolean;
-  /** With no button: the element the field opens from instead of the words (a phone's stuck `⋯`, which stays in view). */
-  anchor?: RefObject<HTMLElement | null>;
+  /** With no button: the element the field opens from instead of the words (a phone's stuck `⋯`). */
+  anchor?: ComponentProps<typeof PopoverAnchor>["virtualRef"];
 }) {
   const [ownOpen, setOwnOpen] = useState(defaultOpen);
   const open = openProp ?? ownOpen;

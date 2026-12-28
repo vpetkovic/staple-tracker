@@ -319,7 +319,12 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     // no projection, and the page says so rather than guessing.
     const before = await target.getAttribute("data-due-source");
     expect(before).toBe("none");
-    await section(page, refs.plan!).locator("[data-milestone-due-button]").click();
+    const calendar = section(page, refs.plan!).locator("[data-milestone-due-button]");
+    await calendar.click();
+    const button = (await calendar.boundingBox())!;
+    const picker = page.locator("[data-milestone-due-picker]");
+    await expect.poll(async () => (await picker.boundingBox())?.y).toBeGreaterThanOrEqual(button.y + button.height);
+    expect(Math.abs((await picker.boundingBox())!.x - button.x)).toBeLessThan(1);
     await page.locator('[data-milestone-due-picker] input[type="date"]').fill("2030-01-15");
     await page.locator("[data-milestone-due-save]").click();
     await expect
@@ -442,28 +447,78 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
 
   it("opens Change due date in view on a phone, wherever the section is scrolled", async () => {
     const { page, context } = await open("", WS, { width: 375, height: 700 }, true);
-    await section(page, refs.plan!).locator("[data-milestone-fold]").click();
-    await page.waitForTimeout(180);
-    // Scroll the section's facts (where the due date is in words) out of view, under its stuck first line.
-    const facts = await page.evaluate((ref) => {
-      const outline = document.querySelector<HTMLElement>("[data-milestones-outline]")!;
-      const words = document.querySelector(`[data-milestone-section="${ref}"] [data-milestone-facts-due]`)!;
-      outline.scrollTop += words.getBoundingClientRect().bottom - outline.getBoundingClientRect().top + 240;
-      return { bottom: words.getBoundingClientRect().bottom, top: outline.getBoundingClientRect().top };
-    }, refs.plan!);
-    await page.waitForTimeout(100);
-    expect(facts.bottom, JSON.stringify(facts)).toBeLessThan(facts.top);
-    // Pressed where it is drawn: a locator's click would first scroll the stuck line's natural place into view.
-    await section(page, refs.plan!).locator("[data-milestone-menu]").dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
-    await page.locator('[role=menu] [data-menu-item="due"]').click();
-    await page.waitForTimeout(150);
-    const field = await page.locator('[data-milestone-due-picker] input[type="date"]').evaluate((element) => {
-      const box = element.getBoundingClientRect();
-      return { top: box.top, bottom: box.bottom, height: window.innerHeight };
-    });
-    expect(field.top, JSON.stringify({ field, facts })).toBeGreaterThanOrEqual(0);
-    expect(field.bottom, JSON.stringify(field)).toBeLessThanOrEqual(field.height);
+    const plan = section(page, refs.plan!);
+    const menu = plan.locator("[data-milestone-menu]");
+    const picker = page.locator("[data-milestone-due-picker]");
+    const field = picker.locator('input[type="date"]');
+    await plan.locator("[data-milestone-fold]").tap();
+    await plan.locator("[data-member-row]").first().waitFor();
+    const openDue = async (distance: number, scrollPastSection = false) => {
+      // Tap the stuck menu where it is drawn, without scrolling the due date back into view.
+      const position = await plan.evaluate((section, offset) => {
+        const outline = section.closest("[data-milestones-outline]")!;
+        const top = outline.getBoundingClientRect().top;
+        const facts = section.querySelector("[data-milestone-facts-due]")!;
+        outline.scrollTop += facts.getBoundingClientRect().bottom - top + offset;
+        const button = section.querySelector("[data-milestone-menu]")!.getBoundingClientRect();
+        return { top, bottom: facts.getBoundingClientRect().bottom, x: button.left + button.width / 2, y: button.top + button.height / 2 };
+      }, distance);
+      expect(position.bottom).toBeLessThan(position.top);
+      expect(position.y).toBeGreaterThan(position.top);
+      await page.touchscreen.tap(position.x, position.y);
+      const change = page.locator('[role=menu] [data-menu-item="due"]');
+      await change.waitFor();
+      if (scrollPastSection) {
+        // The next section pushes the sticky header away while the menu is open.
+        await plan.evaluate((section) => {
+          section.closest("[data-milestones-outline]")!.scrollTop += section.getBoundingClientRect().bottom + 46;
+        });
+        expect(await menu.evaluate((button) => button.getBoundingClientRect().bottom)).toBeLessThan(0);
+      }
+      await change.tap();
+      await expect.poll(() => field.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return Math.min(box.top, box.left, window.innerHeight - box.bottom, window.innerWidth - box.right);
+      })).toBeGreaterThanOrEqual(0);
+    };
+    await openDue(20);
+    await page.keyboard.press("Escape");
+    await picker.waitFor({ state: "detached" });
+    await openDue(60, true);
+    await field.fill("2030-04-15");
+    await picker.locator("[data-milestone-due-save]").tap();
+    const target = async () => (await get<{ milestone: { targetDate: string | null } }>(`/api/milestone?ws=${WS}&ref=${refs.plan}`)).milestone.targetDate;
+    await expect.poll(target, { timeout: 5000 }).toBe("2030-04-15");
+    await picker.waitFor({ state: "detached" });
+    await plan.locator('[data-due-source="target"]').waitFor();
+    await openDue(40);
+    expect(await field.inputValue()).toBe("2030-04-15");
+    await picker.locator("[data-milestone-due-clear]").tap();
+    await expect.poll(target, { timeout: 5000 }).toBeNull();
     await context.close();
+  });
+
+  it.each(["due", "add"])("keeps the %s field in view when the phone menu moves below the screen", async (item) => {
+    const { page, context } = await open("", WS, { width: 375, height: 700 }, true);
+    try {
+      await page.locator('[data-phone-header-slot] [data-milestones-fold-all="expand"]').tap();
+      await section(page, refs.plan!).locator("[data-member-row]").first().waitFor();
+      const menu = page.locator("[data-milestone-menu]").last();
+      await menu.tap();
+      const choice = page.locator(`[role=menu] [data-menu-item="${item}"]`);
+      await choice.waitFor();
+      await choice.focus();
+      await menu.evaluate((button) => { button.closest("[data-milestones-outline]")!.scrollTop = 0; });
+      expect(await menu.evaluate((button) => button.getBoundingClientRect().top)).toBeGreaterThan(700);
+      await page.keyboard.press("Enter");
+      const field = page.locator(item === "due" ? "[data-milestone-due-picker] input" : "[data-milestone-add] input").first();
+      await expect.poll(() => field.evaluate((input) => {
+        const rect = input.getBoundingClientRect();
+        return Math.min(rect.top, window.innerHeight - rect.bottom);
+      })).toBeGreaterThanOrEqual(0);
+    } finally {
+      await context.close();
+    }
   });
 
   it("draws every row one line high from 760px, each starting chevron, glyph, title at one x for its depth", async () => {

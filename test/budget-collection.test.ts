@@ -33,7 +33,7 @@ import { bindBudgetSource, budgetConfig, setBudgetCapture } from "../src/core/te
 import { fileKey } from "../src/core/telemetry/collection/file-cursor.js";
 import { readCursor, LOG_MAX_BYTES } from "../src/core/telemetry/collection/codex-collect.js";
 import { agentPlist, COLLECT_AGENT_LABEL, type LaunchctlRunner } from "../src/core/telemetry/collection/launchd.js";
-import { acquireLock, lockPath } from "../src/core/telemetry/collection/codex-collect.js";
+import { acquireLock, acquireLockFile, lockPath } from "../src/core/telemetry/collection/codex-collect.js";
 import {
   applyBudgetSetup,
   applyBudgetUnsetup,
@@ -1025,6 +1025,63 @@ describe("round 2: noclobber, regrown rollouts, lock edges", () => {
 
   describe("lock edges", () => {
     beforeEach(optIn);
+
+    it("admits only one session writer when another stop arrives before the lock owner is written", () => {
+      const lock = join(home, "hook-pairings.json.lock");
+      let second: boolean | undefined;
+      const first = acquireLockFile(lock, Date.now(), {
+        beforeWrite: () => { second = Boolean(acquireLockFile(lock, Date.now())); },
+      });
+      expect(second).toBe(false);
+      expect(first).toBeTypeOf("function");
+      expect(acquireLockFile(lock, Date.now())).toBe(false);
+    });
+
+    it("admits only one writer if an expired owner releases the lock during takeover", () => {
+      const lock = join(home, "hook-pairings.json.lock");
+      const now = Date.now();
+      writeFileSync(lock, JSON.stringify({ pid: process.pid, at: "2020-01-01T00:00:00.000Z" }));
+      let arrival: boolean | undefined;
+      const takeover = acquireLockFile(lock, now, {
+        beforeReplace: () => {
+          rmSync(lock);
+          arrival = Boolean(acquireLockFile(lock, now + 1));
+        },
+      });
+      expect(arrival).toBeDefined();
+      expect([takeover, arrival].filter(Boolean)).toHaveLength(1);
+      expect(JSON.parse(readFileSync(lock, "utf8")).at).toBe(new Date(takeover ? now : now + 1).toISOString());
+    });
+
+    it("cannot release a new lock taken by the same process in the same millisecond", () => {
+      const lock = join(home, "hook-pairings.json.lock");
+      const now = Date.now();
+      const first = acquireLockFile(lock, now);
+      if (!first) throw new Error("First writer did not acquire the lock");
+      first();
+      const second = acquireLockFile(lock, now);
+      if (!second) throw new Error("Second writer did not acquire the lock");
+      first();
+      expect(acquireLockFile(lock, now)).toBe(false);
+      second();
+      expect(existsSync(lock)).toBe(false);
+    });
+
+    it("recovers an interrupted takeover without leaving a pending owner or an occupied guard", () => {
+      const lock = join(home, "hook-pairings.json.lock");
+      writeFileSync(lock, "{");
+      expect(() => acquireLockFile(lock, Date.now(), {
+        beforeWrite: () => {
+          expect(readdirSync(home).filter((name) => name.startsWith("hook-pairings.json.lock."))).toEqual([]);
+          throw new Error("interrupted");
+        },
+      })).toThrow("interrupted");
+      const release = acquireLockFile(lock, Date.now());
+      if (!release) throw new Error("The interrupted writer still holds the lock");
+      expect(acquireLockFile(lock, Date.now())).toBe(false);
+      release();
+      expect(existsSync(lock)).toBe(false);
+    });
 
     it("keeps a live holder's lock even when its time cannot be read", () => {
       mkdirSync(join(home, "telemetry"), { recursive: true });
