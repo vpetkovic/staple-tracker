@@ -27,7 +27,8 @@ import { join, relative } from "node:path";
 import setup, { PAYLOAD_PREFIX } from "./setup/package-payload.js";
 import { WORKSPACE_LATEST_VERSION } from "../src/core/migrations/workspace/index.js";
 import { HUB_LATEST_VERSION } from "../src/core/migrations/hub/index.js";
-import { REPO_ROOT } from "./fixtures/characterize-support.js";
+import { REPO_ROOT, removeDir, tempDir } from "./fixtures/characterize-support.js";
+import { spawnAsync } from "./fixtures/spawn-async.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
 import { readCode, sourceFiles } from "./fixtures/source-scan.js";
 
@@ -55,6 +56,30 @@ describe("the suite's packaged payload (STA-250)", () => {
     expect(manifest.staple.hubSchema).toBe(HUB_LATEST_VERSION);
     expect(manifest.staple.channel).toBe(expectedChannel);
     expect(manifest.staple.commit).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it("builds a missing UI once when two suites start in the same checkout", async () => {
+    const root = tempDir("parallel-ui");
+    try {
+      writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { "build:ui": "node build.cjs" } }));
+      writeFileSync(join(root, "build.cjs"), `
+        const fs = require("node:fs");
+        fs.appendFileSync("builds", "started\\n");
+        fs.mkdirSync("src/ui/app/dist", { recursive: true });
+        fs.writeFileSync("src/ui/app/dist/index.html", "ready");
+      `);
+      const run = () => spawnAsync(process.execPath, [
+        "--import", "tsx", "--input-type=module", "-e",
+        'import { ensureUiBundle } from "./test/setup/package-payload.ts"; ensureUiBundle(process.argv[1]);',
+        root,
+      ], { cwd: REPO_ROOT });
+      const results = await Promise.all([run(), run()]);
+      for (const result of results) expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(join(root, "builds"), "utf8")).toBe("started\n");
+      expect(readFileSync(join(root, "src/ui/app/dist/index.html"), "utf8")).toBe("ready");
+    } finally {
+      removeDir(root);
+    }
   });
 
   it("removes a payload left by a run that was stopped, and keeps a live run's", async () => {

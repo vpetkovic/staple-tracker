@@ -23,19 +23,31 @@
  * take a second: the view tests then render the views as the source is now.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestProject } from "vitest/node";
+import { openSqlite } from "../../src/core/sqlite.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-function ensureUiBundle(): void {
-  if (existsSync(join(repoRoot, "src", "ui", "app", "dist", "index.html"))) return;
-  const built = spawnSync("npm", ["run", "build:ui"], { cwd: repoRoot, encoding: "utf8", timeout: 180_000 });
-  if (built.status !== 0) {
-    throw new Error(`npm run build:ui failed (exit ${built.status}):\n${built.stderr}`);
+export function ensureUiBundle(root = repoRoot): void {
+  // Two cold starts would both let Vite empty the shared output. Check for
+  // index.html under the lock as Vite can write it before the last asset.
+  const cache = join(root, ".cache");
+  mkdirSync(cache, { recursive: true });
+  const guard = openSqlite(join(cache, "test-ui-build.guard"));
+  const timeout = 180_000;
+  try {
+    guard.exec(`PRAGMA busy_timeout = ${timeout}; BEGIN IMMEDIATE`);
+    if (existsSync(join(root, "src", "ui", "app", "dist", "index.html"))) return;
+    const built = spawnSync("npm", ["run", "build:ui"], { cwd: root, encoding: "utf8", timeout });
+    if (built.status !== 0) {
+      throw new Error(`npm run build:ui failed (exit ${built.status}):\n${built.stderr}`);
+    }
+  } finally {
+    guard.close();
   }
 }
 
