@@ -705,7 +705,8 @@ function FindFlow({ onClose, onAddFolder, verbRef }: { onClose: () => void; onAd
   };
 
   const right = <DiscoverPane stage={stage} root={root} home={browser.home} available={available} onToggle={discover.toggle} onChange={() => { discover.reset(); setStep("choose"); }} onAddFolder={onAddFolder} />;
-  const verb = <Verb label={foot.verb} enabled={foot.enabled && (foot.kind !== "search" || rootOk)} busy={stage.stage === "results" && stage.adding} onPress={press} describedBy={sentenceId} verbRef={verbRef} wide={!desk} />;
+  // A press that starts on Stop must not click Add if the search finishes before release.
+  const verb = <Verb key={foot.kind} label={foot.verb} enabled={foot.enabled && (foot.kind !== "search" || rootOk)} busy={stage.stage === "results" && stage.adding} onPress={press} describedBy={sentenceId} verbRef={verbRef} wide={!desk} />;
   return (
     <Frame
       left={<FolderBrowser api={browser} locked={locked} phone={!desk} onSubmit={press} />}

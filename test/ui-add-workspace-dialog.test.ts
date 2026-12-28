@@ -363,25 +363,59 @@ describe.skipIf(Boolean(reason))("the Add workspace dialog", () => {
     });
   });
 
-  it("stops a search and keeps what it found", async () => {
-    // A tree big enough that the search is still running when Stop is pressed.
-    for (let i = 0; i < 400; i += 1) dir("big", `d${i}`, "a", "b");
+  // Search only an unlisted workspace. A stray Add must fail this test without
+  // registering anything or repairing the fixtures used by Locate and Add.
+  async function withSearch(run: (page: Page, releasePoll: () => void) => Promise<void>): Promise<void> {
     await withPage(DESK, "&view=workspaces", async (page) => {
-      await page.locator("[data-top-find-workspaces]").click();
-      await dialog(page).locator("[data-folder-list] [role=option]").first().waitFor();
-      await typePath(page, "~/");
-      await verb(page).click();
-      const stop = dialog(page).locator("[data-workspace-verb]", { hasText: "Stop" });
-      await stop.waitFor();
-      await dialog(page).locator("[data-discover-progress]").getByText(/folders read · \d+ found/).waitFor();
-      await stop.click();
+      let registrations = 0;
+      await page.route("**/api/hub/discover/register", async (route) => {
+        registrations += 1;
+        await route.abort();
+      });
+      // Keep Stop available until the gesture starts, even on a fast filesystem.
+      let releasePoll!: () => void;
+      const held = new Promise<void>((resolve) => (releasePoll = resolve));
+      await page.route("**/api/hub/discover/status", async (route) => {
+        await held;
+        await route.continue();
+      });
+      try {
+        await page.locator("[data-top-find-workspaces]").click();
+        await dialog(page).locator("[data-folder-list] [role=option]").first().waitFor();
+        await typePath(page, "~/code/notes-app");
+        await dialog(page).locator('[data-folder="notes-app"]').waitFor();
+        await verb(page).click();
+        await dialog(page).locator("[data-discover-progress]").getByText(/folders read · \d+ found/).waitFor();
+        await run(page, releasePoll);
+        await dialog(page).locator('[data-found-check$="/notes-app"]').waitFor();
+        await dialog(page).locator("[data-discover-change]").click();
+        await dialog(page).locator('[data-discover="choose"]').waitFor();
+        expect(registrations).toBe(0);
+      } finally {
+        releasePoll();
+      }
+    });
+  }
+
+  it("stops a search and keeps what it found", async () => {
+    await withSearch(async (page) => {
+      await Promise.all([
+        page.waitForResponse("**/api/hub/discover/cancel"),
+        dialog(page).getByRole("button", { name: "Stop", exact: true }).click(),
+      ]);
       await dialog(page).locator('[data-discover="results"]').waitFor();
       await dialog(page).locator("[data-preview-eyebrow]").getByText(/Stopped|Searched/).waitFor();
-      // Change goes back to choosing the folder.
-      await dialog(page).locator("[data-discover-change]").click();
-      await dialog(page).locator('[data-discover="choose"]').waitFor();
     });
-    rmSync(join(code, "big"), { recursive: true, force: true });
+  });
+
+  it("does not add workspaces when the search finishes while Stop is held", async () => {
+    await withSearch(async (page, releasePoll) => {
+      await dialog(page).getByRole("button", { name: "Stop", exact: true }).hover();
+      await page.mouse.down();
+      releasePoll();
+      await dialog(page).getByRole("button", { name: "Add 1 workspace" }).waitFor();
+      await page.mouse.up();
+    });
   });
 
   it("locates a workspace whose folder moved, and refuses a folder that holds another", async () => {
