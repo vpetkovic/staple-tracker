@@ -110,7 +110,7 @@
  * edits a third"* — and never row by row, which would put the constraint back in
  * reach for no gain.
  */
-import { isOperationContext, keepsCheckout, trackedFields } from "./narration.js";
+import { isOperationContext, keepsCheckout, separateLifecycleField, trackedFields } from "./narration.js";
 import { reemitEvents, STATUS_MOVING } from "./reemit.js";
 import { releaseWithheldEvents } from "./withheld-events.js";
 import { blockerFacts, coordinationRows, milestoneCheckpointLinks, milestoneReferences, milestoneStreams, readTypedEdges } from "./coordination.js";
@@ -816,6 +816,14 @@ export function screenForConflicts(
     if (settled !== op.payload) {
       if (Object.keys(settled).length === 0) return null;
       op = { ...op, payload: settled };
+    }
+  }
+  if (op.entity === "issue" && op.baseVersion !== null) {
+    const key = separateLifecycleField(op.payload);
+    if (key && db.prepare(`SELECT 1 FROM sync_field_writes
+      WHERE entity = 'issue' AND entity_id = ? AND field = 'status' AND base_version >= ?`).get(op.entityId, op.baseVersion)) {
+      const { [key]: ignored, ...payload } = op.payload;
+      op = { ...op, payload };
     }
   }
   // Screen the resolving write and its own echo before recording any field writes.
@@ -2288,6 +2296,13 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
     // Even an identical choice is a new decision. An intervening decision
     // from another record may have changed the field since this one closed.
   }
+
+  // The issue write immediately before a legacy decision was screened against
+  // its base. Its conflict record has no issue base of its own. Only reapply it
+  // when a dispute here actually withheld the field, never over a settled status.
+  if (entity === "issue" && STATUS_UNIT.riders.some(r => r.column === field) &&
+      !db.prepare(`SELECT 1 FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ?
+        AND field = ? AND resolved_at IS NULL`).get(targetId, field)) return false;
 
   const current = readField(db, entity, targetId, field);
   const unit = unitMarkedBy(entity, field);

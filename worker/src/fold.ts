@@ -245,7 +245,7 @@ export async function foldLog(
 
   for (;;) {
     const page = await env.DB.prepare(
-      `SELECT seq, op_id, entity, entity_id, verb, payload, actor, created_at, server_ts, schema_version
+      `SELECT seq, op_id, entity, entity_id, verb, base_version, payload, actor, created_at, server_ts, schema_version
          FROM ops
         WHERE repo_id = ?1 AND epoch = ?2 AND seq > ?3 AND seq <= ?4
         ORDER BY seq
@@ -255,6 +255,7 @@ export async function foldLog(
       .all<{
         seq: number;
         op_id: string;
+        base_version: number | null;
         entity: string;
         entity_id: string;
         verb: string;
@@ -369,7 +370,7 @@ export async function foldLog(
        */
       const spelled = columnSpellingWins(payload as Record<string, unknown>);
       // What the operation narrates is not the entity's state (`src/core/cloud/narration.ts`).
-      const carried = entityFields(row.entity, foldedPayload(row.entity, row.entity_id, row.verb, entry.state, spelled), entry);
+      const carried = entityFields(row.entity, foldedPayload(row.entity, row.entity_id, row.verb, entry.state, spelled), entry, row.base_version);
       for (const key of Object.keys(carried)) {
         const other = otherSpelling(key);
         if (other !== key) {
@@ -415,6 +416,7 @@ export async function foldLog(
 
 /** One row of `ops`, as much of it as the fold reads. */
 export interface FoldOpRow {
+  base_version?: number | null;
   seq: number;
   op_id: string;
   entity: string;
@@ -564,7 +566,7 @@ export function foldRow(
    * when it is written, state and provenance alike, so the state holds the latest.
    */
   const spelled = columnSpellingWins(payload as Record<string, unknown>);
-  const carried = entityFields(row.entity, foldedPayload(row.entity, row.entity_id, row.verb, entry.state, spelled), entry);
+  const carried = entityFields(row.entity, foldedPayload(row.entity, row.entity_id, row.verb, entry.state, spelled), entry, row.base_version);
   for (const key of Object.keys(carried)) {
     const other = otherSpelling(key);
     if (other !== key) {

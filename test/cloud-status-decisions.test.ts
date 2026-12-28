@@ -94,6 +94,32 @@ it("refuses partial status decisions while the completing peer chooses review", 
   await check(b, "in_review");
 });
 
+for (const first of ["status", "legacy"]) {
+  it.each(["checkout_agent", "checkout_at", "completed_at"])(
+    `an older peer's separate %s decision cannot undo the chosen review status (${first} first)`,
+    async field => {
+      const { a, b, id, open, decide, check } = await dispute("done");
+      const part = open(a, field);
+      const schema = Number(a.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()!.value);
+      const old = new OlderBuildDevice(fleet.server, repositoryId, "older", schema);
+      const updatedAt = time(115).toISOString(); // A clock ahead of the status decision.
+      const baseVersion = fleet.server.ops.filter(op => op.entity === "issue" && op.entityId === id).length;
+      const send = () => old.push([
+        { entity: "issue", entityId: id, verb: "update", baseVersion, payload: {
+          [field.replace(/_(.)/g, (_, c) => c.toUpperCase())]: part.remoteValue, updatedAt, originEvents: [],
+        } },
+        { entity: "conflict", entityId: part.id, verb: "update", payload: {
+          entity: "issue", targetId: id, field, value: part.remoteValue, resolvedAt: updatedAt, updatedAt,
+        } },
+      ]);
+      decide(b, "remote");
+      if (first === "status") await sync(b);
+      await send();
+      await check(b, "in_review");
+    },
+  );
+}
+
 it("settles just the stolen attempt when the completing peer chooses review", async () => {
   const { b, id, decide, check } = await dispute("done");
   decide(b, "remote");

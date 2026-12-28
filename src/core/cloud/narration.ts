@@ -43,10 +43,28 @@ export function keepsCheckout(
     typeof (held.checkoutAgent ?? held.checkout_agent) === "string" && typeof (held.checkoutAt ?? held.checkout_at) === "string";
 }
 
+/** Older resolvers wrote a single lifecycle field and then its conflict record.
+ * A real checkout carries the pair. Never split it when a later status already
+ * decided the lifecycle beyond the sender's base, even if its clock is behind. */
+export function separateLifecycleField(payload: Record<string, unknown>): string | undefined {
+  if ("status" in payload) return;
+  const fields = ["checkoutAgent", "checkout_agent", "checkoutAt", "checkout_at", "completedAt", "completed_at"]
+    .filter(key => key in payload);
+  return fields.length === 1 ? fields[0] : undefined;
+}
+
 export function entityFields(
   entity: string, payload: Record<string, unknown>,
-  entry: { state: Record<string, unknown>; fieldWrites: Record<string, { opId: string }> },
+  entry: { state: Record<string, unknown>; fieldWrites: Record<string, { opId: string; baseVersion: number }> },
+  baseVersion: number | null | undefined,
 ): Record<string, unknown> {
+  if (entity === "issue" && baseVersion != null && entry.fieldWrites.status && entry.fieldWrites.status.baseVersion >= baseVersion) {
+    const key = separateLifecycleField(payload);
+    if (key) {
+      const { [key]: ignored, ...rest } = payload;
+      payload = rest;
+    }
+  }
   if (entity === "issue" && keepsCheckout(entry.state, (entry.fieldWrites.checkoutAgent ?? entry.fieldWrites.checkout_agent)?.opId, payload)) {
     const { checkoutAgent, checkoutAt, ...rest } = payload;
     payload = rest;

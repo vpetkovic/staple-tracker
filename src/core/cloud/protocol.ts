@@ -6,7 +6,7 @@ export const CLIENT_PROTOCOL = 7;
  * Raise MIN_WORKER_FOLD_VERSION when clients need those semantics to negotiate down.
  * Version 2 folds milestone streamContext and foldFields. Version 3 never lowers a ticket's
  * flowStateVersion. Version 4 distinguishes revisions by their instructions flag.
- * Version 5 preserves a newer checkout when a status decision restores an older one.
+ * Version 5 preserves newer checkouts and fences stale, single-field lifecycle decisions.
  */
 export const WORKER_FOLD_VERSION = 5;
 export const MIN_WORKER_FOLD_VERSION = 2;
