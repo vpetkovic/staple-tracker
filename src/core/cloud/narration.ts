@@ -28,11 +28,29 @@ export const trackedFields = (entity: string): readonly string[] => TRACKED[enti
  * to the entity. In particular, observing blockers is not a blocker edit. */
 export function isOperationContext(entity: string, field: string): boolean {
   return field === NARRATION_KEY || (entity === "relation" && field === "observedBlockers") ||
+    (entity === "issue" && (field === "incumbentCheckout" || field === "previousCheckoutAt" || field === "checkoutSourceOp")) ||
     (entity === "milestone" && field === "streamContext") ||
     (field === "collectionBases" && entity in TRACKED);
 }
 
-export function entityFields(entity: string, payload: Record<string, unknown>): Record<string, unknown> {
+/** A decision restores the checkout it observed. A later checkout at the chosen
+ * status already in the log keeps both its values and its field provenance. */
+export function keepsCheckout(
+  held: Record<string, unknown>, writer: string | undefined, decision: Record<string, unknown>,
+): boolean {
+  return typeof decision.checkoutSourceOp === "string" && writer !== undefined &&
+    writer !== decision.checkoutSourceOp && held.status === decision.status &&
+    typeof (held.checkoutAgent ?? held.checkout_agent) === "string" && typeof (held.checkoutAt ?? held.checkout_at) === "string";
+}
+
+export function entityFields(
+  entity: string, payload: Record<string, unknown>,
+  entry: { state: Record<string, unknown>; fieldWrites: Record<string, { opId: string }> },
+): Record<string, unknown> {
+  if (entity === "issue" && keepsCheckout(entry.state, (entry.fieldWrites.checkoutAgent ?? entry.fieldWrites.checkout_agent)?.opId, payload)) {
+    const { checkoutAgent, checkoutAt, ...rest } = payload;
+    payload = rest;
+  }
   if (!Object.keys(payload).some(key => isOperationContext(entity, key))) return payload;
   return Object.fromEntries(Object.entries(payload).filter(([key]) => !isOperationContext(entity, key)));
 }

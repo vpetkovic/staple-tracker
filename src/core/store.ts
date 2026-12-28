@@ -6291,7 +6291,13 @@ export class WorkspaceStore {
         entity: "issue",
         entityId: row.id,
         verb: "update",
-        payload: { ...next, ...(reopens ? { reopens: true } : {}) },
+        payload: {
+          ...next,
+          ...(reopens ? { reopens: true } : {}),
+          // A resolver can restore the incumbent without making this move a claim edit.
+          ...(statusChanging && categoryBefore === "active" && categoryAfter === "active" && row.checkout_agent
+            ? { incumbentCheckout: { checkoutAgent: row.checkout_agent, checkoutAt: row.checkout_at } } : {}),
+        },
         actor: actor ?? null,
       });
 
@@ -8837,7 +8843,7 @@ export class WorkspaceStore {
                   entity: "issue",
                   entityId: row.id,
                   verb: "update",
-                  payload: { ...this.movedColumns(stolen), previousHolder: claim.heldBy },
+                  payload: { ...this.movedColumns(stolen), previousHolder: claim.heldBy, previousCheckoutAt: row.checkout_at },
                   actor: agent,
                 });
                 emitOverride();
