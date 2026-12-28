@@ -22,6 +22,8 @@
 
 /* @custom-variant dark -------------------------------------------------- */
 @custom-variant dark (&:is(.dark *));
+/* A short window: a phone on its side, a desk zoomed to 200%. The rail is one scrolling column there. */
+@custom-variant short (@media (max-height: 639px));
 
 /* Tailwind v4 theme mapping + multiplicative radius ladder -------------- */
 @theme inline {

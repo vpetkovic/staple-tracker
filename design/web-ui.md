@@ -143,7 +143,9 @@ foot's hairline, so however long the list it is always in sight: a 28px status
 (`role="status"`, `aria-live="polite"`, the region always present and empty
 while the page is live), not a control, with the waiting tone's dot breathing in
 the icon column and the word *Reconnecting*. The narrow rail shows the dot alone
-in a 36px slot, named *Reconnecting* and with a tooltip. On a phone the Inbox
+in a 36px slot, named *Reconnecting* and with a tooltip. In a short window it stays
+at the rail's bottom edge wherever the rail is scrolled, and no row is brought into
+view behind it. On a phone the Inbox
 badge and the Autopilot dot dim, and nothing else changes. All of it goes at
 the first answer.
 
@@ -171,6 +173,16 @@ waiting is new to this browser. *Autopilot* wears a state dot while a run is
 live, *Settings* its join-request count the quiet way, *Integrations* its dot.
 The narrow rail shows no sub-rows. Under a finger its buttons keep their 36px
 look and get 44px through an invisible hit area.
+
+**Short windows.** Under 640px of height (a phone on its side, a desk at 200% zoom;
+the `short:` variant in `styles/theme-tokens.css`) the rail scrolls as one column,
+head to foot, instead of holding the foot over a strip of rows. The row of the page
+you are on is brought into view when the page or the window's size changes and when
+the lists above it first arrive (unless the person has scrolled the rail on that page),
+and at no other time: a change in the data, or the
+current line leaving its list, leaves the rail where a person scrolled it. The frame, and the notices in
+its corner, keep clear of a phone's notch and rounded corners
+(`safe-area-inset-left`, `-right`).
 
 `[` or `⌘\` (Ctrl-\ elsewhere) switches between the two widths, and so does
 the toggle at the left end of the top bar. A bare `[` typed into a field, or

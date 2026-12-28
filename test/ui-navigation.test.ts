@@ -334,6 +334,239 @@ describe("the rail while the server does not answer", () => {
   }, 40_000);
 });
 
+describe("the rail in a short window", () => {
+  /** The rail's rows a person can see and press now, by name, whether the one filled row is among them, and how far the column is scrolled. */
+  const rail = (page: Page) =>
+    page.evaluate(() => {
+      const nav = document.querySelector("[data-nav-rail]")!;
+      const shown = (row: Element) => {
+        const box = row.getBoundingClientRect();
+        // The whole row: neither its top nor its bottom is cut off or under something.
+        return [box.top + 2, box.bottom - 2].every((y) => row.contains(document.elementFromPoint(box.left + box.width / 2, y)));
+      };
+      const rows = [...nav.querySelectorAll("[data-nav-item], [data-nav-settings]")].filter(shown).map((row) => row.getAttribute("data-nav-item") ?? "settings");
+      return { rows, current: shown(nav.querySelector("[aria-current]:not([data-child-current])")!), scrolled: nav.firstElementChild!.scrollTop };
+    });
+  const LANDSCAPE = { viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true } satisfies BrowserContextOptions;
+  const plan = { search: "&view=plan", ready: (page: Page) => page.locator("[data-plan-view]").waitFor() };
+  const toFoot = (page: Page) => page.locator("[data-nav-settings]").scrollIntoViewIfNeeded();
+  /** Stop answering the page's polls, until the rail says so. */
+  const disconnect = async (page: Page) => {
+    await page.route("**/api/poll*", (route) => route.abort());
+    await page.locator('[data-nav-connection="reconnecting"]').waitFor({ timeout: 15_000 });
+  };
+
+  it.each([
+    ["a phone on its side", LANDSCAPE],
+    ["a desk at 200% zoom", { viewport: { width: 960, height: 540 } }],
+    ["a short desk window", { viewport: { width: 1280, height: 440 } }],
+  ] satisfies [string, BrowserContextOptions][])("shows the page you are on, and scrolls head to foot as one column: %s", async (_name, options) => {
+    await withPage(options, async (page) => {
+      const now = await rail(page);
+      expect(now.current).toBe(true);
+      // The foot is below the rows, not held over them: it is reached by scrolling the whole column.
+      expect(now.rows).not.toContain("settings");
+      await toFoot(page);
+      const end = await rail(page);
+      expect(end.rows).toContain("settings");
+      expect(end.scrolled).toBeGreaterThan(0);
+    }, plan);
+  }, 30_000);
+
+  it("brings the current row back when the window gets shorter or another page opens", async () => {
+    await withPage({ viewport: { width: 1280, height: 900 } }, async (page) => {
+      await page.setViewportSize({ width: 1280, height: 260 });
+      await expect.poll(async () => (await rail(page)).current).toBe(true);
+      await page.keyboard.press("Control+k");
+      await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute("cmdk-input") ?? false)).toBe(true);
+      await page.keyboard.type("Go to Inbox");
+      await page.keyboard.press("Enter");
+      await page.locator('[data-nav-item="view:attention"][aria-current="page"]').waitFor();
+      await expect.poll(async () => (await rail(page)).current).toBe(true);
+    }, plan);
+  }, 30_000);
+
+  let made = 0;
+  /** Live runs, each on an epic of its own, for the length of `work`. */
+  const withRuns = async (count: number, work: (runs: { id: string; stop: () => void }[], store: ReturnType<typeof openWorkspace>["store"]) => Promise<void>) => {
+    const { store } = openWorkspace(dbPath);
+    const runs = Array.from({ length: count }, () => {
+      const n = (made += 1);
+      const scope = store.createIssue({ title: `Epic ${n}`, kind: "epic" }).identifier;
+      store.createIssue({ title: `Epic ${n}: a ticket`, parent: scope, status: "todo" });
+      const { id } = store.runs().start({ actor: `worker-${n}`, scope });
+      return { id, stop: () => void store.runs().stop(id, "tester") };
+    });
+    try {
+      await work(runs, store);
+    } finally {
+      for (const run of runs) if (store.runs().get(run.id).endedAt === null) run.stop();
+      store.db.close();
+    }
+  };
+
+  /** Load the page again with its runs held back until `answer`: the rail is up without their lines. */
+  const reloadWithoutRuns = async (page: Page): Promise<{ answer: () => void }> => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    await page.route("**/api/runs*", async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.reload();
+    await page.locator('[data-nav-rail] [aria-current="page"]').waitFor();
+    expect(await page.locator("[data-nav-run]").count()).toBe(0);
+    return { answer };
+  };
+
+  it("shows it once the live runs, read after the page is up, have pushed it down", async () => {
+    await withRuns(4, async () => {
+      await withPage({ viewport: { width: 1280, height: 420 } }, async (page) => {
+        const { answer } = await reloadWithoutRuns(page);
+        answer();
+        await page.locator("[data-nav-run]").nth(3).waitFor();
+        expect((await rail(page)).current).toBe(true);
+      }, plan);
+    });
+  }, 30_000);
+
+  it("shows it then too when the person scrolled the rail only before opening the page", async () => {
+    await withRuns(4, async () => {
+      await withPage({ viewport: { width: 1280, height: 370 } }, async (page) => {
+        const { answer } = await reloadWithoutRuns(page);
+        await wheel(page);
+        await expect.poll(async () => (await rail(page)).scrolled).toBeGreaterThan(0);
+        await page.mouse.wheel(0, -2_000);
+        await expect.poll(async () => (await rail(page)).scrolled).toBe(0);
+        await page.locator('[data-nav-item="view:milestones"]').click();
+        await page.locator('[data-nav-item="view:milestones"][aria-current="page"]').waitFor();
+        answer();
+        await page.locator("[data-nav-run]").nth(3).waitFor();
+        expect((await rail(page)).current).toBe(true);
+      }, plan);
+    });
+  }, 30_000);
+
+  /** The ways a person scrolls the rail to its foot: a wheel, a finger, and the keyboard on a row. */
+  const wheel = async (page: Page) => {
+    await page.locator("[data-nav-rail]").hover();
+    await page.mouse.wheel(0, 2_000);
+  };
+  const swipe = async (page: Page) => {
+    const devtools = await page.context().newCDPSession(page);
+    for (let i = 0; i < 4; i++) {
+      await devtools.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 26, y: 340 }] });
+      for (let y = 300; y >= 60; y -= 40) await devtools.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 26, y }] });
+      await devtools.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    }
+  };
+  const endKey = async (page: Page) => {
+    await page.locator('[data-nav-item="view:attention"]').focus();
+    await page.keyboard.press("End");
+  };
+  it.each([
+    ["the full rail, by a wheel", { viewport: { width: 1280, height: 420 } }, wheel],
+    ["the full rail, by the keyboard", { viewport: { width: 1280, height: 420 } }, endKey],
+    ["the narrow rail, by a wheel", { viewport: { width: 960, height: 420 } }, wheel],
+    ["the narrow rail, by a finger", LANDSCAPE, swipe],
+  ] satisfies [string, BrowserContextOptions, (page: Page) => Promise<void>][])("a list that arrives late does not pull it back from where a person scrolled it: %s", async (_name, options, scroll) => {
+    await withRuns(1, async () => {
+      await withPage(options, async (page) => {
+        const { answer } = await reloadWithoutRuns(page);
+        await scroll(page);
+        await expect.poll(async () => (await rail(page)).rows).toContain("settings");
+        const { scrolled } = await rail(page);
+        expect((await rail(page)).current).toBe(false);
+        answer();
+        await page.locator("[data-nav-autopilot-live]").waitFor({ state: "attached" });
+        // Down by the line that arrived above, at most: never back up to the current row.
+        const after = await rail(page);
+        expect(after.scrolled).toBeGreaterThanOrEqual(scrolled);
+        expect(after.current).toBe(false);
+      }, { search: "&view=attention", ready: (page) => page.locator("[data-attention-view]").waitFor() });
+    });
+  }, 40_000);
+
+  it("stays where a person scrolled it while the data changes, even when the current line leaves the list", async () => {
+    await withRuns(2, async ([first], store) => {
+      const at = { search: `&view=autopilot&run=${first!.id}`, ready: (page: Page) => page.locator(`[data-nav-run="${first!.id}"][aria-current="true"]`).waitFor() };
+      await withPage({ viewport: { width: 1280, height: 440 } }, async (page) => {
+        await page.waitForResponse((response) => response.url().includes("/api/poll"));
+        await toFoot(page);
+        const { scrolled } = await rail(page);
+        expect(scrolled).toBeGreaterThan(0);
+        // A change that redraws the rail: the project has one more open task.
+        const count = page.locator(`[data-nav-project="${projectId}"] [data-nav-project-count]`);
+        const before = Number(await count.innerText());
+        store.projects().assign(store.createIssue({ title: "One more page of docs" }).identifier, projectId, "setup");
+        await expect.poll(async () => Number(await count.innerText()), { timeout: 10_000 }).toBe(before + 1);
+        expect((await rail(page)).scrolled).toBe(scrolled);
+        // The run on screen ends: its line goes, and Autopilot's row, out of sight above, is the place.
+        await page.locator("[data-nav-rail] > div").evaluate((column) => { column.scrollTop = 120; });
+        first!.stop();
+        await page.locator(`[data-nav-run="${first!.id}"]`).waitFor({ state: "detached" });
+        const after = await rail(page);
+        expect(after.current).toBe(false);
+        expect(after.scrolled).toBeGreaterThan(60);
+      }, at);
+    });
+  }, 40_000);
+
+  it("keeps the foot at the bottom when the rows leave room above it", async () => {
+    await withPage({ viewport: { width: 1280, height: 630 } }, async (page) => {
+      const gap = await page.locator("[data-nav-settings]").evaluate((row) => innerHeight - row.getBoundingClientRect().bottom);
+      expect(gap).toBeLessThan(12);
+    });
+  }, 30_000);
+
+  it.each([
+    ["a phone on its side", LANDSCAPE],
+    ["a very short desk window", { viewport: { width: 1280, height: 260 } }],
+  ] satisfies [string, BrowserContextOptions][])("holds Reconnecting at the bottom edge at both ends of the scroll, never over the current row: %s", async (_name, options) => {
+    await withPage(options, async (page) => {
+      await disconnect(page);
+      // From the rail's bottom edge to the line's.
+      const gap = () => page.locator('[data-nav-connection="reconnecting"]').evaluate((line) => Math.round(document.querySelector("[data-nav-rail]")!.getBoundingClientRect().bottom - line.getBoundingClientRect().bottom));
+      await expect.poll(async () => (await rail(page)).current).toBe(true);
+      const start = await gap();
+      expect(start).toBeLessThanOrEqual(8);
+      await toFoot(page);
+      await page.locator("[data-nav-rail] > div").evaluate((column) => { column.scrollTop = column.scrollHeight; });
+      expect(await gap()).toBe(start);
+      expect((await rail(page)).rows).toContain("settings");
+    }, plan);
+  }, 40_000);
+
+  it("keeps a row the keyboard reaches clear of Reconnecting, and leaves a rail scrolled elsewhere alone", async () => {
+    await withPage({ viewport: { width: 1280, height: 320 } }, async (page) => {
+      await toFoot(page);
+      const { scrolled, current } = await rail(page);
+      expect(current).toBe(false);
+      await disconnect(page);
+      expect((await rail(page)).scrolled).toBe(scrolled);
+      await page.locator('[data-nav-item="view:attention"]').focus();
+      for (const view of ["autopilot", "queue", "tree", "graph", "milestones", "plan"]) {
+        const row = `[data-nav-item="view:${view}"]`;
+        // Past the row actions between two rows (New project, a project's settings).
+        while (!(await page.evaluate((selector) => document.activeElement?.matches(selector) ?? false, row))) await page.keyboard.press("Tab");
+        expect((await rail(page)).rows, view).toContain(`view:${view}`);
+      }
+    }, { search: "&view=attention", ready: (page) => page.locator("[data-attention-view]").waitFor() });
+  }, 40_000);
+
+  it("stays clear of the notch and the rounded corners on a phone on its side", async () => {
+    await withPage(LANDSCAPE, async (page) => {
+      const devtools = await page.context().newCDPSession(page);
+      await devtools.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 59, right: 59, top: 0, bottom: 21 } });
+      await expect.poll(() => page.locator("[data-nav-rail]").evaluate((element) => element.getBoundingClientRect().left)).toBe(59);
+      // The page's own controls, and the corner its notices stack in.
+      for (const part of ["[data-top-new-task]", "[data-shell-corner]"]) {
+        expect(await page.locator(part).evaluate((element) => element.getBoundingClientRect().right), part).toBeLessThanOrEqual(844 - 59 - 16);
+      }
+    });
+  }, 30_000);
+});
+
 describe("a workspace the hub does not have", () => {
   /**
    * Tasks filters remembered for each workspace ("" = All workspaces), searching `remembered-<ws or all>`.
