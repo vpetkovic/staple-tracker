@@ -9,15 +9,12 @@ import {
   DRIVER_ACTOR,
   STOP_REASON_WORDS,
   WAIT_REASON_WORDS,
-  bannerLine,
   driverText,
   durationText,
   endedStateText,
   failureReasonText,
   liveStateText,
-  nextText,
   progress,
-  progressText,
   stopReasonText,
   stopRuleText,
   stoppedByText,
@@ -151,25 +148,20 @@ describe("a ticket's outcome", () => {
   });
 });
 
-describe("the banner", () => {
+describe("a run's progress", () => {
   it("counts what the run did and what is left, two numbers, never one fraction", () => {
     const r = run({ tickets: [ticket({ issueId: "a", outcome: "done" }), ticket({ seq: 2, issueId: "b" })] });
     // `a` the run handed on, and it is in review (waiting): done by the run, and still left.
     // `b` is held (workable); `c` is left.
     expect(progress(r, facts(["b", "c"], ["a"]))).toEqual({ done: 1, left: 3 });
-    expect(progressText({ done: 1, left: 3 })).toBe("1 done this run · 3 left");
     // A ticket the run finished and a person reopened: still one the run did, and left again.
     const reopened = run({ tickets: [ticket({ issueId: "a", outcome: "done" })] });
     expect(progress(reopened, facts(["a"], []))).toEqual({ done: 1, left: 1 });
     expect(progress(r, null)).toBeNull();
   });
+});
 
-  it("points at the ticket being worked, else the next one", () => {
-    expect(nextText(run({ tickets: [ticket({ identifier: "ABC-3" })] }), facts(["x"]))).toBe("working ABC-3");
-    expect(nextText(run(), facts(["abc-7"]))).toBe("next ABC-7");
-    expect(nextText(run(), facts())).toBeNull();
-  });
-
+describe("what would stop a run", () => {
   it("says what would stop it, nearest rule first, or that the tracker will stop it", () => {
     expect(stopRuleText(run(), { stop: false }, NOW)).toBe("stops when nothing is left");
     expect(
@@ -185,12 +177,6 @@ describe("the banner", () => {
     expect(stopRuleText(run(), { stop: true, reason: "budget", state: "stopped", detail: { budget: "time" }, message: "" }, NOW)).toBe("will stop: its time ran out");
     // A goal run stops when its goal is met, not when its scope empties.
     expect(stopRuleText(run({ goal: { gateOwner: "VP", childCap: 5, children: [], gatedAt: null } }), { stop: false }, NOW)).toBe("stops when its goal is met");
-  });
-
-  it("is one line: Autopilot · scope · done this run · left · next · stop rule", () => {
-    const entry = { run: run({ budget: { maxTickets: 3, until: null, ceilingPercent: null, ceilingAccount: null } }), decision: { stop: false as const }, facts: facts(["abc-2", "abc-3"]) };
-    expect(bannerLine(entry, NOW)).toBe("Autopilot · ABC-10 · 0 done this run · 2 left · next ABC-2 · stops after 3 tickets (0 taken)");
-    expect(bannerLine({ ...entry, run: run({ scope: { kind: "queue" } }) }, NOW)).toBe("Autopilot · Queue · 0 done this run · 2 left · next ABC-2 · stops when nothing is left");
   });
 });
 

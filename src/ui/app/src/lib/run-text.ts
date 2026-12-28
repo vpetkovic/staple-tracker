@@ -1,5 +1,5 @@
 /**
- * Autopilot runs in plain words: the banner line, why a run ended or waits, what would stop
+ * Autopilot runs in plain words: why a run ended or waits, what would stop
  * it, whether a driver is attached, and how each ticket went.
  *
  * Every figure comes off `GET /api/runs` (the object `staple run status --json` prints).
@@ -193,7 +193,7 @@ export function failureReasonText(reason: string): string {
   return text;
 }
 
-/** The scope as the banner names it: "Queue", or the epic or milestone's reference. */
+/** The scope a run works: "Queue", or the epic or milestone's reference. */
 export function scopeText(run: Pick<Run, "scope">): string {
   if (run.scope.kind === "queue") return "Queue";
   if (run.scope.kind === "follow_ups") return "Follow-ups";
@@ -215,22 +215,6 @@ export function progress(run: Pick<Run, "tickets" | "counts">, facts: Pick<RunFa
   return { done: done.size, left: left.size };
 }
 
-/** "2 done this run · 9 left": the banner's words for {@link progress}. */
-export function progressText(counted: { done: number; left: number }): string {
-  return `${counted.done} done this run · ${counted.left} left`;
-}
-
-/**
- * The ticket the banner points at: the one being worked ("working ABC-3"), else the next the
- * queue would hand it ("next ABC-4"), else nothing.
- */
-export function nextText(run: Pick<Run, "tickets">, facts: Pick<RunFacts, "workable"> | null): string | null {
-  const open = [...run.tickets].reverse().find((ticket) => ticket.outcome === null);
-  if (open) return `working ${open.identifier}`;
-  const next = facts?.workable.find((row) => !row.held) ?? facts?.workable[0];
-  return next ? `next ${next.identifier}` : null;
-}
-
 /**
  * What would stop a live run, the nearest rule first: its ticket budget, its end time, its
  * usage ceiling, and always the scope running dry. When the tracker already says the next
@@ -250,18 +234,6 @@ export function stopRuleText(run: Pick<Run, "budget" | "counts" | "tickets"> & P
 /** Lower-case the first letter only, so a ticket reference inside the sentence keeps its case. */
 function lowerFirst(text: string): string {
   return /^[A-Z][a-z]/.test(text) ? text[0]!.toLowerCase() + text.slice(1) : text;
-}
-
-/** THE banner line: "Autopilot · ABC-40 · 2 done this run · 3 left · next ABC-43 · stops after 5 tickets (2 taken)". */
-export function bannerLine(entry: Pick<RunEntry, "run" | "decision" | "facts">, now: Date = new Date()): string {
-  const { run, decision, facts } = entry;
-  const parts = ["Autopilot", scopeText(run)];
-  const counted = progress(run, facts);
-  if (counted) parts.push(progressText(counted));
-  const next = nextText(run, facts);
-  if (next) parts.push(next);
-  parts.push(stopRuleText(run, decision, now));
-  return parts.join(" · ");
 }
 
 export type RunTone = "ok" | "tight" | "risk" | "unknown";

@@ -576,6 +576,9 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
     *More → Edit*, and `⌘K` finds it as *Customize navigation*. The order is saved for this
     computer, so every browser and phone that opens its staple shows it; another computer
     keeps its own. *Reset to default* undoes it.
+
+    ![Settings on its Navigation page: the pages in one list with drag handles and arrows, a Phone tab mark on the first three, and the line where the rail's second group starts](../site/static/img/screens/settings-navigation-light.webp)
+
 - **Workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
   milestones here), *Projects* (add, rename, re-point or remove one), *Queue* (the queue's advisory or strict policy) and *Flows*, for
   the workspace you pick in the row under the heading. [Planning](plan.md) has no
