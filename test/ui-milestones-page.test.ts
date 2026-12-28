@@ -579,7 +579,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     const { page, context } = await open(refs.order!);
     const it_ = section(page, refs.order!);
     const drawn = () => it_.locator("[data-member-row]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-member-row")));
-    expect(await drawn()).toEqual([refs.first, refs.second]);
+    await expect.poll(drawn, { timeout: 5000 }).toEqual([refs.first, refs.second]);
     // Hold every read of this milestone once the write is sent.
     let release: () => void = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
