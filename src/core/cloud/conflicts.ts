@@ -1201,8 +1201,9 @@ function contest(
       continue;
     }
     if (contested.has(named.name)) continue;
-    // Withhold a disputed move's clear. A live checkout remains visible even beside a void.
-    if (op.entity === "issue" && contested.has("status") && value === null &&
+    // Only a direct status decision will replay the checkout. A contested flow
+    // place withholds its status too, but the checkout clear must still land.
+    if (op.entity === "issue" && contested.has("status") && !contested.has(TICKET_FLOW) && value === null &&
         (named.name === "checkout_agent" || named.name === "checkout_at")) continue;
     if (withheldWithAnother(op.entity, named, contested)) continue;
     kept[key] = value;
