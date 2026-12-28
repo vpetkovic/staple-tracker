@@ -1032,8 +1032,8 @@ describe("round 2: noclobber, regrown rollouts, lock edges", () => {
       const first = acquireLockFile(lock, Date.now(), {
         beforeWrite: () => { second = Boolean(acquireLockFile(lock, Date.now())); },
       });
-      expect(second).toBe(true);
-      expect(first).toBe(false);
+      expect(second).toBe(false);
+      expect(first).toBeTypeOf("function");
       expect(acquireLockFile(lock, Date.now())).toBe(false);
     });
 
@@ -1067,19 +1067,20 @@ describe("round 2: noclobber, regrown rollouts, lock edges", () => {
       expect(existsSync(lock)).toBe(false);
     });
 
-    it("respects a concurrent takeover of a stale session lock and recovers an abandoned takeover", () => {
+    it("recovers an interrupted takeover without leaving a pending owner or an occupied guard", () => {
       const lock = join(home, "hook-pairings.json.lock");
-      const guard = `${lock}.takeover`;
-      const stale = JSON.stringify({ pid: process.pid, at: "2020-01-01T00:00:00.000Z" });
-      writeFileSync(lock, stale);
-      expect(acquireLockFile(guard, Date.now())).toBeTypeOf("function");
+      writeFileSync(lock, "{");
+      expect(() => acquireLockFile(lock, Date.now(), {
+        beforeWrite: () => {
+          expect(readdirSync(home).filter((name) => name.startsWith("hook-pairings.json.lock."))).toEqual([]);
+          throw new Error("interrupted");
+        },
+      })).toThrow("interrupted");
+      const release = acquireLockFile(lock, Date.now());
+      if (!release) throw new Error("The interrupted writer still holds the lock");
       expect(acquireLockFile(lock, Date.now())).toBe(false);
-      expect(readFileSync(lock, "utf8")).toBe(stale);
-
-      writeFileSync(guard, stale);
-      expect(acquireLockFile(lock, Date.now())).toBeTypeOf("function");
-      expect(existsSync(guard)).toBe(false);
-      expect(acquireLockFile(lock, Date.now())).toBe(false);
+      release();
+      expect(existsSync(lock)).toBe(false);
     });
 
     it("keeps a live holder's lock even when its time cannot be read", () => {

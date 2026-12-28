@@ -29,10 +29,11 @@
  * Local only: stat, read and hub.db. No network call.
  */
 import { randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, linkSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { writeFileAtomic } from "../../../config/atomic.js";
 import { readConfig } from "../../../config/file.js";
+import { openSqlite } from "../../sqlite.js";
 import { codexBindingFor, codexHome, expandHomePath } from "../bindings.js";
 import { isKnownBinding } from "../config.js";
 import { ingestBudget, type AttemptLinker } from "../ingest.js";
@@ -161,9 +162,8 @@ function hasLiveOwner(raw: string, nowMs: number): boolean {
 /**
  * Take the collect lock and return its release function, or false when busy.
  *
- * Link the complete owner record into place exclusively. Creating the lock itself
- * with `wx` exposes an empty file that a simultaneous Stop can mistake for a dead
- * owner, letting both overwrite the same session list.
+ * Publish and remove the owner under the same short guard. Otherwise a simultaneous
+ * Stop can mistake a half-written record for a dead writer, losing a session.
  * A live pid keeps its lock even when its `at` cannot be read; only a dead or missing
  * pid, or a readable `at` older than {@link LOCK_STALE_MS}, makes it stale.
  */
@@ -180,76 +180,54 @@ interface LockHooks {
 /** {@link acquireLock} for any lock file: the live poll run keeps its own (`telemetry/poll.lock`). */
 export function acquireLockFile(path: string, nowMs: number, hooks: LockHooks = {}): false | (() => void) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const id = randomBytes(12).toString("hex");
-  const pending = `${path}.pending-${id}`;
-  const owner = JSON.stringify({ pid: process.pid, at: new Date(nowMs).toISOString(), id });
-  const fd = openSync(pending, "wx", 0o600);
-  try {
+  const owner = JSON.stringify({ pid: process.pid, at: new Date(nowMs).toISOString(), id: randomBytes(12).toString("hex") });
+  const acquired = underGuard(path, "acquire", () => {
+    const raw = readOwner(path);
+    if (raw !== null) {
+      if (hasLiveOwner(raw, nowMs)) return false;
+      hooks.beforeMoveAside?.();
+      if (readOwner(path) !== raw) return false;
+      hooks.beforeReplace?.();
+      rmSync(path, { force: true });
+    }
+    const fd = openSync(path, "wx", 0o600);
     try {
       hooks.beforeWrite?.();
       writeFileSync(fd, owner);
     } finally {
       closeSync(fd);
     }
-    if (!publishOwner(path, pending, nowMs, hooks)) return false;
-    return () => releaseOwner(path, owner);
-  } finally {
-    rmSync(pending, { force: true });
-  }
-}
-
-function linkOwner(pending: string, path: string): boolean {
-  try {
-    linkSync(pending, path);
     return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    return false;
-  }
+  });
+  if (!acquired) return false;
+  return () => {
+    underGuard(path, "release", () => {
+      // A slow poll may exit after a successor took over its expired lease.
+      if (readOwner(path) === owner) rmSync(path, { force: true });
+      return true;
+    });
+  };
 }
 
-// Serialize both creation and replacement. An expired owner can release the
-// lock after the stale check, just before a new writer would otherwise link it.
-function publishOwner(path: string, pending: string, nowMs: number, hooks?: LockHooks): boolean {
-  const guard = `${path}.takeover`;
-  const raw = readOwner(path);
-  if (raw !== null) {
-    if (hasLiveOwner(raw, nowMs)) return false;
-    hooks?.beforeMoveAside?.();
-  }
-  if (!linkOwner(pending, guard)) {
-    // Only a crashed reclaimer needs another guard. Keep pending for the
-    // actual lock even when recovering an abandoned guard.
-    if (!publishOwner(guard, pending, nowMs)) return false;
-  }
+// SQLite's OS lock is released even on a crash. Keep one empty file per lock:
+// unlinking it could let processes lock different inodes. No tables or data,
+// no hard links, and no transaction held during the scan or the Stop itself.
+function underGuard(path: string, action: "acquire" | "release", change: () => boolean): boolean {
+  const guard = openSqlite(join(dirname(path), `.${basename(path)}.guard`));
   try {
-    if (raw === null) return linkOwner(pending, path);
-    if (readOwner(path) !== raw) return false;
-    hooks?.beforeReplace?.();
-    rmSync(path, { force: true });
-    return linkOwner(pending, path);
-  } finally {
-    rmSync(guard, { force: true });
-  }
-}
-
-// A slow poll can outlive its lease. Check the unique record under the same
-// guard as takeover so an old finally block cannot remove its successor.
-function releaseOwner(path: string, owner: string): void {
-  const guard = `${path}.takeover`;
-  for (let attempt = 0; attempt < 40; attempt++) {
-    if (readOwner(path) !== owner) return;
-    if (acquireLockFile(guard, Date.now())) {
-      try {
-        if (readOwner(path) === owner) rmSync(path, { force: true });
-      } finally {
-        rmSync(guard, { force: true });
-      }
-      return;
+    // A competing acquisition can report busy. A release must finish.
+    if (action === "release") guard.exec("PRAGMA busy_timeout = 5000");
+    try {
+      guard.exec("BEGIN IMMEDIATE");
+    } catch (error) {
+      const code = (error as { errcode?: number }).errcode;
+      if (action === "acquire" && (code === 5 || code === 6)) return false;
+      throw error;
     }
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    return change();
+  } finally {
+    guard.close();
   }
-  throw new Error("Timed out releasing the collection lock");
 }
 
 function readOwner(path: string): string | null {
