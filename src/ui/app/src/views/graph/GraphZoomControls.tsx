@@ -6,6 +6,8 @@
  * jitter while a pinch runs. On touch every button is drawn at 26px and reached at 44px through
  * an invisible area (graph.css §9). React Flow's attribution stays, small, under it.
  */
+import { useEffect, useState } from "react";
+import { useReactFlow, useStoreApi } from "@xyflow/react";
 import { Minus, Plus } from "lucide-react";
 import type { GraphZoomControlsProps } from "./graph-contract";
 
@@ -32,4 +34,21 @@ export function GraphZoomControls({ zoom, onZoomIn, onZoomOut, onFit, disabled =
       </button>
     </div>
   );
+}
+
+/** Subscribe only the readout to continuous zoom. Coalesce the wheel stream to 10Hz. */
+export function CanvasZoomControls(props: Omit<GraphZoomControlsProps, "zoom">) {
+  const flow = useReactFlow();
+  const store = useStoreApi();
+  const [zoom, setZoom] = useState(flow.getZoom);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = store.subscribe((next, previous) => {
+      if (next.transform[2] === previous.transform[2] || timer) return;
+      timer = setTimeout(() => { timer = undefined; setZoom(flow.getZoom()); }, 100);
+    });
+    setZoom(flow.getZoom());
+    return () => { clearTimeout(timer); unsubscribe(); };
+  }, [flow, store]);
+  return <GraphZoomControls zoom={zoom} {...props} />;
 }
