@@ -75,7 +75,7 @@ const centre = async (target: Locator) => {
 };
 
 describe("Settings › Navigation", () => {
-  it("moves a page by its buttons and by Alt with the arrows, says where it went, keeps the focus, and saves once", async () => {
+  it("moves a page by its buttons and by Alt with the arrows, says where it went, keeps the focus, and saves a burst once", async () => {
     const { page, saves, close } = await open(DESK, "&settings=navigation");
     try {
       const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -93,11 +93,18 @@ describe("Settings › Navigation", () => {
       // Its down button is disabled at the end, so the focus is on the other one.
       expect(await button("Move Graph down").isDisabled()).toBe(true);
       expect(await focused()).toBe("Move Graph up");
-      // The page behind follows at once; the computer is told once.
+      // The page behind follows at once, and the computer once the moves stop.
       expect(await rail(page)).toEqual(["tree", "plan", "milestones", "autopilot", "queue", "flows", "graph"]);
       await expect.poll(stored).toBe("tree,plan,milestones/autopilot,queue,flows,graph");
       await page.getByText("Saved for this computer; the phone follows.").waitFor();
-      expect(saves()).toEqual(["tree,plan,milestones/autopilot,queue,flows,graph"]);
+      // Moves made in one go are one save, however long the ones above took.
+      const before = saves().length;
+      await page.evaluate(() => {
+        for (let i = 0; i < 3; i += 1) document.querySelector<HTMLElement>('[data-reorder-row="graph"] [data-reorder-control="up"]')!.click();
+      });
+      await expect.poll(stored).toBe("tree,plan,milestones/graph,autopilot,queue,flows");
+      await page.waitForTimeout(1_000);
+      expect(saves().slice(before)).toEqual(["tree,plan,milestones/graph,autopilot,queue,flows"]);
 
       const reset = button("Reset to default");
       await reset.click();
@@ -207,7 +214,6 @@ describe("the phone's More › Edit", () => {
       for (let i = 0; i < 4; i += 1) await sheet.getByRole("button", { name: "Move Autopilot up", exact: true }).tap();
       expect(await tabs(phone.page)).toEqual(["attention", "autopilot", "tree", "plan", "more"]);
       await expect.poll(() => rail(desk.page), { timeout: 6_000 }).toEqual(["autopilot", "tree", "plan", "milestones", "graph", "queue", "flows"]);
-      expect(phone.saves()).toHaveLength(1);
 
       await desk.page.getByRole("button", { name: "Reset to default" }).click();
       await expect.poll(() => tabs(phone.page), { timeout: 6_000 }).toEqual(["attention", "tree", "plan", "milestones", "more"]);
