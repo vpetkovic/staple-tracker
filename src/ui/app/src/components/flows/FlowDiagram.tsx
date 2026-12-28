@@ -10,10 +10,13 @@
  * diagrams that shared one would both lose theirs with the first to leave the page.
  */
 import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
-import { Background, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type EdgeProps, type Node, type NodeChange, type NodeProps, type OnConnectEnd } from "@xyflow/react";
-import { Maximize, Minus, Plus, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Background, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type EdgeProps, type Node, type NodeChange, type NodeProps, type OnConnectEnd } from "@xyflow/react";
+import { ShieldCheck, Tags, Ticket, TriangleAlert } from "lucide-react";
 import type { FlowTicket, FlowTicketState, TrailStep } from "../../../../../core/flow-tickets";
 import type { Flow } from "../../../../../core/flows/model";
+import { CanvasKey } from "@/views/graph/EdgeLegend";
+import { CanvasBar, CanvasViewOptions, GraphOverflow, MenuButton } from "@/views/graph/GraphToolbar";
+import { CanvasZoomControls } from "@/views/graph/GraphZoomControls";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { columnOf, layoutFlow, placeStage, TERMINAL_SIZE, TOKENS_SHOWN, type EdgeLine, type Box, type LaidEdge, type LaidStage, type Point } from "./flow-layout";
@@ -22,7 +25,15 @@ import { stateSentence } from "./ticket-words";
 import "@/styles/graph.css";
 import "./flows.css";
 
+export interface FlowGraphScreen {
+  compact: boolean;
+  fullscreen: boolean;
+  onToggleFullscreen: () => void;
+}
+
 export interface FlowDiagramProps {
+  /** Reading a graph on the Flows page, with its own toolbar. */
+  screen?: FlowGraphScreen;
   flow: Flow;
   /** The tickets on it, in the order they are listed. One at a stage this version does not have is not drawn. */
   tickets?: readonly FlowTicket[];
@@ -47,6 +58,8 @@ export interface FlowDiagramProps {
   edit?: FlowDiagramEdit;
   /** The smallest it is drawn to fit. A flow with no room for that is centred on what is selected instead. */
   legible?: number;
+  /** When the graph fills the page, the wheel zooms it just as on Graph. */
+  fullPage?: boolean;
   className?: string;
 }
 
@@ -72,7 +85,7 @@ const LINE_WORDS: Readonly<Record<EdgeLine, string>> = { forward: "forward", bac
 const NONE: readonly FlowTicket[] = [];
 /** Clear room round the drawing when it is fitted: beside it, over it, and under it for the controls. */
 const ROOM = { x: 28, top: 22, bottom: 30 };
-const [MIN_ZOOM, MAX_ZOOM] = [0.4, 2];
+const [MIN_ZOOM, MAX_ZOOM] = [0.001, 2];
 /** Where a way has to be seen whole beside a panel, its shape matters more than its words. */
 const CLEAR = { x: 10, zoom: 0.15 };
 
@@ -108,13 +121,22 @@ export function FlowDiagram(props: FlowDiagramProps) {
   return <ReactFlowProvider><Diagram {...props} /></ReactFlowProvider>;
 }
 
-function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null, way: tested = null, state = null, onStage, onTicket, covered = 0, added, hint, edit, legible = MIN_ZOOM, className }: FlowDiagramProps) {
+function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null, way: tested = null, state = null, onStage, onTicket, covered = 0, added, hint, edit, legible = 0.4, fullPage = false, screen, className }: FlowDiagramProps) {
   const marker = `flow${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
+  const [showTickets, setShowTickets] = useState(true);
+  const [showLabels, setShowLabels] = useState(true);
+  const [keyOpen, setKeyOpen] = useState(false);
+  const [minimap, setMinimap] = useState(false);
+  const toggleKey = () => setKeyOpen(!keyOpen);
+  const toggleMinimap = () => setMinimap(!minimap);
+  const hideTickets = !!screen && !showTickets;
+  const narrow = useStore((store) => store.width < 640);
   const at = useMemo(() => {
     const held = new Map<string, FlowTicket[]>();
+    if (hideTickets) return held;
     for (const ticket of tickets) if (ticket.state !== "finished") held.set(ticket.stage.id, [...(held.get(ticket.stage.id) ?? []), ticket]);
     return held;
-  }, [tickets]);
+  }, [tickets, hideTickets]);
   const editing = edit !== undefined;
   // The stage under the pointer, before it is let go: the ways to it follow.
   const [drag, setDrag] = useState<{ stage: string; at: Point } | null>(null);
@@ -164,45 +186,63 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
   const host = useRef<HTMLDivElement>(null);
   const instance = useMemo(() => ({ onStage, onTicket, onPeek, marker, ...(editing ? { onWay } : {}) }), [onStage, onTicket, onPeek, marker, editing, onWay]);
   const { asking, ...canvas } = useEditing(layout.stages, latest, setDrag);
-  const lines = (["forward", "back", "exit"] as const).filter((line) => layout.edges.some((edge) => edge.line === line && edge.label !== ""));
+  const lines = (["forward", "back", "exit"] as const).filter((line) => layout.edges.some((edge) => edge.line === line && (screen || edge.label !== "")));
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "+" || event.key === "=") controls.zoomIn();
     else if (event.key === "-") controls.zoomOut();
-    else if (event.key === "0") controls.fit();
+    else if (event.key === "0" || event.key === "1") controls.fit();
+    else if (screen && event.key === "?") toggleKey();
+    else if (screen && event.key.toLowerCase() === "m") toggleMinimap();
     else if (!arrowed(event, layout.stages, host.current, editing)) return;
     event.preventDefault();
   };
 
+  const legend = (
+    <ul role="list" aria-label="What the lines mean" className="staple-flow-legend">
+      {lines.map((line) => <li key={line} data-line={line}><svg aria-hidden width="24" height="2"><line x1="0" y1="1" x2="24" y2="1" /></svg>{LINE_WORDS[line]}</li>)}
+      {way?.assumed.size ? <li data-line="assumed"><svg aria-hidden width="24" height="2"><line x1="0" y1="1" x2="24" y2="1" /></svg>assumed</li> : null}
+    </ul>
+  );
+  const stages = layout.stages.filter(({ role }) => !role).length;
+  const links = layout.edges.length;
   return (
     <Instance value={instance}>
-      <div ref={host} tabIndex={editing ? -1 : undefined} className={cn("staple-flow", className)} data-flow-diagram="" data-editing={editing ? "" : undefined} onKeyDown={onKeyDown} onPointerLeave={() => onPeek?.(null)}>
-        <Twin flow={flow} at={at} />
-        <Markers id={marker} editing={editing} />
-        <div role="application" aria-label={`${flow.name}, diagram`} className="size-full">
-          <ReactFlow<Node<StageData>, Edge<WayData>>
-            nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
-            nodesDraggable={editing} nodesConnectable={editing} nodesFocusable={false} edgesFocusable={false} elementsSelectable={false}
-            zoomOnScroll={false} panOnScroll={false} preventScrolling={false} zoomOnDoubleClick={false}
-            minZoom={tested && covered ? CLEAR.zoom : MIN_ZOOM} maxZoom={MAX_ZOOM} onMoveStart={moved} disableKeyboardA11y {...(editing ? canvas : {})}
-          >
-            <Background gap={20} size={1} />
-          </ReactFlow>
-        </div>
-        <div role="group" aria-label="Zoom" className="staple-flow-zoom">
-          <button type="button" aria-label="Zoom in" title="Zoom in (+)" onClick={controls.zoomIn}><Plus aria-hidden /></button>
-          <button type="button" aria-label="Zoom out" title="Zoom out (-)" onClick={controls.zoomOut}><Minus aria-hidden /></button>
-          <button type="button" aria-label="Fit the flow" title="Fit the flow (0)" onClick={controls.fit}><Maximize aria-hidden /></button>
-        </div>
-        {hint ? <p className="staple-flow-hint" style={covered ? { maxWidth: `calc(100% - ${covered + 32}px)` } : undefined}>{hint}</p> : null}
-        {asking}
-        {lines.length > 1 || way?.assumed.size ? (
-          <ul role="list" aria-label="What the lines mean" className="staple-flow-legend">
-            {lines.map((line) => <li key={line} data-line={line}><svg aria-hidden width="24" height="2"><line x1="0" y1="1" x2="24" y2="1" /></svg>{LINE_WORDS[line]}</li>)}
-            {way?.assumed.size ? <li data-line="assumed"><svg aria-hidden width="24" height="2"><line x1="0" y1="1" x2="24" y2="1" /></svg>assumed</li> : null}
-          </ul>
+      <div ref={host} tabIndex={editing ? -1 : undefined} className={cn("staple-flow flex flex-col", screen && "staple-graph-chrome", className)}
+        data-flow-diagram="" data-editing={editing ? "" : undefined} data-flow-graph={screen ? "" : undefined}
+        data-hide-labels={screen && !showLabels ? "" : undefined} onKeyDown={onKeyDown} onPointerLeave={() => onPeek?.(null)}>
+        {screen ? (
+          <CanvasBar surface="flows" {...screen} compact={narrow || screen.compact} fullscreenTitle={flow.name} shortcut={screen.compact ? "F" : "Shift+F"}
+            summary={`${plural(stages, "stage")} · ${plural(links, "link")}`}>
+            <CanvasViewOptions compact={narrow || screen.compact} viewLabel={hideTickets || !showLabels ? "View: Custom" : "View"}>
+              <MenuButton label="Tickets" icon={<Ticket aria-hidden />} pressed={showTickets} onClick={() => setShowTickets(!showTickets)} />
+              <MenuButton label="Outcome labels" icon={<Tags aria-hidden />} pressed={showLabels} onClick={() => setShowLabels(!showLabels)} />
+            </CanvasViewOptions>
+            <GraphOverflow compact={narrow || screen.compact} showListToggle={false} keyOpen={keyOpen} onToggleKey={toggleKey}
+              minimapOpen={minimap} onToggleMinimap={toggleMinimap} />
+          </CanvasBar>
         ) : null}
+        <div className={screen ? "staple-graph-stage focus-ring-inset" : "relative min-h-0 flex-1"}
+          tabIndex={screen ? 0 : undefined} data-testid={screen ? "graph-canvas" : undefined}>
+          <Twin flow={flow} at={at} />
+          <Markers id={marker} editing={editing} />
+          <div role="application" aria-label={`${flow.name}, diagram`} className="size-full">
+            <ReactFlow<Node<StageData>, Edge<WayData>>
+              nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+              nodesDraggable={editing} nodesConnectable={editing} nodesFocusable={false} edgesFocusable={false} elementsSelectable={false}
+              zoomOnScroll={fullPage} panOnScroll={false} preventScrolling={fullPage} zoomOnDoubleClick={false}
+              minZoom={MIN_ZOOM} maxZoom={MAX_ZOOM} onMoveStart={moved} disableKeyboardA11y {...(editing ? canvas : {})}
+            >
+              <Background gap={20} size={1} />
+              {screen && minimap ? <MiniMap pannable zoomable nodeColor="var(--text-tertiary)" /> : null}
+            </ReactFlow>
+          </div>
+          <CanvasZoomControls onZoomIn={controls.zoomIn} onZoomOut={controls.zoomOut} onFit={controls.fit} />
+          {hint ? <p className="staple-flow-hint" style={covered ? { maxWidth: `calc(100% - ${covered + 32}px)` } : undefined}>{hint}</p> : null}
+          {asking}
+          {screen ? <CanvasKey open={keyOpen} onToggle={toggleKey}>{legend}</CanvasKey> : lines.length > 1 || way?.assumed.size ? legend : null}
+        </div>
       </div>
     </Instance>
   );
@@ -278,47 +318,56 @@ const HANDLES = ({ width, height, role }: LaidStage) => [
  * all of it is fitted beside that, and put back once it is gone.
  */
 function useFitted({ x, y, width, height }: Box, kept: (Box & { covered: number }) | null, legible: number, stages: number | null, clear: number) {
-  const { setViewport, zoomIn, zoomOut } = useReactFlow();
+  const { setViewport, getViewport, zoomIn, zoomOut } = useReactFlow();
   const across = useStore((store) => store.width) - clear;
   const down = useStore((store) => store.height);
-  const held = useRef(false);
+  const viewMode = useRef<"auto" | "overview" | "manual">("auto");
   const covered = kept?.covered ?? 0;
   const keptRight = kept && covered ? kept.x + kept.width : null;
   const [middleX, middleY] = kept ? [kept.x + kept.width / 2, kept.y + kept.height / 2] : [null, null];
   const fit = useCallback(() => {
-    if (across <= 0 || !down) return;
-    held.current = false;
+    const overview = viewMode.current === "overview";
+    const available = overview ? across - covered : across;
+    if (available <= 0 || !down) return;
+    // Fit is an explicit request to see every stage, even on a phone. Keep that view through selection.
     const side = clear ? CLEAR.x : ROOM.x;
-    const whole = Math.min(1, (across - side * 2) / width, (down - ROOM.top - ROOM.bottom) / height);
-    const zoom = clear ? Math.max(CLEAR.zoom, whole) : Math.max(MIN_ZOOM, legible, whole);
-    if (!clear && whole < legible && middleX !== null) {
+    const whole = Math.min(1, (available - side * 2) / width, (down - ROOM.top - ROOM.bottom) / height);
+    const zoom = Math.max(whole, overview ? MIN_ZOOM : clear ? CLEAR.zoom : legible);
+    if (!overview && !clear && whole < legible && middleX !== null) {
       // No room for all of it: the stage in the middle, and no more empty canvas beside an end than when it fits.
       const along = (box: number, start: number, size: number, middle: number, [before, after]: readonly [number, number]) =>
         size * zoom <= box - before - after ? before + (box - before - after - size * zoom) / 2 - start * zoom : Math.min(before - start * zoom, Math.max(box - after - (start + size) * zoom, box / 2 - middle * zoom));
       void setViewport({ x: along(across, x, width, middleX, [ROOM.x, ROOM.x]), y: along(down, y, height, middleY!, [ROOM.top, ROOM.bottom]), zoom });
       return;
     }
-    const left = Math.min(Math.max(side, (across - width * zoom) / 2), keptRight === null ? Infinity : across - covered - ROOM.x - (keptRight - x) * zoom);
+    const left = Math.min(Math.max(side, (available - width * zoom) / 2), keptRight === null ? Infinity : across - covered - ROOM.x - (keptRight - x) * zoom);
     const top = ROOM.top + Math.max(0, (down - ROOM.top - ROOM.bottom - height * zoom) / 2);
     void setViewport({ x: left - x * zoom, y: top - y * zoom, zoom });
   }, [across, down, x, y, width, height, keptRight, covered, clear, middleX, middleY, legible, setViewport]);
   const latest = useRef(fit);
   latest.current = fit;
   const editing = stages !== null;
-  const was = useRef({ editing, stages });
+  const was = useRef({ editing, stages, across, down });
   const when = editing ? `${stages} ${across} ${down} ${covered}` : fit;
   useEffect(() => {
     // Opened or left for editing the canvas is another size, however it was moved before; a stage that comes is brought into view.
-    if (was.current.editing !== editing || (editing && was.current.stages !== stages)) held.current = false;
-    was.current = { editing, stages };
-    if (!held.current) latest.current();
-  }, [when, editing, stages]);
+    if (was.current.editing !== editing || (editing && was.current.stages !== stages)) viewMode.current = "auto";
+    // Keep a manually positioned view centred through expand and restore.
+    if (viewMode.current !== "manual") latest.current();
+    else if (down && was.current.down && (down !== was.current.down || across !== was.current.across)) {
+      const view = getViewport();
+      void setViewport({ ...view, x: view.x + (across - was.current.across) / 2, y: view.y + (down - was.current.down) / 2 });
+    }
+    was.current = { editing, stages, across, down };
+  }, [when, editing, stages, across, down, getViewport, setViewport]);
   return {
     controls: useMemo(() => ({
-      fit, zoomIn: () => { held.current = true; void zoomIn({ duration: 160 }); }, zoomOut: () => { held.current = true; void zoomOut({ duration: 160 }); },
+      fit: () => { viewMode.current = "overview"; fit(); },
+      zoomIn: () => { viewMode.current = "manual"; void zoomIn({ duration: 160 }); },
+      zoomOut: () => { viewMode.current = "manual"; void zoomOut({ duration: 160 }); },
     }), [fit, zoomIn, zoomOut]),
     // Only a person's own drag or pinch comes with an event.
-    moved: useCallback((event: unknown) => { if (event) held.current = true; }, []),
+    moved: useCallback((event: unknown) => { if (event) viewMode.current = "manual"; }, []),
   };
 }
 

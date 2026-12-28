@@ -485,12 +485,43 @@ export function GraphBar(props: GraphBarProps) {
     disabled = false,
     compact = false,
   } = props;
-  const [viewOpen, setViewOpen] = useState(false);
-  useBackToClose(viewOpen, () => setViewOpen(false));
   const viewLabel = viewTriggerLabel(mode, doneMode);
   // A phone's bar keeps the selection in the sheet; the bar keeps saying what is drawn.
   const showTrace = selection !== null && !compact;
 
+  return (
+    <CanvasBar surface={surface} fullscreen={fullscreen} fullscreenTitle={fullscreenTitle} onToggleFullscreen={onToggleFullscreen}
+      compact={compact} disabled={disabled} summary={graphCountsLabel(counts, compact)}
+      trace={showTrace ? <SelectionTrace selection={selection} onClear={onClearSelection} /> : null}>
+      {relateSlot && !compact ? <div className="staple-graph-slot" data-graph-relate-slot="">{relateSlot}</div> : null}
+      {lanesSlot ? <div className="staple-graph-slot staple-graph-needs-graph" data-graph-lanes-slot="">{lanesSlot}</div> : null}
+
+      <CanvasViewOptions compact={compact} viewLabel={viewLabel} mode={mode} doneMode={doneMode} disabled={disabled}>
+        <ViewOptions mode={mode} onMode={onMode} doneMode={doneMode} onDoneMode={onDoneMode} hasTarget={hasTarget} />
+      </CanvasViewOptions>
+
+      {epicsSlot && !compact ? <div className="staple-graph-slot staple-graph-needs-graph" data-graph-epics-slot="">{epicsSlot}</div> : null}
+
+      {showListToggle && !compact ? (
+        <div className="staple-graph-seg staple-graph-needs-graph" role="group" aria-label="Show as">
+          <button type="button" aria-pressed={!asList} aria-label="Canvas" title="Canvas" data-graph-canvas-toggle onClick={() => onAsList(false)} disabled={disabled}>
+            <Workflow aria-hidden />
+          </button>
+          <button type="button" aria-pressed={asList} aria-label="List" title="List" data-graph-list-toggle onClick={() => onAsList(!asList)} disabled={disabled}>
+            <ListIcon aria-hidden />
+          </button>
+        </div>
+      ) : null}
+
+      <GraphOverflow {...props} />
+    </CanvasBar>
+  );
+}
+
+export function CanvasBar({ surface, fullscreen, fullscreenTitle, onToggleFullscreen, compact, disabled, summary, trace, shortcut, children }:
+  Pick<GraphBarProps, "fullscreen" | "fullscreenTitle" | "onToggleFullscreen" | "compact" | "disabled"> & {
+    surface: GraphSurface | "flows"; summary: string; trace?: ReactNode; shortcut?: string; children: ReactNode;
+  }) {
   return (
     <div
       role="toolbar"
@@ -507,56 +538,44 @@ export function GraphBar(props: GraphBarProps) {
           <span title={fullscreenTitle}>{fullscreenTitle}</span>
         </div>
       ) : null}
-      {showTrace ? (
-        <SelectionTrace selection={selection} onClear={onClearSelection} />
-      ) : compact && fullscreen ? null : (
+      {trace ?? (compact && fullscreen ? null : (
         <div className="staple-graph-sum" data-graph-counts="" aria-live="polite">
-          {disabled ? <span>Loading…</span> : <b>{graphCountsLabel(counts, compact)}</b>}
+          {disabled ? <span>Loading…</span> : <b>{summary}</b>}
         </div>
-      )}
+      ))}
       <div className="staple-graph-spacer" />
-
-      {relateSlot && !compact ? <div className="staple-graph-slot" data-graph-relate-slot="">{relateSlot}</div> : null}
-      {lanesSlot ? <div className="staple-graph-slot staple-graph-needs-graph" data-graph-lanes-slot="">{lanesSlot}</div> : null}
-
-      <Popover open={viewOpen} onOpenChange={setViewOpen}>
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            className="staple-graph-btn staple-graph-needs-graph"
-            data-icon={compact ? "" : undefined}
-            data-active={viewLabel !== "View" ? "" : undefined}
-            data-graph-view
-            data-graph-mode={mode}
-            data-graph-done={doneMode}
-            disabled={disabled}
-          >
-            <SlidersHorizontal aria-hidden />
-            {compact ? <span className="sr-only">{viewLabel}</span> : <span className="staple-graph-btn-label">{viewLabel}</span>}
-          </button>
-        </PopoverTrigger>
-        <PopoverContent align="end" className="staple-graph-chrome w-72 p-1">
-          <ViewOptions mode={mode} onMode={onMode} doneMode={doneMode} onDoneMode={onDoneMode} hasTarget={hasTarget} />
-        </PopoverContent>
-      </Popover>
-
-      {epicsSlot && !compact ? <div className="staple-graph-slot staple-graph-needs-graph" data-graph-epics-slot="">{epicsSlot}</div> : null}
-
-      {showListToggle && !compact ? (
-        <div className="staple-graph-seg staple-graph-needs-graph" role="group" aria-label="Show as">
-          <button type="button" aria-pressed={!asList} aria-label="Canvas" title="Canvas" data-graph-canvas-toggle onClick={() => onAsList(false)} disabled={disabled}>
-            <Workflow aria-hidden />
-          </button>
-          <button type="button" aria-pressed={asList} aria-label="List" title="List" data-graph-list-toggle onClick={() => onAsList(!asList)} disabled={disabled}>
-            <ListIcon aria-hidden />
-          </button>
-        </div>
-      ) : null}
-
-      <GraphOverflow {...props} />
+      {children}
       <div className="staple-graph-divider" aria-hidden />
-      <FullscreenButton fullscreen={fullscreen} compact={compact} onToggle={onToggleFullscreen} />
+      <FullscreenButton fullscreen={fullscreen} compact={!!compact} onToggle={onToggleFullscreen} shortcut={shortcut} />
     </div>
+  );
+}
+
+export function CanvasViewOptions({ compact, viewLabel, mode, doneMode, disabled, children }:
+  Partial<Pick<GraphBarProps, "mode" | "doneMode" | "compact" | "disabled">> & { viewLabel: string; children: ReactNode }) {
+  const [viewOpen, setViewOpen] = useState(false);
+  useBackToClose(viewOpen, () => setViewOpen(false));
+  return (
+    <Popover open={viewOpen} onOpenChange={setViewOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="staple-graph-btn staple-graph-needs-graph"
+          data-icon={compact ? "" : undefined}
+          data-active={viewLabel !== "View" ? "" : undefined}
+          data-graph-view
+          data-graph-mode={mode}
+          data-graph-done={doneMode}
+          disabled={disabled}
+        >
+          <SlidersHorizontal aria-hidden />
+          {compact ? <span className="sr-only">{viewLabel}</span> : <span className="staple-graph-btn-label">{viewLabel}</span>}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="staple-graph-chrome w-72 p-1">
+        {children}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -573,7 +592,7 @@ function SelectionTrace({ selection, onClear }: { selection: GraphSelectionInfo;
   );
 }
 
-function FullscreenButton({ fullscreen, compact, onToggle }: { fullscreen: boolean; compact: boolean; onToggle: () => void }) {
+function FullscreenButton({ fullscreen, compact, onToggle, shortcut = "F" }: { fullscreen: boolean; compact: boolean; onToggle: () => void; shortcut?: string }) {
   return (
     <button
       type="button"
@@ -582,8 +601,8 @@ function FullscreenButton({ fullscreen, compact, onToggle }: { fullscreen: boole
       data-icon={!fullscreen || compact ? "" : undefined}
       data-graph-fullscreen-toggle=""
       aria-label={fullscreen ? "Exit full screen" : "Full screen"}
-      aria-keyshortcuts={fullscreen ? "Escape" : "F"}
-      title={fullscreen ? "Exit full screen (Esc)" : "Full screen (F)"}
+      aria-keyshortcuts={fullscreen ? "Escape" : shortcut}
+      title={fullscreen ? "Exit full screen (Esc)" : `Full screen (${shortcut})`}
       aria-pressed={fullscreen}
       onClick={onToggle}
     >
@@ -603,7 +622,7 @@ function FullscreenButton({ fullscreen, compact, onToggle }: { fullscreen: boole
  * phone it also holds Epics and Relate, which are the surface's own controls with popovers of
  * their own, and a menu would close itself (and unmount them) the moment one of them opens.
  */
-function GraphOverflow({
+export function GraphOverflow({
   surface,
   compact = false,
   asList,
@@ -622,11 +641,13 @@ function GraphOverflow({
   epicsSlot,
   relateSlot,
   disabled = false,
-}: GraphBarProps) {
+}: Pick<GraphBarProps, "keyOpen" | "onToggleKey" | "minimapOpen" | "onToggleMinimap"> &
+  Partial<Pick<GraphBarProps, "surface" | "compact" | "asList" | "onAsList" | "showListToggle" | "keyHasExtra" |
+    "showMinimapToggle" | "onAutoArrange" | "onCopyLink" | "copied" | "onExport" | "epicsSlot" | "relateSlot" | "disabled">>) {
   const [open, setOpen] = useState(false);
   useBackToClose(open, () => setOpen(false));
   const close = () => setOpen(false);
-  const folded = compact && (epicsSlot || relateSlot || showListToggle);
+  const folded = compact && (epicsSlot || relateSlot || (showListToggle && onAsList));
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -640,7 +661,7 @@ function GraphOverflow({
           <>
             {relateSlot ? <MenuSlot label="Relate">{relateSlot}</MenuSlot> : null}
             {epicsSlot && surface !== "relations" ? <MenuSlot label="Epics">{epicsSlot}</MenuSlot> : null}
-            {showListToggle ? (
+            {showListToggle && onAsList ? (
               <MenuButton
                 icon={asList ? <Workflow aria-hidden /> : <ListIcon aria-hidden />}
                 label={asList ? "Show as canvas" : "Show as list"}
@@ -663,19 +684,19 @@ function GraphOverflow({
         {onAutoArrange ? (
           <MenuButton icon={<LayoutGrid aria-hidden />} label="Auto-arrange" hint="Put every card back where the layout wants it" disabled={disabled} onClick={() => { onAutoArrange(); close(); }} />
         ) : null}
-        <MenuSeparator />
+        {onCopyLink || onExport ? <MenuSeparator /> : null}
         {onCopyLink ? (
           // Copy link reports the result in its own label: the confirmation belongs where the click was.
           <MenuButton icon={copied ? <Check aria-hidden /> : <Link2 aria-hidden />} label={copied ?? "Copy link"} attrs={{ "data-graph-copy": "" }} onClick={onCopyLink} />
         ) : null}
-        <MenuButton icon={<Download aria-hidden />} label="Export PNG" hint="For a slide" attrs={{ "data-graph-export": "png" }} disabled={disabled} onClick={() => { onExport("png"); close(); }} />
-        <MenuButton icon={<Download aria-hidden />} label="Export SVG" hint="Vector, editable" attrs={{ "data-graph-export": "svg" }} disabled={disabled} onClick={() => { onExport("svg"); close(); }} />
+        {onExport ? <MenuButton icon={<Download aria-hidden />} label="Export PNG" hint="For a slide" attrs={{ "data-graph-export": "png" }} disabled={disabled} onClick={() => { onExport("png"); close(); }} /> : null}
+        {onExport ? <MenuButton icon={<Download aria-hidden />} label="Export SVG" hint="Vector, editable" attrs={{ "data-graph-export": "svg" }} disabled={disabled} onClick={() => { onExport("svg"); close(); }} /> : null}
       </PopoverContent>
     </Popover>
   );
 }
 
-function MenuButton({
+export function MenuButton({
   icon,
   label,
   hint,

@@ -39,7 +39,6 @@ import {
   type EdgeProps,
   getBezierPath,
   Position,
-  useStoreApi,
   type Viewport,
   MiniMap,
   ReactFlow,
@@ -51,7 +50,7 @@ import {
 import type { GraphEdgeHoverInfo, GraphLod, EpicHeaderHandlers } from "./graph-contract";
 import { graphEmphasis, traceLookup, type GraphPointer } from "./graph-emphasis";
 import { GraphFullscreen, GraphDetail } from "./GraphFullscreen";
-import { GraphZoomControls } from "./GraphZoomControls";
+import { CanvasZoomControls } from "./GraphZoomControls";
 import { GraphPeek } from "./GraphPeek";
 import { isTyping } from "@/lib/keyboard";
 import { FilterEmptyState } from "@/components/filters/FilterEmptyState";
@@ -315,23 +314,6 @@ function drawerCover(canvas: Element | null): number {
 
 function prefersReducedMotionNow(): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-/** Subscribe only the readout to continuous zoom. Coalesce the wheel stream to 10Hz. */
-function ZoomControls({ fit }: { fit: () => void }) {
-  const flow = useReactFlow();
-  const store = useStoreApi();
-  const [zoom, setZoom] = useState(flow.getZoom);
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const unsubscribe = store.subscribe((next, previous) => {
-      if (next.transform[2] === previous.transform[2] || timer) return;
-      timer = setTimeout(() => { timer = undefined; setZoom(flow.getZoom()); }, 100);
-    });
-    setZoom(flow.getZoom());
-    return () => { clearTimeout(timer); unsubscribe(); };
-  }, [flow, store]);
-  return <GraphZoomControls zoom={zoom} onZoomIn={() => void flow.zoomIn()} onZoomOut={() => void flow.zoomOut()} onFit={fit} />;
 }
 
 function useGraphPointer(signature: string) {
@@ -1507,7 +1489,7 @@ export function GraphCanvas({
                 {tasks && <RevealOnMap asked={revealAsked} selected={session.selection?.ref ?? null} target={revealTarget} />}
                 {miniOpen && <MiniMap pannable zoomable nodeColor={minimapColor} nodeStrokeWidth={0} className="!bg-card" />}
               </ReactFlow>
-              <ZoomControls fit={fit} />
+              <CanvasZoomControls onZoomIn={() => void flow.zoomIn()} onZoomOut={() => void flow.zoomOut()} onFit={fit} />
               <GraphKey facts={facts} open={keyOpen} onToggle={toggleKey}
                 outsideOf={scope.kind === "milestone" ? "this milestone" : ticket ? "this task" : "this feature"} />
               {edgeHover && <EdgeHoverPill info={edgeHover} />}

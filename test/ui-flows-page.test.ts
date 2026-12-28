@@ -250,6 +250,125 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     await close();
   });
 
+  it("expands the flow to the bottom of the page and restores the ticket list in place", async () => {
+    const { page, errors, close } = await open("ws=orchard&view=flows");
+    const diagram = page.locator("[data-flow-diagram]");
+    const list = page.locator("[data-flow-list]");
+    const height = () => diagram.evaluate((element) => element.clientHeight);
+    await page.locator('[data-flow-chip="working"]').click();
+    await page.locator('tbody[data-flow-group="working"] button').click();
+    const initial = await height();
+    const expand = page.getByRole("button", { name: "Expand flow graph" });
+    expect(await expand.isVisible()).toBe(true);
+    await expand.click();
+    await soon(height).toBeGreaterThan(initial);
+    expect(await list.isVisible()).toBe(false);
+    expect(await diagram.evaluate((element) => element.getBoundingClientRect().bottom))
+      .toBe(await page.locator("[data-flows-page]").evaluate((element) => element.getBoundingClientRect().bottom));
+
+    await page.locator('[data-flow-stage="build"]').click();
+    await panel(page).waitFor();
+    await page.keyboard.press("Escape");
+    await panel(page).waitFor({ state: "hidden" });
+    expect(await list.isVisible()).toBe(false);
+    await page.keyboard.press("Escape");
+    await list.waitFor();
+    expect(await height()).toBe(initial);
+    expect(await page.locator('[data-flow-chip="working"]').getAttribute("aria-pressed")).toBe("true");
+    expect(await page.locator('tbody[data-flow-group="working"] button').getAttribute("aria-expanded")).toBe("false");
+
+    await page.keyboard.press("f");
+    await page.getByRole("button", { name: "Restore flow graph" }).click();
+    await list.waitFor();
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("keeps graph controls and the inspector in full screen, then returns to the expanded body", async () => {
+    const { page, errors, close } = await open("ws=orchard&view=flows");
+    await page.locator("[data-flow-stage]").first().waitFor();
+    const bar = page.getByRole("toolbar", { name: "Graph controls" });
+    expect(await bar.isVisible()).toBe(true);
+    expect(await bar.locator("[data-graph-counts]").innerText()).toMatch(/^4 stages · \d+ links$/);
+    await page.getByRole("button", { name: "Expand flow graph" }).click();
+    await bar.getByRole("button", { name: "Full screen" }).click();
+    const full = page.locator('[data-graph-fullscreen="on"]');
+    await full.waitFor();
+    expect(await full.boundingBox()).toMatchObject({ x: 0, y: 0, ...DESK.viewport });
+    await full.locator("[data-graph-view]").click();
+    await page.getByRole("button", { name: "Tickets", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await soon(() => full.locator("[data-flow-token]").count()).toBe(0);
+    await full.locator("[data-graph-more]").click();
+    await page.getByRole("button", { name: "Minimap" }).click();
+    await full.locator(".react-flow__minimap").waitFor();
+    await full.locator('[data-flow-stage="build"]').click();
+    await full.locator("[data-flow-panel]").waitFor();
+    await page.keyboard.press("Escape");
+    await panel(page).waitFor({ state: "hidden" });
+    await full.getByRole("button", { name: "Exit full screen" }).click();
+    await full.waitFor({ state: "hidden" });
+    expect(await page.locator("[data-flow-list]").isVisible()).toBe(false);
+    await page.keyboard.press("Escape");
+    await page.locator("[data-flow-list]").waitFor();
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("keeps Exit and zoom clear of the inspector on a tablet in full screen", async () => {
+    const { page, close } = await open("ws=orchard&view=flows", { viewport: { width: 768, height: 880 } });
+    await page.locator("[data-graph-fullscreen-toggle]").waitFor();
+    await page.keyboard.press("Shift+f");
+    const full = page.locator('[data-graph-fullscreen="on"]');
+    await full.locator('[data-flow-stage="approval"]').click();
+    await panel(page).waitFor();
+    const left = (await panel(page).boundingBox())!.x;
+    for (const selector of ["[data-graph-fullscreen-toggle]", "[data-graph-zoom]"]) {
+      const box = (await full.locator(selector).boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(left);
+    }
+    await page.keyboard.press("Escape");
+    await panel(page).waitFor({ state: "hidden" });
+    await page.keyboard.press("Escape");
+    await full.waitFor({ state: "hidden" });
+    await page.locator("[data-flow-list]").waitFor();
+    await close();
+  });
+
+  it("puts phone lenses beside the flow picker and keeps the key and zoom in opposite corners in full screen", async () => {
+    const { page, errors, close } = await open("ws=orchard&view=flows", PHONE);
+    const header = page.locator("[data-phone-header-slot]");
+    await page.locator("[data-strip-stage]").first().waitFor();
+    const graph = header.getByRole("tab", { name: "Graph" });
+    expect(await graph.isVisible()).toBe(true);
+    const picker = await header.locator("[data-flow-picker]").boundingBox();
+    expect(Math.abs((await graph.boundingBox())!.y - picker!.y)).toBeLessThan(5);
+    await graph.tap();
+    await page.getByRole("button", { name: "Full screen" }).tap();
+    const full = page.locator('[data-graph-fullscreen="on"]');
+    await full.waitFor();
+    expect(await full.boundingBox()).toMatchObject({ x: 0, y: 0, ...PHONE.viewport });
+    const key = full.locator("[data-graph-key-toggle]");
+    const bar = full.locator("[data-graph-zoom]");
+    expect((await key.boundingBox())!.x).toBeLessThan(20);
+    expect((await bar.boundingBox())!.x).toBeGreaterThan(190);
+    expect(Math.abs((await key.boundingBox())!.y - (await bar.boundingBox())!.y)).toBeLessThan(2);
+    await key.tap();
+    expect(await full.locator("[data-graph-key]").innerText()).toContain("forward");
+    await full.getByRole("button", { name: "Hide key" }).tap();
+    await full.locator('[data-flow-stage="approval"]').tap();
+    const sheet = page.locator('[data-sheet="flow-details"]');
+    await sheet.locator('[data-stage-view="approval"]').waitFor();
+    await page.goBack();
+    await sheet.waitFor({ state: "hidden" });
+    expect(await full.isVisible()).toBe(true);
+    await page.goBack();
+    await full.waitFor({ state: "hidden" });
+    expect(await graph.getAttribute("aria-selected")).toBe("true");
+    expect(errors).toEqual([]);
+    await close();
+  });
+
   it("fits another flow anew, however the last one was moved", async () => {
     const { page, close } = await open("ws=orchard&view=flows");
     await soon(() => zoom(page)).toBe(1);
@@ -261,6 +380,22 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     await page.locator("[data-flow-picker]").click();
     await page.getByRole("menuitem", { name: /Bug fix/ }).click();
     await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("Bug fix");
+    await soon(() => zoom(page)).toBe(1);
+    await close();
+  });
+
+  it("shows the current zoom and fits the flow from the keyboard and the zoom bar", async () => {
+    const { page, close } = await open("ws=orchard&view=flows");
+    const bar = page.getByRole("group", { name: "Zoom" });
+    await soon(() => zoom(page)).toBe(1);
+    expect(await bar.innerText()).toContain("100%");
+    await bar.getByRole("button", { name: "Zoom in" }).click();
+    await soon(() => bar.innerText()).toContain("120%");
+    await page.keyboard.press("1");
+    await soon(() => zoom(page)).toBe(1);
+    await page.keyboard.press("-");
+    await soon(() => bar.innerText()).toContain("83%");
+    await bar.getByRole("button", { name: "Fit" }).click();
     await soon(() => zoom(page)).toBe(1);
     await close();
   });
@@ -429,6 +564,48 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     await page.getByRole("button", { name: "Stop editing" }).tap();
     await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("Docs and chores");
     expect(await page.locator("[data-empty-state]").innerText()).toContain("This flow is a draft");
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("switches between list and graph on a phone, opening stages and their tickets in the same sheet", async () => {
+    const { page, errors, close } = await open("ws=orchard&view=flows", PHONE);
+    const views = page.getByRole("tablist", { name: "Flows views" });
+    const sheet = page.locator('[data-sheet="flow-details"]');
+    const working = page.locator('[data-flow-list] button[data-state="working"]');
+    await working.tap();
+    await page.locator('[data-strip-stage="build"]').tap();
+    expect(await views.getByRole("tab", { name: "List", selected: true }).count()).toBe(1);
+    await views.getByRole("tab", { name: "Graph" }).tap();
+    expect(await page.locator("[data-flow-list]").isVisible()).toBe(false);
+    await page.locator('[data-flow-stage="build"]').tap();
+    await sheet.locator('[data-stage-view="build"]').waitFor();
+    await soon(() => param(page, "stage")).toBe("build");
+    await sheet.getByText("Being built").tap();
+    await sheet.getByText("What claude is told now").waitFor();
+    await soon(() => param(page, "ticket")).toBe(refs["Being built"]);
+    await page.goBack();
+    await soon(() => sheet.count()).toBe(0);
+    expect(await views.getByRole("tab", { name: "Graph", selected: true }).count()).toBe(1);
+    const initial = await zoom(page);
+    await page.getByRole("button", { name: "Fit", exact: true }).tap();
+    await soon(() => zoom(page)).toBeLessThan(initial);
+    const fitted = await zoom(page);
+    expect(await page.locator("[data-flow-diagram]").evaluate((graph) => {
+      const box = graph.getBoundingClientRect();
+      return [...graph.querySelectorAll(".react-flow__node")].every((node) => {
+        const { top, left, right, bottom } = node.getBoundingClientRect();
+        return top >= box.top && left >= box.left && right <= box.right && bottom <= box.bottom;
+      });
+    })).toBe(true);
+    await page.getByRole("button", { name: "Zoom in" }).tap();
+    await soon(() => zoom(page)).toBeGreaterThan(fitted);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await views.getByRole("tab", { name: "List" }).tap();
+    await working.waitFor();
+    expect(await working.getAttribute("aria-expanded")).toBe("false");
+    expect(await page.locator('[data-strip-stage="build"]').getAttribute("aria-pressed")).toBe("true");
+    expect(await page.locator("[data-flow-diagram]").count()).toBe(0);
     expect(errors).toEqual([]);
     await close();
   });

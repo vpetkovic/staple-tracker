@@ -22,6 +22,7 @@
 
 .staple-flow {
   --flow-line: var(--ds-gray-600);
+  container-type: inline-size;
   position: relative;
   overflow: hidden;
   background: var(--card);
@@ -136,13 +137,17 @@ button.staple-flow-token:hover { border-color: var(--border-strong); background:
 .staple-flow-terminal-mark svg { width: 14px; height: 14px; }
 .staple-flow-terminal-name { margin-top: 4px; font-size: 11px; line-height: 16px; white-space: nowrap; }
 
-.staple-flow-zoom { position: absolute; bottom: 12px; left: 12px; z-index: 5; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
-.staple-flow-zoom button { display: grid; width: 28px; height: 28px; min-height: 0; place-items: center; color: var(--text-secondary); cursor: pointer; }
-.staple-flow-zoom button + button { border-top: 1px solid var(--border); }
-.staple-flow-zoom button:hover { background: var(--surface-hover); color: var(--foreground); }
-.staple-flow-zoom button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-.staple-flow-zoom svg { width: 14px; height: 14px; }
-.staple-flow-legend { position: absolute; right: 12px; bottom: 12px; z-index: 5; display: flex; gap: 14px; margin: 0; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text-tertiary); font-size: 11px; line-height: 16px; list-style: none; }
+/* Editors and embedded diagrams keep their inline legend. The Flows page uses Graph's folding Key. */
+.staple-flow[data-hide-labels] .staple-flow-label { display: none; }
+.staple-flow[data-flow-graph] .staple-graph-key { max-width: calc(100% - 24px); }
+@container (max-width: 560px) {
+  .staple-flow[data-flow-graph] .staple-graph-key { bottom: 60px; }
+}
+.staple-flow:not([data-flow-graph]) .staple-graph-zoom { right: auto; left: 12px; z-index: 5; }
+.staple-flow:not([data-flow-graph]) .staple-flow-legend { position: absolute; right: 12px; bottom: 12px; z-index: 5; display: flex; gap: 14px; margin: 0; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text-tertiary); font-size: 11px; line-height: 16px; list-style: none; }
+@container (max-width: 560px) {
+  .staple-flow:not([data-flow-graph]) .staple-flow-legend { bottom: 60px; left: 12px; right: auto; max-width: calc(100% - 24px); flex-wrap: wrap; gap: 6px 12px; }
+}
 [data-flow-diagram-screen] .staple-flow-legend { display: none; }
 .staple-flow-legend li { display: flex; align-items: center; gap: 6px; }
 .staple-flow-legend line { stroke: var(--flow-line); stroke-width: 1.5; }
@@ -305,7 +310,7 @@ button.staple-flow-token:hover { border-color: var(--border-strong); background:
 .staple-finding-now { display: block; color: var(--text-tertiary); }
 
 @media (pointer: coarse) {
-  :is(.staple-flow-zoom button, .staple-flow-token) { position: relative; }
+  .staple-flow-token { position: relative; }
   .staple-flow-token::before { position: absolute; inset: -2px -6px; content: ""; }
 }
 @media (forced-colors: active) {

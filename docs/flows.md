@@ -338,6 +338,12 @@ Staple reads the pull request to check that it is merged. It never merges one.
 
 - **Flows** draws the flow and lists its tickets: *Needs you*, *Blocked*, *Working*, *Waiting* and
   *Finished today*. Select a ticket to light the way it took, with every round, refusal and finding.
+  Use **Expand flow graph** or press **F** to fill the page body. Press **F** again to bring the
+  list back. On a phone, switch from **List** to **Graph** and tap a stage to open its details.
+  **Full screen** hides the app navigation on either device. On a desktop use **Shift+F** to
+  enter full screen. **Esc** closes details first, then returns to the previous layout.
+  Drag to move around, pinch to zoom, or choose **Fit** to see the whole flow. **Key** explains
+  the lines. Use **View** to hide tickets or outcome labels, and **More** to show the minimap.
 - **A ticket's row** shows a dot for each stage, the stage's name, and `r2` from the second round.
   Point at it for what the stage still takes, or click it for the diagram. The ticket's **Overview**
   has the same.

@@ -2,13 +2,13 @@
  * THE FLOWS PAGE: how a workspace's tickets move from a claim to done, and where each one is.
  *
  * On a desk the flow is drawn in a band as tall as it needs, with the tickets on it listed underneath by
- * who has to move, and a stage or a ticket opens in one panel beside both. On a phone the band is a strip
- * of stages and the panel a sheet. The page keeps its place in the address (`lib/flows-place.ts`).
+ * who has to move, and a stage or a ticket opens in one panel beside both. On a phone the strip and list
+ * can give way to the graph. Both open the same sheet. The page keeps its place in the address (`lib/flows-place.ts`).
  *
  * Editing is a mode of the same page. The canvas that draws the published flow draws its draft, at the
  * page's height, and the rows round it become the editor's (`edit/`). On a phone the draft is a list.
  */
-import { CloudDownload, History, Workflow, X } from "lucide-react";
+import { CloudDownload, History, PanelBottomClose, PanelBottomOpen, Workflow, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { FlowSummary } from "../../../../../core/flow-actions";
@@ -16,7 +16,7 @@ import type { FlowTicket, FlowTicketState } from "../../../../../core/flow-ticke
 import type { Flow } from "../../../../../core/flows/model";
 import { paletteEntries } from "../../../../../core/flows/editor-model";
 import { serializeFlow } from "../../../../../core/flows/stored-form";
-import { FlowDiagram, type FlowDiagramEdit } from "@/components/flows/FlowDiagram";
+import { FlowDiagram, type FlowDiagramEdit, type FlowGraphScreen } from "@/components/flows/FlowDiagram";
 import { layoutFlow, placeStage } from "@/components/flows/flow-layout";
 import { readFlow, STATE_WORDS, stageFacts, workedStages } from "@/components/flows/flow-words";
 import { StageView } from "@/components/flows/StageView";
@@ -27,6 +27,8 @@ import { FlowsWorkspaceMenu, useFlowsWorkspace } from "@/components/nav/FlowsWor
 import { EmptyState, EmptyStateAction, LoadingState, ProblemState, StaleLine } from "@/components/plain/States";
 import { useNow } from "@/detail/parts/RelativeTime";
 import { Button } from "@/components/ui/button";
+import { LensControl } from "@/components/nav/LensControl";
+import { GraphFullscreen } from "@/views/graph/GraphFullscreen";
 import { getFlow, getFlowEditor, getFlows, getFlowTickets, type AuthError } from "@/lib/api";
 import { replaceUrl, useBackToClose, whenHistoryIsFree } from "@/lib/back-to-close";
 import { NOTHING_OPEN, setFlowsPlace, useFlowsPlace, withFlowsPlace } from "@/lib/flows-place";
@@ -58,6 +60,7 @@ import { PublishDialog, type Published } from "./PublishDialog";
 import { VersionsSheet } from "./VersionsSheet";
 import { appliesWords, emptyWords, flowName, groupTickets, isUnsynced, openingFlow, startOfDay, versionWords, dayWords } from "./flows-model";
 
+const PHONE_VIEWS = [{ id: "list", label: "List" }, { id: "graph", label: "Graph" }];
 const PANEL_WIDTH = 384;
 const PANEL_BESIDE = 860;
 
@@ -91,6 +94,10 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const now = clock.getTime();
   const waiting = useFlowsWaiting()?.workspaces.find((each) => each.workspace === workspace)?.flows ?? {};
   const [only, setOnly] = useState<FlowTicketState | null>(null);
+  const [fill, setFill] = useState(false);
+  const [phoneGraph, setPhoneGraph] = useState(false);
+  const [full, setFull] = useState(false);
+  const frame = useRef<HTMLDivElement>(null);
   const [dialog, setDialog] = useState<FlowDialog>(null);
   const [published, setPublished] = useState<Published | null>(null);
 
@@ -126,6 +133,9 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   // Another flow, and what was said of the last one is over.
   useEffect(() => {
     setOnly(null);
+    setFill(false);
+    setPhoneGraph(false);
+    setFull(false);
     setPublished(null);
   }, [id]);
   const changed = useCallback(() => void refresh(), [refresh]);
@@ -173,6 +183,16 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
     if (editor) setPublished(null);
   }, [editor !== null]);
 
+  const drawn = editor?.flow ?? (drawsProposal ? proposed : null) ?? text;
+  const expanded = desk && !editor && !!drawn && fill;
+  const canSwitch = !editor && worked.length > 0;
+  const graphShown = desk ? !!drawn && !editor : canSwitch && phoneGraph;
+  const fullscreen = graphShown && full;
+  useEffect(() => {
+    if (!graphShown) setFull(false);
+  }, [graphShown]);
+  const screen = { fullscreen, compact: !desk, onToggleFullscreen: () => setFull(!fullscreen) };
+  const expandLabel = expanded ? "Restore flow graph" : "Expand flow graph";
   const keys = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
   keys.current = (event) => {
     if (event.defaultPrevented || floatingSurfaceIsOpen()) return;
@@ -186,7 +206,13 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
     if (chord || isTyping(event.target)) return;
     if (event.key === "Escape") {
       if (place.ticket || place.stage || drawsProposal) close();
+      else if (expanded) setFill(false);
       else setOnly(null);
+    } else if (graphShown && event.key.toLowerCase() === "f" && !event.altKey) {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (!desk || event.shiftKey) setFull(true);
+      else setFill(!expanded);
     } else if (event.key === "e" && !event.altKey && detail.data) {
       event.preventDefault();
       if (canEdit) edit();
@@ -221,7 +247,8 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   }
 
   // Under this the diagram beside a panel would be too small to read.
-  const over = width < PANEL_BESIDE;
+  // In full screen the inspector docks so it never covers Exit or the zoom controls.
+  const over = !fullscreen && width < PANEL_BESIDE;
   const open = tickets.filter((each) => each.state !== "finished");
   const failure = list.error ?? detail.error ?? read.error ?? (asked ? context.error : undefined);
   const next = (flow.published?.number ?? 0) + 1;
@@ -263,30 +290,54 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const older = parts ? <OlderStrip editor={parts.editor} detail={parts.detail} workspace={workspace} onAuthError={onAuthError} /> : null;
   // While it is published nothing on the page takes a key or a press.
   const inert = editor?.locked || undefined;
-  const drawn = editor?.flow ?? (drawsProposal ? proposed : null) ?? text;
   const newStages = editor?.added ?? (drawsProposal && proposed && text ? new Set(proposed.stages.filter((each) => !text.stages.some(({ id: had }) => had === each.id)).map((each) => each.id)) : undefined);
   const beside = editor ? !over || editor.selection !== null || editor.tab !== "inspect" || panel : false;
 
-  return (
-    <div className="relative flex h-full min-h-0 flex-col" data-flows-page={flow.id} data-mode={editor ? "edit" : "view"}>
+  const page = (
+    <div ref={frame} className={fullscreen ? "staple-graph-frame" : "relative flex h-full min-h-0 flex-col"}
+      data-flows-page={flow.id} data-mode={editor ? "edit" : "view"} data-graph-fullscreen={fullscreen ? "on" : undefined}
+      role={fullscreen ? "dialog" : undefined} aria-modal={fullscreen || undefined} aria-label={fullscreen ? flowName(flow) : undefined}
+      onKeyDown={(event) => {
+        if (!fullscreen || event.defaultPrevented || !event.currentTarget.contains(event.target as Node) || isTyping(event.target)) return;
+        if (event.key === "Escape") {
+          if (place.ticket || place.stage || drawsProposal) close();
+          else setFull(false);
+        } else if (event.key.toLowerCase() === "f" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          if (!event.repeat) setFull(false);
+        } else return;
+        event.preventDefault();
+      }}>
       {editor && verbsSlot ? createPortal(<div className="contents" inert={inert}><EditVerbs editor={editor} testing={test.running} onTest={() => { editor.openTab("test"); if (!hasNothingToTest(editor)) test.run(); }} onPublish={() => void publishDraft()} /></div>, verbsSlot) : null}
-      {slot ? createPortal(desk ? controls : <div className="flex min-w-0 items-center justify-end gap-1.5">{isAllWorkspaces(session) ? <FlowsWorkspaceMenu compact /> : null}{controls}</div>, slot) : null}
+      {slot ? createPortal(desk ? controls : (
+        <div className="flex min-w-0 items-center justify-end gap-1.5 max-[360px]:gap-1 [&_[data-flows-workspace]]:shrink-0">
+          {canSwitch ? <LensControl label="Flows views" className="max-[360px]:[&_[data-lens]]:px-1.5" items={PHONE_VIEWS} active={phoneGraph ? "graph" : "list"} onChoose={(view) => setPhoneGraph(view === "graph")} /> : null}
+          {isAllWorkspaces(session) ? <FlowsWorkspaceMenu compact /> : null}
+          {controls}
+        </div>
+      ), slot) : null}
       {failure && read.data ? <StaleLine message={failure.message} /> : null}
       {desk ? (
         <>
-          {editor ? <EditToolbar editor={editor} onPanel={over && !beside ? () => setPanel(true) : undefined} /> : <div className="staple-flow-mode flex h-11 shrink-0 items-center gap-2 border-b px-page">
+          {fullscreen ? null : editor ? <EditToolbar editor={editor} onPanel={over && !beside ? () => setPanel(true) : undefined} /> : <div className="staple-flow-mode flex h-11 shrink-0 items-center gap-2 border-b px-page">
             {open.length ? <StateChips tickets={open} only={only} onChoose={setOnly} /> : <span className="truncate text-label text-text-tertiary">{appliesWords(flow, flows, workspace)}</span>}
             <span className="min-w-0 flex-1 truncate pl-3 text-right text-label text-text-tertiary">{versionWords(flow, clock)}</span>
-            {flow.builtIn || !flow.published ? null : <Button variant="ghost" size="sm" className="-mr-2 h-7 min-h-0 shrink-0 text-label" onClick={() => setDialog({ kind: "versions" })}><History aria-hidden className="size-3.5" />Versions</Button>}
+            {flow.builtIn || !flow.published ? null : <Button variant="ghost" size="sm" className="h-7 min-h-0 shrink-0 text-label" onClick={() => setDialog({ kind: "versions" })}><History aria-hidden className="size-3.5" />Versions</Button>}
+            {drawn ? (
+              <Button variant="ghost" size="icon-sm" className="relative -mr-2 min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-1.5 pointer-coarse:before:content-['']"
+                aria-label={expandLabel} title={`${expandLabel} (F)`} aria-keyshortcuts="F" aria-pressed={expanded} onClick={() => setFill(!expanded)}>
+                {expanded ? <PanelBottomOpen aria-hidden /> : <PanelBottomClose aria-hidden />}
+              </Button>
+            ) : null}
           </div>}
-          {parts ? <EditStrip editor={parts.editor} detail={parts.detail} onLeave={() => parts.editor.leave()} /> : strip}
+          {fullscreen ? null : parts ? <EditStrip editor={parts.editor} detail={parts.detail} onLeave={() => parts.editor.leave()} /> : strip}
           {older}
-          {answered}
+          {fullscreen ? null : answered}
           <div className="relative flex min-h-0 flex-1" inert={inert}>
             <div className="flex min-w-0 flex-1 flex-col">
               {drawn ? (
-                <Band flow={drawn} whole={editor !== null}>
+                <Band flow={drawn} whole={editor !== null || expanded || fullscreen}>
                   <FlowDiagram
+                    screen={editor ? undefined : screen} fullPage={expanded || fullscreen}
                     key={id} flow={drawn} peeked={peeked} onPeek={onPeek} tickets={editor ? NO_TICKETS : tickets} selected={{ stage: place.stage, ticket }} steps={trail.data?.steps} state={only} added={newStages}
                     onStage={canvas ? canvas.onStage : drawsProposal ? (picked) => worked.some((each) => each.id === picked) && openStage(picked) : openStage} onTicket={openTicket} edit={canvas?.edit}
                     way={testedWay} hint={tested ? `Showing the path ${tested.ref} would take` : editor ? "Drag a block on to the canvas. Drag from a stage's handle to another stage to add an outcome." : drawsProposal ? `Showing the proposed v${next}. ${flow.published ? `Agents follow v${flow.published.number}.` : ""}` : undefined}
@@ -294,7 +345,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
                   />
                 </Band>
               ) : undrawn ? <div className="shrink-0 border-b bg-surface-sunken" data-flow-undrawn="">{undrawn}</div> : <div className="h-[360px] max-h-[50%] shrink-0 border-b bg-surface-sunken" aria-hidden />}
-              {editor ? null : <div className="empty-host staple-flow-mode min-h-0 flex-1 overflow-y-auto">{body()}</div>}
+              {editor ? null : <div hidden={expanded || fullscreen} className="empty-host staple-flow-mode min-h-0 flex-1 overflow-y-auto">{body()}</div>}
             </div>
             {parts ? beside ? <EditPanel {...parts} over={over} onClose={() => { setPanel(false); parts.editor.select(null); }} /> : null : proposalView && !(over && place.proposal !== proposal!.id) ? (
               <FlowPanel over={over} focusKey={proposal!.id} onClose={close} crumbs={[{ label: flowName(flow), onClick: close }, { label: "Proposal" }]}>{proposalView}</FlowPanel>
@@ -318,10 +369,10 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
         </>
       ) : (
         <>
-          {strip}
-          {answered}
+          {fullscreen ? null : strip}
+          {fullscreen ? null : answered}
           <PhoneFlow
-            flow={text} tickets={open} onDetails={openStage}
+            key={id} flow={text} tickets={open} onDetails={openStage} onTicket={openTicket} graph={phoneGraph} screen={screen}
             foot={<p className="m-0 px-4 py-5 text-center text-label text-text-tertiary">{[versionWords(flow, clock), open.length ? null : appliesWords(flow, flows, workspace)].filter(Boolean).join(" · ")}{flow.builtIn || !flow.published ? null : <button type="button" onClick={() => setDialog({ kind: "versions" })} className="focus-ring relative ml-2 min-h-0 rounded-sm font-medium text-foreground underline decoration-border-strong underline-offset-4 before:absolute before:-inset-3 before:content-['']">Versions</button>}</p>}
           >
             {undrawn ? <div className="shrink-0 border-b bg-surface-sunken" data-flow-undrawn="">{undrawn}</div> : null}
@@ -368,6 +419,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
       {dialog?.kind === "stored" && stored ? <StoredFormDialog name={flowName(flow)} stored={stored} draft={!detail.data?.stored} onClose={() => setDialog(null)} /> : null}
     </div>
   );
+  return <GraphFullscreen frame={frame} open={fullscreen} onClose={() => setFull(false)}>{page}</GraphFullscreen>;
 }
 
 const NO_TICKETS: readonly FlowTicket[] = [];
@@ -459,7 +511,7 @@ function PublishedNotice({ number, moved, onVersions, onClose }: Published & { o
   );
 }
 
-/** The diagram's band: 360px for a flow on one row, up to half the page for one with a raised branch, and all of it while the flow is edited. It does not change with the tickets on it. */
+/** The diagram's band: 360px for a flow on one row, up to half the page for a raised branch, and all of it when expanded or editing. */
 function Band({ flow, whole, children }: { flow: Flow; whole: boolean; children: ReactNode }) {
   const height = useMemo(() => layoutFlow(flow).bounds.height, [flow]);
   return <div className={whole ? "min-h-0 flex-1" : "max-h-[50%] shrink-0 border-b"} style={whole ? undefined : { height: Math.max(360, height + 140) }} data-flow-band="">{children}</div>;
@@ -480,8 +532,17 @@ function StateChips({ tickets, only, onChoose }: { tickets: Parameters<typeof gr
 
 // ------------------------------------------------------------------------ the phone
 
-/** The stages as a strip over the list. It opens on the first one that waits on a person. */
-function PhoneFlow({ flow, tickets, onDetails, foot, children }: { flow: Flow | null; tickets: Parameters<typeof groupTickets>[0]; onDetails: (stage: string) => void; foot: ReactNode; children: ReactNode }) {
+/** The strip and the graph share a stage, initially the first one that waits on a person. */
+function PhoneFlow({ flow, tickets, onDetails, onTicket, foot, children, graph, screen }: {
+  graph: boolean;
+  screen: FlowGraphScreen;
+  flow: Flow | null;
+  tickets: readonly FlowTicket[];
+  onDetails: (stage: string) => void;
+  onTicket: (ref: string) => void;
+  foot: ReactNode;
+  children: ReactNode;
+}) {
   const stages = useMemo(() => (flow ? workedStages(flow) : []), [flow]);
   const first = stages.find((stage) => tickets.some((ticket) => ticket.stage.id === stage.id && ticket.state === "needs_you"))?.id ?? stages[0]?.id;
   const [picked, setPicked] = useState<string | null>(null);
@@ -489,7 +550,7 @@ function PhoneFlow({ flow, tickets, onDetails, foot, children }: { flow: Flow | 
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => {
     strip.current?.querySelector(`[aria-pressed="true"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [shown?.id]);
+  }, [shown?.id, graph]);
   const onKeyDown = (event: KeyboardEvent) => {
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     const next = stages[stages.findIndex((stage) => stage.id === shown?.id) + step];
@@ -499,8 +560,8 @@ function PhoneFlow({ flow, tickets, onDetails, foot, children }: { flow: Flow | 
     strip.current?.querySelector<HTMLElement>(`[data-strip-stage="${CSS.escape(next.id)}"]`)?.focus();
   };
   const facts = shown && stageFacts(shown);
-  return (
-    <div className="empty-host flex min-h-0 flex-1 flex-col overflow-y-auto">
+  const list = (
+    <div hidden={graph && !!shown} className="empty-host flex min-h-0 flex-1 flex-col overflow-y-auto">
       {shown && facts ? (
         <div className="shrink-0 border-b bg-card">
           <div ref={strip} role="group" aria-label="Stages" onKeyDown={onKeyDown} className="flex items-center gap-1 overflow-x-auto px-3 py-2.5 [scrollbar-width:none]">
@@ -527,6 +588,19 @@ function PhoneFlow({ flow, tickets, onDetails, foot, children }: { flow: Flow | 
       {children}
       {foot}
     </div>
+  );
+  if (!flow || !shown) return list;
+  return (
+    <>
+      {list}
+      {graph ? (
+        <FlowDiagram
+          flow={flow} tickets={tickets} selected={{ stage: shown.id, ticket: null }}
+          onStage={(id) => { setPicked(id); onDetails(id); }} onTicket={onTicket}
+          screen={screen} fullPage legible={1} className="min-h-0 flex-1"
+        />
+      ) : null}
+    </>
   );
 }
 
