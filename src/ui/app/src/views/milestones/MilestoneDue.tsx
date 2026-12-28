@@ -10,7 +10,7 @@
  * projection again. The projection itself is never stored.
  */
 import { CalendarDays } from "lucide-react";
-import { useCallback, useEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -65,6 +65,26 @@ export function useSetMilestoneTarget(workspace: string | undefined, milestoneId
   return { set, busy, error, clear };
 }
 
+// The next section can push the sticky menu out of view while its date field opens.
+// Keep following the button, but stop at the edge of the scrolling outline.
+function menuAnchor(menu: RefObject<HTMLElement | null>) {
+  return {
+    current: {
+      get contextElement() {
+        return menu.current ?? undefined;
+      },
+      getBoundingClientRect() {
+        const button = menu.current;
+        if (!button) return new DOMRect();
+        const rect = button.getBoundingClientRect();
+        const outline = button.closest("[data-milestones-outline]")?.getBoundingClientRect();
+        rect.y = Math.max((outline?.top ?? 0) - rect.height, Math.min(rect.y, outline?.bottom ?? window.innerHeight));
+        return rect;
+      },
+    },
+  };
+}
+
 export function MilestoneDueControl({
   milestone,
   projection,
@@ -99,10 +119,11 @@ export function MilestoneDueControl({
   onOpenChange?: (open: boolean) => void;
   /** False: no calendar button; the field opens from `open` and sits under the words. */
   button?: boolean;
-  /** With no button: the element the field opens from instead of the words (a phone's stuck `⋯`, which stays in view). */
+  /** With no button: the element the field opens from instead of the words (a phone's stuck `⋯`). */
   anchor?: RefObject<HTMLElement | null>;
 }) {
   const [ownOpen, setOwnOpen] = useState(defaultOpen);
+  const menu = useMemo(() => anchor && menuAnchor(anchor), [anchor]);
   const open = openProp ?? ownOpen;
   const fieldText = useFieldText("text-body");
   const reach = useTouchReach();
@@ -150,9 +171,9 @@ export function MilestoneDueControl({
           setOpen(next);
         }}
       >
-        {button ? words : anchor ? (
+        {button ? words : menu ? (
           <>
-            <PopoverAnchor virtualRef={anchor} />
+            <PopoverAnchor virtualRef={menu} />
             {words}
           </>
         ) : (
