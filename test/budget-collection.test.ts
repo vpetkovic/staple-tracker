@@ -1030,11 +1030,41 @@ describe("round 2: noclobber, regrown rollouts, lock edges", () => {
       const lock = join(home, "hook-pairings.json.lock");
       let second: boolean | undefined;
       const first = acquireLockFile(lock, Date.now(), {
-        beforeWrite: () => { second = acquireLockFile(lock, Date.now()); },
+        beforeWrite: () => { second = Boolean(acquireLockFile(lock, Date.now())); },
       });
       expect(second).toBe(true);
       expect(first).toBe(false);
       expect(acquireLockFile(lock, Date.now())).toBe(false);
+    });
+
+    it("admits only one writer if an expired owner releases the lock during takeover", () => {
+      const lock = join(home, "hook-pairings.json.lock");
+      const now = Date.now();
+      writeFileSync(lock, JSON.stringify({ pid: process.pid, at: "2020-01-01T00:00:00.000Z" }));
+      let arrival: boolean | undefined;
+      const takeover = acquireLockFile(lock, now, {
+        beforeReplace: () => {
+          rmSync(lock);
+          arrival = Boolean(acquireLockFile(lock, now + 1));
+        },
+      });
+      expect(arrival).toBeDefined();
+      expect([takeover, arrival].filter(Boolean)).toHaveLength(1);
+      expect(JSON.parse(readFileSync(lock, "utf8")).at).toBe(new Date(takeover ? now : now + 1).toISOString());
+    });
+
+    it("cannot release a new lock taken by the same process in the same millisecond", () => {
+      const lock = join(home, "hook-pairings.json.lock");
+      const now = Date.now();
+      const first = acquireLockFile(lock, now);
+      if (!first) throw new Error("First writer did not acquire the lock");
+      first();
+      const second = acquireLockFile(lock, now);
+      if (!second) throw new Error("Second writer did not acquire the lock");
+      first();
+      expect(acquireLockFile(lock, now)).toBe(false);
+      second();
+      expect(existsSync(lock)).toBe(false);
     });
 
     it("respects a concurrent takeover of a stale session lock and recovers an abandoned takeover", () => {
@@ -1042,12 +1072,12 @@ describe("round 2: noclobber, regrown rollouts, lock edges", () => {
       const guard = `${lock}.takeover`;
       const stale = JSON.stringify({ pid: process.pid, at: "2020-01-01T00:00:00.000Z" });
       writeFileSync(lock, stale);
-      expect(acquireLockFile(guard, Date.now())).toBe(true);
+      expect(acquireLockFile(guard, Date.now())).toBeTypeOf("function");
       expect(acquireLockFile(lock, Date.now())).toBe(false);
       expect(readFileSync(lock, "utf8")).toBe(stale);
 
       writeFileSync(guard, stale);
-      expect(acquireLockFile(lock, Date.now())).toBe(true);
+      expect(acquireLockFile(lock, Date.now())).toBeTypeOf("function");
       expect(existsSync(guard)).toBe(false);
       expect(acquireLockFile(lock, Date.now())).toBe(false);
     });

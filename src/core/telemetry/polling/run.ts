@@ -16,7 +16,7 @@
  * anybody appends one line to `logs/budget-collect.log`: per binding, the outcome, how
  * many readings were stored and a failure's code. Never a token.
  */
-import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { writeFileAtomic } from "../../../config/atomic.js";
@@ -168,7 +168,8 @@ export async function runUsagePollers(options: { readonly manual?: boolean }, de
   if (due.length === 0) return { at, enabled: true, skippedReason: null, outcomes: [] };
 
   deps.beforeLock?.();
-  if (!acquireLockFile(pollLockPath(deps.home), Date.parse(at))) {
+  const release = acquireLockFile(pollLockPath(deps.home), Date.parse(at));
+  if (!release) {
     const held = readState(deps.home);
     return { at, enabled: true, skippedReason: null, outcomes: due.map(({ poller, binding }) => outcomeOf(poller, binding, held.entries[keyOf(poller, binding)], "busy")) };
   }
@@ -242,7 +243,7 @@ export async function runUsagePollers(options: { readonly manual?: boolean }, de
     }
     return { at, enabled: true, skippedReason: null, outcomes };
   } finally {
-    rmSync(pollLockPath(deps.home), { force: true });
+    release();
   }
 }
 

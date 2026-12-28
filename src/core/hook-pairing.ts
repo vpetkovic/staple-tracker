@@ -10,7 +10,7 @@
  * can read that attempt, never select a new one or call run continue. `unpair` ends the
  * override and its reminders, and leaves the connections its Stops made.
  */
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { writeFileAtomic } from "../config/atomic.js";
@@ -82,14 +82,16 @@ const LOCK_WAIT_MS = 25;
  */
 export function withSessionLock<T>(fn: () => T): T {
   const lock = file() + ".lock";
-  for (let tries = 1; !acquireLockFile(lock, Date.now()); tries += 1) {
+  let release = acquireLockFile(lock, Date.now());
+  for (let tries = 1; !release; tries += 1) {
     if (tries >= LOCK_TRIES) throw new StapleError("conflict", "Pairing is busy. Check session status again.");
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_WAIT_MS);
+    release = acquireLockFile(lock, Date.now());
   }
   try {
     return fn();
   } finally {
-    rmSync(lock, { force: true });
+    release();
   }
 }
 

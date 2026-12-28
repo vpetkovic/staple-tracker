@@ -159,7 +159,7 @@ function hasLiveOwner(raw: string, nowMs: number): boolean {
 }
 
 /**
- * Take the collect lock, or return false when a live run holds it.
+ * Take the collect lock and return its release function, or false when busy.
  *
  * Link the complete owner record into place exclusively. Creating the lock itself
  * with `wx` exposes an empty file that a simultaneous Stop can mistake for a dead
@@ -167,66 +167,105 @@ function hasLiveOwner(raw: string, nowMs: number): boolean {
  * A live pid keeps its lock even when its `at` cannot be read; only a dead or missing
  * pid, or a readable `at` older than {@link LOCK_STALE_MS}, makes it stale.
  */
-export function acquireLock(home: string, nowMs: number, hooks: { readonly beforeMoveAside?: () => void } = {}): boolean {
+export function acquireLock(home: string, nowMs: number, hooks: LockHooks = {}): false | (() => void) {
   return acquireLockFile(lockPath(home), nowMs, hooks);
 }
 
+interface LockHooks {
+  readonly beforeWrite?: () => void;
+  readonly beforeMoveAside?: () => void;
+  readonly beforeReplace?: () => void;
+}
+
 /** {@link acquireLock} for any lock file: the live poll run keeps its own (`telemetry/poll.lock`). */
-export function acquireLockFile(
-  path: string,
-  nowMs: number,
-  hooks: { readonly beforeWrite?: () => void; readonly beforeMoveAside?: () => void } = {},
-): boolean {
+export function acquireLockFile(path: string, nowMs: number, hooks: LockHooks = {}): false | (() => void) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const pending = `${path}.pending-${process.pid}-${randomBytes(6).toString("hex")}`;
+  const id = randomBytes(12).toString("hex");
+  const pending = `${path}.pending-${id}`;
+  const owner = JSON.stringify({ pid: process.pid, at: new Date(nowMs).toISOString(), id });
   const fd = openSync(pending, "wx", 0o600);
   try {
     try {
       hooks.beforeWrite?.();
-      writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date(nowMs).toISOString() }));
+      writeFileSync(fd, owner);
     } finally {
       closeSync(fd);
     }
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        linkSync(pending, path);
-        return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-      let raw: string;
-      try {
-        raw = readFileSync(path, "utf8");
-      } catch {
-        continue; // released between the two calls: try to create it again
-      }
-      if (hasLiveOwner(raw, nowMs)) return false;
+    if (!publishOwner(path, pending, nowMs, hooks)) return false;
+    return () => releaseOwner(path, owner);
+  } finally {
+    rmSync(pending, { force: true });
+  }
+}
 
-      // Serialize stale replacements, including recovery if a previous reclaimer
-      // died. Moving the file aside to inspect it could expose a new owner's lock.
-      hooks.beforeMoveAside?.();
-      const guard = `${path}.takeover`;
-      if (!acquireLockFile(guard, nowMs)) return false;
+function linkOwner(pending: string, path: string): boolean {
+  try {
+    linkSync(pending, path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return false;
+  }
+}
+
+// Serialize both creation and replacement. An expired owner can release the
+// lock after the stale check, just before a new writer would otherwise link it.
+function publishOwner(path: string, pending: string, nowMs: number, hooks?: LockHooks): boolean {
+  const guard = `${path}.takeover`;
+  const raw = readOwner(path);
+  if (raw !== null) {
+    if (hasLiveOwner(raw, nowMs)) return false;
+    hooks?.beforeMoveAside?.();
+  }
+  if (!linkOwner(pending, guard)) {
+    // Only a crashed reclaimer needs another guard. Keep pending for the
+    // actual lock even when recovering an abandoned guard.
+    if (!publishOwner(guard, pending, nowMs)) return false;
+  }
+  try {
+    if (raw === null) return linkOwner(pending, path);
+    if (readOwner(path) !== raw) return false;
+    hooks?.beforeReplace?.();
+    rmSync(path, { force: true });
+    return linkOwner(pending, path);
+  } finally {
+    rmSync(guard, { force: true });
+  }
+}
+
+// A slow poll can outlive its lease. Check the unique record under the same
+// guard as takeover so an old finally block cannot remove its successor.
+function releaseOwner(path: string, owner: string): void {
+  const guard = `${path}.takeover`;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    if (readOwner(path) !== owner) return;
+    if (acquireLockFile(guard, Date.now())) {
       try {
-        if (readFileSync(path, "utf8") !== raw) return false;
-        renameSync(pending, path);
-        return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        if (readOwner(path) === owner) rmSync(path, { force: true });
       } finally {
         rmSync(guard, { force: true });
       }
+      return;
     }
-    return false;
-  } finally {
-    rmSync(pending, { force: true });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  throw new Error("Timed out releasing the collection lock");
+}
+
+function readOwner(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
   }
 }
 
 export function collectCodexRollouts(home: string, options: CollectOptions = {}): CollectResult {
   const now = options.now ?? (() => new Date().toISOString());
   const at = now();
-  if (!acquireLock(home, Date.now())) {
+  const release = acquireLock(home, Date.now());
+  if (!release) {
     const summary: CollectRunSummary = { at, ok: false, skippedReason: "locked", scanned: 0, changed: 0, ingested: 0, deferred: 0, storedCount: 0, errors: [] };
     const logPath = collectLogPath(home);
     mkdirSync(join(home, "logs"), { recursive: true, mode: 0o700 });
@@ -237,7 +276,7 @@ export function collectCodexRollouts(home: string, options: CollectOptions = {})
   try {
     return collectLocked(home, options, now, at);
   } finally {
-    rmSync(lockPath(home), { force: true });
+    release();
   }
 }
 

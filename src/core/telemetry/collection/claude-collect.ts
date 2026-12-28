@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../../../config/atomic.js";
 import { readConfig } from "../../../config/file.js";
@@ -14,7 +14,9 @@ export function collectClaudeTranscripts(home: string, options: CollectOptions =
   const lock = join(home, "telemetry", "claude-collect.lock");
   const cursor = join(home, "telemetry", "claude-cursor.json");
   const config = readConfig(home).config.telemetry;
-  if (!config.budgetCapture || !acquireLockFile(lock, Date.now())) return summary;
+  if (!config.budgetCapture) return summary;
+  const release = acquireLockFile(lock, Date.now());
+  if (!release) return summary;
   try {
     let previous: Record<string, FileCursor> = {};
     try { previous = JSON.parse(readFileSync(cursor, "utf8")).files ?? {}; } catch { /* replay */ }
@@ -52,5 +54,5 @@ export function collectClaudeTranscripts(home: string, options: CollectOptions =
     }
     writeFileAtomic(cursor, JSON.stringify({ version: 1, files }), { mode: 0o600 });
     return summary;
-  } finally { rmSync(lock, { force: true }); }
+  } finally { release(); }
 }

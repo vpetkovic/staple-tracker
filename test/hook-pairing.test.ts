@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rememberInstall, type HookMode } from "../src/core/hook-installation.js";
-import { assistStop, pairHook, recentSessions, taskSession } from "../src/core/hook-pairing.js";
+import { assistStop, pairHook, recentSessions, taskSession, withSessionLock } from "../src/core/hook-pairing.js";
+import { acquireLockFile, LOCK_STALE_MS } from "../src/core/telemetry/collection/codex-collect.js";
 import { bindBudgetSource, setBudgetCapture } from "../src/core/telemetry/budget-config.js";
 import { HOOK_PROVIDERS, type HookInstallScope, type HookProvider } from "../src/core/run-hook-providers.js";
 import { attachHolderSession } from "../src/core/session-identity.js";
@@ -469,6 +470,14 @@ describe("one session claimed from two workspaces at once", () => {
       vi.restoreAllMocks();
       second.db.close();
     }
+  });
+
+  it("leaves the new session writer in place when the expired writer finally exits", () => {
+    withSessionLock(() => {
+      vi.setSystemTime(Date.now() + LOCK_STALE_MS);
+      expect(acquireLockFile(lock(), Date.now())).toBeTypeOf("function");
+    });
+    expect(acquireLockFile(lock(), Date.now())).toBe(false);
   });
 
   it("goes unrecorded, without an error, while the lock is held elsewhere", () => {
