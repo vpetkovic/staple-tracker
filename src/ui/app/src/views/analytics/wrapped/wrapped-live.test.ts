@@ -51,12 +51,7 @@ beforeAll(async () => {
     return store;
   };
   const december = Array.from({ length: 12 }, (_, index) => `2026-12-${String(index + 1).padStart(2, "0")}`);
-  const alpha = finish("alpha", december);
-  // One thing waiting for the person, so the Inbox has a row and the rail has a count.
-  const parent = alpha.createIssue({ title: "Release", kind: "epic" }).identifier;
-  alpha.createIssue({ title: "Publish it", parent });
-  alpha.gateIssue(parent, { owner: "user", comment: "Look before it ships" }, "alpha-worker");
-  alpha.db.close();
+  finish("alpha", december).db.close();
   finish("beta", ["2025-06-02", "2025-06-03", "2026-12-01"]).db.close();
   finish("bare", []).db.close();
   clock = DECEMBER;
@@ -85,9 +80,8 @@ const addressOf = (ui: UiHandle, query: string): string => `http://127.0.0.1:${(
 async function newPage({ now = DECEMBER, width = 1440, height = 900 }: { now?: number; width?: number; height?: number } = {}): Promise<Page> {
   context = await browser.newContext({ viewport: { width, height }, timezoneId: "UTC", hasTouch: width < 600 });
   await context.clock.setFixedTime(now);
-  const page = await context.newPage();
-  page.on("pageerror", (error) => errors.push(String(error)));
-  return page;
+  context.on("weberror", (error) => errors.push(String(error.error())));
+  return context.newPage();
 }
 async function open(ui: UiHandle, query: string, options?: Parameters<typeof newPage>[0]): Promise<Page> {
   const page = await newPage(options);
@@ -164,17 +158,29 @@ describe.skipIf(Boolean(reason))("the lens on a page for every workspace", () =>
   it("reads again when the tracker changes under it", async () => {
     const page = await open(hub, WRAPPED);
     await story(page).waitFor();
-    // The first poll is the page's baseline.
-    await page.waitForTimeout(2500);
+    await page.waitForResponse((response) => response.url().endsWith("/api/poll") && response.ok());
+
+    // On a slow connection the bootstrap can show the report before any poll answers.
+    const slow = await context.newPage();
+    const held = gate();
+    await slow.route("**/api/poll", held.hold);
+    await slow.goto(addressOf(hub, WRAPPED));
+    await story(slow).waitFor();
+    const tabs = [page, slow];
+    for (const tab of tabs) expect(await story(tab).innerText()).toMatch(/Tickets finished\s*13/);
+
+    const refreshed = tabs.map(async (tab) => {
+      const answer = await tab.waitForResponse(REPORT, { timeout: 45_000 });
+      expect(((await answer.json()) as WrappedReport).delivery.done).toBe(14);
+      await expect.poll(() => story(tab).innerText()).toMatch(/Tickets finished\s*14/);
+      expect(await tab.locator("[data-stale]").count()).toBe(0);
+    });
     const { store } = initWorkspace({ global: true, slug: "beta" });
-    // At once, or within the half minute live reads are held to when one has just been let through.
-    const again = page.waitForResponse(REPORT, { timeout: 45_000 });
     const { id } = store.createIssue({ title: "One more" });
     store.updateIssue(id, { status: "done" }, "user");
     store.db.close();
-    expect(((await (await again).json()) as WrappedReport).delivery.done).toBe(14);
-    await expect.poll(() => story(page).innerText()).toMatch(/Tickets finished\s*14/);
-    expect(await page.locator("[data-stale]").count()).toBe(0);
+    held.release();
+    await Promise.all(refreshed);
   }, 60_000);
 
   it("says there is nothing for a workspace and a year without a finished ticket, and offers the year that has", async () => {
@@ -243,6 +249,15 @@ describe.skipIf(Boolean(reason))("the lens on a page for one workspace", () => {
 });
 
 describe.skipIf(Boolean(reason))("the year-end cue", () => {
+  beforeAll(() => {
+    const { store: alpha } = initWorkspace({ global: true, slug: "alpha" });
+    // Only the Inbox needs a gate. Its 30-second clock would refresh Wrapped even without a write.
+    const parent = alpha.createIssue({ title: "Release", kind: "epic" }).identifier;
+    alpha.createIssue({ title: "Publish it", parent });
+    alpha.gateIssue(parent, { owner: "user", comment: "Look before it ships" }, "alpha-worker");
+    alpha.db.close();
+  });
+
   const INBOX = "view=attention";
   const card = (page: Page) => page.locator('[data-wrapped-teaser="2026"]');
   const row = (page: Page) => page.locator('[data-nav-wrapped="2026"]');
