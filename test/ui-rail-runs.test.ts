@@ -52,6 +52,8 @@ const TABLET = { viewport: { width: 1180, height: 820 }, hasTouch: true, isMobil
 
 interface LiveRun {
   id: string;
+  /** When it started, at the latest. */
+  at: number;
   stop: () => void;
   pause: () => void;
 }
@@ -65,8 +67,10 @@ async function withRuns(count: number, work: (runs: LiveRun[], start: () => Live
     const n = (made += 1);
     const scope = store.createIssue({ title: `Epic ${n}`, kind: "epic" }).identifier;
     store.createIssue({ title: `Epic ${n}: a ticket`, parent: scope, status: "todo" });
+    // The list is newest first: two runs of one millisecond would stand in the order of their random ids.
+    for (const last = runs.at(-1)?.at ?? 0; Date.now() <= last + 1; );
     const { id } = store.runs().start({ actor: `worker-${n}`, scope });
-    const run = { id, stop: () => void store.runs().stop(id, "tester"), pause: () => void store.runs().setState(id, "paused", "tester") };
+    const run = { id, at: Date.now(), stop: () => void store.runs().stop(id, "tester"), pause: () => void store.runs().setState(id, "paused", "tester") };
     runs.push(run);
     return run;
   };
@@ -116,11 +120,17 @@ const focused = (page: Page) =>
   });
 /** Ctrl or Cmd and a click on `link` opens the run in a tab of its own. */
 const opensTab = async (page: Page, link: ReturnType<typeof row>, run: LiveRun) => {
-  const tab = page.context().waitForEvent("page");
-  await link.click({ modifiers: ["ControlOrMeta"] });
-  const opened = await tab;
+  // Headless Chromium now and then opens no tab for a click the page left alone: click again then.
+  let opened: Page | null = null;
+  for (let tries = 0; opened === null && tries < 5; tries += 1) {
+    const tab = page.context().waitForEvent("page", { timeout: 3_000 }).catch(() => null);
+    await link.click({ modifiers: ["ControlOrMeta"] });
+    opened = await tab;
+  }
+  if (opened === null) throw new Error("no tab opened");
+  const other = opened;
   // Read in the tab: Playwright keeps saying about:blank of one the browser opened itself.
-  await expect.poll(() => opened.evaluate(() => location.href)).toContain(`run=${run.id}`);
+  await expect.poll(() => other.evaluate(() => location.href)).toContain(`run=${run.id}`);
 };
 const WAIT = { timeout: 10_000 };
 

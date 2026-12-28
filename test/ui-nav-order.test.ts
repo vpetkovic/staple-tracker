@@ -195,12 +195,13 @@ describe("the phone's More › Edit", () => {
       expect(await sheet.evaluate((node) => [...node.querySelectorAll("*")].filter((child) => child.scrollHeight > child.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(child).overflowY)).length)).toBe(0);
       expect(await sheet.locator("[data-reorder-row]").first().evaluate((node) => node.getBoundingClientRect().height)).toBe(44);
       // The handle is drawn 28x32 and answers a finger over 44x44.
-      const handle = await sheet.getByRole("button", { name: "Drag Plan to reorder" }).evaluate((node) => {
+      const handle = () => sheet.getByRole("button", { name: "Drag Plan to reorder" }).evaluate((node) => {
         const box = node.getBoundingClientRect();
         const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
         return { drawn: [box.width, box.height], reached: [[-21, 0], [21, 0], [0, -21], [0, 21]].map(([dx, dy]) => document.elementFromPoint(x + dx!, y + dy!)?.closest("button") === node) };
       });
-      expect(handle).toEqual({ drawn: [28, 32], reached: [true, true, true, true] });
+      // Once the sheet has risen.
+      await expect.poll(handle).toEqual({ drawn: [28, 32], reached: [true, true, true, true] });
 
       await sheet.getByRole("button", { name: "Move Autopilot up", exact: true }).tap();
       for (let i = 0; i < 4; i += 1) await sheet.getByRole("button", { name: "Move Autopilot up", exact: true }).tap();
