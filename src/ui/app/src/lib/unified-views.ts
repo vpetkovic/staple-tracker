@@ -2,16 +2,13 @@
  * THE VIEWS AS THE UNIFIED WORKFLOW NAMES THEM: three kinds of work, Tasks, Features and
  * Milestones, with Graph a way of looking at Tasks rather than a place of its own.
  *
- * Read only while the `unifiedWorkflow` experiment is on (`lib/unified-workflow.ts`). Every
- * function here takes that answer and, given `false`, returns exactly what the page drew before
- * the experiment: the labels are `VIEW_LABELS`, Graph is its own view, Plan is offered only where
- * planning is on. The view ids do not change either way (`tree`, `plan`, `milestones`, `graph`):
- * saved filters, sorts and every address key off them.
+ * The experiment (`unifiedWorkflow`, `lib/unified-workflow.ts`) changes names and lenses, not the
+ * order: the navigation reads the same with it off and on (`navOrder` in lib/session.ts). Every
+ * function here takes its answer and, given `false`, answers with the names the page has without
+ * it: the labels are `VIEW_LABELS` and Graph is its own view. The view ids do not change either way
+ * (`tree`, `plan`, `milestones`, `graph`): saved filters, sorts and every address key off them.
  */
 import { VIEW_LABELS, isAllWorkspaces, type ViewName, type WorkspaceScope } from "./session";
-
-/** The rail's Work zone while the experiment is on, top to bottom. */
-export const WORK_VIEWS: readonly ViewName[] = ["tree", "plan", "milestones"];
 
 /** The word for each view the experiment renames. Graph is a lens of Tasks, so it is named as one. */
 const UNIFIED_LABELS: Partial<Record<ViewName, string>> = { plan: "Features" };
@@ -44,15 +41,6 @@ export function pageName(view: ViewName, unified: boolean): string {
 /** The view whose rail row and phone tab is the place while `view` is on screen: Tasks for its Graph lens. */
 export function navOwnerOf(view: ViewName, unified: boolean): ViewName {
   return tasksLensOf(view, unified) === "graph" ? "tree" : view;
-}
-
-/**
- * Is Features (the `plan` view) offered? Where planning is on, as Plan always was, and, while the
- * experiment is on, on All workspaces too: a feature is any workspace's, so the page for all of
- * them lists Features rather than hiding one of its three kinds of work.
- */
-export function featuresOffered(scope: { planningEnabled: boolean | undefined; allWorkspaces: boolean }, unified: boolean): boolean {
-  return scope.planningEnabled === true || (unified && scope.allWorkspaces);
 }
 
 // ---------------------------------------------------------------- the lens control

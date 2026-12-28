@@ -16,12 +16,11 @@ import { unifiedWorkflowOn } from "./unified-workflow";
 import { recordPageState } from "./record-page";
 
 /**
- * The views, in the order the navigation rail lists them. FIRST IS THE DEFAULT.
+ * The views. FIRST IS THE DEFAULT.
  *
- * This tuple is the one registry of views: the rail's "Workspace" group
- * (`components/nav/nav-model.ts`), the palette's "Go to …" commands and the component map
- * in App.tsx are all derived from it, so adding or removing a view is one line here plus
- * one line in App.tsx's map and nothing else. `inbox` and `board` left this way, and the
+ * This tuple is the one registry of views: the component map in App.tsx is keyed by it, and
+ * every view in it has a place in the navigation (`DEFAULT_NAV_ORDER`, `MACHINE_VIEWS`) or is
+ * reached through another view (`UNLISTED_VIEWS`). `inbox` and `board` left this way, and the
  * pieces worth keeping moved to `lib/refusal.ts` and `components/GuardRefusal`.
  *
  * The VALUE `tree` is internal and stays: `sortScopeKey(ws, view)` and the localStorage
@@ -33,16 +32,33 @@ export const VIEWS = ["tree", "queue", "attention", "autopilot", "graph", "miles
 export type ViewName = (typeof VIEWS)[number];
 
 /**
- * WHERE EACH VIEW SITS IN THE NAVIGATION. `TOP_VIEWS` are the rail's first zone, what is
- * happening now: what waits on a person, what agents are doing, and what they take next. The
- * phone's tab bar shows `TAB_VIEWS` and every other view is one tap further, in its More
- * sheet. They are the placement the rail and the tab bar follow; nothing else decides it.
+ * THE ORDER OF THE NAVIGATION, one for the rail, the phone and the palette. Inbox always leads and
+ * is not in it. `first` is the work a person does, `second` what agents do. The computer's views
+ * (`MACHINE_VIEWS`) stay at the foot. The unified workflow renames and folds (Plan is Features,
+ * Graph a lens of Tasks); it does not move a row.
  */
-export const TOP_VIEWS: readonly ViewName[] = ["attention", "autopilot", "queue"];
-export const TAB_VIEWS: readonly ViewName[] = ["attention", "autopilot", "queue", "tree"];
+export interface NavOrder {
+  readonly first: readonly ViewName[];
+  readonly second: readonly ViewName[];
+}
 
-export function isTopView(view: ViewName): boolean {
-  return TOP_VIEWS.includes(view);
+export const DEFAULT_NAV_ORDER: NavOrder = {
+  first: ["tree", "plan", "milestones", "graph"],
+  second: ["autopilot", "queue", "flows"],
+};
+
+/** The order in use. Ask when drawing, never once per module. */
+export function navOrder(): NavOrder {
+  return DEFAULT_NAV_ORDER;
+}
+
+/**
+ * The phone's tabs before More: Inbox, then the first three views `offered`, read down the order.
+ * A short first group is filled from the second, so no order leaves the bar with fewer than four
+ * while four are offered.
+ */
+export function tabViews(order: NavOrder, offered: (view: ViewName) => boolean): readonly ViewName[] {
+  return ["attention", ...[...order.first, ...order.second].filter(offered).slice(0, 3)];
 }
 
 /** The human name of each view — the rail row, the content header, the palette command. */
@@ -78,12 +94,6 @@ export const VIEW_LABELS: Record<ViewName, string> = {
  * apart from the workspace's views.
  */
 export const MACHINE_VIEWS: readonly ViewName[] = ["workspaces", "budget", "analytics"];
-
-/**
- * A workspace's view that the rail lists at its foot, under Usage. It is not about the computer: the
- * head keeps its tone, the top bar names the workspace, and a phone lists it with the workspace's pages.
- */
-export const WORKSPACE_FOOT_VIEWS: readonly ViewName[] = ["flows"];
 
 /**
  * Views only a page for every workspace has. Workspaces is the list a page for all of them
@@ -187,13 +197,6 @@ export function viewUsesIssueFilters(view: ViewName): boolean {
 export function viewLabel(view: ViewName): string {
   return VIEW_LABELS[view];
 }
-
-/**
- * The name a view wears on the phone's bottom tab bar (six tabs across 360px). The SAME as
- * `VIEW_LABELS`: every name was chosen short enough to fit, so a view is never called one
- * thing on the tab bar and another in the rail. Kept as its own export for the tab bar.
- */
-export const VIEW_SHORT_LABELS: Record<ViewName, string> = VIEW_LABELS;
 
 // ---------------------------------------------------------------- the workspace in scope
 

@@ -1,53 +1,35 @@
 import { describe, expect, it } from "vitest";
-import { TAB_VIEWS, TOP_VIEWS, UNLISTED_VIEWS, VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, isMachineView, viewControls, viewUsesIssueFilters } from "@/lib/session";
-import { NAV_GROUPS, isRailToggleKey, navItemForView, projectCaption, railKeyAction } from "./nav-model";
+import { DEFAULT_NAV_ORDER, MACHINE_VIEWS, UNLISTED_VIEWS, VIEWS, VIEW_LABELS, isMachineView, tabViews, viewControls, viewUsesIssueFilters, type ViewName } from "@/lib/session";
+import { isRailToggleKey, navGroups, projectCaption, railKeyAction } from "./nav-model";
+
+/** The rail's row for a view, whichever group lists it. */
+const rowOf = (view: ViewName, unified = false) => navGroups(unified).flatMap((group) => group.items).find((entry) => entry.view === view);
+const labels = (unified: boolean) => navGroups(unified).map((group) => group.items.map((entry) => entry.label));
 
 describe("the rail's groups", () => {
   it("lists every view exactly once, across all groups, except the ones reached through another view", () => {
-    const views = NAV_GROUPS.flatMap((group) => group.items.map((entry) => entry.view));
+    const views = navGroups().flatMap((group) => group.items.map((entry) => entry.view));
     // Estimates is a lens of Analytics: it keeps its address and has no row of its own.
     expect(UNLISTED_VIEWS).toEqual(["calibration"]);
     expect([...views].sort()).toEqual(VIEWS.filter((view) => !UNLISTED_VIEWS.includes(view)).sort());
     expect(new Set(views).size).toBe(views.length);
   });
 
-  it("opens with Inbox, Autopilot and Queue, then the records in VIEWS order without them", () => {
-    expect(NAV_GROUPS.map((group) => group.id)).toEqual(["top", "views", "machine", "foot"]);
-    const [top, views] = NAV_GROUPS;
-    expect(top!.items.map((entry) => entry.view)).toEqual(["attention", "autopilot", "queue"]);
-    expect(top!.items.map((entry) => entry.label)).toEqual(["Inbox", "Autopilot", "Queue"]);
-    expect(views!.items.map((entry) => entry.label)).toEqual(["Tasks", "Graph", "Milestones", "Plan"]);
-    expect(views!.items.map((entry) => entry.view)).toEqual(["tree", "graph", "milestones", "plan"]);
+  it("leads with Inbox and the work, then what agents do, then the computer's pages", () => {
+    expect(navGroups().map((group) => [group.id, group.label])).toEqual([["work", "Inbox and work"], ["agents", "Agents"], ["machine", "This computer"], ["foot", ""]]);
+    expect(labels(false)).toEqual([["Inbox", "Tasks", "Plan", "Milestones", "Graph"], ["Autopilot", "Queue", "Flows"], ["Workspaces", "Usage"], ["Analytics"]]);
   });
 
-  it("places the same views first on the phone's tab bar, Tasks after the three", () => {
-    expect([...TOP_VIEWS]).toEqual(["attention", "autopilot", "queue"]);
-    expect([...TAB_VIEWS]).toEqual(["attention", "autopilot", "queue", "tree"]);
+  it("moves no row while the unified workflow is on: Plan is Features in its place, and Graph is folded into Tasks", () => {
+    expect(labels(true)).toEqual([["Inbox", "Tasks", "Features", "Milestones"], ["Autopilot", "Queue", "Flows"], ["Workspaces", "Usage"], ["Analytics"]]);
   });
 
-  it("lists Workspaces then the machine's Usage in its own This computer group — Settings' name for it — after the workspace's views", () => {
-    expect(NAV_GROUPS.map((group) => group.label)).toEqual(["", "Views", "This computer", ""]);
-    const machine = NAV_GROUPS[2]!;
-    // Workspaces is first in the foot: the list of what is on this computer, four tiles.
-    expect(machine.items.map((entry) => entry.label)).toEqual(["Workspaces", "Usage", "Flows"]);
-    // Flows is listed under Usage and belongs to the workspace, not to the computer.
+  it("wears an icon on every row, the workspaces' four tiles and Flows' own among them", () => {
+    for (const group of navGroups()) for (const entry of group.items) expect(entry.icon).toBeTruthy();
+    expect(rowOf("workspaces")?.icon.displayName).toBe("LayoutGrid");
+    expect(rowOf("flows")).toMatchObject({ id: "view:flows", icon: { displayName: "Workflow" } });
+    // Flows is a workspace's page, not the computer's.
     expect(isMachineView("flows")).toBe(false);
-    expect(navItemForView("flows")).toMatchObject({ id: "view:flows", label: "Flows", icon: { displayName: "Workflow" } });
-    expect(machine.items.map((entry) => entry.view)).toEqual(["workspaces", "budget", "flows"]);
-    expect(navItemForView("workspaces")?.icon.displayName).toBe("LayoutGrid");
-    // Analytics reads every workspace on this computer: its row is the rail's last, under Integrations, unlabelled.
-    const foot = NAV_GROUPS[3]!;
-    expect(foot.items.map((entry) => entry.label)).toEqual(["Analytics"]);
-    expect(foot.items.map((entry) => entry.view)).toEqual(["analytics"]);
-    expect(navItemForView("analytics")).toMatchObject({ id: "view:analytics", label: "Analytics" });
-    expect(navItemForView("calibration")).toBeUndefined();
-    expect(navItemForView("budget")).toMatchObject({ id: "view:budget", label: "Usage" });
-    expect(navItemForView("attention")).toMatchObject({ id: "view:attention", label: "Inbox" });
-    expect(navItemForView("autopilot")).toMatchObject({ id: "view:autopilot", label: "Autopilot" });
-  });
-
-  it("calls every view by ONE name: the tab bar says exactly what the rail says", () => {
-    for (const view of VIEWS) expect(VIEW_SHORT_LABELS[view]).toBe(VIEW_LABELS[view]);
   });
 
   it("offers the issue filters only where they narrow something: Tasks and Graph", () => {
@@ -69,19 +51,17 @@ describe("the rail's groups", () => {
 
   it("calls the tree view Tasks and keeps its internal value", () => {
     expect(VIEW_LABELS.tree).toBe("Tasks");
-    expect(navItemForView("tree")).toMatchObject({ id: "view:tree", label: "Tasks", view: "tree" });
-    // Every rail item wears an icon; a row without one would be the odd one out.
-    for (const group of NAV_GROUPS) for (const entry of group.items) expect(entry.icon).toBeTruthy();
+    expect(rowOf("tree")).toMatchObject({ id: "view:tree", label: "Tasks", view: "tree" });
   });
 
   it("hangs the projects off the Tasks row and nowhere else", () => {
-    expect(navItemForView("tree")).toMatchObject({
+    expect(rowOf("tree")).toMatchObject({
       action: { id: "new-project", label: "New project" },
       subItems: "projects",
     });
     for (const view of VIEWS) {
       if (view === "tree" || UNLISTED_VIEWS.includes(view)) continue;
-      const entry = navItemForView(view)!;
+      const entry = rowOf(view)!;
       expect(entry.action, view).toBeUndefined();
       expect(entry.subItems, view).toBeUndefined();
     }
@@ -91,6 +71,29 @@ describe("the rail's groups", () => {
     expect(projectCaption("staple", new Set(["staple"]))).toBeNull();
     expect(projectCaption("staple", new Set(["staple", "pinecone"]))).toBe("staple");
     expect(projectCaption("staple", new Set())).toBeNull();
+  });
+});
+
+describe("the phone's tabs, by rule", () => {
+  const every = () => true;
+
+  it("are Inbox and the first three pages of the order", () => {
+    expect(tabViews(DEFAULT_NAV_ORDER, every)).toEqual(["attention", "tree", "plan", "milestones"]);
+  });
+
+  it("skip a page that is not offered and take the next one down the order", () => {
+    expect(tabViews({ first: ["graph", "tree", "plan", "milestones"], second: ["autopilot"] }, (view) => view !== "graph")).toEqual(["attention", "tree", "plan", "milestones"]);
+    expect(tabViews(DEFAULT_NAV_ORDER, (view) => view !== "plan")).toEqual(["attention", "tree", "milestones", "graph"]);
+  });
+
+  it("stay four whatever the split: a short first group is filled from the second", () => {
+    expect(tabViews({ first: ["graph"], second: ["autopilot", "queue", "flows", "tree"] }, every)).toEqual(["attention", "graph", "autopilot", "queue"]);
+    expect(tabViews({ first: [], second: ["flows", "queue", "tree"] }, every)).toEqual(["attention", "flows", "queue", "tree"]);
+    expect(tabViews({ first: ["graph"], second: ["autopilot", "queue", "flows"] }, (view) => view !== "graph")).toEqual(["attention", "autopilot", "queue", "flows"]);
+  });
+
+  it("never hold one of the computer's pages, which the order does not list", () => {
+    expect([...DEFAULT_NAV_ORDER.first, ...DEFAULT_NAV_ORDER.second].filter((view) => MACHINE_VIEWS.includes(view))).toEqual([]);
   });
 });
 

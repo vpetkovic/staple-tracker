@@ -974,8 +974,8 @@ taken, upcoming and held work, overlaps and absent workspaces (`not_here`).
   leaves, a shared history across runs and group controls. The server checks the
   exact live run IDs and applies the action in one transaction.
 - **Rail and tab bar.** The rail's **Autopilot** row is always there, with one line per live
-  worker under the shared scope (its state, its name, the ticket it is on). On a phone (below 768px) the **Autopilot**
-  tab carries a dot while a run is live.
+  worker under the shared scope (its state, its name, the ticket it is on). On a phone (below 768px) **Autopilot**
+  is a row of *More*, with the state dot and "n live".
 - **Badge.** A task a live run holds as its open ticket wears an **Autopilot** badge in the
   list and a line in its detail naming the run.
 - **Run stopped.** When a run ends, every open page shows a notice within one refresh: why, in

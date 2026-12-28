@@ -85,10 +85,8 @@ describe("where a navigation row goes", () => {
     // The clicks cannot run without a DOM; what is pinned is that no row goes around the one way to a view.
     const source = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
     const rail = source("./NavRail.tsx");
-    // The full rail's records and foot, the narrow rail's rows, its Inbox and Autopilot, and the top rows.
+    // The full rail's rows, the narrow rail's, and the full rail's Autopilot with its runs.
     expect(rail.match(/navigateTo\(session, entry\.view\)/g)).toHaveLength(2);
-    expect(rail).toContain("navigateTo(session, inbox.view)");
-    expect(rail).toContain("navigateTo(session, autopilot.view)");
     expect(rail).toContain("onSelect={(view) => navigateTo(session, view)}");
     const sheet = source("./ViewTabBar.tsx");
     expect(sheet).toContain("onSelect={(view) => navigateTo(session, view)}");

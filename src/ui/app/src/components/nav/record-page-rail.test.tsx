@@ -69,11 +69,12 @@ describe("the rail on a record page, unified workflow on", () => {
     expect(current(render(<NavRail mode="full" />, { view: "queue" }))).toEqual(["view:queue"]);
   });
 
-  it("marks the phone's tab for the page: a feature's page is under More", () => {
+  it("marks the phone's tab for the page: a feature's page is the Features tab's", () => {
     featurePage();
     const tabs = (view: StapleSession["view"]) => renderToStaticMarkup(<ViewTabs view={view} waiting={0} fresh={false} stale={false} live={0} liveTone={null} moreOpen={false} onSelect={() => {}} onMore={() => {}} unified />);
-    // The tab bar is handed the page's view (ViewTabBar): Features is not a tab, so More is current.
-    expect(tabs("plan")).toMatch(/data-view-tab="more"[^>]*aria-current="page"|aria-current="page"[^>]*data-view-tab="more"/);
+    // The tab bar is handed the page's view (ViewTabBar).
+    expect(tabs("plan")).toMatch(/data-view-tab="plan" aria-current="page" aria-label="Features"/);
+    expect(tabs("plan")).not.toMatch(/data-view-tab="more" aria-current/);
   });
 });
 

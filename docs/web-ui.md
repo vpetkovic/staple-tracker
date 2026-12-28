@@ -13,8 +13,8 @@ CLI and MCP, so a change made anywhere shows up here within seconds.
 The screenshots show a demo workspace called `lumen` (prefix `LUM`), with the
 [unified workflow](unified-workflow.md) turned on: the rail lists Tasks, Features and
 Milestones. Where that experiment changes a page, this tour says so; with it off
-(the default) the rail lists *Graph* and *Plan* as their own pages and your projects
-under *Tasks*.
+(the default) *Features* is *Plan*, *Graph* has a row of its own and your projects are
+under *Tasks*. The order is the same either way.
 
 ## 1. Open it
 
@@ -61,13 +61,13 @@ workspaces*; the list shows how much waits on you in each one, and ends with
 *Add workspace…* and *Manage workspaces*. Everything under
 the name is in that workspace:
 
-- *Inbox* (what waits on you, with a count and a dot when something is new),
-  *Autopilot* (live workers grouped by epic or milestone) and *Queue* (what agents
-  take next);
-- *Tasks* with your projects under it, *Graph*, *Milestones* and *Plan* (when
-  planning is on). With the [unified workflow](unified-workflow.md) on, this part of
-  the rail is *Tasks*, *Features* (with up to four features in progress under it) and
-  *Milestones*; Graph is a lens of Tasks and projects are a filter.
+- *Inbox* (what waits on you, with a count and a dot when something is new), then the
+  work: *Tasks* with your projects under it, *Plan*, *Milestones* and *Graph*. With the
+  [unified workflow](unified-workflow.md) on, *Plan* is *Features* (with up to four
+  features in progress under it), Graph is a lens of Tasks and projects are a filter;
+- what agents do: *Autopilot* (live workers grouped by epic or milestone), *Queue* (what
+  they take next) and *Flows* (the steps a ticket goes through, with a count when some
+  wait on you).
 
 At the foot are the things about this computer: *Workspaces* (with an amber
 mark when one needs attention), *Usage*, *Integrations*,
@@ -102,10 +102,11 @@ workspace list and the More sheet stay as they are), and the rail says
 *Reconnecting* above its foot until it is back.
 
 Below 768 px the UI becomes a phone app. The workspace is the pill at the top;
-tap it to switch. The tab bar holds *Inbox*, *Autopilot*, *Queue*, *Tasks* and
-*More*. *More* holds the rest: the other views, your projects (and *New
-project*), then *Workspaces*, *Usage*, *Integrations*, *Analytics*, *Settings* and
-*Dark mode*. The address
+tap it to switch. The tab bar holds *Inbox*, *Tasks*, *Plan* (or *Features*),
+*Milestones* and *More*. *More* holds the rest in the rail's order: *Graph*, *Autopilot*
+with how much is live, *Queue* and *Flows*, your projects (and *New project*), then
+*Workspaces*, *Usage*, *Integrations*, *Analytics*, *Settings* and *Dark mode*. With the
+unified workflow on it starts with the features in progress and lists no projects. The address
 always describes the page, filters included, so you can bookmark or share a view.
 
 ## 3. Tasks: the whole tree
@@ -329,7 +330,8 @@ for this visit and marks it for a moment. The milestone marker on a task row and
 workspaces** chosen, the page lists every workspace's milestones read-only;
 click one to switch to its workspace and land on it.
 
-**Plan** sits beside it in every workspace. It holds ideas that are not work yet, in three lenses.
+**Plan** sits beside it, always. A plan belongs to one workspace, so on *All workspaces*
+the page lists them for you to pick one. It holds ideas that are not work yet, in three lenses.
 **Ideas** has a Raw list with a capture field at its top and a pane of exploring cards that say
 what shaping still needs; **Horizons** is an outline of ideas ready for a horizon, then each
 horizon (Now, Next or your own) with progress, shipped, late and not-started counts;
@@ -345,7 +347,7 @@ section per workspace.
 
 ### Flows: the steps a ticket goes through
 
-**Flows**, at the foot of the rail, draws the process agents follow on a ticket and where
+**Flows**, under *Queue* in the rail, draws the process agents follow on a ticket and where
 each ticket is in it. To change one, open a stage and press **Edit** (or `E`). Staple's own
 flow is protected: **Duplicate to edit** makes a copy that is yours.
 [Agent flows](flows.md) builds one and follows a ticket through it.
@@ -469,7 +471,7 @@ to open that run. Earlier workers stay with the same initiative. Queue runs
 stay separate.
 
 While a run is live, a dot marks *Autopilot*
-on the icon rail and on a phone's tab. When a run stops, open pages say why and link to what needs you and to
+on the icon rail, and its row in a phone's *More* says how much is live. When a run stops, open pages say why and link to what needs you and to
 the run. Agents start runs; the web UI watches, pauses and stops them.
 
 ## 9. Workspaces and adding one

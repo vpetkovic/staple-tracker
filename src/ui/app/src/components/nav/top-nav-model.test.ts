@@ -1,15 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
+import { registerViewGate } from "@/lib/labs";
+import type { ViewName } from "@/lib/session";
 import type { RunEntry, RunTicket } from "@/lib/types";
 import {
   autopilotLiveText,
   autopilotTabLabel,
-  currentTopRow,
+  currentRunRow,
   inboxRowMark,
   inboxTabLabel,
   liveDotTone,
   moreIsCurrent,
   moreSheetViews,
   openRunOnPlainClick,
+  phoneTabs,
   runSubRowAside,
   runSubRowLabel,
   runSubRows,
@@ -101,24 +104,19 @@ describe("the Autopilot row and its live runs", () => {
   });
 });
 
-describe("which top row is current", () => {
+describe("which run line is the page", () => {
   const shown = ["live-1", "live-2"];
 
-  it("is the Inbox on the Inbox, and nothing on any other view", () => {
-    expect(currentTopRow("attention", null, shown)).toBe("view:attention");
-    expect(currentTopRow("tree", null, shown)).toBeNull();
-    // A stale run on another view marks nothing.
-    expect(currentTopRow("tree", "live-1", shown)).toBeNull();
+  it("is the live run's own on that run", () => {
+    expect(currentRunRow("autopilot", "live-2", shown)).toBe("live-2");
   });
 
-  it("is the Autopilot row on the run list and on a run that is not listed under it", () => {
-    expect(currentTopRow("autopilot", null, shown)).toBe("view:autopilot");
+  it("is none on the run list, on a run not listed under Autopilot, and on another view", () => {
+    expect(currentRunRow("autopilot", null, shown)).toBeNull();
     // An ended run, or a live one folded into "n more".
-    expect(currentTopRow("autopilot", "ended-1", shown)).toBe("view:autopilot");
-  });
-
-  it("is the live run's own sub-row on that run", () => {
-    expect(currentTopRow("autopilot", "live-2", shown)).toBe("run:live-2");
+    expect(currentRunRow("autopilot", "ended-1", shown)).toBeNull();
+    // A stale run on another view marks nothing.
+    expect(currentRunRow("tree", "live-1", shown)).toBeNull();
   });
 });
 
@@ -166,24 +164,39 @@ describe("the phone's tab bar", () => {
     expect(liveDotTone([])).toBeNull();
     expect(liveDotTone([run("a", { state: "paused" }), run("b")])).toBe("ok");
     expect(liveDotTone([run("a", { state: "paused" }), run("b", { wait: true })])).toBe("tight");
-    expect(autopilotTabLabel(2)).toBe("Autopilot, 2 runs live");
-    expect(autopilotTabLabel(1)).toBe("Autopilot, 1 run live");
+    expect(autopilotTabLabel(2)).toBe("Autopilot, 2 live");
     expect(autopilotTabLabel(0)).toBe("Autopilot");
   });
 
-  it("marks More as the page when the view is not one of the four tabs", () => {
-    expect(moreIsCurrent("graph")).toBe(true);
-    expect(moreIsCurrent("budget")).toBe(true);
-    for (const view of ["attention", "autopilot", "tree", "queue"] as const) expect(moreIsCurrent(view)).toBe(false);
+  it("holds Inbox, Tasks, Plan and Milestones, the same places while the unified workflow is on", () => {
+    expect(phoneTabs()).toEqual(["attention", "tree", "plan", "milestones"]);
+    expect(phoneTabs(undefined, true)).toEqual(phoneTabs());
   });
 
-  it("puts every other view in the More sheet, the machine's apart, and Plan only with planning on", () => {
-    expect(moreSheetViews(true)).toEqual({ views: ["graph", "milestones", "plan", "flows"], machine: ["workspaces", "budget"], foot: ["analytics"] });
-    expect(moreSheetViews(false)).toEqual({ views: ["graph", "milestones", "flows"], machine: ["workspaces", "budget"], foot: ["analytics"] });
+  it("never gives a tab to a page behind a Labs experiment, on or off, and lists it in More while it is on", () => {
+    const remove = registerViewGate("plan", "fixture");
+    try {
+      expect(phoneTabs()).toEqual(["attention", "tree", "milestones", "graph"]);
+      expect(moreSheetViews().views).toEqual(["plan", "autopilot", "queue", "flows"]);
+      expect(moreSheetViews(new Set<ViewName>(["plan"])).views).toEqual(["autopilot", "queue", "flows"]);
+      // Graph is a lens of Tasks while the unified workflow is on, so the next page takes the place.
+      expect(phoneTabs(undefined, true)).toEqual(["attention", "tree", "milestones", "autopilot"]);
+    } finally {
+      remove();
+    }
+  });
+
+  it("marks More as the page when the view is not one of the tabs", () => {
+    for (const view of ["graph", "autopilot", "queue", "flows", "budget"] as const) expect(moreIsCurrent(view, phoneTabs()), view).toBe(true);
+    for (const view of ["attention", "tree", "plan", "milestones"] as const) expect(moreIsCurrent(view, phoneTabs()), view).toBe(false);
+    // The Graph lens of Tasks is the Tasks tab.
+    expect(moreIsCurrent("graph", phoneTabs(undefined, true), true)).toBe(false);
+  });
+
+  it("puts every other view in the More sheet in the rail's order, the machine's apart", () => {
+    expect(moreSheetViews()).toEqual({ views: ["graph", "autopilot", "queue", "flows"], machine: ["workspaces", "budget"], foot: ["analytics"] });
+    expect(moreSheetViews(undefined, true)).toEqual({ views: ["autopilot", "queue", "flows"], machine: ["workspaces", "budget"], foot: ["analytics"] });
     // A page for one workspace leaves Workspaces out (lib/labs.ts `hiddenViews` says so).
-    expect(moreSheetViews(true, new Set(["workspaces"])).machine).toEqual(["budget"]);
-    // Estimates is reached through Analytics, so no list offers it.
-    expect([...moreSheetViews(true).views, ...moreSheetViews(true).machine]).not.toContain("calibration");
-    expect(moreSheetViews(undefined).views).not.toContain("plan");
+    expect(moreSheetViews(new Set<ViewName>(["workspaces"])).machine).toEqual(["budget"]);
   });
 });

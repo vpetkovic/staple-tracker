@@ -12,11 +12,12 @@
  * The page is the person: the server records every write here as the person's, which is what
  * lets it set maturity, horizons, dates and the baseline that an agent may not.
  */
-import { FileUp, MoreHorizontal, Plus } from "lucide-react";
+import { ChevronRight, FileUp, MoreHorizontal, Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { useDeferredWrite } from "@/lib/deferred-write";
+import { WorkspaceTile } from "@/components/nav/WorkspaceSwitcher";
 import { PlainCard } from "@/components/plain/PlainCard";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
@@ -32,11 +33,11 @@ import { getPlan, planWrite, type AuthError } from "@/lib/api";
 import { namesIdeaNumber, type PlainEpicFeatureData, type PlanData } from "@/lib/plan-types";
 import { useRecordPage } from "@/lib/record-page";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
-import { isAllWorkspaces, useSession } from "@/lib/session";
+import { useSession } from "@/lib/session";
 import { onPlanLensRequest } from "@/lib/shell-events";
-import { featuresOffered } from "@/lib/unified-views";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useResource } from "@/lib/useStaple";
+import type { WorkspaceRef } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ErrorState } from "@/views/ViewChrome";
 import { workspaceScope } from "@/views/workspace-scope";
@@ -60,21 +61,48 @@ import "@/styles/touch-reach.css";
 export function PlanView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
   const session = useSession();
   const unified = useUnifiedWorkflow();
-  // Features is offered on All workspaces while the unified workflow is on (lib/unified-views.ts).
-  if (!featuresOffered({ planningEnabled: session.planningEnabled, allWorkspaces: isAllWorkspaces(session) }, unified)) return null;
   const scope = workspaceScope(session.mode, session.ws, session.workspaces);
   if (scope.kind === "choose") {
     // Features on All workspaces: every workspace's, a section each, never a card asking to pick one.
-    if (unified) return <AllWorkspacesPlan onAuthError={onAuthError} />;
-    return (
-      <div className="h-full overflow-y-auto" data-plan-choose>
-        <div className="mx-auto max-w-2xl px-4 py-5">
-          <PlainCard title="Plan" headline="Pick a workspace to see its plan." help={<>The plan belongs to one workspace. Choose it in the rail.</>} />
-        </div>
-      </div>
-    );
+    return unified ? <AllWorkspacesPlan onAuthError={onAuthError} /> : <ChoosePlanWorkspace workspaces={scope.workspaces} onChoose={session.setWs} />;
   }
+  // The server refuses the plan of a workspace without planning: the page says so instead of asking.
+  if (session.planningEnabled !== true) return <PlanNotSetUp workspace={scope.slug} unified={unified} />;
   return <WorkspacePlan key={scope.slug} workspace={scope.slug} onAuthError={onAuthError} unified={unified} />;
+}
+
+/**
+ * Plan on All workspaces: which workspace's? A row each, from the list the page already holds, in
+ * the switcher's row anatomy. Choosing one switches the page to it, which stays on Plan.
+ */
+function ChoosePlanWorkspace({ workspaces, onChoose }: { workspaces: readonly WorkspaceRef[]; onChoose: (slug: string) => void }) {
+  if (workspaces.length === 0) return <div className="empty-host h-full overflow-y-auto"><EmptyState kind="empty" title="No workspaces yet" /></div>;
+  return (
+    <div className="h-full overflow-y-auto px-4 py-8" data-plan-choose>
+      <section aria-labelledby="plan-choose" className="mx-auto max-w-[520px] rounded-xl border bg-card p-1.5">
+        <h2 id="plan-choose" className="mx-2.5 mt-2.5 mb-0.5 text-[15px] leading-[22px] font-semibold">
+          Plan belongs to one workspace
+        </h2>
+        <p className="mx-2.5 mt-0 mb-2 text-body text-text-secondary">Pick the workspace whose plan you want. The page switches to it.</p>
+        <ul role="list" className="flex flex-col">
+          {workspaces.map((workspace) => (
+            <li key={workspace.slug}>
+              <button
+                type="button"
+                data-plan-workspace={workspace.slug}
+                onClick={() => onChoose(workspace.slug)}
+                className="flex h-12 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-[15px] font-medium transition-colors hover:bg-surface-hover focus-ring-inset md:h-11 md:text-body"
+              >
+                <WorkspaceTile workspace={workspace} />
+                <span className="min-w-0 flex-1 truncate">{workspace.slug}</span>
+                <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
 }
 
 function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string; onAuthError: (error: AuthError) => void; unified: boolean }) {

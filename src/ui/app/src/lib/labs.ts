@@ -20,16 +20,16 @@
  * it while it is on in at least one workspace in scope; the top bar draws its stage tag beside
  * the page's name; on All workspaces with the flag on in some workspaces a slim line names the
  * ones left out; and a link to it while it is off renders the locked state in place, never a
- * redirect. A gated view is never one of the rail's top zone or the phone's tab bar
- * (`TOP_VIEWS`, `TAB_VIEWS`): those rows are fixed, and a tab that comes and goes moves the
- * others under a thumb.
+ * redirect. A gated view is never one of the phone's tabs, even while its experiment is on: a tab
+ * that comes and goes moves the others under a thumb. So any view may be gated but Inbox, which
+ * always leads the tabs.
  *
  * The view's own duty: on All workspaces it shows only the workspaces where its experiment is
  * on. `useGatedWorkspaces()` answers them (null when nothing is narrowed); the line under the
  * top bar promises the rest are not shown.
  */
 import { createContext, use, useMemo } from "react";
-import { ALL_WORKSPACES_VIEWS, TAB_VIEWS, TOP_VIEWS, currentWorkspace, useSessionNav, viewControls, viewOffered, type ViewControls, type ViewName, type WorkspaceScope } from "./session";
+import { ALL_WORKSPACES_VIEWS, currentWorkspace, navOrder, tabViews, useSessionNav, viewControls, viewOffered, type ViewControls, type ViewName, type WorkspaceScope } from "./session";
 import type { Bootstrap } from "./types";
 
 /** `Bootstrap.labs`: effective values, `id -> on`, for this computer and each workspace served. */
@@ -59,10 +59,11 @@ export function viewGates(): Partial<Record<ViewName, ViewGateEntry>> {
   return { ...VIEW_GATES };
 }
 
-/** The table's rules: a gated view is not on the rail's fixed top zone or the phone's tab bar. Throws naming the entry. */
+/** The table's rule: a gated view is not one of the phone's tabs, which only Inbox can break (`tabViews`). Throws naming the entry. */
 export function assertViewGatesConsistent(gates: Partial<Record<ViewName, ViewGateEntry>> = VIEW_GATES): void {
+  const tabs = tabViews(navOrder(), (view) => gates[view] === undefined);
   for (const view of Object.keys(gates) as ViewName[]) {
-    if (TOP_VIEWS.includes(view) || TAB_VIEWS.includes(view)) throw new Error(`labs: view "${view}" is on the rail's top zone or the tab bar and cannot be gated`);
+    if (tabs.includes(view)) throw new Error(`labs: view "${view}" is always on the phone's tab bar and cannot be gated`);
   }
 }
 

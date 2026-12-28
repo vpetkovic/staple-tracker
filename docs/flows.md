@@ -47,7 +47,7 @@ that has one to send waits until the service is upgraded.
 
 ## 1. Start from Staple's own flow
 
-Open **Flows** at the foot of the rail. With no flow of your own, it draws **Staple default**:
+Open **Flows**, under *Queue* in the rail. With no flow of your own, it draws **Staple default**:
 claimed, worked, reviewed, done. That is how Staple works without a flow. It is protected, so you
 cannot edit or remove it. Open a stage, press **Duplicate to edit**, call the copy *Build and
 review* and leave **Applies to** at *Nothing yet*.

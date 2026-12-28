@@ -106,29 +106,28 @@ const HUB: Partial<StapleSession> = {
   ],
 };
 
-/** The records zone of a rail: the `data-nav-item` ids in it, in order. */
-function records(markup: string): string[] {
-  const zone = /<ul[^>]*data-nav-group="views"[\s\S]*?<\/ul>(?=\s*<\/div>)/.exec(markup)?.[0] ?? "";
-  return [...zone.matchAll(/data-nav-item="([^"]+)"/g)].map((match) => match[1]!);
-}
+/** A rail's rows, in order, by view. */
+const rowsOf = (markup: string) => [...markup.matchAll(/data-nav-item="view:([^"]+)"/g)].map((match) => match[1]!);
+/** The rows with the workflow on: the rail without it, less Graph. */
+const UNIFIED_ROWS = ["attention", "tree", "plan", "milestones", "autopilot", "queue", "flows"];
 
 describe("the full rail with the unified workflow on", () => {
-  it("has exactly Tasks, Features and Milestones in its Work zone, on one workspace and on All workspaces", () => {
-    expect(records(rail())).toEqual(["view:tree", "view:plan", "view:milestones"]);
-    // All workspaces reads planning for no workspace; Features is still one of the three kinds of work.
-    expect(records(rail(HUB))).toEqual(["view:tree", "view:plan", "view:milestones"]);
+  it("moves no row: the rail with it off, less Graph, on one workspace and on All workspaces, at either width", () => {
+    expect(rowsOf(rail())).toEqual([...UNIFIED_ROWS, "budget", "analytics"]);
+    expect(rowsOf(rail(HUB))).toEqual([...UNIFIED_ROWS, "workspaces", "budget", "analytics"]);
+    for (const draw of [rail, narrow]) {
+      for (const over of [{}, HUB]) expect(rowsOf(draw(over))).toEqual(rowsOf(draw({ ...over, labs: OFF })).filter((view) => view !== "graph"));
+    }
     const markup = rail();
     expect(markup).toMatch(/data-nav-item="view:plan"[^>]*>[\s\S]*?Features<\/span>/);
     expect(markup).not.toContain('data-nav-item="view:graph"');
     expect(markup).not.toContain(">Plan</span>");
   });
 
-  it("keeps Now and the foot exactly as they are", () => {
+  it("keeps what agents do and the foot exactly as they are", () => {
     const on = rail();
     const off = rail({ labs: OFF });
-    const zone = (markup: string, id: string) => /<ul[^>]*data-nav-group="(top|machine)"[\s\S]*?<\/ul>/g.exec(markup.slice(markup.indexOf(`data-nav-group="${id}"`) - 40))?.[0];
-    expect(zone(on, "top")).toEqual(zone(off, "top"));
-    expect(on.slice(on.indexOf('data-nav-group="machine"'))).toEqual(off.slice(off.indexOf('data-nav-group="machine"')));
+    expect(on.slice(on.indexOf('data-nav-group="agents"'))).toEqual(off.slice(off.indexOf('data-nav-group="agents"')));
   });
 
   it("lists no projects and no New project under Tasks: projects are a filter of Tasks", () => {
@@ -173,9 +172,9 @@ describe("the full rail with the unified workflow on", () => {
 });
 
 describe("the narrow rail with the unified workflow on", () => {
-  it("has the same three icons and names how many features are in progress", () => {
+  it("has the full rail's rows and names how many features are in progress", () => {
     const markup = narrow({}, { features: [feature("Search", 50), feature("Exports", 0)], more: 3 });
-    expect(records(markup)).toEqual(["view:tree", "view:plan", "view:milestones"]);
+    expect(rowsOf(markup)).toEqual([...UNIFIED_ROWS, "budget", "analytics"]);
     // Every started feature counts, the listed ones and the ones folded into "n more".
     expect(markup).toContain('aria-label="Features, 5 in progress"');
     expect(markup).not.toContain("data-nav-features");
@@ -288,34 +287,31 @@ describe("the phone with the unified workflow on", () => {
     expect(tabs("graph", false)).toMatch(/data-view-tab="more"[^>]*aria-current="page"/);
   });
 
-  it("lists Features (with up to three in progress) and Milestones, then This computer, and no Projects", () => {
+  it("leads More with up to three features in progress, then the pages that are not tabs, and no Projects", () => {
     const started = { features: [0, 1, 2, 3].map((i) => feature(`Feature ${i}`, 10)), more: 0 };
+    const views = (markup: string) => [...markup.matchAll(/data-more-view="([^"]+)"/g)].map((match) => match[1]);
     const markup = sheet({}, started);
-    const views = [...markup.matchAll(/data-more-view="([^"]+)"/g)].map((match) => match[1]);
     // One workspace's page: Workspaces is the page for every workspace's (`ALL_WORKSPACES_VIEWS`).
-    expect(views).toEqual(["plan", "milestones", "flows", "budget", "analytics"]);
-    expect([...sheet(HUB).matchAll(/data-more-view="([^"]+)"/g)].map((match) => match[1])).toEqual(["plan", "milestones", "flows", "workspaces", "budget", "analytics"]);
-    expect(markup).toMatch(/data-more-view="plan"[\s\S]*?Features<\/span>/);
+    expect(views(markup)).toEqual(["autopilot", "queue", "flows", "budget", "analytics"]);
+    expect(views(sheet(HUB))).toEqual(["autopilot", "queue", "flows", "workspaces", "budget", "analytics"]);
+    expect(markup).toContain(">Features in progress</h3>");
     expect(markup.match(/data-more-feature=/g)).toHaveLength(3);
     // A sheet row shows the whole title, cut by CSS, never at a colon.
     const long = sheet({}, { features: [feature("Billing: invoices and refunds", 25)], more: 0 });
     expect(long).toMatch(/data-more-feature="[^"]+"[^>]*title="Billing: invoices and refunds"/);
     expect(long).toContain('<span class="truncate">Billing: invoices and refunds</span>');
-    expect(markup.indexOf("data-more-feature")).toBeGreaterThan(markup.indexOf('data-more-view="plan"'));
-    expect(markup.indexOf("data-more-feature")).toBeLessThan(markup.indexOf('data-more-view="milestones"'));
+    expect(markup.lastIndexOf("data-more-feature")).toBeLessThan(markup.indexOf('data-more-view="autopilot"'));
     expect(markup).not.toContain('data-more-section="projects"');
-    expect(markup).not.toContain('data-more-view="graph"');
     expect(markup).toContain('data-more-section="machine"');
-    // Off, the same session lists Graph, Plan and the projects.
+    // Off, the same session lists Graph before them, and the projects.
     const off = sheet({ labs: OFF }, started);
-    expect(off).toContain('data-more-view="graph"');
+    expect(views(off)).toEqual(["graph", "autopilot", "queue", "flows", "budget", "analytics"]);
     expect(off).toContain('data-more-section="projects"');
     expect(off).not.toContain("data-more-feature");
   });
 
-  it("lists Features on All workspaces too, with each feature's workspace", () => {
+  it("names each feature's workspace on All workspaces", () => {
     const markup = sheet(HUB, { features: [feature("Search", 0, "globex")], more: 0 });
-    expect(markup).toContain('data-more-view="plan"');
     expect(markup).toMatch(/data-more-feature="[^"]+"[\s\S]*?>globex<\/span>/);
   });
 });

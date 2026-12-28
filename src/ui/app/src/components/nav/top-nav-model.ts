@@ -1,16 +1,18 @@
 /**
- * What the rail's two top rows and the phone's tab bar say, as pure functions of the page's
+ * What the rail's Inbox and Autopilot rows and the phone's tabs say, as pure functions of the page's
  * reads: the Inbox badge (`lib/attention.ts` `useInboxBadge`) and the live runs
  * (`lib/runs.ts` `useRuns`). Every fact comes from those reads and `lib/run-text.ts`; this
  * file only decides how the navigation words and marks them, so it is tested without a DOM.
  */
 import { liveStateText, type RunTone } from "@/lib/run-text";
-import { FOOT_VIEWS, TAB_VIEWS, UNLISTED_VIEWS, VIEWS, WORKSPACE_FOOT_VIEWS, isMachineView, type ViewName } from "@/lib/session";
+import { navOrder, tabViews, type ViewName } from "@/lib/session";
 import type { InboxBadge } from "@/lib/attention";
-import { WORK_VIEWS, featuresOffered, navOwnerOf } from "@/lib/unified-views";
+import { viewGateFor } from "@/lib/labs";
+import { navOwnerOf, tasksLensOf } from "@/lib/unified-views";
 import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
+import { navGroup, type NavGroup } from "./nav-model";
 
-// ---------------------------------------------------------------- the rail's top rows
+// ---------------------------------------------------------------- the rail's Inbox and Autopilot
 
 /** What the Inbox row shows after its label: the count, a dot for what is new, and the spoken form. */
 export function inboxRowMark(badge: InboxBadge): { count: string | null; fresh: boolean; spoken: string } {
@@ -25,7 +27,7 @@ export function inboxMarkWords(badge: InboxBadge): string | null {
   return `${badge.waiting} waiting${badge.unseen > 0 ? `, ${badge.unseen} new` : ""}`;
 }
 
-/** "2 live" beside Autopilot; nothing while no run is live. */
+/** "2 live" beside Autopilot, `live` being the live items (`liveRunItems`) wherever it is said; nothing while no run is live. */
 export function autopilotLiveText(live: number): string | null {
   return live > 0 ? `${live} live` : null;
 }
@@ -69,14 +71,11 @@ export function runSubRowLabel(entry: Pick<RunEntry, "run" | "decision" | "issue
 }
 
 /**
- * Which top row is the page: the Inbox, a live run's own sub-row, or the Autopilot row on
- * the run list and on a run not listed under it (an ended one, or one folded into "n more").
- * Returns the row's `data-nav-item` id, `run:<id>` for a sub-row, or null.
+ * The run whose own sub-row is the page, or null: any other view, the run list, and a run not
+ * listed under Autopilot (an ended one, or one folded into "n more"), where the Autopilot row is.
  */
-export function currentTopRow(view: ViewName, run: string | null, shownRunIds: readonly string[]): string | null {
-  if (view === "attention") return "view:attention";
-  if (view !== "autopilot") return null;
-  return run !== null && shownRunIds.includes(run) ? `run:${run}` : "view:autopilot";
+export function currentRunRow(view: ViewName, run: string | null, shownRunIds: readonly string[]): string | null {
+  return view === "autopilot" && run !== null && shownRunIds.includes(run) ? run : null;
 }
 
 /** The minimal shape of a click a sub-row's link receives. */
@@ -118,39 +117,33 @@ export function liveDotTone(live: readonly Pick<RunEntry, "run" | "decision">[])
 }
 
 export function autopilotTabLabel(live: number): string {
-  if (live === 0) return "Autopilot";
-  return `Autopilot, ${live} ${live === 1 ? "run" : "runs"} live`;
+  return ["Autopilot", autopilotLiveText(live)].filter(Boolean).join(", ");
 }
 
-/** More is the page when the view is not one of the four tabs (the Graph lens of Tasks is the Tasks tab while the unified workflow is on). */
-export function moreIsCurrent(view: ViewName, unified = false): boolean {
-  return !TAB_VIEWS.includes(navOwnerOf(view, unified));
+/** No view left out: what the tabs and the More sheet are given when nothing in scope is hidden. */
+const NONE_HIDDEN: ReadonlySet<ViewName> = new Set();
+
+/**
+ * The phone's tabs before More (`tabViews`), from the views offered here: not one hidden in this
+ * scope (`hidden`, `lib/labs.ts`), not Graph while it is a lens of Tasks, and never one behind a
+ * Labs experiment, whose coming and going would move the others under a thumb.
+ */
+export function phoneTabs(hidden: ReadonlySet<ViewName> = NONE_HIDDEN, unified = false): readonly ViewName[] {
+  return tabViews(navOrder(), (view) => !hidden.has(view) && viewGateFor(view) === undefined && tasksLensOf(view, unified) === null);
+}
+
+/** More is the page when the view is not one of the tabs (the Graph lens of Tasks is the Tasks tab while the unified workflow is on). */
+export function moreIsCurrent(view: ViewName, tabs: readonly ViewName[], unified = false): boolean {
+  return !tabs.includes(navOwnerOf(view, unified));
 }
 
 /**
- * What the More sheet lists: every view not on the bar, the machine's under "This computer". Plan
- * only while planning is on; a view behind a Labs experiment only while it is on in at least one
- * workspace in scope (`hidden`, `lib/labs.ts`). While the unified workflow is on (`unified`), the
- * first group is the two kinds of work not on the bar, Features and Milestones (Graph is a lens of
- * Tasks), then Flows, and Features is listed on All workspaces too.
+ * What the More sheet lists, in the rail's order: the workspace's pages that are not tabs, then the
+ * machine's under "This computer" (`foot` under Integrations, as on the rail). A view behind a Labs
+ * experiment only while it is on in at least one workspace in scope (`hidden`, `lib/labs.ts`).
  */
-export function moreSheetViews(
-  planningEnabled: boolean | undefined,
-  hidden: ReadonlySet<ViewName> = new Set(),
-  unified: { allWorkspaces: boolean } | null = null,
-): { views: ViewName[]; machine: ViewName[]; foot: ViewName[] } {
-  const plan = featuresOffered({ planningEnabled, allWorkspaces: unified?.allWorkspaces ?? false }, unified !== null);
-  const rest = VIEWS.filter(
-    (view) =>
-      !TAB_VIEWS.includes(view) &&
-      !UNLISTED_VIEWS.includes(view) &&
-      (view !== "plan" || plan) &&
-      (unified === null || isMachineView(view) || WORK_VIEWS.includes(view) || WORKSPACE_FOOT_VIEWS.includes(view)) &&
-      !hidden.has(view),
-  );
-  const machine = rest.filter(isMachineView);
-  // As on the rail: the machine's views, Integrations, then what reads every workspace (`FOOT_VIEWS`).
-  // The kinds of work in the rail's order (Features, then Milestones) while the unified workflow is on.
-  const views = unified === null ? rest.filter((view) => !isMachineView(view)) : [...WORK_VIEWS, ...WORKSPACE_FOOT_VIEWS].filter((view) => rest.includes(view));
-  return { views, machine: machine.filter((view) => !FOOT_VIEWS.includes(view)), foot: machine.filter((view) => FOOT_VIEWS.includes(view)) };
+export function moreSheetViews(hidden: ReadonlySet<ViewName> = NONE_HIDDEN, unified = false): { views: ViewName[]; machine: ViewName[]; foot: ViewName[] } {
+  const tabs = phoneTabs(hidden, unified);
+  const listed = (...ids: NavGroup["id"][]) => ids.flatMap((id) => navGroup(id, unified).items.map((entry) => entry.view)).filter((view) => !hidden.has(view) && !tabs.includes(view));
+  return { views: listed("work", "agents"), machine: listed("machine"), foot: listed("foot") };
 }

@@ -149,9 +149,8 @@ export function readShellUrl(search: string): ShellUrlState | null {
  * order is fixed (ws, view, then the filters in registry order) so the same state always
  * produces the same string, which is what lets the caller skip a no-op `replaceState`.
  */
-export function withShellState(href: string, state: ShellUrlState, options: { planningEnabled?: boolean; unifiedWorkflow?: boolean } = {}): string {
-  // Only a resolved OFF flag rewrites a deep link; preserve it while bootstrap is loading.
-  const view = state.view === "plan" && options.planningEnabled === false ? "tree" : state.view;
+export function withShellState(href: string, state: ShellUrlState, options: { unifiedWorkflow?: boolean } = {}): string {
+  const { view } = state;
   const url = new URL(href);
   const params = url.searchParams;
   const before = viewFromSlug(params.get(URL_PARAMS.view));

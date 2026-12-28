@@ -30,7 +30,7 @@
  *   THE CONTENT HEADER — the view's name, large, and its controls as 44px icon buttons.
  *   THE QUICK FILTERS — one sideways-scrolling row (FilterChips), the page's one controls line:
  *     Tasks' List | Graph (unified workflow) and the list's Mine | All lead it.
- *   A BOTTOM TAB BAR — Inbox, Autopilot, Queue, Tasks, and More: a sheet with the rest of
+ *   A BOTTOM TAB BAR — Inbox, Tasks, Plan, Milestones, and More: a sheet with the rest of
  *     the rail (the other views, the projects, this computer). It is the phone's one menu,
  *     on the home-indicator safe area (`components/nav/ViewTabBar.tsx` argues the pattern).
  *
@@ -85,7 +85,7 @@ import { NavRail } from "@/components/nav/NavRail";
 import { ViewTabBar } from "@/components/nav/ViewTabBar";
 import { useFlowsEditing } from "@/lib/flows-place";
 import { FlowsWorkspaceMenu } from "./nav/FlowsWorkspaceMenu";
-import { WorkspaceSwitcher, WorkspaceTile } from "@/components/nav/WorkspaceSwitcher";
+import { WorkspaceSwitcher } from "@/components/nav/WorkspaceSwitcher";
 import { railKeyAction } from "@/components/nav/nav-model";
 import { useRailMode, type RailMode } from "@/components/nav/rail-mode";
 import { Button } from "@/components/ui/button";
@@ -171,11 +171,11 @@ export function TopBar({
   // A feature's or a milestone's page (unified workflow): the crumb is the page it belongs to, the name is the record.
   const record = useRecordPage();
   const toggleLabel = railMode === "full" ? "Collapse navigation" : "Expand navigation";
-  // Flows belongs to a workspace and its row sits with the computer's: the bar always says which.
   const flows = session.view === "flows";
   // Editing one, the page's primary action is Publish, and its verbs stand where New task does.
   const editing = useFlowsEditing() && flows;
-  const crumb = machine || flows || railMode === "narrow";
+  // Flows draws one workspace: on All workspaces the crumb says which, and chooses it, at either width.
+  const crumb = machine || railMode === "narrow" || (flows && isAllWorkspaces(session));
   const sync = <CloudStrip report={cloud} hub={hubCloud} onSyncNow={onSyncNow} />;
   // The list the rail's mark already reads (one read per list version): is it empty?
   const listed = useWorkspaceList({ hub: session.mode === "hub", registryVersion: session.registryVersion });
@@ -213,11 +213,10 @@ export function TopBar({
         ) : !crumb ? null : flows && isAllWorkspaces(session) ? (
           <FlowsWorkspaceMenu />
         ) : session.mode === "hub" ? (
-          <WorkspaceSwitcher variant="crumb" tile={flows} />
+          <WorkspaceSwitcher variant="crumb" />
         ) : (
           // One workspace, nothing to switch to: its name, as words, not a menu of one.
-          <span data-scope-name className={cn("truncate text-body text-text-secondary", flows && "flex items-center gap-1.5 font-medium text-foreground")}>
-            {flows ? <WorkspaceTile workspace={currentWorkspace(session)} small /> : null}
+          <span data-scope-name className="truncate text-body text-text-secondary">
             {scopeName(session)}
           </span>
         )}

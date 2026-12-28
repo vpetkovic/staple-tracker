@@ -80,9 +80,11 @@ describe("a view behind an experiment", () => {
     expect(() => registerViewGate("graph", "retract")).toThrow(/already gated/);
   });
 
-  it("refuses a gate on the rail's fixed top zone or the phone's tab bar", () => {
-    for (const view of ["attention", "autopilot", "queue", "tree"] as const) expect(() => registerViewGate(view, "retract")).toThrow(/top zone or the tab bar/);
-    expect(viewGateFlag("queue")).toBeUndefined();
+  it("refuses a gate on Inbox alone: it always leads the phone's tabs, and any other gated view is passed over for one", () => {
+    expect(() => registerViewGate("attention", "retract")).toThrow(/always on the phone's tab bar/);
+    expect(viewGateFlag("attention")).toBeUndefined();
+    for (const view of ["tree", "plan", "autopilot", "queue"] as const) undo.push(registerViewGate(view, "retract"));
+    expect(viewGateFlag("tree")).toBe("retract");
   });
 
   it("says a computer experiment is this computer's even with no map", () => {

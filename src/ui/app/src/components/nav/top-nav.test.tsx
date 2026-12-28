@@ -1,14 +1,18 @@
 /**
- * The rail's first zone (Inbox, Autopilot, Queue), the phone's five tabs and the More sheet's
- * views, rendered to markup from given reads: the parts are presentational, so what a test
- * hands them is all they show.
+ * The rail's Inbox mark and Autopilot row, the phone's five tabs and the More sheet's views,
+ * rendered to markup from given reads: the parts are presentational, so what a test hands them is
+ * all they show.
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ViewName } from "@/lib/session";
-import type { RunEntry } from "@/lib/types";
-import { RailTopRows } from "./NavRail";
+import { registerViewGate } from "@/lib/labs";
+import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
+import { RunsContext, buildRunsState } from "@/lib/runs";
+import type { RailFeature } from "@/lib/started-features";
+import { InboxRowMark, RailAutopilotRow } from "./NavRail";
 import { MoreSheetRows, ViewTabs } from "./ViewTabBar";
+import { navGroup } from "./nav-model";
 
 const noop = () => {};
 
@@ -39,12 +43,14 @@ function run(id: string, over: { state?: "active" | "paused"; ticket?: string; w
   } as unknown as RunEntry;
 }
 
-const rows = (over: Partial<Parameters<typeof RailTopRows>[0]> = {}) =>
+const AUTOPILOT = navGroup("agents").items.find((entry) => entry.view === "autopilot")!;
+
+const rows = (over: Partial<Parameters<typeof RailAutopilotRow>[0]> = {}) =>
   renderToStaticMarkup(
-    <RailTopRows
+    <RailAutopilotRow
+      entry={AUTOPILOT}
       view="tree"
       run={null}
-      badge={{ waiting: 0, unseen: 0 }}
       live={[]}
       showWorkspace={false}
       hrefFor={(id) => `/?view=autopilot&run=${id}`}
@@ -57,7 +63,19 @@ const rows = (over: Partial<Parameters<typeof RailTopRows>[0]> = {}) =>
 /** The opening tag of the element carrying `hook`. */
 const tag = (markup: string, hook: string) => new RegExp(`<[a-z]+[^>]*${hook}[^>]*>`).exec(markup)?.[0] ?? "";
 
-describe("the rail's top rows", () => {
+describe("the rail's Inbox mark", () => {
+  it("is the count and a new dot from the badge, in words for a screen reader", () => {
+    const mark = (waiting: number, unseen: number) => renderToStaticMarkup(<InboxRowMark badge={{ waiting, unseen }} />);
+    const markup = mark(28, 2);
+    expect(markup).toMatch(/data-nav-inbox-count="true">28</);
+    expect(markup).toContain("data-nav-inbox-new");
+    expect(markup).toContain('<span class="sr-only">, 28 waiting, 2 new</span>');
+    expect(mark(28, 0)).not.toContain("data-nav-inbox-new");
+    expect(mark(0, 0)).toBe("");
+  });
+});
+
+describe("the rail's Autopilot row", () => {
   it("keeps both worker links under one milestone, even across the rail cutoff", () => {
     const a = run("a", { ticket: "APP-8" });
     const b = run("b", { state: "paused" });
@@ -72,30 +90,6 @@ describe("the rail's top rows", () => {
     expect(html).toMatch(/>builder<.*>APP-8<.*>writer<.*>Paused</);
     expect(tag(html, 'data-nav-run="b"')).toContain('aria-current="true"');
     expect(tag(html, 'data-nav-run="b"')).toContain("run=b");
-  });
-
-  it("are an unlabelled list of Inbox, Autopilot and Queue, Queue directly after Autopilot's runs", () => {
-    const markup = rows({ live: [run("a")] });
-    expect(tag(markup, 'data-nav-group="top"')).toContain('aria-label="Inbox, Autopilot and Queue"');
-    expect(markup).not.toContain("aria-expanded");
-    const at = (hook: string) => markup.indexOf(hook);
-    expect(at('data-nav-item="view:attention"')).toBeLessThan(at('data-nav-item="view:autopilot"'));
-    expect(at('data-nav-item="view:autopilot"')).toBeLessThan(at('data-nav-run="a"'));
-    expect(at('data-nav-run="a"')).toBeLessThan(at('data-nav-item="view:queue"'));
-    // Queue carries no mark of its own.
-    expect(/<button[^>]*data-nav-item="view:queue"[\s\S]*?<\/button>/.exec(markup)?.[0]).not.toContain("tabular-nums");
-  });
-
-  it("give the Inbox its count and a new dot from the badge, in words for a screen reader", () => {
-    const markup = rows({ badge: { waiting: 28, unseen: 2 } });
-    expect(markup).toMatch(/data-nav-inbox-count="true">28</);
-    expect(markup).toContain("data-nav-inbox-new");
-    expect(markup).toContain('<span class="sr-only">, 28 waiting, 2 new</span>');
-    const seen = rows({ badge: { waiting: 28, unseen: 0 } });
-    expect(seen).not.toContain("data-nav-inbox-new");
-    const none = rows({ badge: { waiting: 0, unseen: 0 } });
-    expect(none).not.toContain("data-nav-inbox-count");
-    expect(none).not.toContain("sr-only");
   });
 
   it("say how many runs are live and list each, folding a fifth and later into 'n more'", () => {
@@ -143,15 +137,13 @@ describe("the rail's top rows", () => {
     expect(tag(rows({ live: one }), 'data-nav-run="a"')).toContain('aria-label="Run a, Working, EXE-1"');
   });
 
-  it("mark the Inbox, Autopilot or Queue as the page", () => {
+  it("is the page on the run list and on a run not listed under it, and on no other view", () => {
     const live = [run("a"), run("b")];
-    const current = (view: ViewName, at: string | null) =>
-      [...rows({ view, run: at, live }).matchAll(/(data-nav-(?:item|run)="[^"]+") aria-current="page"/g)].map((match) => match[1]);
-    expect(current("attention", null)).toEqual(['data-nav-item="view:attention"']);
-    expect(current("autopilot", null)).toEqual(['data-nav-item="view:autopilot"']);
-    expect(current("autopilot", "ended")).toEqual(['data-nav-item="view:autopilot"']);
-    expect(current("queue", null)).toEqual(['data-nav-item="view:queue"']);
-    expect(current("tree", null)).toEqual([]);
+    const current = (view: ViewName, at: string | null) => /data-nav-item="view:autopilot" aria-current="page"/.test(rows({ view, run: at, live }));
+    expect(current("autopilot", null)).toBe(true);
+    expect(current("autopilot", "ended")).toBe(true);
+    expect(current("queue", null)).toBe(false);
+    expect(current("attention", null)).toBe(false);
   });
 
   it("give the one highlight to a live run open on the Autopilot page, Autopilot keeping only its tone", () => {
@@ -176,16 +168,22 @@ const tabs = (over: Partial<Parameters<typeof ViewTabs>[0]> = {}) =>
   renderToStaticMarkup(<ViewTabs view="tree" waiting={0} live={0} liveTone={null} moreOpen={false} onSelect={noop} onMore={noop} {...over} />);
 
 describe("the phone's tab bar", () => {
-  it("has five tabs: Inbox, Autopilot, Queue, Tasks, More", () => {
-    expect([...tabs().matchAll(/data-view-tab="([^"]+)"/g)].map((match) => match[1])).toEqual(["attention", "autopilot", "queue", "tree", "more"]);
+  /** Each tab's id and the name under its icon, in order. */
+  const named = (markup: string) => [...markup.matchAll(/data-view-tab="([^"]+)"[\s\S]*?<span class="max-w-full[^"]*">([^<]+)</g)].map((match) => `${match[1]}:${match[2]}`);
+
+  it("has five tabs: Inbox, Tasks, Plan, Milestones, More", () => {
+    expect(named(tabs())).toEqual(["attention:Inbox", "tree:Tasks", "plan:Plan", "milestones:Milestones", "more:More"]);
+  });
+
+  it("keeps every tab in its place while the unified workflow is on, Plan named Features", () => {
+    expect(named(tabs({ unified: true }))).toEqual(["attention:Inbox", "tree:Tasks", "plan:Features", "milestones:Milestones", "more:More"]);
   });
 
   it("outlines the current tab in Highlight under forced colours, and keeps its marks coloured", () => {
-    const markup = tabs({ view: "queue", waiting: 3, live: 1, liveTone: "ok" });
-    const pill = /<button[^>]*data-view-tab="queue"[^>]*><span[^>]*>/.exec(markup)?.[0] ?? "";
+    const markup = tabs({ view: "plan", waiting: 3 });
+    const pill = /<button[^>]*data-view-tab="plan"[^>]*><span[^>]*>/.exec(markup)?.[0] ?? "";
     expect(pill).toContain("forced-colors:outline-[Highlight]");
     expect(/<button[^>]*data-view-tab="tree"[^>]*><span[^>]*>/.exec(markup)?.[0]).not.toContain("forced-colors:outline");
-    expect(tag(markup, "data-view-tab-live")).toContain("forced-color-adjust-none");
     expect(tag(markup, "data-view-tab-badge")).toContain("forced-color-adjust-none");
   });
 
@@ -206,12 +204,20 @@ describe("the phone's tab bar", () => {
     expect(tabs({ waiting: 140 })).toMatch(/data-view-tab-badge="true"[^>]*>99\+</);
   });
 
-  it("dots Autopilot in the tone it is given while a run is live", () => {
-    expect(tabs()).not.toContain("data-view-tab-live");
-    const ok = tabs({ live: 2, liveTone: "ok" });
+  it("draws on a tab the mark its view has: Autopilot's live dot with the rail's count, Flows' waiting dot", () => {
+    // An order that leaves only what agents do: nothing in the first group is offered here.
+    const agents = { hidden: new Set<ViewName>(["tree", "plan", "milestones", "graph"]) };
+    expect(named(tabs(agents)).slice(0, 4)).toEqual(["attention:Inbox", "autopilot:Autopilot", "queue:Queue", "flows:Flows"]);
+    const quiet = tabs(agents);
+    expect(quiet).not.toContain("data-view-tab-live");
+    expect(quiet).not.toContain("data-view-tab-flows");
+    const ok = tabs({ ...agents, live: 2, liveTone: "ok", flows: "1 needs you" });
     expect(tag(ok, "data-view-tab-live")).toContain("--plain-ok-fg");
-    expect(tag(ok, 'data-view-tab="autopilot"')).toContain('aria-label="Autopilot, 2 runs live"');
-    expect(tag(tabs({ live: 1, liveTone: "tight" }), "data-view-tab-live")).toContain("--plain-tight-fg");
+    expect(tag(ok, "data-view-tab-live")).toContain("forced-color-adjust-none");
+    expect(tag(ok, 'data-view-tab="autopilot"')).toContain('aria-label="Autopilot, 2 live"');
+    expect(tag(ok, "data-view-tab-flows")).toContain("--status-task-in_review");
+    expect(tag(ok, 'data-view-tab="flows"')).toContain('aria-label="Flows, 1 needs you"');
+    expect(tag(tabs({ ...agents, live: 1, liveTone: "tight" }), "data-view-tab-live")).toContain("--plain-tight-fg");
   });
 
   it("marks More as the page on a view outside the bar, and says it opens a dialog", () => {
@@ -222,24 +228,61 @@ describe("the phone's tab bar", () => {
     expect(more).toContain('aria-haspopup="dialog"');
     expect(more).toContain('aria-expanded="false"');
     expect(tag(tabs({ moreOpen: true }), 'data-view-tab="more"')).toContain('aria-expanded="true"');
-    expect(tag(tabs({ view: "queue" }), 'data-view-tab="queue"')).toContain('aria-current="page"');
-    expect(tag(tabs({ view: "queue" }), 'data-view-tab="more"')).not.toContain("aria-current");
+    expect(tag(tabs({ view: "queue" }), 'data-view-tab="more"')).toContain('aria-current="page"');
+    expect(tag(tabs({ view: "plan" }), 'data-view-tab="plan"')).toContain('aria-current="page"');
+    expect(tag(tabs({ view: "plan" }), 'data-view-tab="more"')).not.toContain("aria-current");
   });
 });
 
 describe("the More sheet's views", () => {
-  const sheet = (view: ViewName, planningEnabled: boolean) => renderToStaticMarkup(<MoreSheetRows view={view} planningEnabled={planningEnabled} onChoose={noop} />);
+  const sheet = (over: Partial<Parameters<typeof MoreSheetRows>[0]> = {}, live: readonly RunEntry[] = [], groups: readonly MilestoneRunGroup[] = []) =>
+    renderToStaticMarkup(
+      <RunsContext value={buildRunsState([...live], undefined, null, undefined, groups)}>
+        <MoreSheetRows view="tree" onChoose={noop} {...over} />
+      </RunsContext>,
+    );
+  const listed = (markup: string) => [...markup.matchAll(/data-more-(?:view|feature)="([^"]+)"/g)].map((match) => match[1]);
+  const features: RailFeature[] = ["one", "two", "three", "four"].map((ref) => ({ workspace: "acme", ref, title: `Feature ${ref}`, percent: 25 }) as RailFeature);
 
-  it("lists the workspace's other views first, with no label, the current one marked", () => {
-    const markup = sheet("milestones", true);
-    // Estimates is a lens of Analytics now, so it is not listed.
-    expect([...markup.matchAll(/data-more-view="([^"]+)"/g)].map((match) => match[1])).toEqual(["graph", "milestones", "plan", "flows"]);
+  it("lists the workspace's pages that are not tabs in the rail's order, with no label, the current one marked", () => {
+    const markup = sheet({ view: "queue" });
+    expect(listed(markup)).toEqual(["graph", "autopilot", "queue", "flows"]);
     expect(markup).not.toContain("<h3");
-    expect(markup).toMatch(/data-more-view="milestones" aria-current="page"/);
+    expect(markup).toMatch(/data-more-view="queue" aria-current="page"/);
     expect(markup.match(/ aria-current="/g)).toHaveLength(1);
   });
 
-  it("hides Plan while planning is off", () => {
-    expect(sheet("graph", false)).not.toContain('data-more-view="plan"');
+  it("leads with the features in progress under their own label while Features is a tab, at most three", () => {
+    const markup = sheet({ unified: { allWorkspaces: false }, features });
+    expect(markup).toContain(">Features in progress</h3>");
+    expect(listed(markup)).toEqual(["one", "two", "three", "autopilot", "queue", "flows"]);
+    // None in progress: no label over nothing.
+    expect(sheet({ unified: { allWorkspaces: false } })).not.toContain("<h3");
+    // Features offered nowhere in scope: it is no tab, and nothing of it is listed.
+    expect(sheet({ unified: { allWorkspaces: false }, features, hidden: new Set<ViewName>(["plan"]) })).not.toMatch(/<h3|data-more-feature/);
+  });
+
+  it("marks Tasks on its Graph lens where Tasks is not a tab", () => {
+    const remove = registerViewGate("tree", "fixture");
+    try {
+      const markup = sheet({ view: "graph", unified: { allWorkspaces: false } });
+      expect(markup).toMatch(/data-more-view="tree" aria-current="page"/);
+      expect(markup.match(/ aria-current="/g)).toHaveLength(1);
+    } finally {
+      remove();
+    }
+  });
+
+  it("says on Autopilot's row what the rail says: one scope worked by three agents is 1 live", () => {
+    const workers = ["a", "b", "c"].map((id) => run(id));
+    for (const entry of workers) entry.run.scope = { kind: "milestone", issueId: "release", identifier: "APP-7" };
+    const mark = /data-nav-autopilot-live="true"[^>]*><span[^>]*data-run-dot="ok"[^>]*><\/span>1 live</;
+    expect(/data-more-view="autopilot"[\s\S]*?<\/button>/.exec(sheet({}, workers))?.[0]).toMatch(mark);
+    expect(rows({ live: workers })).toMatch(mark);
+    // A milestone shared across workspaces is one too, and its runs are not counted again.
+    const apart = ["x", "y"].map((id) => run(id));
+    const shared = { groupKey: "repo:m-1", state: "active", startedAt: "2026-11-26T12:00:00.000Z", milestone: { title: "Spring release", identifier: "APP-7" }, workspaces: [], tiles: { atWork: 3 }, runs: apart.map((entry) => ({ runId: entry.run.id, currentTicket: null })) } as unknown as MilestoneRunGroup;
+    expect(/data-more-view="autopilot"[\s\S]*?<\/button>/.exec(sheet({}, [...apart, run("d")], [shared]))?.[0]).toMatch(/>2 live</);
+    expect(sheet()).not.toContain("data-nav-autopilot-live");
   });
 });

@@ -112,7 +112,7 @@ const count = (p: Page, selector: string) => p.locator(selector).count();
 const tap = (p: Page, selector: string) => p.locator(selector).first().tap();
 /** A view through the tab bar: its own tab, or for a view outside the bar, More and then its row in the sheet. */
 async function tapView(p: Page, view: string): Promise<void> {
-  if (["attention", "autopilot", "tree", "queue"].includes(view)) return tap(p, `[data-view-tab="${view}"]`);
+  if (["attention", "tree", "plan", "milestones"].includes(view)) return tap(p, `[data-view-tab="${view}"]`);
   await tap(p, '[data-view-tab="more"]');
   await p.locator(`[data-more-view="${view}"]`).waitFor();
   await tap(p, `[data-more-view="${view}"]`);
@@ -134,7 +134,7 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
 
   it("a sheet open at a reload is gone, and so is its Back step", async () => {
     const { page: p, context } = await page("/?view=tasks");
-    await tap(p, '[data-view-tab="queue"]');
+    await tap(p, '[data-view-tab="milestones"]');
     await settle(p);
     await tap(p, '[data-view-tab="more"]');
     await settle(p);
@@ -142,7 +142,7 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
     await p.reload();
     await p.locator("[data-view-tab]").first().waitFor();
     await expect.poll(() => overlayIds(p)).toBe(0);
-    expect(viewOf(p)).toBe("queue");
+    expect(viewOf(p)).toBe("milestones");
     await back(p);
     expect(viewOf(p)).toBe("tasks");
     await context.close();

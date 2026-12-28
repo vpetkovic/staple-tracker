@@ -32,21 +32,22 @@ surfaces that open on top of any of them.
 | View | What it shows | How to reach it |
 | --- | --- | --- |
 | [Inbox](#inbox) | What waits on a person: tickets at a person's stage, gates, proposed flow versions, reviews, blockers a person owns, stopped runs, silent claims, sync conflicts | The rail's first row and the first phone tab; "Go to Inbox"; `?view=inbox` (`?view=attention` lands there) |
-| [Autopilot](#autopilot-runs) | Every autopilot run and one run in full; a notice when one stops | The rail's second row and its live-run lines; the second phone tab; a task's run line; a stop notice; `?view=autopilot`, `?view=autopilot&run=<run id>` |
-| [Tasks](#tasks) | Every issue as one tree, parents over children, with grouping, sorting, filters, search and the pickup cues | *Tasks* in the rail and the fourth phone tab; "Go to Tasks"; a project row under it (in More on a phone); `?view=tasks` |
-| [Queue](#queue) | The pickup order as one dense list: what an agent would take next, the plan with what each queued epic or milestone expands to, the open work after it, and the editor for it; one section per workspace on *All workspaces* | The rail's third row and the third phone tab; "Go to Queue"; `?view=queue` |
+| [Autopilot](#autopilot-runs) | Every autopilot run and one run in full; a notice when one stops | *Autopilot* in the rail and its live-run lines, and in More on a phone; a task's run line; a stop notice; `?view=autopilot`, `?view=autopilot&run=<run id>` |
+| [Tasks](#tasks) | Every issue as one tree, parents over children, with grouping, sorting, filters, search and the pickup cues | *Tasks* in the rail and the second phone tab; "Go to Tasks"; a project row under it (in More on a phone); `?view=tasks` |
+| [Queue](#queue) | The pickup order as one dense list: what an agent would take next, the plan with what each queued epic or milestone expands to, the open work after it, and the editor for it; one section per workspace on *All workspaces* | *Queue* in the rail and in More on a phone; "Go to Queue"; `?view=queue` |
 | [Graph](#graph) | Issues as a node graph: epics as containers, dependencies as edges | *Graph* in the rail and in More on a phone; "Go to Graph"; `?view=graph` |
-| [Milestones](#milestones) | Open milestones as an outline in plan order, each section with its progress, goal and work in order; finished ones on a shelf | *Milestones* in the rail and in More; "Go to Milestones"; a row's milestone marker; a milestone's **Show in Milestones**; `?view=milestones&focus=<identifier>` |
+| [Plan](#plan-navigation-and-horizon-cues) | Ideas and horizons, in three lenses; on *All workspaces*, which workspace's | *Plan* in the rail and the third phone tab; "Go to Plan"; `?view=plan` (with `plan-lens`) |
+| [Milestones](#milestones) | Open milestones as an outline in plan order, each section with its progress, goal and work in order; finished ones on a shelf | *Milestones* in the rail and the fourth phone tab; "Go to Milestones"; a row's milestone marker; a milestone's **Show in Milestones**; `?view=milestones&focus=<identifier>` |
 | [Analytics](#analytics) | What agent work delivered and cost across this computer, in five lenses: Overview, Return, Estimates, Flows and Wrapped | *Analytics* at the rail's foot, under *Integrations*, and under *This computer* in More; "Go to Analytics"; `?view=analytics` (with `lens`, `period`, `from`, `to`, `workspace`, `role`, `lens-flow`, `lens-version`) |
 | [Estimates](#estimates) | A lens of Analytics: how long work took against its estimate | The *Estimates* tab of Analytics; "Go to Estimates"; `?view=analytics&lens=estimates` (`?view=estimate-accuracy` lands there) |
 | [Workspaces](#workspaces) | This computer's list of workspaces: what needs attention (missing, absent, unreadable) and what is here, with Add workspace, Find in a folder, Locate and Remove from list; the first-run page when the list is empty | *Workspaces*, first at the rail's foot and under *This computer* in More; the switcher's *Manage workspaces*; "Manage workspaces" in the palette; `?view=workspaces`. All-workspaces page only: a one-workspace page sends it to Tasks |
 | [Usage](#usage) | This computer's provider limits and the pace against each one | *Usage* at the rail's foot and under *This computer* in More; "Go to Usage"; `?view=budget` |
-| [Flows](#flows) | One workspace's flows: the stages drawn, the tickets on them by who has to move, and what happened to each | *Flows* under *Usage* at the rail's foot, and with the workspace's pages in More; "Go to Flows"; `?view=flows` (with `workspace` on *All workspaces*, `flow`, `stage`, `ticket`) |
+| [Flows](#flows) | One workspace's flows: the stages drawn, the tickets on them by who has to move, and what happened to each | *Flows* under *Queue* in the rail, and in More on a phone; "Go to Flows"; `?view=flows` (with `workspace` on *All workspaces*, `flow`, `stage`, `ticket`) |
 | [Task detail](#task-detail) | One issue with its overview, activity, documents, files, connections, time and context | Click or Enter on any row, node or reference |
 | [Settings](#settings) | Statuses, kinds, workflow settings, cloud, usage capture | *Settings* at the rail's foot and in More; the palette; `?settings` |
 
-With the `unifiedWorkflow` Labs experiment on, the rail's work zone is Tasks,
-Features and Milestones, Graph is a lens of Tasks and Plan is Features; see
+With the `unifiedWorkflow` Labs experiment on, Plan is called Features and Graph
+is a lens of Tasks; no row moves. See
 [The unified workflow](#the-unified-workflow).
 
 The command palette (`⌘K`), the New task dialog (`c`), the project dialog and
@@ -83,27 +84,30 @@ highlighted. Top to bottom (`components/nav/NavRail.tsx`):
   [Workspaces](#workspaces)). On *Usage* the name steps back to the secondary
   tone, because the page is about this computer; choosing a workspace from there
   opens that workspace's Tasks.
-- **Now**, with no heading (`TOP_VIEWS`): *Inbox*, with every workspace's count
-  and a dot when something is new to this browser; *Autopilot*, with "n live"
-  and up to four live groups, then "n more". Each worker links to its run and
-  shows its state dot, name and current ticket or state. *Queue* follows.
-- **The workspace's records**, 12px below: *Tasks* with its projects under it,
-  *Graph*, *Milestones* and *Plan* (only with planning on).
+- **Inbox and the work**, with no heading: *Inbox*, with its count and a dot when
+  something is new to this browser, then the pages a person works in: *Tasks* with
+  its projects under it, *Plan*, *Milestones* and *Graph*. Plan is always listed
+  (see [Plan](#plan-navigation-and-horizon-cues)).
+- **What agents do**, 12px below: *Autopilot*, with "n live" and up to four live
+  groups, then "n more". Each worker links to its run and shows its state dot, name
+  and current ticket or state. *Queue* follows, then *Flows*, with a purple dot and a
+  count while tickets wait on a person.
 - **The foot**, above a hairline at the bottom: *Workspaces* (all-workspaces
   page only, with an amber dot and a count when a workspace needs attention),
-  *Usage*, *Flows* (`WORKSPACE_FOOT_VIEWS`: a workspace's page, with a purple dot and a count while
-  tickets wait on a person), *Integrations*, *Analytics* (`FOOT_VIEWS`: it reads every workspace on this computer, so it
+  *Usage*, *Integrations*, *Analytics* (`FOOT_VIEWS`: it reads every workspace on this computer, so it
   sits under Integrations) and *Settings*, with the dark-mode switch beside
-  Settings (`role="switch"`). All but *Flows* read the same whichever workspace is chosen. The page follows the system's
+  Settings (`role="switch"`). They read the same whichever workspace is chosen. The page follows the system's
   light or dark setting until someone uses the switch, and only that pick is
   remembered (`staple:theme:v2`, `lib/theme.ts`). The old `staple:theme` key,
   which earlier builds wrote on every load, is never read as a pick and is
   removed.
 
-The zones have no labels and nothing folds. They are data (`NAV_GROUPS` in
-`components/nav/nav-model.ts`, built from `TOP_VIEWS` and `VIEWS`), so moving a
-view between zones is an edit to that array and not to the rail. The command
-palette lists the views in the same order.
+The zones have no visible labels (a screen reader hears "Inbox and work" and
+"Agents") and nothing folds. There is **one order**, `navOrder()` in
+`lib/session.ts`: `first` is the work, `second` what agents do, and Inbox leads
+both. The full and the narrow rail, the phone's tabs, *More* and the command
+palette all read it (`navGroups` in `components/nav/nav-model.ts`), and the rail
+draws each row by its view, so moving a view is an edit to the order alone.
 
 Rows are 32px (44px on a touch screen) with 8px corners. The page's row carries
 `aria-current="page"` and is filled. **Exactly one row is filled.** When a child
@@ -220,9 +224,9 @@ head names the scope beside it. While the rail is narrow it says "All workspaces
 › Tasks" or "staple › Tasks", where the scope opens the workspace list in hub
 mode. A view about this computer says "This computer › Usage" at either width,
 and names the host instead ("devbox › Workspaces") when the page is open from
-another device (`host.remote` in `/api/bootstrap`). On Flows it names the
-workspace at either width, with its tile, and has the flow picker beside the
-page's name. On Workspaces the top bar
+another device (`host.remote` in `/api/bootstrap`). On Flows on *All workspaces* it
+names the workspace drawn at either width, with its tile, and on every scope has
+the flow picker beside the page's name. On Workspaces the top bar
 trades **New task** for *Find in folder* and a filled **Add workspace**.
 Beside it sits the sync pill (below), then, on the right, the palette field
 (*Find a task or command*, `⌘K`) and the **New task** button (`c`). The browser
@@ -286,14 +290,21 @@ workspace switcher as a 32px pill (it opens the workspace list as a sheet), then
 the sync state as one icon, search and New task. Under it, the view's name
 large, its controls as icon buttons, and the active filters as one
 sideways-scrolling row. A bottom **tab bar** holds five tabs
-(`components/nav/ViewTabBar.tsx`, `TAB_VIEWS`): *Inbox* with its count (quiet,
-or in the accent while something is new), *Autopilot* with a dot while a run is
-live (green working, amber paused or waiting), *Queue*, *Tasks*, and *More*.
+(`components/nav/ViewTabBar.tsx`): *Inbox* with its count (quiet, or in the accent
+while something is new), *Tasks*, *Plan*, *Milestones*, and *More*.
+
+The tabs are chosen by rule (`tabViews` in `lib/session.ts`): Inbox, then the first
+three views offered, read down the order. A view is offered unless its Labs
+experiment is off everywhere in scope, it is Graph while Graph is a lens of Tasks,
+or it is Workspaces on a page for one workspace. A view behind an experiment is
+never a tab, even while it is on. A tab wears the mark its view has.
 
 *More* is a bottom sheet with the rest of the rail, in 48px rows:
 
-- the scope's other views: *Graph*, *Milestones*, *Plan* (planning on) and
-  *Flows*, with its count;
+- with the unified workflow on, **Features in progress**: up to three, each with its
+  percent done;
+- the scope's views that are not tabs, in the rail's order: *Graph*, *Autopilot* with
+  its state dot and "n live", *Queue* and *Flows* with its count;
 - **Projects**: each project of the scope with its open count and a settings
   gear, captioned with its workspace when the rows span several, then *New
   project*. Tapping one narrows Tasks to it, and it is marked while Tasks shows
@@ -322,9 +333,8 @@ workspace pushes a history entry, so Back returns from it; narrowing the list
 replaces the entry. What a page says of itself beside those (Analytics' lens,
 period and workspace, the flow and ticket of Flows) comes off the address when the
 page is left, so no link from the next page carries it; Analytics opens again on
-the lens and workspace it was left on. A view that is not offered (Plan on *All
-workspaces*) is Tasks from then on: a workspace that offers it does not bring it
-back. An address naming a workspace the hub does not have, or a workspace
+the lens and workspace it was left on. A view the page does not offer (Workspaces,
+on a page for one workspace) is Tasks. An address naming a workspace the hub does not have, or a workspace
 unregistered while the page is on it, lands on *All workspaces* with the filters
 the page showed for it: an address that names a view shows its own (none when it
 carries none), never the filters remembered for *All workspaces*. A milestone
@@ -424,8 +434,8 @@ no control drawn 40px or taller, and a 44px tap for every button on touch.
 
 The palette's first group lists the views, all but the current one. Recently
 used commands lead the list; the "Go to" commands otherwise follow the rail's
-order: "Go to Inbox", "Go to Autopilot", "Go to Queue", "Go to Tasks", "Go to
-Graph", "Go to Milestones", "Go to Plan" (planning on), "Go to Estimates"
+order: "Go to Inbox", "Go to Tasks", "Go to Plan", "Go to Milestones", "Go to
+Graph", "Go to Autopilot", "Go to Queue", "Go to Flows", "Go to Estimates"
 (which opens Analytics on its Estimates lens), "Go to Usage" and "Go to
 Analytics". Then "Settings", "Settings: Usage", "Settings: Sync
 overview" and "Settings: Statuses", and in hub mode "Switch to All workspaces" and "Switch to"
@@ -1468,9 +1478,10 @@ rules (the chips at 24 px).
 
 ## Flows
 
-*Flows*, under *Usage* at the rail's foot, draws how a workspace's tickets move from a claim to
-done, and lists the ones on their way. It belongs to a workspace, so the top bar always names one. On
-*All workspaces* that crumb chooses the workspace for this page alone (*Show flows for*, kept in
+*Flows*, under *Queue* in the rail, draws how a workspace's tickets move from a claim to
+done, and lists the ones on their way. It draws one workspace. On
+*All workspaces* the top bar names it, at either width of the rail, and that crumb chooses the
+workspace for this page alone (*Show flows for*, kept in
 `?workspace=`): it opens on the one last shown, else the first with a ticket that waits on a person
 (`lib/flows-place.ts`).
 
@@ -2016,8 +2027,9 @@ continues one. The page shares one `GET /api/runs` per change fingerprint
   first and takes an optional note: `POST /api/run/stop`; pause and resume are
   `POST /api/run/pause` and `/api/run/resume`.
 - **The rail and the tab bar.** One line per live run under *Autopilot* in the
-  full rail; a dot on the narrow rail's *Autopilot* icon and on the phone's
-  *Autopilot* tab while a run is live.
+  full rail; a dot on the narrow rail's *Autopilot* icon while a run is live. A
+  phone has the dot and "n live" on *Autopilot*'s row in *More*. The number is the
+  same everywhere: live groups (`liveRunItems`), not agents.
 - **The badge.** A task a live run holds, the run's scope row and a folded
   parent hiding held work wear an *Autopilot* badge; the task's detail says
   which run is working on it and links to the run. A shared scope links to each worker.
@@ -2900,18 +2912,18 @@ page as three kinds of work: Tasks, Features and Milestones. It is a computer
 experiment, off by default, read once per request on the server (`unifiedWorkflowOn()`
 in `src/ui/server.ts`) and once per bootstrap in the page (`lib/unified-workflow.ts`:
 `unifiedWorkflowOn(bootstrap.labs)`, `useUnifiedWorkflow()`). It is fail-closed: an
-unknown or missing answer is off. **With it off, every rail, view, address, drawer,
-route and palette command is what it was without it**; each surface below has a
-flag-off test that pins that.
+unknown or missing answer is off. **It changes names and lenses, not the order of
+the navigation**, and with it off every view, address, drawer, route and palette
+command is what it was without it; each surface below has a flag-off test that pins
+that.
 
 It stores nothing and renames nothing. The view ids (`tree`, `plan`, `milestones`,
 `graph`), the plan-lens ids (`ideas`, `horizons`, `timeline`), localStorage keys, kinds
 and CLI/MCP commands are unchanged; only labels, layout and routing change.
 
-**Rail and registry.** `components/nav/nav-model.ts` swaps `NAV_GROUPS` for
-`UNIFIED_NAV_GROUPS`: the work zone is `WORK_VIEWS` (`lib/unified-views.ts`) — Tasks,
-Features (the `plan` view, labelled by `viewLabelFor`) and Milestones. Graph and the
-project sub-rows have no rows. Features carries `subItems: "features"`, the features in
+**Rail and registry.** `navGroups(true)` (`components/nav/nav-model.ts`) is the same
+order: the `plan` view is labelled Features (`viewLabelFor` in `lib/unified-views.ts`),
+and Graph and the project sub-rows have no rows. Features carries `subItems: "features"`, the features in
 progress from `GET /api/plan?summary=started` (at most four, with a count of the rest),
 read only while the experiment is on. The narrow rail, the phone More sheet and the
 palette (`components/command-palette/commands.ts`, with old names as aliases: Plan,
@@ -2971,11 +2983,18 @@ epic) and `I` (capture an idea), and `C` still creates a task in one step.
 
 **Graduation** follows the [flag lifecycle playbook](configuration.md#graduate-an-experiment):
 the checks that read the flag go in the same release, and with them the flag-off
-branches above (`NAV_GROUPS`, the Graph and Plan rail rows, Projects in the rail, the
+branches above (the Graph and Plan rail rows, Projects in the rail, the
 drawer's expanded mode for features and milestones). The view ids and addresses stay,
 so the redirects in the table keep working.
 
 ## Plan navigation and horizon cues
+
+**Plan is always offered**: in every workspace, on *All workspaces*, and whether
+planning is set up or not. With the unified workflow off, the server answers no
+plan for *All workspaces*, so the page there does not ask: a card, *Plan belongs to one workspace*, lists the workspaces, each with its tile,
+and choosing one switches the page to it and stays on Plan (`ChoosePlanWorkspace` in
+`views/plan/PlanView.tsx`). Where planning is not set up the page says so. Rows,
+filters and commands that need a plan still ask `planningEnabled`.
 
 The Plan lenses use `detail/tabs/DetailTabStrip.tsx`, shared with `IssueDetailPanel`.
 Desktop tabs use its line treatment; phone tabs use its 48px segment track. Radix owns

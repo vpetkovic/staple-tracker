@@ -16,7 +16,7 @@ import { ProjectForm } from "@/components/projects/ProjectDialog";
 import { buildFilterContext } from "@/lib/filter-dimensions";
 import { emptyFilters, withDimension } from "@/lib/filters";
 import { AttentionContext } from "@/lib/attention";
-import { SessionContext, TAB_VIEWS, VIEW_LABELS, type StapleSession } from "@/lib/session";
+import { SessionContext, VIEW_LABELS, type StapleSession } from "@/lib/session";
 import { DEFAULT_SORT } from "@/lib/sort-modes";
 import type { AttentionList, AttentionRow, Project, ProjectRow } from "@/lib/types";
 import type { Resource } from "@/lib/useStaple";
@@ -116,12 +116,13 @@ describe("on a phone", () => {
     expect(markup).not.toContain('aria-label="Menu"');
   });
 
-  it("puts the four top views one tap away and every other view behind More, the current one marked", () => {
+  it("puts Inbox and the first three pages one tap away and every other view behind More, the current one marked", () => {
+    const tabs = ["attention", "tree", "plan", "milestones"] as const;
     const tasks = shell(360, { view: "tree" });
-    for (const view of TAB_VIEWS) {
+    for (const view of tabs) {
       expect(tasks).toMatch(new RegExp(`<button type="button" data-view-tab="${view}"[^>]*aria-label="${VIEW_LABELS[view]}"`));
     }
-    expect([...tasks.matchAll(/data-view-tab="([a-z]+)"/g)].map((match) => match[1])).toEqual([...TAB_VIEWS, "more"]);
+    expect([...tasks.matchAll(/data-view-tab="([a-z]+)"/g)].map((match) => match[1])).toEqual([...tabs, "more"]);
     expect(tasks.match(/data-view-tab="[a-z]+" aria-current="page"/g)).toEqual(['data-view-tab="tree" aria-current="page"']);
     // A view outside the bar: More is the page, and it is the way there.
     const graph = shell(360, { view: "graph" });
@@ -189,10 +190,8 @@ describe("the More sheet", () => {
 
   it("is the rest of the rail, in its order: the other views, then Projects, then This computer", () => {
     const markup = sheet();
-    const at = (hook: string) => markup.indexOf(hook);
-    expect(at('data-more-view="graph"')).toBeLessThan(at('data-more-section="projects"'));
-    expect(at('data-more-view="calibration"')).toBeLessThan(at('data-more-section="projects"'));
-    expect(at('data-more-section="projects"')).toBeLessThan(at('data-more-section="machine"'));
+    const order = [...markup.matchAll(/data-more-(?:view|section)="([^"]+)"/g)].map((match) => match[1]);
+    expect(order).toEqual(["graph", "autopilot", "queue", "flows", "projects", "machine", "workspaces", "budget", "analytics"]);
     expect(section(markup, "projects")).toContain(">Projects</h3>");
     expect(section(markup, "machine")).toContain(">This computer</h3>");
   });

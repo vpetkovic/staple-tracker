@@ -21,6 +21,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AppShell } from "@/components/AppShell";
 import { NavRail } from "@/components/nav/NavRail";
+import { MoreSheetBody } from "@/components/nav/ViewTabBar";
 import { TaskRowLine } from "@/components/task-list/TaskRowLine";
 import { resolveTaskListConfig } from "@/components/task-list/config";
 import { rowPlan } from "@/components/task-list/row-layout";
@@ -284,7 +285,7 @@ describe("a live run in the rail", () => {
     expect(markup).toMatch(new RegExp(`data-nav-autopilot-live="true"[^>]*>(<span[^>]*data-run-dot[^>]*></span>)?${live.length} live<`));
     const autopilot = markup.indexOf('data-nav-item="view:autopilot"');
     expect(markup.indexOf(`data-nav-run="${runIds.live}"`)).toBeGreaterThan(autopilot);
-    expect(markup.indexOf(`data-nav-run="${runIds.live}"`)).toBeLessThan(markup.indexOf('data-nav-group="views"'));
+    expect(markup.indexOf(`data-nav-run="${runIds.live}"`)).toBeLessThan(markup.indexOf('data-nav-item="view:queue"'));
     // No runs at all: the Autopilot row stays, with nothing beside or under it.
     const bare = renderToStaticMarkup(
       <SessionContext.Provider value={session()}>
@@ -305,15 +306,17 @@ describe("a live run in the rail", () => {
     expect(url.searchParams.get("run")).toBe(runIds.live);
   });
 
-  it("on a phone dots the Autopilot tab while a run works, and the stop notices sit above the tab bar", () => {
+  it("on a phone is counted on More's Autopilot row, and the stop notices sit above the tab bar", () => {
     const phone = render(
       <AppShell>
         <div data-the-view />
       </AppShell>,
       390,
     );
-    expect(phone).toMatch(/data-view-tab-live="ok"/);
-    expect(phone).toMatch(new RegExp(`data-view-tab="autopilot"[^>]*aria-label="Autopilot, ${buildRunsState(entries).live.length} runs live"`));
+    // The words and the dot are the rail's: "n live" behind the state dot.
+    const said = /data-nav-autopilot-live="true"[^>]*>(?:<span[^>]*data-run-dot="ok"[^>]*><\/span>)?\d+ live</;
+    const row = /data-more-view="autopilot"[\s\S]*?<\/button>/.exec(render(<MoreSheetBody onChoose={() => {}} onClose={() => {}} onCloseThen={() => {}} />, 390))?.[0] ?? "";
+    expect(said.exec(row)?.[0]).toBe(said.exec(render(<NavRail mode="full" />, 1440))?.[0] ?? "no mark on the rail");
     // The run-stopped notices: in the flow above the tab bar on a phone, a corner stack on a desk.
     const notices = phone.indexOf('data-run-stop-notices="strip"');
     expect(notices).toBeGreaterThan(phone.indexOf("data-the-view"));

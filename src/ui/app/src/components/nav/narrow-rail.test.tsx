@@ -105,20 +105,22 @@ describe("the narrow rail", () => {
     expect(order).toEqual([
       "Workspace: All workspaces. Switch workspace",
       "Inbox",
+      "Tasks",
+      "Plan",
+      "Milestones",
+      "Graph",
       "Autopilot",
       "Queue",
-      "Tasks",
-      "Graph",
-      "Milestones",
-      "Plan",
+      "Flows",
       "Workspaces",
       "Usage",
-      "Flows",
       "Integrations",
       "Analytics",
       "Settings",
       "Dark mode",
     ]);
+    // 12px between what a person does and what agents do.
+    expect(tag(markup, 'data-nav-group="agents"')).toContain("mt-3");
     expect(button(markup, "tree")).toContain("size-9");
     expect(markup).not.toContain(">Tasks</span>");
   });
@@ -181,6 +183,12 @@ describe("the narrow rail", () => {
     expect(button(working, "autopilot")).toContain('aria-label="Autopilot, 2 live"');
     expect(tag(narrow({}, [], [liveRun("b", "paused")]), "data-nav-autopilot-live")).toContain("var(--plain-tight-fg)");
     expect(working).not.toContain("data-nav-run=");
+  });
+
+  it("counts what agents work, not the agents: three on one epic are 1 live", () => {
+    const three = ["a", "b", "c"].map((id) => liveRun(id));
+    for (const entry of three) entry.run.scope = { kind: "issue", issueId: "epic", identifier: "APP-7" };
+    expect(button(narrow({}, [], three), "autopilot")).toMatch(/aria-label="Autopilot, 1 live/);
   });
 
   it("draws no sub-rows and no row actions: no projects, no New project", () => {

@@ -78,7 +78,7 @@ import {
   type FilterState,
 } from "@/lib/filters";
 import { readMilestoneList } from "@/lib/milestone-list";
-import { asksForGraphLens, featuresOffered, filterScopeView, isTasksLensSwitch } from "@/lib/unified-views";
+import { asksForGraphLens, filterScopeView, isTasksLensSwitch } from "@/lib/unified-views";
 import { forgetCheckedRows } from "@/lib/tasks-lens-memory";
 import { railFeatures, StartedFeaturesContext } from "@/lib/started-features";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
@@ -124,6 +124,7 @@ import {
   pushPage,
   replaceUrl,
   traversalKind,
+  watchTraversals,
   whenHistoryIsFree,
 } from "@/lib/back-to-close";
 import { useWorkspaceSettings } from "@/lib/settings";
@@ -395,12 +396,11 @@ export function App() {
   const { version, bump, baseline, track } = useDataVersion(onAuthError);
   // The poll's baseline first, so a Labs flag (or anything else) changed after this read is seen by the next poll.
   const bootstrap = useResource((signal) => baseline(signal).then(() => getBootstrap(signal)), [version], onAuthError);
-  const featureWorkspace = ws || (bootstrap.data?.mode === "workspace" ? bootstrap.data.workspaces[0]?.slug : "");
-  const planningEnabled = bootstrap.data?.features?.[featureWorkspace ?? ""]?.planning === true;
-  const planningResolved = bootstrap.data !== undefined;
-  // The unified workflow (a computer experiment, read once per bootstrap) and whether it offers Features here.
+  // The one workspace whose plan the page shows: the chosen one, or the only one there is; "" on several.
+  const planWorkspace = ws || (bootstrap.data?.workspaces.length === 1 || bootstrap.data?.mode === "workspace" ? bootstrap.data?.workspaces[0]?.slug : "") || "";
+  const planningEnabled = bootstrap.data?.features?.[planWorkspace]?.planning === true;
+  // The unified workflow (a computer experiment, read once per bootstrap).
   const unified = unifiedWorkflowOn(bootstrap.data?.labs);
-  const featuresOk = featuresOffered({ planningEnabled, allWorkspaces: bootstrap.data?.mode === "hub" && ws === "" }, unified);
 
   /**
    * Whose filters are on screen. While the unified workflow is on, Tasks' Graph lens shares Tasks'
@@ -657,18 +657,19 @@ export function App() {
   /**
    * THE FEATURES IN PROGRESS the rail and the More sheet list under Features (lib/started-features.ts):
    * the server's `summary=started` read, for the workspace in scope or, on All workspaces, every one.
-   * Asked only while the unified workflow is on and Features is offered; off, nothing is asked.
+   * Asked only while the unified workflow is on and planning is, or for every workspace; off, nothing is asked.
    */
   const startedScope = bootstrap.data?.mode === "hub" && ws === "" ? "all" : ws;
+  const startedAsked = unified && (planningEnabled || startedScope === "all");
   const loadStarted = useCallback(
     () => getStartedFeatures(startedScope === "all" ? { scope: "all" } : startedScope ? { ws: startedScope } : {}),
     [startedScope],
   );
-  const started = useResource(loadStarted, [startedScope, version], onAuthError, startedScope, !unified || !featuresOk || !startupResolved);
+  const started = useResource(loadStarted, [startedScope, version], onAuthError, startedScope, !startedAsked || !startupResolved);
   const startedReadWorkspace = startedScope === "all" ? "" : startedScope || (bootstrap.data?.workspaces[0]?.slug ?? "");
   const startedFeatures = useMemo(
-    () => (unified && featuresOk ? railFeatures(started.data, startedReadWorkspace) : railFeatures(undefined, "")),
-    [unified, featuresOk, started.data, startedReadWorkspace],
+    () => (startedAsked ? railFeatures(started.data, startedReadWorkspace) : railFeatures(undefined, "")),
+    [startedAsked, started.data, startedReadWorkspace],
   );
   useEffect(() => {
     if (!attention.data) return;
@@ -739,15 +740,14 @@ export function App() {
   }), []);
 
   /** G then I, A, Q, T, F or M: Inbox, Autopilot, Queue, Tasks, Features, Milestones (unified workflow, lib/go-keys.ts). */
-  const goKeys = useRef({ goToView, featuresOk, view });
-  goKeys.current = { goToView, featuresOk, view };
+  const goKeys = useRef({ goToView, view });
+  goKeys.current = { goToView, view };
   useEffect(() => {
     if (!unified) return;
     const chord = createGoChord();
     const onKey = (event: KeyboardEvent) => {
       const step = chord.press(event, Date.now(), isTyping(event.target) || floatingSurfaceIsOpen());
       if (step.kind === "pass") return;
-      if (step.kind === "go" && step.view === "plan" && !goKeys.current.featuresOk) return;
       // Ahead of every other key handler: G I is Inbox, never New idea.
       event.preventDefault();
       event.stopPropagation();
@@ -884,7 +884,7 @@ export function App() {
     (workspace: string, ref: string) => leaving(() => {
       const switching = bootstrap.data?.mode === "hub" && workspace !== "" && workspace !== ws;
       if (switching) setWs(workspace);
-      const home = workspace || featureWorkspace || "";
+      const home = workspace || planWorkspace;
       setMilestoneFocus(ref);
       setRun(null);
       if (bootstrap.data?.features?.[home]?.planning !== true) {
@@ -895,7 +895,7 @@ export function App() {
       savePlanMemory(home, { ...loadPlanMemory(home), lens: "horizons" });
       setView("plan");
     }),
-    [bootstrap.data, ws, featureWorkspace, setWs],
+    [bootstrap.data, ws, planWorkspace, setWs],
   );
 
   /**
@@ -918,16 +918,12 @@ export function App() {
     () => ({ ws, view, filters, focus: milestoneFocus, run, figure: overFigure ? figure.link : null }),
     [ws, view, filters, milestoneFocus, run, overFigure, figure],
   );
-  const planWorkspace = ws || (bootstrap.data?.workspaces.length === 1 || bootstrap.data?.mode === "workspace" ? bootstrap.data?.workspaces[0]?.slug : "") || "";
   /**
-   * What the address writer needs from the bootstrap, once it has answered: whether Plan (Features)
-   * is offered, and whether the unified workflow is on (the graph's address is then Tasks › Graph).
-   * Before the bootstrap answers neither is known, and a deep link is kept as it is.
+   * What the address writer needs from the bootstrap: whether the unified workflow is on (the graph's
+   * address is then Tasks › Graph). Until the bootstrap answers it reads as off, which keeps a deep
+   * link as it is.
    */
-  const shellOptions = useMemo(
-    () => (planningResolved ? { planningEnabled: featuresOk, unifiedWorkflow: unified } : { planningEnabled: undefined, unifiedWorkflow: undefined }),
-    [planningResolved, featuresOk, unified],
-  );
+  const shellOptions = useMemo(() => ({ unifiedWorkflow: unified }), [unified]);
 
   /**
    * THE GRAPH LENS OF TASKS, once the bootstrap has answered (`graphLensAsked` above): with the
@@ -974,7 +970,7 @@ export function App() {
     if (horizonAddressRead.current || !bootstrap.data || !startupResolved) return;
     horizonAddressRead.current = true;
     if (!unified || initialUrl?.view !== "milestones" || !initialUrl.focus) return;
-    const home = initialUrl.ws || featureWorkspace || "";
+    const home = initialUrl.ws || planWorkspace;
     const focus = initialUrl.focus;
     if (home === "" || bootstrap.data.features?.[home]?.planning !== true) return;
     void getIssue({ ws: home, ref: focus })
@@ -987,7 +983,7 @@ export function App() {
         showView("plan");
       })
       .catch(() => {});
-  }, [bootstrap.data, startupResolved, unified, initialUrl, featureWorkspace]);
+  }, [bootstrap.data, startupResolved, unified, initialUrl, planWorkspace]);
   useEffect(() => {
     if (startupResolved || !bootstrap.data) return;
     const openingWs = resolveStartupWorkspace({
@@ -1112,6 +1108,8 @@ export function App() {
       setFigure(figureOf(next));
       if (!figureOf(next)) setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(next.ws, filterScopeView(next.view, unified)), next.filters));
     };
+    // Before this listener, or an overlay closing reads as Back here.
+    watchTraversals();
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, [shellOptions, unified, hubMode, knownWorkspaces]);
@@ -1149,16 +1147,14 @@ export function App() {
 
   const pageMode = bootstrap.data?.mode;
   /**
-   * A view this page does not offer (Workspaces, on a page opened for one workspace; Plan, where it
-   * is not offered) lands on Tasks, and the address says Tasks too: corrected, not navigated, so no
-   * Back step is left. The page IS on Tasks from then on: a workspace that offers the view, or the
-   * experiment turned on, does not bring it back by itself.
+   * A view this page does not offer (Workspaces, on a page opened for one workspace) lands on Tasks,
+   * and the address says Tasks too: corrected, not navigated, so no Back step is left.
    */
   useEffect(() => {
-    if (!pageMode || (viewOffered(view, pageMode) && (view !== "plan" || featuresOk))) return;
+    if (!pageMode || viewOffered(view, pageMode)) return;
     correcting.current = true;
     showView(DEFAULT_VIEW);
-  }, [pageMode, view, featuresOk]);
+  }, [pageMode, view]);
 
   /*
    * Cmd/Ctrl+Enter on a feature's or a milestone's row, in any list, opens its page (unified
@@ -1213,8 +1209,8 @@ export function App() {
       host: bootstrap.data.host,
       allWorkspaces: bootstrap.data.allWorkspaces ?? null,
       registryVersion: bootstrap.data.registryVersion ?? null,
-      // Plan without planning (Features, with the unified workflow, on All workspaces too), or a view only a page for every workspace has (Workspaces) on a page for one: Tasks.
-      view: (view === "plan" && !featuresOk) || !viewOffered(view, bootstrap.data.mode) ? "tree" : view,
+      // A view only a page for every workspace has (Workspaces) on a page for one: Tasks.
+      view: viewOffered(view, bootstrap.data.mode) ? view : "tree",
       setView: goToView,
       analyticsLanding,
       milestoneFocus,
@@ -1249,7 +1245,6 @@ export function App() {
   }, [
     planningEnabled,
     unified,
-    featuresOk,
     graphLensAsked,
     bootstrap.data,
     startupResolved,
