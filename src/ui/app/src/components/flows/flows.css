@@ -148,7 +148,7 @@ button.staple-flow-token:hover { border-color: var(--border-strong); background:
 @container (max-width: 560px) {
   .staple-flow:not([data-flow-graph]) .staple-flow-legend { bottom: 60px; left: 12px; right: auto; max-width: calc(100% - 24px); flex-wrap: wrap; gap: 6px 12px; }
 }
-[data-flow-diagram-screen] .staple-flow-legend { display: none; }
+[data-flow-diagram-screen] .staple-flow .staple-flow-legend { display: none; }
 .staple-flow-legend li { display: flex; align-items: center; gap: 6px; }
 .staple-flow-legend line { stroke: var(--flow-line); stroke-width: 1.5; }
 .staple-flow-legend [data-line="back"] line { stroke-dasharray: 5 4; }
