@@ -75,6 +75,19 @@ export const CAPTURED_TABLES: readonly CapturedTable[] = [
 
 const prepared = new WeakSet<DatabaseSync>();
 
+/** SQLite before 3.48 defaults to 127 arguments. Leave room for the object and 63 path/value pairs.
+ * json_set keeps explicit nulls, which the diff needs to distinguish a change from a missing column. */
+function beforeImage(columns: readonly string[]): string {
+  const batchSize = 63;
+  const first = columns.slice(0, batchSize).map((column) => `'${column}', OLD.${column}`);
+  let image = `json_object(${first.join(", ")})`;
+  for (let i = batchSize; i < columns.length; i += batchSize) {
+    const pairs = columns.slice(i, i + batchSize).map((column) => `'$.${column}', OLD.${column}`);
+    image = `json_set(${image}, ${pairs.join(", ")})`;
+  }
+  return image;
+}
+
 /** Create the capture tables and triggers on this connection, once. */
 export function ensureRowCapture(db: DatabaseSync): void {
   if (prepared.has(db)) return;
@@ -92,18 +105,18 @@ export function ensureRowCapture(db: DatabaseSync): void {
     const columns = Object.values(spec.fields)
       .map((field) => field.column)
       .filter((column) => present.has(column));
-    const image = (alias: "OLD") => `json_object(${columns.map((column) => `'${column}', ${alias}.${column}`).join(", ")})`;
+    const image = beforeImage(columns);
     const armed = "(SELECT armed FROM staple_capture) = 1";
     db.exec(`
       CREATE TEMP TRIGGER IF NOT EXISTS staple_capture_${spec.table}_update BEFORE UPDATE ON ${spec.table}
       WHEN ${armed}
       BEGIN
-        INSERT OR IGNORE INTO staple_row_before (tbl, row_key, image) VALUES ('${spec.table}', OLD.${spec.key}, ${image("OLD")});
+        INSERT OR IGNORE INTO staple_row_before (tbl, row_key, image) VALUES ('${spec.table}', OLD.${spec.key}, ${image});
       END;
       CREATE TEMP TRIGGER IF NOT EXISTS staple_capture_${spec.table}_delete BEFORE DELETE ON ${spec.table}
       WHEN ${armed}
       BEGIN
-        INSERT OR IGNORE INTO staple_row_before (tbl, row_key, image) VALUES ('${spec.table}', OLD.${spec.key}, ${image("OLD")});
+        INSERT OR IGNORE INTO staple_row_before (tbl, row_key, image) VALUES ('${spec.table}', OLD.${spec.key}, ${image});
       END;
       CREATE TEMP TRIGGER IF NOT EXISTS staple_capture_${spec.table}_insert AFTER INSERT ON ${spec.table}
       WHEN ${armed}
