@@ -147,7 +147,9 @@ run 888bc3df-1f29-4ac7-bf25-4b7cc74ccf41  active  claude over issue APP-7
 In the web UI, the **Autopilot** page (`g` then `a` with the
 [unified workflow](unified-workflow.md) on) lists every run and shows one in full: what
 it is working on, its limits, each ticket it took and what is next, with **Pause**,
-**Resume** and **Stop**. The sidebar groups workers under their initiative.
+**Resume** and **Stop**. *Autopilot*'s row in the sidebar says how many are live and what
+they are doing, and lists them on demand. Workers on one initiative are one line there and
+are listed apart on the page.
 The **Autopilot** page counts each current leaf ticket once, excludes cancelled
 tickets and shows review separately from done. **History** brings together
 attempts, failures and retries across workers. Use **Pause all**, **Resume all**

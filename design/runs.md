@@ -973,8 +973,9 @@ taken, upcoming and held work, overlaps and absent workspaces (`not_here`).
   Workers sharing a workspace and scope have one progress count over current
   leaves, a shared history across runs and group controls. The server checks the
   exact live run IDs and applies the action in one transaction.
-- **Rail and tab bar.** The rail's **Autopilot** row is always there, with one line per live
-  worker under the shared scope (its state, its name, the ticket it is on). On a phone (below 768px) **Autopilot**
+- **Rail and tab bar.** The rail's **Autopilot** row is always there, with "n live" and
+  what is going on in one line; the live scopes (an epic, a milestone or a queue, however many
+  agents are on it) open under it on demand. On a phone (below 768px) **Autopilot**
   is a row of *More*, with the state dot and "n live".
 - **Badge.** A task a live run holds as its open ticket wears an **Autopilot** badge in the
   list and a line in its detail naming the run.

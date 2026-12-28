@@ -32,7 +32,7 @@ surfaces that open on top of any of them.
 | View | What it shows | How to reach it |
 | --- | --- | --- |
 | [Inbox](#inbox) | What waits on a person: tickets at a person's stage, gates, proposed flow versions, reviews, blockers a person owns, stopped runs, silent claims, sync conflicts | The rail's first row and the first phone tab; "Go to Inbox"; `?view=inbox` (`?view=attention` lands there) |
-| [Autopilot](#autopilot-runs) | Every autopilot run and one run in full; a notice when one stops | *Autopilot* in the rail and its live-run lines, and in More on a phone; a task's run line; a stop notice; `?view=autopilot`, `?view=autopilot&run=<run id>` |
+| [Autopilot](#autopilot-runs) | Every autopilot run and one run in full; a notice when one stops | *Autopilot* in the rail and the live runs that open under it, and in More on a phone; a task's run line; a stop notice; `?view=autopilot`, `?view=autopilot&run=<run id>` |
 | [Tasks](#tasks) | Every issue as one tree, parents over children, with grouping, sorting, filters, search and the pickup cues | *Tasks* in the rail and the second phone tab; "Go to Tasks"; a project row under it (in More on a phone); `?view=tasks` |
 | [Queue](#queue) | The pickup order as one dense list: what an agent would take next, the plan with what each queued epic or milestone expands to, the open work after it, and the editor for it; one section per workspace on *All workspaces* | *Queue* in the rail and in More on a phone; "Go to Queue"; `?view=queue` |
 | [Graph](#graph) | Issues as a node graph: epics as containers, dependencies as edges | *Graph* in the rail and in More on a phone; "Go to Graph"; `?view=graph` |
@@ -88,10 +88,12 @@ highlighted. Top to bottom (`components/nav/NavRail.tsx`):
   something is new to this browser, then the pages a person works in: *Tasks* with
   its projects under it, *Plan*, *Milestones* and *Graph*. Plan is always listed
   (see [Plan](#plan-navigation-and-horizon-cues)).
-- **What agents do**, 12px below: *Autopilot*, with "n live" and up to four live
-  groups, then "n more". Each worker links to its run and shows its state dot, name
-  and current ticket or state. *Queue* follows, with how much of the plan is ready,
-  then *Flows*, with a purple dot and a count while tickets wait on a person.
+- **What agents do**, 12px below: *Autopilot*, with "n live" and what the runs are
+  doing on a second line; its live runs open under it on
+  demand (*Lists that open in the rail*, below). *Queue* follows, with how much of the plan is ready and, on a page for one
+  workspace, the next pick on a second line ("Next · Draw the form"; the tooltip has the
+  ticket and why it is the one), then *Flows*, with a purple dot and a count while tickets
+  wait on a person.
 - **The foot**, above a hairline at the bottom: *Workspaces* (all-workspaces
   page only, with an amber dot and a count when a workspace needs attention),
   *Usage*, *Integrations*, *Analytics* (`FOOT_VIEWS`: it reads every workspace on this computer, so it
@@ -109,7 +111,9 @@ both. The full and the narrow rail, the phone's tabs, *More* and the command
 palette all read it (`navGroups` in `components/nav/nav-model.ts`), and the rail
 draws each row by its view, so moving a view is an edit to the order alone.
 
-Rows are 32px (44px on a touch screen) with 8px corners. The page's row carries
+Rows are 32px (44px on a touch screen) with 8px corners; a row with a second line
+(*Autopilot*, *Queue*) is 48px (52px), its icon and first line where a plain row has
+them. The page's row carries
 `aria-current="page"` and is filled. **Exactly one row is filled.** When a child
 is the place (Tasks narrowed to one project, or a live run open on the Autopilot
 page) the child carries `aria-current="true"` and takes the fill. The parent
@@ -117,10 +121,40 @@ keeps `aria-current="page"` and is marked `data-child-current`, which draws it i
 the foreground tone with no fill. The place moves to a child only when that
 child is a row on screen: a filter naming a project the rail does not list (still
 loading, a failed read, another workspace's) leaves the fill on Tasks, and so
-does a run not among the run lines. The run lines and the project rows share one
+does a run whose line is not in view. The run lines and the project rows share one
 shape: 28px, on a hairline spine that drops from the parent's icon. A project's
 name keeps priority over its workspace caption, which takes at most 40% of the
 row and truncates; the row's title has both.
+
+**Lists that open in the rail.** What a row holds opens under it on demand and never
+takes more than **five lines**, so the rail does not grow with what agents do
+(`components/nav/RailList.tsx`, the rules without a DOM in `rail-lists.ts`). *Autopilot*
+uses it for its live runs:
+
+- **A chevron** at the row's right end, always drawn, 24px (44px under a finger). It is the
+  tab stop after its row and is named for the list and its count ("Live runs, 12"). Right
+  on the row opens the list and Left closes it; the row itself still goes to its page. This
+  browser remembers it (`staple:rail:autopilot-open:v1`, set while open); it starts closed.
+- **Closed**, the row says what is going on in one line. **Open**, the lines say it and the
+  row is one line again. Each line is one **scope** (an epic, a milestone or a workspace's
+  queue), what needs a person first: its state dot, its title and a word ("APP-12",
+  "3 at work", "Waiting"). It is a link to the run; a scope several agents work leads to the
+  Autopilot page, which lists them. On *All workspaces* its name and tooltip lead with the
+  workspace.
+- **Up to five scopes are five lines. From six there are four and "n more"**, which opens a
+  menu beside the rail: the rest of the scopes, scrolling in itself past eight, then *All
+  runs*. Escape returns to "n more", Back closes it. Once nothing is left behind it the menu
+  closes, and it never opens by itself.
+- **With one live scope** there is no chevron: the row is that run and opens it, at every
+  width and from the narrow rail's icon. With several agents on it, it opens the page.
+- **Nothing moves under a hand.** While the pointer or the focus is in the list or its menu
+  the order holds: a dot and a word change in place, a scope that starts joins at the end,
+  one that ends leaves. The order is taken again once both have left. Focus on a run that
+  ends goes to the line that takes its place, else the one before, else the row; on one now
+  behind "more" it goes to "n more".
+- **The open run** fills its line only while that is in view. Folded away, or behind "more",
+  the *Autopilot* row keeps the fill, "n more" is named "8 more, with the run that is open"
+  and the menu marks the item.
 
 **Under forced colours** (Windows High Contrast and the like) backgrounds are
 replaced, so the place is an inset 2px outline in the system's `Highlight`
@@ -159,7 +193,7 @@ have gone unanswered for 5 seconds (`useConnection` in `lib/useStaple.ts`) the
 counts and dots on screen are the last ones heard and may be stale. The rail
 says so without shouting. It is marked `data-stale`, and one rule dims every
 mark in it (`data-nav-mark`) to 80%: the Inbox count and its dot, "n live" and
-its dot, the run lines' dots and asides, the project counts, and the Settings
+its dot, the second lines, the run lines' dots and words, the project counts, and the Settings
 and Integrations marks. At 80% a dimmed count or dot still measures at least
 3:1 against the rail in both themes. Rows keep their full strength and still
 work. One line appears in its own slot between the rail's scrolling body and the
@@ -202,9 +236,9 @@ look and get 44px through an invisible hit area.
 the `short:` variant in `styles/theme-tokens.css`) the rail scrolls as one column,
 head to foot, instead of holding the foot over a strip of rows. The row of the page
 you are on is brought into view when the page or the window's size changes and when
-the lists above it first arrive (unless the person has scrolled the rail on that page),
-and at no other time: a change in the data, or the
-current line leaving its list, leaves the rail where a person scrolled it. The frame, and the notices in
+the lists above it, or *Queue*'s second line, first arrive (unless the person has scrolled the
+rail on that page), and at no other time: a change in the data, the current line leaving its
+list, or a list opened by hand leaves the rail where a person scrolled it. The frame, and the notices in
 its corner, keep clear of a phone's notch and rounded corners
 (`safe-area-inset-left`, `-right`).
 
@@ -2053,7 +2087,7 @@ continues one. The page shares one `GET /api/runs` per change fingerprint
   workspace is chosen: a run that starts or ends does not swap the work being read. A
   run that joins a group is read as the group, and a group that comes apart as the run
   of it that goes on.
-- **A list item**: a state dot, the run's name, how long it has run or how long
+- **A list item**, a real link to its run (a new tab, a copied address): a state dot, the run's name, how long it has run or how long
   ago it ended; its scope and who ran it; its state as a pill (a working run
   names its ticket) and its tally of done and failed takes. The rail and *Running
   now* count live runs on the same workspace and epic or milestone as one group.
@@ -2074,8 +2108,9 @@ continues one. The page shares one `GET /api/runs` per change fingerprint
   title, `components/ticket/TicketChip.tsx`) that opens the ticket. Stop asks
   first and takes an optional note: `POST /api/run/stop`; pause and resume are
   `POST /api/run/pause` and `/api/run/resume`.
-- **The rail and the tab bar.** One line per live run under *Autopilot* in the
-  full rail; a dot on the narrow rail's *Autopilot* icon while a run is live. A
+- **The rail and the tab bar.** *Autopilot*'s row says how many scopes are live and what
+  they are doing, and lists them on demand, five lines at most (*Lists that open in the
+  rail* in [Layout](#layout)); one live run is the row itself. The narrow rail's *Autopilot* icon wears a dot while a run is live. A
   phone has them in the top bar's run chip and on *Autopilot*'s row in *More*. The number is the
   same everywhere: live scopes (`liveScopes` in `lib/nav-status.ts`), not agents.
 - **The badge.** A task a live run holds, the run's scope row and a folded

@@ -4,13 +4,11 @@
  * (`lib/runs.ts` `useRuns`). Every fact comes from those reads and `lib/run-text.ts`; this
  * file only decides how the navigation words and marks them, so it is tested without a DOM.
  */
-import { agentsAtWork, liveText, openTicket } from "@/lib/nav-status";
-import { liveStateText } from "@/lib/run-text";
+import { liveText, type LiveScope } from "@/lib/nav-status";
 import { navOrder, tabViews, type ViewName } from "@/lib/session";
 import type { InboxBadge } from "@/lib/attention";
 import { viewGateFor } from "@/lib/labs";
 import { navOwnerOf, tasksLensOf } from "@/lib/unified-views";
-import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
 import { navGroup, type NavGroup } from "./nav-model";
 
 // ---------------------------------------------------------------- the rail's Inbox and Autopilot
@@ -28,45 +26,20 @@ export function inboxMarkWords(badge: InboxBadge): string | null {
   return `${badge.waiting} waiting${badge.unseen > 0 ? `, ${badge.unseen} new` : ""}`;
 }
 
-/** A milestone group's rail mark: `3 at work`, the runs holding a ticket when none is counted at work. */
-export function groupAtWork(group: Pick<MilestoneRunGroup, "tiles" | "runs">): string {
-  return `${agentsAtWork(group)} at work`;
-}
-
-/** How many live groups the rail lists under Autopilot before the rest fold into "n more". */
-export const RUN_SUBROW_LIMIT = 4;
-
-export function runSubRows<T>(live: readonly T[], limit: number = RUN_SUBROW_LIMIT): { shown: T[]; more: number } {
-  if (live.length <= limit) return { shown: [...live], more: 0 };
-  return { shown: live.slice(0, limit), more: live.length - limit };
+/** A live scope in words, for its line's spoken name and tooltip: its workspace on All workspaces, what it is, and what it is doing. */
+export function liveScopeWords(scope: Pick<LiveScope, "workspaces" | "title" | "sentence">, showWorkspace: boolean): string[] {
+  return [...(showWorkspace ? [scope.workspaces.join(", ")] : []), scope.title, scope.sentence];
 }
 
 /**
- * The words on a sub-row's right: the ticket a working run is on, otherwise its state
- * ("Paused", or why it waits).
+ * Is this live scope the run the page is on? Never on another view or the run list, and not for a
+ * scope several agents work, whose line leads to the page.
  */
-export function runSubRowAside(entry: Pick<RunEntry, "run" | "decision" | "issues">): string {
-  const state = liveStateText(entry);
-  const ref = state.tone === "ok" ? openTicket(entry)?.ref ?? null : null;
-  return ref ?? state.text;
+export function scopeIsPlace(scope: Pick<LiveScope, "target">, view: ViewName, run: string | null): boolean {
+  return view === "autopilot" && run !== null && scope.target === run;
 }
 
-/** A sub-row's accessible name: the run, its state in words, its ticket, and its workspace on All workspaces. */
-export function runSubRowLabel(entry: Pick<RunEntry, "run" | "decision" | "issues" | "title" | "workspace">, showWorkspace: boolean): string {
-  const state = liveStateText(entry);
-  const ref = state.tone === "ok" ? openTicket(entry)?.ref ?? null : null;
-  return [entry.title, state.text, ref, showWorkspace ? entry.workspace : null].filter(Boolean).join(", ");
-}
-
-/**
- * The run whose own sub-row is the page, or null: any other view, the run list, and a run not
- * listed under Autopilot (an ended one, or one folded into "n more"), where the Autopilot row is.
- */
-export function currentRunRow(view: ViewName, run: string | null, shownRunIds: readonly string[]): string | null {
-  return view === "autopilot" && run !== null && shownRunIds.includes(run) ? run : null;
-}
-
-/** The minimal shape of a click a sub-row's link receives. */
+/** The minimal shape of a click a run's link receives. */
 export interface ClickLike {
   button: number;
   metaKey: boolean;
@@ -77,7 +50,7 @@ export interface ClickLike {
 }
 
 /**
- * A sub-row is a real link (open in a new tab, copy the address). A plain click navigates in
+ * A run's line is a real link (open in a new tab, copy the address). A plain click navigates in
  * the page instead; a modified or middle click keeps the browser's behaviour.
  */
 export function openRunOnPlainClick(event: ClickLike, open: () => void): void {

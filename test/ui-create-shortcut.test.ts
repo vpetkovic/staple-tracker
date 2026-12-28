@@ -53,7 +53,7 @@ async function withPage(run: (page: Page) => Promise<void>): Promise<void> {
   try {
     const page = await context.newPage();
     await page.goto(`http://127.0.0.1:${(ui.server.address() as AddressInfo).port}/?token=${ui.token}`, { waitUntil: "networkidle" });
-    await page.getByText("A row with a menu").first().waitFor();
+    await page.getByRole("main").getByText("A row with a menu").first().waitFor();
     await run(page);
   } finally {
     await context.close();
@@ -63,7 +63,7 @@ async function withPage(run: (page: Page) => Promise<void>): Promise<void> {
 describe("the c shortcut", () => {
   it("is ignored while a row menu is open", async () => {
     await withPage(async (page) => {
-      await page.getByText("A row with a menu").first().hover();
+      await page.getByRole("main").getByText("A row with a menu").first().hover();
       await page.locator(`button[aria-label="Actions for ${ref}"]`).first().click();
       const menu = page.locator(`[data-queue-row-menu="${ref}"]`);
       await menu.waitFor();
