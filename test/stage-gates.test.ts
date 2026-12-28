@@ -23,6 +23,7 @@ import { holderWorklog } from "../src/core/worklog-standing.js";
 import { setTicketBranch } from "../src/core/ticket-branch.js";
 import { sessionOf } from "../src/core/ticket-flow.js";
 import type { Issue } from "../src/core/types.js";
+import { acpEnv } from "./fixtures/acp.js";
 import { buildAndReview, gated, label, reviewer, walkTo } from "./flow-fixtures.js";
 
 const SAM: FlowActor = { actor: "sam", person: { via: "cli" } };
@@ -690,6 +691,37 @@ describe("an independent review", () => {
     expect(independent().state).toBe("missing");
     review(claude("critic"));
     expect(independent().state).toBe("met");
+  });
+
+  it.each([
+    ["Claude", claude("builder"), "met"],
+    ["Codex", codex("builder"), "met"],
+    ["Antigravity", { env: { ANTIGRAVITY_CONVERSATION_ID: "builder" }, process: "builder-program" }, "missing"],
+  ])("judges an Antigravity review of work built with %s by provider", (_name, builder, state) => {
+    publish(gated([reviewer("security", { independence: "provider" })]));
+    built(builder);
+    review({ env: { ANTIGRAVITY_CONVERSATION_ID: "critic" }, process: "critic-program" });
+    expect(independent()).toMatchObject({ state, facts: { unverifiedSessions: "refuse" } });
+  });
+
+  it.each([
+    ["claude-opus-5-5", claude("builder")],
+    ["gpt-5", codex("builder")],
+  ])("refuses an Antigravity review on %s from the builder's provider", (model, builder) => {
+    publish(gated([reviewer("security", { independence: "provider" })]));
+    built(builder);
+    review({ env: acpEnv({ harness: "antigravity", model }), process: "critic-program" });
+    expect(independent()).toMatchObject({ state: "missing", message: expect.stringContaining("the provider that did the work"), facts: { unverifiedSessions: "refuse" } });
+  });
+
+  it.each(["custom", "moonshot/kimi", "deepseek-r1", "opus-5.6"])("cannot verify an Antigravity review on %s", (model) => {
+    publish(gated([reviewer("security", { independence: "provider" })]));
+    built(claude("builder"));
+    review({ env: acpEnv({ harness: "antigravity", model }), process: "critic-program" });
+    expect(independent()).toMatchObject({
+      state: "unverifiable",
+      facts: { unverifiedSessions: "refuse", reviewers: [{ reviews: [{ provider: null }] }] },
+    });
   });
 
   it("comes from another provider, or from anyone, where the stage says so", () => {
