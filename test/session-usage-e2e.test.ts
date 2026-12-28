@@ -286,6 +286,8 @@ it("settles two sessions of one client that stop at the same moment, each on its
   expect((await hookStatus("codex")).sessions.map((row: Json) => [row.code, row.connected]).sort())
     .toEqual(workers.map(({ code }) => [code, true]).sort());
   expect(await usageOf("codex")).toMatchObject({ tokens: 61, sessions7d: 2, turns7d: 2 });
+  expect(stored().requests.map((row) => [row.session_ref, row.total_tokens]).sort())
+    .toEqual(workers.map(({ name }, i) => [sessionRefOf("codex", name), 30 + i]).sort());
 }, 60_000);
 
 it("shows a ticket finished before its session's first stop as ended, with the usage it was worked with", async () => {

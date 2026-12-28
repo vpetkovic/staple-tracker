@@ -33,7 +33,7 @@ import { bindBudgetSource, budgetConfig, setBudgetCapture } from "../src/core/te
 import { fileKey } from "../src/core/telemetry/collection/file-cursor.js";
 import { readCursor, LOG_MAX_BYTES } from "../src/core/telemetry/collection/codex-collect.js";
 import { agentPlist, COLLECT_AGENT_LABEL, type LaunchctlRunner } from "../src/core/telemetry/collection/launchd.js";
-import { acquireLock, lockPath } from "../src/core/telemetry/collection/codex-collect.js";
+import { acquireLock, acquireLockFile, lockPath } from "../src/core/telemetry/collection/codex-collect.js";
 import {
   applyBudgetSetup,
   applyBudgetUnsetup,
@@ -1025,6 +1025,32 @@ describe("round 2: noclobber, regrown rollouts, lock edges", () => {
 
   describe("lock edges", () => {
     beforeEach(optIn);
+
+    it("admits only one session writer when another stop arrives before the lock owner is written", () => {
+      const lock = join(home, "hook-pairings.json.lock");
+      let second: boolean | undefined;
+      const first = acquireLockFile(lock, Date.now(), {
+        beforeWrite: () => { second = acquireLockFile(lock, Date.now()); },
+      });
+      expect(second).toBe(true);
+      expect(first).toBe(false);
+      expect(acquireLockFile(lock, Date.now())).toBe(false);
+    });
+
+    it("respects a concurrent takeover of a stale session lock and recovers an abandoned takeover", () => {
+      const lock = join(home, "hook-pairings.json.lock");
+      const guard = `${lock}.takeover`;
+      const stale = JSON.stringify({ pid: process.pid, at: "2020-01-01T00:00:00.000Z" });
+      writeFileSync(lock, stale);
+      expect(acquireLockFile(guard, Date.now())).toBe(true);
+      expect(acquireLockFile(lock, Date.now())).toBe(false);
+      expect(readFileSync(lock, "utf8")).toBe(stale);
+
+      writeFileSync(guard, stale);
+      expect(acquireLockFile(lock, Date.now())).toBe(true);
+      expect(existsSync(guard)).toBe(false);
+      expect(acquireLockFile(lock, Date.now())).toBe(false);
+    });
 
     it("keeps a live holder's lock even when its time cannot be read", () => {
       mkdirSync(join(home, "telemetry"), { recursive: true });

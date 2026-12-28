@@ -29,7 +29,7 @@
  * Local only: stat, read and hub.db. No network call.
  */
 import { randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, linkSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, linkSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { writeFileAtomic } from "../../../config/atomic.js";
 import { readConfig } from "../../../config/file.js";
@@ -146,13 +146,24 @@ function processAlive(pid: number): boolean {
   }
 }
 
+function hasLiveOwner(raw: string, nowMs: number): boolean {
+  try {
+    const holder = JSON.parse(raw) as { pid?: unknown; at?: unknown } | null;
+    if (typeof holder?.pid !== "number") return false;
+    const at = typeof holder.at === "string" ? Date.parse(holder.at) : Number.NaN;
+    if (Number.isFinite(at) && nowMs - at >= LOCK_STALE_MS) return false;
+    return processAlive(holder.pid);
+  } catch {
+    return false; // An unreadable record left by a crashed writer.
+  }
+}
+
 /**
  * Take the collect lock, or return false when a live run holds it.
  *
- * Holding it always means having CREATED the file with O_EXCL (`wx`), so two runs can
- * never both proceed. A stale lock is first moved aside with one atomic rename (only one
- * contender's rename can succeed) and checked to be the very lock judged stale; if it is
- * not (a fresh one was created in between), it is linked back and this run gives way.
+ * Link the complete owner record into place exclusively. Creating the lock itself
+ * with `wx` exposes an empty file that a simultaneous Stop can mistake for a dead
+ * owner, letting both overwrite the same session list.
  * A live pid keeps its lock even when its `at` cannot be read; only a dead or missing
  * pid, or a readable `at` older than {@link LOCK_STALE_MS}, makes it stale.
  */
@@ -161,59 +172,55 @@ export function acquireLock(home: string, nowMs: number, hooks: { readonly befor
 }
 
 /** {@link acquireLock} for any lock file: the live poll run keeps its own (`telemetry/poll.lock`). */
-export function acquireLockFile(path: string, nowMs: number, hooks: { readonly beforeMoveAside?: () => void } = {}): boolean {
+export function acquireLockFile(
+  path: string,
+  nowMs: number,
+  hooks: { readonly beforeWrite?: () => void; readonly beforeMoveAside?: () => void } = {},
+): boolean {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  const pending = `${path}.pending-${process.pid}-${randomBytes(6).toString("hex")}`;
+  const fd = openSync(pending, "wx", 0o600);
+  try {
     try {
-      const fd = openSync(path, "wx", 0o600);
-      writeSync(fd, JSON.stringify({ pid: process.pid, at: new Date(nowMs).toISOString() }));
+      hooks.beforeWrite?.();
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date(nowMs).toISOString() }));
+    } finally {
       closeSync(fd);
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
-    let raw: string;
-    try {
-      raw = readFileSync(path, "utf8");
-    } catch {
-      continue; // released between the two calls: try to create it again
-    }
-    let holder: { pid?: unknown; at?: unknown } = {};
-    try {
-      holder = JSON.parse(raw) as { pid?: unknown; at?: unknown };
-    } catch {
-      // Unreadable: a crash mid-write. No pid to vouch for it, so stale.
-    }
-    const at = typeof holder.at === "string" ? Date.parse(holder.at) : Number.NaN;
-    const tooOld = Number.isFinite(at) && nowMs - at >= LOCK_STALE_MS;
-    const live = typeof holder.pid === "number" && processAlive(holder.pid) && !tooOld;
-    if (live) return false;
-    const aside = `${path}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
-    hooks.beforeMoveAside?.();
-    try {
-      renameSync(path, aside);
-    } catch {
-      continue; // another run moved it first; race for the create
-    }
-    let moved = "";
-    try {
-      moved = readFileSync(aside, "utf8");
-    } catch {
-      // gone again; nothing to put back
-    }
-    if (moved !== raw) {
-      // Not the lock judged stale: a run created a fresh one in between. Put it back.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        linkSync(aside, path);
-      } catch {
-        // a newer lock is already there; either way this run is not the holder
+        linkSync(pending, path);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
-      rmSync(aside, { force: true });
-      return false;
+      let raw: string;
+      try {
+        raw = readFileSync(path, "utf8");
+      } catch {
+        continue; // released between the two calls: try to create it again
+      }
+      if (hasLiveOwner(raw, nowMs)) return false;
+
+      // Serialize stale replacements, including recovery if a previous reclaimer
+      // died. Moving the file aside to inspect it could expose a new owner's lock.
+      hooks.beforeMoveAside?.();
+      const guard = `${path}.takeover`;
+      if (!acquireLockFile(guard, nowMs)) return false;
+      try {
+        if (readFileSync(path, "utf8") !== raw) return false;
+        renameSync(pending, path);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      } finally {
+        rmSync(guard, { force: true });
+      }
     }
-    rmSync(aside, { force: true });
+    return false;
+  } finally {
+    rmSync(pending, { force: true });
   }
-  return false;
 }
 
 export function collectCodexRollouts(home: string, options: CollectOptions = {}): CollectResult {
