@@ -118,6 +118,7 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
   "idea files": { kind: "silent", why: "files in the repository, and the idea each became", ask: () => ["idea", "files", "--json"] },
   "plan show": { kind: "reads", ask: () => ["plan", "show", "--json"] },
   "horizon ls": { kind: "reads", ask: () => ["horizon", "ls", "--json"] },
+  explain: { kind: "reads", ask: () => ["explain", right.ticket, "--json"] },
   show: [
     { kind: "reads", ask: () => ["show", right.ticket] },
     { kind: "reads", ask: () => ["show", right.ticket, "--retracted", "--json"] },
@@ -258,6 +259,7 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
   events_since: { kind: "feed", ask: () => ({ since: 0, limit: 500 }) },
   show_thread: { kind: "reads", ask: () => ({ thread: THREAD }) },
   thread_snapshot: { kind: "reads", ask: () => ({ thread: THREAD }) },
+  explain_blockers: { kind: "reads", ask: () => ({ ref: right.ticket }) },
   compare_plans: { kind: "reads", ask: () => ({ refs: [right.parent, right.ticket] }) },
   forecast: { kind: "reads", ask: () => ({ ref: right.parent }) },
   hub_overview: { kind: "reads", ask: () => ({}) },
@@ -326,6 +328,7 @@ const ROUTES: Record<string, Channel<string> | Array<Channel<string>>> = {
   ],
   "/api/plan-idea": { kind: "reads", ask: () => `ref=${right.idea}` },
   "/api/agent-context": { kind: "reads", ask: () => `ref=${right.parent}` },
+  "/api/explain": { kind: "reads", ask: () => `ref=${right.ticket}` },
   "/api/connections": { kind: "reads", ask: () => `ref=${right.ticket}` },
   "/api/queue": { kind: "reads", ask: () => "all=1" },
   "/api/queues": { kind: "reads", ask: () => "all=1" },

@@ -79,6 +79,7 @@ const COMMANDS: ReadonlyArray<{
     shorts: ["d", "p"],
   },
   { name: "ls", strings: ["db", "ws", "status", "kind", "assignee", "q"], booleans: ["json", "all"], shorts: ["q"] },
+  { name: "explain", strings: ["db", "ws"], booleans: ["json"], shorts: [] },
   { name: "show", strings: ["db", "ws"], booleans: ["json"], shorts: [] },
   { name: "checkout", strings: ["db", "ws", "agent", "steal-if-stale"], booleans: ["json"], shorts: [] },
   { name: "start", strings: ["db", "ws", "agent", "steal-if-stale"], booleans: ["json"], shorts: [] },
@@ -232,7 +233,7 @@ const COMMAND_NAMES = COMMANDS.map((c) => c.name);
 describe("command inventory", () => {
   it("pins the exact set of command tokens the dispatcher answers to", () => {
     expect(COMMAND_NAMES).toEqual([
-      "init", "guide", "new", "ls", "show", "checkout", "start", "done", "cancel",
+      "init", "guide", "new", "ls", "explain", "show", "checkout", "start", "done", "cancel",
       "status", "estimate", "release", "block", "blocked-by", "wait", "link", "comment",
       "tree", "board", "inbox", "doc", "events", "hub", "ui", "open", "config",
       "migrate", "install", "doctor", "add", "discover", "milestone", "settings", "labs",
@@ -258,7 +259,7 @@ describe("command inventory", () => {
     // 39 with `calibrate`, the calibration cohorts read. 40 with `forecast`. 41 with
     // `run`, autopilot runs. 42 with `labs`, the person's experiments. 44 with `skill`,
     // the bundled agent skill.
-    expect(COMMAND_NAMES).toHaveLength(45);
+    expect(COMMAND_NAMES).toHaveLength(46);
   });
 
   it.each(COMMANDS.map((c) => c.name))(

@@ -9865,7 +9865,7 @@ export class WorkspaceStore {
     this.assertIdeaContentWrite(row);
     this.plan().assertDocumentWrite(row.id, key, "");
     const drafted = draft(row, key);
-    assertPlaced(this.db, row, key, { body: drafted.body, from: drafted.from }, actor);
+    assertPlaced(this.db, row, key, drafted, actor);
     try {
       this.plan().assertDocumentWrite(row.id, key, drafted.body);
     } catch (error) {

@@ -664,13 +664,13 @@ export function reopensOrigin(before: unknown, after: unknown): boolean {
  * A document revision written as a number another revision already holds, in the log.
  *
  * Two devices that each write revision N of one document before seeing the other's make two
- * `create`s of `<issue>/<key>/N` with different bodies. Taken in log order, each revision is
+ * `create`s of `<issue>/<key>/N` with different content. Taken in log order, each revision is
  * the first number from the one it claimed upward that no revision before it holds — its
  * body, author and time kept, and the move said in its change summary — by the one placement
  * every reader of the log uses (`placeRevision`, `src/core/cloud/revision-placement.ts`),
  * imported here as it stands so the service cannot place a revision differently from a
  * device. A create of a revision the log already holds at or above the number it was written
- * as — the same body, and the same author where both have one — adds nothing.
+ * as — the same body and instruction flag, and the same author where both have one — adds nothing.
  */
 export function settleRevision<T extends { entity_id: string; payload: string; seq: number }>(
   entities: Map<string, FoldedRevisionEntry>,

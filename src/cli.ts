@@ -1,4 +1,5 @@
 import "./quiet-sqlite-warning.js";
+import { explainBlockers } from "./core/explain-blockers.js";
 import { isVersionRequest, printVersion } from "./package/version.js";
 import { relationHelp, relationQuestions } from "./core/coordination/relation-questions.js";
 import { ticketPrefix } from "./core/ids.js";
@@ -1387,6 +1388,7 @@ Tasks
   show <ref> [--comments-before N] [--records-before N]
               context with the newest 20 comments and flow records, or an earlier page of either
               [--retracted]             and what was retracted on it: who, when and why
+  explain <ref>                         trace open blocker chains to their status and owner
   tree [ref] [--voided]                 subtask tree
   compare <ref> [<ref> ...]             total labor, estimate coverage and critical path
               of each named issue, side by side, with no tree dump: every planned
@@ -2224,6 +2226,25 @@ async function main() {
         );
       }
       for (const { name, count } of hidden) console.log(`${count} assigned to ${name} not shown`);
+      break;
+    }
+
+    case "explain": {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
+      const ref = requireRef(positionals[0], "explain");
+      if (positionals.length > 1) throw new StapleError("validation", "explain takes one ticket");
+      const result = explainBlockers(getStore(values).store, ref);
+      if (values.json) return outJson(result);
+      if (!result.chains.length && !result.truncated) console.log(`${result.identifier} has no open blockers.`);
+      for (const chain of result.chains) {
+        const status = chain.status?.replaceAll("_", " ");
+        const where = chain.workspace ? "in " + chain.workspace : "another workspace";
+        const detail = chain.end === "root" ? `${status}, ${chain.owner ? "@" + chain.owner : "unassigned"}`
+          : chain.end === "external" ? `${status}, ${where}`
+          : chain.end === "unavailable" ? `unavailable, ${where}` : chain.end;
+        console.log(`${chain.path.join(" <- ")} (${detail})${chain.title ? " " + chain.title : ""}`);
+      }
+      if (result.truncated) console.log("Traversal limit reached. Some chains are missing.");
       break;
     }
 

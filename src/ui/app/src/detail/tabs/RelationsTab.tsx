@@ -5,7 +5,9 @@ import { useCallback, useMemo } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { Diamond, EyeOff, Sparkles } from "lucide-react";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
-import type { Connections } from "@/lib/api";
+import { getBlockerExplanation, type Connections } from "@/lib/api";
+import { useResource } from "@/lib/useStaple";
+import { useSession } from "@/lib/session";
 import { relationContext } from "@/lib/relation-context";
 import { isResolvedStatus, statusLabel } from "@/lib/settings";
 import type { CrossBlocker, Graph, IssueDetail } from "@/lib/types";
@@ -17,6 +19,7 @@ import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { ExternalLinksSection } from "./ExternalLinksTab";
 import { ConnectionsView, MapTab } from "./MapTab";
 import { ideaPlanHref } from "../PlannedIdeaLinks";
+import { openBlockerCount } from "../use-issue-actions";
 import { SectionHeading, DetailRow, DetailRows } from "../parts";
 import { directCounts, findingNote, relationStats, unreachableWords } from "../relation-stats";
 import type { TabProps } from "./registry";
@@ -68,6 +71,41 @@ function Group({ title, action, count, children }: { title: string; count?: numb
       <SectionHeading count={count} action={action}>{unified && (title === "Waiting on" || title === "Holding up")
         ? <span className="flex items-center gap-2"><LineSample type="blocks" />{title}</span> : title}</SectionHeading>
       <DetailRows>{children}</DetailRows>
+    </section>
+  );
+}
+
+/** Only the list of a blocked ticket needs paths. Leave the direct rows and their menus intact. */
+function BlockerChains({ workspace, detail, onAuthError }: TabProps) {
+  const session = useSession();
+  const id = detail.issue.id;
+  const { data, error } = useResource(signal => getBlockerExplanation(workspace, id, signal),
+    [workspace, id, session.version], onAuthError, workspace + "/" + id, false, { stable: true });
+  if (error) return <ErrorState error={error} />;
+  if (!data || (!data.chains.length && !data.truncated)) return null;
+  return (
+    <section aria-label="Blocker chains">
+      <SectionHeading>Blocker chains</SectionHeading>
+      {data.truncated && <p className="text-label text-text-secondary">Only part of the dependency graph is shown.</p>}
+      <DetailRows>
+        {data.chains.map(({ path, end, status, title, owner, workspace: where }, index) => {
+          const last = path.at(-1)!;
+          const state = end === "root" ? statusLabel(status ?? "") + " · " + (owner ? "@" + owner : "Unassigned")
+            : end === "cycle" ? "Dependency cycle"
+            : end === "external" ? status?.replaceAll("_", " ") + " · Continue in " + where
+            : end === "unavailable" ? "Unavailable" + (where ? " in " + where : "")
+            : "Chain continues";
+          const row = {
+            title: <span className="tabular-nums">{path.join(" ← ")}</span>,
+            sub: <>{title ? title + " · " : ""}<span className="font-medium text-foreground">{state}</span></>,
+            label: path.join(" waits on ") + " · " + (title ?? "") + " · " + state,
+            className: "[&_.truncate]:whitespace-normal [&_.truncate]:wrap-anywhere",
+          };
+          return end === "root"
+            ? <DetailRow key={index} {...row} onClick={() => session.open(workspace, last)} />
+            : <DetailRow key={index} {...row} />;
+        })}
+      </DetailRows>
     </section>
   );
 }
@@ -285,6 +323,8 @@ export function RelationsTab(props: TabProps) {
           )}
         </Group>
       ) : null}
+
+      {openBlockerCount(detail) > 0 && !isResolvedStatus(detail.issue.status) && <BlockerChains {...props} />}
 
       {detail.blocks.length > 0 || foreignDependents.length > 0 ? (
         <Group title="Holding up" count={detail.blocks.length + foreignDependents.length}>

@@ -104,6 +104,7 @@ import {
   bodyKey,
   bodyKeys,
   candidateId,
+  candidateRequest,
   revisionSlot,
 } from "./fold-revisions.js";
 import { countEscapes, parseWork, runWork, serveWork, writeWork } from "./fold-work.js";
@@ -419,7 +420,7 @@ async function foldRun(
     const key = keyOf(payload.body);
     if (key === null) continue;
     const floor = Math.min(claimed, writtenAs(payload.changeSummary) ?? claimed);
-    const request: CandidateRequest = { doc, floor, bodyKey: key, author: typeof payload.author === "string" ? payload.author : null };
+    const request = candidateRequest(doc, floor, key, payload);
     candidates.set(candidateId(request), request);
   }
 
@@ -584,7 +585,7 @@ function absorbRuns(
 }
 
 /**
- * Live revisions of a document at or above a floor with a body key and an author `sameRevision`
+ * Live revisions of a document at or above a floor with a body key, instruction flag and author `sameRevision`
  * does not tell apart (two authors differ only when both are strings): the first `limit` of each
  * request, lowest number first.
  */
@@ -598,7 +599,8 @@ function candidatesStatement(
 ): D1PreparedStatement {
   return env.DB.prepare(
     `WITH req AS (SELECT key AS i, json_extract(value, '$[0]') AS doc, json_extract(value, '$[1]') AS floor,
-                         json_extract(value, '$[2]') AS body, json_extract(value, '$[3]') AS author
+                         json_extract(value, '$[2]') AS body, json_extract(value, '$[3]') AS author,
+                         json_extract(value, '$[4]') AS instructions
                     FROM json_each(?4)),
           found AS (SELECT req.i, v.entity, v.entity_id, v.rev,
                            ROW_NUMBER() OVER (PARTITION BY req.i ORDER BY v.rev, v.ord) AS n
@@ -606,10 +608,11 @@ function candidatesStatement(
                       CROSS JOIN fold_versions v
                         ON v.repo_id = ?1 AND v.epoch = ?2 AND v.doc = req.doc AND v.body_key = req.body
                        AND v.rev >= req.floor AND v.seq <= ?3 AND v.deleted_at IS NULL AND ${NEWEST("v")}
-                     WHERE req.author IS NULL OR json_type(v.state, '$.author') IS NOT 'text'
-                        OR json_extract(v.state, '$.author') = req.author)
+                     WHERE (json_type(v.state, '$.instructions') IS 'true') = req.instructions
+                       AND (req.author IS NULL OR json_type(v.state, '$.author') IS NOT 'text'
+                         OR json_extract(v.state, '$.author') = req.author))
      SELECT i, entity, entity_id, rev FROM found WHERE n <= ?5`,
-  ).bind(repoId, epoch, at, JSON.stringify(requests.map((r) => [r.doc, r.floor, r.bodyKey, r.author])), limit);
+  ).bind(repoId, epoch, at, JSON.stringify(requests.map((r) => [r.doc, r.floor, r.bodyKey, r.author, r.instructions])), limit);
 }
 
 function absorbCandidates(

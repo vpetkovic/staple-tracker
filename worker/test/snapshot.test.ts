@@ -1,4 +1,6 @@
+import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { foldLog } from "../src/fold.js";
 import { DEVICE, REPO, bumpEpoch, call, envelope, expectError, jsonOf, pushOps, seedRepo } from "./helpers.js";
 
 let token: string;
@@ -655,10 +657,56 @@ describe("the fold's record of each entity's create", () => {
     expect(moved.state.changeSummary).toMatch(/^renumbered from r1 to r2/);
   });
 
+  for (const checkpoint of [false, true]) {
+    it.each([
+      { initial: false, text: "X" },
+      { initial: true, text: "X" },
+      // D1 answers non-string matches directly, without a second check of the stored body.
+      { initial: false, text: null },
+    ])(`places an instructions toggle from $initial for $text against ${checkpoint ? "stored" : "in-step"} revisions`, async ({ initial, text }) => {
+      let clientSeq = 0;
+      const write = (revision: number, body: string | null, author: string | null, instructions?: boolean) =>
+        envelope({
+          clientSeq: ++clientSeq,
+          entity: "documentRevision",
+          verb: "create",
+          baseVersion: null,
+          entityId: `issue-1/rules/${revision}`,
+          payload: { issueId: "issue-1", key: "rules", revision, body, author, instructions },
+        });
+      const first = [write(1, text, "sam", initial), write(2, "Z", "sam", initial), write(3, text, "sam", initial || undefined)];
+      const snapshot = async () => jsonOf(await call(`/v1/repos/${REPO}/snapshot`, { token }));
+      if (checkpoint) {
+        expect((await pushOps(first, { token })).ok).toBe(true);
+        expect((await snapshot()).entities).toHaveLength(3);
+      }
+      // r3 is unnamed in this batch, so after a checkpoint it can only be found through D1.
+      const later = [
+        write(2, text, "sam", !initial),
+        write(2, text, null, true),
+        write(2, text, null, false),
+        write(2, text, "lee", initial),
+      ];
+      expect((await pushOps(checkpoint ? later : [...first, ...later], { token })).ok).toBe(true);
+      const page = await snapshot();
+      const full = await foldLog(env, REPO, 1, page.cutoffSeq);
+      for (const entities of [page.entities, full.entities]) {
+        expect(entities.map(({ entityId, state }: typeof full.entities[number]) =>
+          [entityId, state.revision, state.body, state.author, state.instructions ?? false])).toEqual([
+          ["issue-1/rules/1", 1, text, "sam", initial],
+          ["issue-1/rules/2", 2, "Z", "sam", initial],
+          ["issue-1/rules/3", 3, text, "sam", initial],
+          ["issue-1/rules/4", 4, text, "sam", !initial],
+          ["issue-1/rules/5", 5, text, "lee", initial],
+        ]);
+      }
+    });
+  }
+
   /**
    * The placement every device uses (`placeRevision`, `src/core/cloud/revision-placement.ts`):
    * in log order, each revision takes the first free number from the one it claimed; one the
-   * log already holds at or above that number — by body and author, never by time — adds
+   * log already holds at or above that number — by body, instruction flag and author — adds
    * nothing; a document put back to an earlier text is a new revision.
    */
   it("places revisions as every device does: in log order, first free from the claim, matched by content", async () => {

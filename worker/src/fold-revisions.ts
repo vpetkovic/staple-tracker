@@ -7,7 +7,7 @@
  * (`settleRevision` in `fold.ts`, `placeRevision` in `src/core/cloud/revision-placement.ts`):
  *
  *   - it is the SAME revision again when a live revision at or above its floor holds the same
- *     body (and the same author, where both name one), and then it adds nothing;
+ *     body and instruction flag (and the same author, where both name one), and then it adds nothing;
  *   - otherwise it takes the first number from the one it claimed upward that no live revision
  *     holds.
  *
@@ -48,7 +48,7 @@
 
 import { createHash } from "node:crypto";
 
-import { sameRevision, summaryAt, writtenAs } from "../../src/core/cloud/revision-placement.js";
+import { type RevisionContent, sameRevision, summaryAt, writtenAs } from "../../src/core/cloud/revision-placement.js";
 
 /** An operation as the placement reads it: `FoldOpRow` in `fold.ts`. */
 export interface PlacementRow {
@@ -119,17 +119,22 @@ export function bodyKeys(): (body: unknown) => string | null {
   };
 }
 
-/** What a create's same-revision check asks D1: its document, floor, body key and author. */
+/** What a create's same-revision check asks D1: its document, floor, body key, author and instruction flag. */
 export interface CandidateRequest {
   doc: string;
   floor: number;
   bodyKey: string;
   /** The incoming author when it is a string; otherwise any author matches. */
   author: string | null;
+  instructions: boolean;
+}
+
+export function candidateRequest(doc: string, floor: number, bodyKey: string, incoming: RevisionContent): CandidateRequest {
+  return { doc, floor, bodyKey, author: typeof incoming.author === "string" ? incoming.author : null, instructions: incoming.instructions === true };
 }
 
 export function candidateId(request: CandidateRequest): string {
-  return JSON.stringify([request.doc, request.floor, request.bodyKey, request.author]);
+  return JSON.stringify([request.doc, request.floor, request.bodyKey, request.author, request.instructions]);
 }
 
 /** What a placement needs read before it can answer. */
@@ -184,8 +189,8 @@ export class RevisionPlacer {
   /** D1's live keys at the number of every revision the step names. */
   private readonly slots = new Map<string, Map<number, string[]>>();
   private readonly candidates = new Map<string, { rows: Array<{ key: string; rev: number }>; complete: boolean; limit: number }>();
-  /** Bodies and authors of stored revisions, read to confirm a key's match. */
-  private readonly bodies = new Map<string, { body: unknown; author: unknown }>();
+  /** Contents of stored revisions, read to confirm a key's match. */
+  private readonly bodies = new Map<string, RevisionContent>();
   /** Versions of ids a revision may move onto: null when D1 holds none. */
   private readonly versions = new Map<string, { version: number; deletedAt: number | null } | null>();
   /** Numbers stepped through one at a time, this step. */
@@ -220,7 +225,7 @@ export class RevisionPlacer {
   }
 
   absorbBody(key: string, state: Record<string, unknown>): void {
-    this.bodies.set(key, { body: state.body, author: state.author });
+    this.bodies.set(key, state);
   }
 
   absorbVersion(key: string, version: { version: number; deletedAt: number | null } | null): void {
@@ -254,7 +259,7 @@ export class RevisionPlacer {
 
     const overlay = this.overlay(doc);
     const floor = Math.min(claimed, writtenAs(payload.changeSummary) ?? claimed);
-    const incoming = { body: payload.body, author: payload.author };
+    const incoming = payload;
 
     // 1. The same revision, already held at or above the floor: the lowest number holding it.
     let again: number | null = null;
@@ -262,15 +267,10 @@ export class RevisionPlacer {
       for (const key of overlay.bodies.get(incoming.body) ?? []) {
         const at = overlay.at.get(key)!;
         const held = this.fold.get(key)!;
-        if (at.rev < floor || !sameRevision({ body: held.state.body, author: held.state.author }, incoming)) continue;
+        if (at.rev < floor || !sameRevision(held.state, incoming)) continue;
         if (again === null || at.rev < again) again = at.rev;
       }
-      const request: CandidateRequest = {
-        doc,
-        floor,
-        bodyKey: this.keyOf(incoming.body)!,
-        author: typeof incoming.author === "string" ? incoming.author : null,
-      };
+      const request = candidateRequest(doc, floor, this.keyOf(incoming.body)!, incoming);
       const found = this.candidates.get(candidateId(request));
       if (!found) return { need: { kind: "candidates", request, limit: CANDIDATES_READ } };
       // D1's rows at the base mark, less every revision the step knows better (read above).

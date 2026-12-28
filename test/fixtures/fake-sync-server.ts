@@ -44,6 +44,7 @@ import {
   bodyKey,
   bodyKeys,
   candidateId,
+  candidateRequest,
   revisionSlot,
 } from "../../worker/src/fold-revisions.js";
 import { countEscapes, parseWork, runWork, serveWork, writeWork } from "../../worker/src/fold-work.js";
@@ -1902,6 +1903,7 @@ export class FakeSyncServer {
             (held) =>
               held.rev >= request.floor &&
               bodyKey(held.entity.state.body) === request.bodyKey &&
+              (held.entity.state.instructions === true) === request.instructions &&
               (request.author === null || typeof held.entity.state.author !== "string" || held.entity.state.author === request.author),
           )
           .map((held) => ({ key: held.key, rev: held.rev }))
@@ -1939,7 +1941,7 @@ export class FakeSyncServer {
       const key = keyOf(payload.body);
       if (key === null) continue;
       const floor = Math.min(claimed, writtenAs(payload.changeSummary) ?? claimed);
-      const request = { doc, floor, bodyKey: key, author: typeof payload.author === "string" ? payload.author : null };
+      const request = candidateRequest(doc, floor, key, payload);
       requests.set(candidateId(request), request);
     }
     for (const [doc, from] of runsFrom) read({ kind: "runs", doc, from: base === 0 ? Number.NEGATIVE_INFINITY : from });

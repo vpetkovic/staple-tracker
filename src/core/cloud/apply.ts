@@ -1953,8 +1953,8 @@ function settleCommentKey(db: DatabaseSync, input: ApplyInput, values: Map<strin
  *   - the log's: every revision that came from the log or a snapshot — whichever build
  *     applied it — and every revision of this device's own that the log placed before the
  *     operation being applied. Placed where the log placed it, and never moved by a later
- *     operation. Matched to an arriving revision by content: its body, and its author where
- *     both have one — never its time, which a build before this one took from the operation;
+ *     operation. Matched to an arriving revision by body, instruction flag and author
+ *     where both have one — never its time, which a build before this one took from the operation;
  *   - this device's own that the log has not reached yet: written here and not sent, or
  *     sent and given a later seq. The only kind that yields. When an earlier revision in the
  *     log takes a number one of them holds, every one of them is placed again after it, in
@@ -1988,20 +1988,18 @@ function applyDocumentRevision(db: DatabaseSync, input: ApplyInput): boolean {
 
   /**
    * `author` and `createdAt` are read from the payload when it carries them, and from the
-   * operation otherwise. The operation's actor and time are right for a revision arriving
-   * in the ordered tail, and wrong for one arriving in a snapshot, which has neither: a
-   * snapshot entity is applied with a null actor at the moment of hydration, so every
-   * revision of every document read as written by nobody, just now. A revision is
-   * immutable, so the values it was written with are the only true ones.
+   * operation otherwise. An explicit null author matches any author in the fold. Replacing
+   * it with the envelope actor would give a device a different placement. Only a legacy
+   * payload missing the author needs the create's actor.
    */
   const incoming: HeldRevision = {
     revision,
     body: typeof payload.body === "string" ? payload.body : "",
-    author: typeof payload.author === "string" ? payload.author : input.actor,
+    author: payload.author === null || typeof payload.author === "string" ? payload.author : input.actor,
     createdAt: typeof payload.createdAt === "string" ? payload.createdAt : input.at,
     changeSummary: typeof payload.changeSummary === "string" ? payload.changeSummary : null,
     // Migration 019: an older device's revision has no flag, and is not instructions.
-    instructions: payload.instructions === true ? 1 : 0,
+    instructions: payload.instructions === true,
     // Migration 039: only a retraction names it (`design/sync.md`).
     retracted: payload.retracted === true ? 1 : 0,
   };
@@ -2068,26 +2066,26 @@ interface HeldRevision {
   readonly author: string | null;
   readonly createdAt: string;
   readonly changeSummary: string | null;
-  /** 0 or 1, as the column holds it (migration 019). */
-  readonly instructions: number;
+  readonly instructions: boolean;
   /** 0 or 1, as the column holds it (migration 039). */
   readonly retracted: number;
 }
 
 function heldRevisions(db: DatabaseSync, issueId: string, key: string): HeldRevision[] {
-  return db
+  const rows = db
     .prepare(
       `SELECT revision, body, author, created_at AS createdAt, change_summary AS changeSummary, instructions, retracted
          FROM document_revisions WHERE issue_id = ? AND key = ? ORDER BY revision`,
     )
-    .all(issueId, key) as unknown as HeldRevision[];
+    .all(issueId, key) as Array<Omit<HeldRevision, "instructions"> & { instructions: number }>;
+  return rows.map((row) => ({ ...row, instructions: row.instructions === 1 }));
 }
 
 function insertRevision(db: DatabaseSync, issueId: string, key: string, row: HeldRevision): void {
   db.prepare(
     `INSERT INTO document_revisions (issue_id, key, revision, body, author, change_summary, created_at, instructions, retracted)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(issueId, key, row.revision, row.body, row.author, row.changeSummary, row.createdAt, row.instructions, row.retracted);
+  ).run(issueId, key, row.revision, row.body, row.author, row.changeSummary, row.createdAt, Number(row.instructions), row.retracted);
 }
 
 function deleteRevision(db: DatabaseSync, issueId: string, key: string, revision: number): void {
@@ -2105,21 +2103,13 @@ function laterOwn(own: readonly OwnRevision[], row: HeldRevision, at: number | n
   return mine !== null && mine.seq > at ? mine : null;
 }
 
-/**
- * `incoming` is `row`: by content for a revision of the log's (`sameRevision`); exactly, its
- * time too, for one of this device's own the log has not reached — its own operation, back.
- */
-function isRevision(row: HeldRevision, incoming: HeldRevision, later: boolean): boolean {
-  return sameRevision(row, incoming) && (!later || row.createdAt === incoming.createdAt);
-}
-
 /** A revision arriving in the ordered tail, at `at` in the log. */
 function placeFromLog(db: DatabaseSync, issueId: string, key: string, incoming: HeldRevision, at: number | null): void {
   const rows = heldRevisions(db, issueId, key);
   const own = ownRevisions(db, issueId, key);
   const later = rows.map((row) => ({ row, own: laterOwn(own, row, at) }));
-  // This device's own revision, back from the log.
-  if (later.some(({ row, own: mine }) => mine !== null && isRevision(row, incoming, true))) return;
+  // A later claim cannot be this operation's echo, even with the same author and time.
+  // Place the log first. placeOwnAgain deduplicates later writes against it.
   const logs = later.filter(({ own: mine }) => mine === null).map(({ row }) => row);
   const placed = placeRevision(logs, incoming.revision, incoming);
   if (placed.again) return;
@@ -2156,7 +2146,7 @@ function placeOwnAgain(
     const moved = { ...row, revision: at.revision, changeSummary: summaryAt(row.changeSummary, own.claimed, at.revision) };
     insertRevision(db, issueId, key, moved);
     placed.push(moved);
-    renumberOwnEvents(db, issueId, key, row, at.revision);
+    renumberOwnEvents(db, issueId, key, own, at.revision);
     if (at.revision !== row.revision) {
       oweSettlement(db, { entity: "documentRevision", entityId: `${issueId}/${key}/${at.revision}`, field: "revision", from: String(row.revision) });
     }
@@ -2169,14 +2159,21 @@ function placeOwnAgain(
  * and left alone the event named somebody else's live text as the retracted one. Every other
  * device writes the event under the number it placed the revision at (`heldRevision`), so the
  * operation that sends the revision again (`claims.ts`) carries none: it would be a second.
+ *
+ * The original outbox operation carries the local event seq. Two writes can share an instant,
+ * and placing the first can give it the second's old number, so neither identifies the event.
  */
-function renumberOwnEvents(db: DatabaseSync, issueId: string, key: string, row: HeldRevision, revision: number): void {
+function renumberOwnEvents(db: DatabaseSync, issueId: string, key: string, own: OwnRevision | null, revision: number): void {
+  if (own === null) return;
   db.prepare(
     `UPDATE events SET payload = json_set(payload, '$.revision', ?)
-      WHERE issue_id = ? AND kind IN ('document_reverted', 'document_retracted', 'retraction_restored')
-        AND created_at = ? AND origin_seq IS NULL
+      WHERE seq IN (SELECT json_extract(event.value, '$.seq')
+                      FROM sync_outbox AS op, json_each(op.payload, '$.originEvents') AS event
+                     WHERE op.client_seq = ?)
+        AND issue_id = ? AND origin_seq IS NULL
+        AND kind IN ('document_reverted', 'document_retracted', 'retraction_restored')
         AND json_extract(payload, '$.key') = ? AND json_extract(payload, '$.revision') IS NOT ?`,
-  ).run(revision, issueId, row.createdAt, key, revision);
+  ).run(revision, own.order, issueId, key, revision);
 }
 
 /**
@@ -2204,11 +2201,21 @@ function placeFromSnapshot(
   const rows = heldRevisions(db, issueId, key);
   const own = ownRevisions(db, issueId, key);
   const later = (row: HeldRevision): boolean => laterOwn(own, row, read.cutoff) !== null;
+  // A snapshot can contain both an earlier matching text and this writer's moved
+  // revision. Keep the latter for its own claim, including its audit events.
+  const claimed = writtenAs(incoming.changeSummary) ?? incoming.revision;
+  const matches = (row: HeldRevision): boolean => {
+    if (!sameRevision(row, incoming)) return false;
+    const mine = ownRevisionOf(own, row);
+    if (mine === null) return true;
+    if (mine.claimed !== claimed) return false;
+    return mine.seq <= read.cutoff || (row.author === incoming.author && row.createdAt === incoming.createdAt);
+  };
   const settledHere = (revision: number): boolean => settledInRead(db, read, issueId, key, revision);
   const atNumber = rows.find((row) => row.revision === incoming.revision);
-  if (atNumber !== undefined && isRevision(atNumber, incoming, later(atNumber))) {
+  if (atNumber !== undefined && matches(atNumber)) {
     // Set aside to this number a moment ago, its event still names the one it was written as.
-    renumberOwnEvents(db, issueId, key, atNumber, incoming.revision);
+    renumberOwnEvents(db, issueId, key, ownRevisionOf(own, atNumber), incoming.revision);
     if (!later(atNumber)) takeLogFields(db, issueId, key, incoming.revision, input);
     /**
      * This device's own, which the log has not reached, keeps its own fields — but its summary
@@ -2219,19 +2226,21 @@ function placeFromSnapshot(
   }
   // Held under another number: the log's placement replaces this device's.
   const held = rows
-    .filter((row) => row.revision !== incoming.revision && !settledHere(row.revision) && isRevision(row, incoming, later(row)))
+    .filter((row) => row.revision !== incoming.revision && !settledHere(row.revision) && matches(row))
     .sort((a, b) => a.revision - b.revision)[0];
   if (atNumber !== undefined) {
-    // In the way: aside, above everything, until its own entity places it.
+    // Keep the original claim identifiable while its row is parked above the snapshot.
     const aside = Math.max(...rows.map((row) => row.revision)) + 1;
-    db.prepare("UPDATE document_revisions SET revision = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(aside, issueId, key, atNumber.revision);
+    const summary = ownRevisionOf(own, atNumber) === null ? atNumber.changeSummary : summaryAt(atNumber.changeSummary, atNumber.revision, aside);
+    db.prepare("UPDATE document_revisions SET revision = ?, change_summary = ? WHERE issue_id = ? AND key = ? AND revision = ?")
+      .run(aside, summary, issueId, key, atNumber.revision);
   }
   if (held === undefined) {
     insertRevision(db, issueId, key, incoming);
     return;
   }
   db.prepare("UPDATE document_revisions SET revision = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(incoming.revision, issueId, key, held.revision);
-  renumberOwnEvents(db, issueId, key, held, incoming.revision);
+  renumberOwnEvents(db, issueId, key, ownRevisionOf(own, held), incoming.revision);
   if (!later(held)) takeLogFields(db, issueId, key, incoming.revision, input);
   // Moved to where the log placed this device's own, it says so, as above.
   else db.prepare("UPDATE document_revisions SET change_summary = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(incoming.changeSummary, issueId, key, incoming.revision);
@@ -2249,9 +2258,9 @@ function takeLogFields(db: DatabaseSync, issueId: string, key: string, revision:
   const { payload } = input;
   const canonical = canonicalCreate(input);
   const createdAt = typeof payload.createdAt === "string" ? payload.createdAt : canonical?.at;
-  const author = typeof payload.author === "string" ? payload.author : (canonical?.actor ?? undefined);
+  const author = payload.author === null || typeof payload.author === "string" ? payload.author : (canonical?.actor ?? undefined);
   if (createdAt !== undefined) db.prepare(`UPDATE document_revisions SET created_at = ? ${where}`).run(createdAt, issueId, key, revision);
-  if (typeof author === "string") db.prepare(`UPDATE document_revisions SET author = ? ${where}`).run(author, issueId, key, revision);
+  if (author !== undefined) db.prepare(`UPDATE document_revisions SET author = ? ${where}`).run(author, issueId, key, revision);
   if ("changeSummary" in payload) {
     const summary = typeof payload.changeSummary === "string" ? payload.changeSummary : null;
     db.prepare(`UPDATE document_revisions SET change_summary = ? ${where}`).run(summary, issueId, key, revision);

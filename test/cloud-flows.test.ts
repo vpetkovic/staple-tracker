@@ -22,6 +22,7 @@ import { flowReviewRecords } from "../src/core/flow-evidence.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { flowVersionId } from "../src/core/flows/version-id.js";
+import { journalFor } from "../src/core/journal.js";
 import { sessionRefOf } from "../src/core/telemetry/formats.js";
 import { FLOW_FOLDED, FLOW_OPS, FLOW_TICKET } from "../worker/test/flow-fixture.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
@@ -641,6 +642,33 @@ describe("a contested place and the status that goes with it", () => {
       }
     }, 60_000);
   }
+
+  it("keeps a pending flow decision's status while pulling an earlier status decision", async () => {
+    const { a, b, ticket, server, land, decide, expectPair } = await race(async (a, b, id) => {
+      setStatus(a, id, "todo");
+      setStatus(b, id, "blocked");
+    });
+    await land(["a", "b"]);
+    outcome(a, ticket.id, "approval", 1, "in_review");
+    outcome(b, ticket.id, "build", 2, "backlog");
+    await land(["a", "b"]);
+    const status = listConflicts(a.db).find(record => record.field === "status")!;
+    expect(listConflicts(b.db).some(record => record.id === status.id)).toBe(true);
+    a.use();
+    resolveConflict(a.db, { id: status.id, choice: "local", actor: "sam", person: { via: "cli" } });
+    decide("b", "b");
+    // Acknowledged, but the pull stopped before either decision came back.
+    await a.sync();
+    server.failNext = { route: "GET /v1/repos/:id/ops", times: 1, status: 503, code: "unavailable" };
+    await expect(b.sync({ attempts: 1 })).rejects.toMatchObject({ code: "unavailable" });
+    journalFor(b.db).compact("2999-01-01T00:00:00.000Z");
+    expect(b.db.prepare("SELECT 1 FROM sync_outbox WHERE entity = 'conflict'").get()).toBeUndefined();
+    await land(["a", "b"]);
+    await expectPair(["build", "backlog"]);
+    const flow = server.ops.find(op => op.entity === "conflict" && op.deviceId === b.deviceId)!;
+    expect(b.db.prepare("SELECT resolution, decided_seq FROM sync_conflicts WHERE id = ?").get(status.id))
+      .toEqual({ resolution: '"backlog"', decided_seq: flow.seq });
+  }, 60_000);
 
   it("ends everywhere with the later of two decisions made from different records", async () => {
     let c!: Machine;

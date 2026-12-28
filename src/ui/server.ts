@@ -1,4 +1,5 @@
 import { referenceCandidate } from "../core/workspace-tickets.js";
+import { explainBlockers } from "../core/explain-blockers.js";
 import { visibleSql } from "../core/visibility.js";
 import { milestonePage, milestoneSnapshots, milestoneStandingRequest } from "../core/coordination/milestone-page.js";
 import { issueStandingFields, issueStandingOf, primeIssueStanding } from "../core/coordination/issue-standing.js";
@@ -5928,6 +5929,14 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           };
         });
         json(res, 200, out);
+        return;
+      }
+
+      if (url.pathname === "/api/explain") {
+        const handle = handleFor(url.searchParams.get("ws") ?? undefined);
+        const ref = url.searchParams.get("ref");
+        if (!ref) throw new StapleError("validation", "ref is required");
+        json(res, 200, explainBlockers(handle.store, ref, { openByPath: coordinationReaders() }));
         return;
       }
 

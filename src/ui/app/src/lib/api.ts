@@ -1917,6 +1917,10 @@ export const discoverStatus = (id: string) => postJson<{ job: DiscoverJobView }>
 export const cancelDiscover = (id: string) => postJson<{ job: DiscoverJobView }>("/api/hub/discover/cancel", { id });
 export const registerDiscovered = (id: string, dirs: readonly string[]) => postJson<DiscoverRegisterResult>("/api/hub/discover/register", { id, dirs });
 
+export type BlockerExplanation = ReturnType<typeof import("../../../../core/explain-blockers.js").explainBlockers>;
+export const getBlockerExplanation = (ws: string, ref: string, signal?: AbortSignal) =>
+  request<BlockerExplanation>(`/api/explain${qs({ ws, ref })}`, { signal });
+
 export type Connections = ReturnType<typeof import("../../../../core/coordination/connections.js").ticketConnections>;
 export const getConnections = (ws: string, ref: string, signal?: AbortSignal) =>
   request<Connections>(`/api/connections${qs({ ws, ref })}`, { signal });

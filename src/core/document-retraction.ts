@@ -83,9 +83,10 @@ function historyOf(db: DatabaseSync, issueId: string, key: string): Revision[] {
     .all(issueId, key) as unknown as Revision[];
 }
 
-function bodyOf(db: DatabaseSync, issueId: string, key: string, revision: number): { body: string; author: string | null; createdAt: string } {
-  return stmt(db, "SELECT body, author, created_at AS createdAt FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?")
-    .get(issueId, key, revision) as { body: string; author: string | null; createdAt: string };
+function bodyOf(db: DatabaseSync, issueId: string, key: string, revision: number) {
+  const row = stmt(db, "SELECT body, instructions, author, created_at AS createdAt, change_summary AS changeSummary FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?")
+    .get(issueId, key, revision) as { body: string; instructions: number; author: string | null; createdAt: string; changeSummary: string | null };
+  return { ...row, revision, instructions: row.instructions === 1 };
 }
 
 function required(reason: string | null | undefined, verb: string): string {
@@ -165,7 +166,7 @@ function connectedHere(db: DatabaseSync): boolean {
  *
  * Only while this machine is connected: with the connection gone no sync is coming to wait for.
  */
-export function assertPlaced(db: DatabaseSync, row: DocumentTarget, key: string, draft: Pick<RevisionDraft, "body" | "from">, author: string | null): void {
+export function assertPlaced(db: DatabaseSync, row: DocumentTarget, key: string, draft: Pick<RevisionDraft, "body" | "instructions" | "from">, author: string | null): void {
   if (!connectedHere(db)) return;
   const unplaced = unplacedRevisions(db, row.id, key);
   if (unplaced.length === 0) return;
@@ -174,7 +175,7 @@ export function assertPlaced(db: DatabaseSync, row: DocumentTarget, key: string,
   if (draft.from !== undefined && ownRevisionOf(unplaced, bodyOf(db, row.id, key, draft.from)) !== null) {
     throw refuse(`Revision ${draft.from} of "${key}" on ${row.identifier} was written on this machine and has not come back from a sync, so its number may still change.`);
   }
-  if (unplaced.some((mine) => sameRevision(mine, { body: draft.body, author }))) {
+  if (unplaced.some((mine) => sameRevision(mine, { body: draft.body, instructions: draft.instructions, author }))) {
     throw refuse(`This machine already wrote a revision of "${key}" on ${row.identifier} with the same text by ${author ?? "nobody"}, and it has not come back from a sync: the two would be taken for one.`);
   }
 }

@@ -12,6 +12,9 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/cloud/backup.js";
+import { unplacedRevisions } from "../src/core/cloud/claims.js";
+import { setClock } from "../src/core/types.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { OlderBuildDevice } from "./fixtures/older-build.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
@@ -20,6 +23,7 @@ const REPO = "5eed0000-0000-4000-8000-000000000189";
 
 let fleet: Fleet | null = null;
 afterEach(() => {
+  setClock(null);
   fleet?.close();
   fleet = null;
 });
@@ -27,7 +31,7 @@ afterEach(() => {
 function doc(db: DatabaseSync, issueId: string, key: string): unknown {
   return {
     revisions: db
-      .prepare("SELECT revision, body, author, change_summary, created_at FROM document_revisions WHERE issue_id = ? AND key = ? ORDER BY revision")
+      .prepare("SELECT revision, body, author, change_summary, created_at, instructions FROM document_revisions WHERE issue_id = ? AND key = ? ORDER BY revision")
       .all(issueId, key),
     head: db.prepare("SELECT current_revision, updated_at FROM documents WHERE issue_id = ? AND key = ?").get(issueId, key),
   };
@@ -49,7 +53,7 @@ async function devices(count: number, options: { fold?: "service" | "tail" } = {
   return { server, machines, issue, tail };
 }
 
-async function everywhere(machines: readonly Machine[], tail: Machine, issueId: string, key: string): Promise<unknown> {
+async function everywhere(machines: readonly Machine[], tail: Machine, issueId: string, key: string, fold?: "service" | "tail"): Promise<unknown> {
   for (let round = 0; round < 2; round += 1) {
     for (const machine of [...machines, tail]) {
       machine.use();
@@ -57,14 +61,101 @@ async function everywhere(machines: readonly Machine[], tail: Machine, issueId: 
     }
   }
   const fresh = fleet!.machine("fresh");
-  await fresh.sync();
+  const { bootstrap } = await fresh.sync();
+  if (fold) {
+    expect(bootstrap).not.toBeNull();
+    expect(bootstrap?.fromTail ?? false).toBe(fold === "tail");
+  }
   const expected = doc(machines[0]!.db, issueId, key);
   for (const machine of [...machines, tail, fresh]) expect(doc(machine.db, issueId, key), machine.label).toEqual(expected);
   return expected;
 }
 
 describe("a document revision written on two devices at once", () => {
+  for (const path of ["service", "tail", "restore"] as const) {
+    it.each([
+      { initial: "X", concurrent: "Z" },
+      { initial: "Q", concurrent: "X" },
+    ])(`keeps both toggles in one millisecond with initial $initial and concurrent $concurrent (${path})`, async ({ initial, concurrent }) => {
+      const fold = path === "tail" ? "tail" : "service";
+      const { server, machines, issue, tail } = await devices(2, { fold });
+      const [a, b] = machines as [Machine, Machine];
+      const now = Date.now();
+      setClock(() => now);
+      a.use();
+      a.store.putDocument(issue.id, "rules", initial, { author: "sam", instructions: false });
+      await a.sync();
+      await b.sync();
+      a.use();
+      a.store.putDocument(issue.id, "rules", "X", { author: "sam", instructions: true, baseRevision: 1 });
+      a.store.putDocument(issue.id, "rules", "X", { author: "sam", instructions: false, baseRevision: 2 });
+      b.use();
+      b.store.putDocument(issue.id, "rules", concurrent, { author: "sam", instructions: false, baseRevision: 1 });
+      setClock(null);
+      await b.sync();
+      if (path === "restore") {
+        // A must read B's r2 from a snapshot before sending either of its own writes.
+        const options = { fetchImpl: server.fetch };
+        await setBackupConsent(b.home, REPO, true, options);
+        const backup = await createBackup(b.home, REPO, null, options);
+        await restoreFromBackup(b.db, b.home, REPO, backup.backupId, options);
+      }
+      await a.sync();
+      // Resends can still be ahead of the cursor, but the originals are already placed.
+      expect(unplacedRevisions(a.db, issue.id, "rules")).toEqual([]);
+      const writes = server.ops.length;
+      expect(await everywhere(machines, tail, issue.id, "rules", fold)).toMatchObject({
+        revisions: [
+          { revision: 1, body: initial, instructions: 0 },
+          { revision: 2, body: concurrent, instructions: 0 },
+          { revision: 3, body: "X", instructions: 1, change_summary: expect.stringMatching(/^renumbered from r2 to r3/) },
+          { revision: 4, body: "X", instructions: 0, change_summary: expect.stringMatching(/^renumbered from r3 to r4/) },
+        ],
+        head: { current_revision: 4, updated_at: new Date(now).toISOString() },
+      });
+      expect(server.ops).toHaveLength(writes);
+      const own = server.ops.filter((op) => op.deviceId === a.deviceId && op.entity === "documentRevision");
+      expect(own.map((op) => op.entityId)).toEqual([1, 2, 3, 3, 4].map((revision) => `${issue.id}/rules/${revision}`));
+    });
+  }
+
   for (const fold of ["service", "tail"] as const) {
+    it.each([false, true])(`keeps a concurrent instructions toggle from %s through resends and hydration (${fold} fold)`, async (initial) => {
+      const { server, machines, issue, tail } = await devices(2, { fold });
+      const [a, b] = machines as [Machine, Machine];
+      // B's original and toggle can share a millisecond. Its outbox must still tell them apart.
+      const now = Date.now();
+      setClock(() => now);
+      b.use();
+      b.store.putDocument(issue.id, "rules", "X", { author: "sam", instructions: initial });
+      await b.sync();
+      await a.sync();
+
+      // Both writers claim r2. The first returns to X at r3 before seeing the other's toggle.
+      a.use();
+      a.store.putDocument(issue.id, "rules", "Z", { author: "sam", baseRevision: 1 });
+      a.store.putDocument(issue.id, "rules", "X", { author: "sam", baseRevision: 2 });
+      b.use();
+      b.store.putDocument(issue.id, "rules", "X", { author: initial ? null : "sam", baseRevision: 1, instructions: !initial });
+      setClock(null);
+      const toggle = b.store.getDocument(issue.id, "rules");
+      await a.sync();
+      await b.sync();
+
+      expect(await everywhere(machines, tail, issue.id, "rules", fold)).toMatchObject({
+        revisions: [
+          { revision: 1, body: "X", instructions: Number(initial) },
+          { revision: 2, body: "Z", instructions: Number(initial) },
+          { revision: 3, body: "X", instructions: Number(initial) },
+          { revision: 4, body: "X", instructions: Number(!initial), author: toggle.author, change_summary: expect.stringMatching(/^renumbered from r2 to r4/) },
+        ],
+        head: { current_revision: 4, updated_at: toggle.createdAt },
+      });
+      expect(b.store.getDocument(issue.id, "rules")).toEqual({ ...toggle, revision: 4 });
+      const resends = server.ops.filter((op) => op.entityId === `${issue.id}/rules/4`);
+      expect(resends).toMatchObject([{ deviceId: b.deviceId, payload: { revision: 4, instructions: !initial } }]);
+    });
+
     it(`keeps both texts, the earlier at its number and the later next, on every device (${fold} fold)`, async () => {
       const { machines, issue, tail } = await devices(2, { fold });
       const [a, b] = machines as [Machine, Machine];
@@ -83,6 +174,56 @@ describe("a document revision written on two devices at once", () => {
       expect(settled.head).toMatchObject({ current_revision: 2 });
     });
   }
+
+  it.each([
+    { authors: [null, "sam", "third"], expected: [null] },
+    { authors: ["sam", null, "third"], expected: ["sam", "third"] },
+    { authors: ["sam", "third", null], expected: ["sam", "third"] },
+  ])("distinguishes a simultaneous anonymous write from a local echo with $authors", async ({ authors, expected }) => {
+    const { machines, issue, tail } = await devices(3);
+    const now = Date.now();
+    setClock(() => now);
+    for (const [i, author] of authors.entries()) {
+      const machine = machines[i]!;
+      machine.use();
+      machine.store.putDocument(issue.id, "spec", "X", { author });
+    }
+    setClock(null);
+    expect(await everywhere(machines, tail, issue.id, "spec")).toMatchObject({
+      revisions: expected.map((author, i) => ({ revision: i + 1, author, body: "X" })),
+      head: { current_revision: expected.length },
+    });
+  });
+
+  it("re-reads a lost toggle once on upgrade and still deduplicates legacy and anonymous resends", async () => {
+    const { server, machines, issue, tail } = await devices(1);
+    const [a] = machines as [Machine];
+    const schema = Number(a.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()!.value);
+    const older = new OlderBuildDevice(server, REPO, "device-older", schema);
+    const write = (author: string | null, instructions?: boolean) => ({
+      entity: "documentRevision",
+      entityId: `${issue.id}/rules/1`,
+      verb: "create" as const,
+      payload: { issueId: issue.id, key: "rules", revision: 1, body: "X", author, instructions, createdAt: "2026-09-11T10:00:00.000Z" },
+    });
+    await older.push([write("sam"), write(null, false), write(null, true), write("lee", true), write("lee", false)]);
+    await a.sync();
+    // Generation 4 already advanced its cursor, placing Lee at r2 after dropping the toggle.
+    a.db.prepare("DELETE FROM document_revisions WHERE issue_id = ? AND revision = 2").run(issue.id);
+    a.db.prepare("UPDATE document_revisions SET revision = 2 WHERE issue_id = ? AND revision = 3").run(issue.id);
+    a.db.prepare("UPDATE documents SET current_revision = 2 WHERE issue_id = ?").run(issue.id);
+    a.db.exec("UPDATE meta SET value = '4' WHERE key = 'sync_applier_version'");
+    expect((await a.sync()).caughtUp).not.toBeNull();
+    expect((await a.sync()).caughtUp).toBeNull();
+    expect(await everywhere(machines, tail, issue.id, "rules")).toMatchObject({
+      revisions: [
+        { revision: 1, author: "sam", instructions: 0 },
+        { revision: 2, author: null, instructions: 1 },
+        { revision: 3, author: "lee", instructions: 0 },
+      ],
+      head: { current_revision: 3 },
+    });
+  });
 
   it("keeps both on top of a shared first revision", async () => {
     const { machines, issue, tail } = await devices(2);
