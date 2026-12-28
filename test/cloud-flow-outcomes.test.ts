@@ -230,6 +230,9 @@ describe.each(["a", "b"] as const)("two devices that record different outcomes a
     await sync(b, a, b);
     const fresh = await expectConverged(server, repo, ticket, a, b);
     expect([place(fresh, ticket).flowStage, held(fresh, ticket).status]).toEqual(["approval", "in_review"]);
+    for (const machine of [a, b, fresh]) {
+      expect(machine.store.getIssue(ticket), machine.label).toMatchObject({ checkoutAgent: null, checkoutAt: null });
+    }
     // Going on from the place a person picked, on the device that had lost.
     await record(a, ticket, "pass", SAM);
     await sync(a, b);

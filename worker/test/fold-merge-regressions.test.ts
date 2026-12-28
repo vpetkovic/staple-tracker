@@ -62,6 +62,53 @@ describe("checkpoint compatibility with current emitters", () => {
     expect(page.entities.find(e => e.entity === "attempt")!.state).not.toHaveProperty("originEvents");
   });
 
+  it("keeps the checkout that replaced the one a status decision restores, including its provenance", async () => {
+    await seedRepo();
+    const rows = [
+      op(1, "issue", "ticket", "create", { status: "todo" }),
+      op(2, "issue", "ticket", "update", { status: "in_review" }),
+      op(3, "issue", "ticket", "update", { status: "in_progress", checkoutAgent: "b", checkoutAt: "10:30" }),
+      op(4, "issue", "ticket", "update", { status: "in_progress", checkoutAgent: "c", checkoutAt: "10:40" }),
+      op(5, "issue", "ticket", "update", { status: "in_progress", checkoutAgent: "b", checkoutAt: "10:30", checkoutSourceOp: "merge-3" }),
+    ];
+    await insertOps(env.DB, REPO, rows);
+    await advanceFold(env, REPO, 1, 5, { budget: { remaining: 100 } });
+    const page = await foldedPage(env, REPO, 1, 5, "", 100);
+    expect(page.entities).toEqual((await foldLog(env, REPO, 1, 5)).entities);
+    const ticket = page.entities.find(e => e.entityId === "ticket")!;
+    expect(ticket.state).toEqual({ status: "in_progress", checkoutAgent: "c", checkoutAt: "10:40" });
+    expect(ticket.fieldWrites).toMatchObject({ checkoutAgent: { seq: 4 }, checkoutAt: { seq: 4 }, status: { seq: 5 } });
+  });
+
+  it("keeps the lifecycle chosen after an older device's base across checkpoint and tail", async () => {
+    await seedRepo();
+    const decided = { status: "in_review", completedAt: null, checkoutAgent: null, checkoutAt: null };
+    const rows = [
+      op(1, "issue", "ticket", "create", { status: "in_progress" }),
+      op(2, "issue", "ticket", "update", decided),
+      op(3, "issue", "ticket", "update", { checkoutAgent: "old" }),
+      op(4, "issue", "ticket", "update", { checkout_at: "10:30" }),
+      op(5, "issue", "ticket", "update", { completedAt: "10:35" }),
+    ];
+    await insertOps(env.DB, REPO, rows);
+    await advanceFold(env, REPO, 1, 2, { budget: { remaining: 100 } });
+    const page = await foldedPage(env, REPO, 1, 5, "", 100);
+    expect(page.entities).toEqual((await foldLog(env, REPO, 1, 5)).entities);
+    const ticket = page.entities.find(e => e.entityId === "ticket")!;
+    expect(ticket.state).toEqual(decided);
+    expect(ticket.fieldWrites).toMatchObject({ checkoutAgent: { seq: 2 }, checkoutAt: { seq: 2 }, completedAt: { seq: 2 } });
+
+    // A later decision based on the active status is still a real edit.
+    await insertOps(env.DB, REPO, [
+      op(6, "issue", "ticket", "update", { status: "in_progress", checkoutAgent: "a", checkoutAt: "11:00" }),
+      { ...op(7, "issue", "ticket", "update", { checkoutAgent: "b" }), baseVersion: 6 },
+    ]);
+    await advanceFold(env, REPO, 1, 7, { budget: { remaining: 100 } });
+    const joined = await foldedPage(env, REPO, 1, 7, "", 100);
+    expect(joined.entities).toEqual((await foldLog(env, REPO, 1, 7)).entities);
+    expect(joined.entities.find(e => e.entityId === "ticket")!.state).toMatchObject({ checkoutAgent: "b", checkoutAt: "11:00" });
+  });
+
   it("makes progress past equal-ended revision bodies within a free request budget", async () => {
     await seedRepo();
     const body = (n: number) => "H".repeat(1024) + String(n).padStart(12, "0") + "T".repeat(1024);

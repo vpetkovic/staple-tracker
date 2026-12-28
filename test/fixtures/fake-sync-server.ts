@@ -1674,7 +1674,7 @@ export class FakeSyncServer {
       const spelled = this.legacyFold ? (op.payload as Record<string, unknown>) : columnSpellingWins(op.payload as Record<string, unknown>);
       // An orphan end never overwrites a real end, and leaves no provenance when dropped —
       // `settleAttemptEnd`, as `worker/src/fold.ts` calls it.
-      const carried = entityFields(op.entity, foldedPayload(op.entity, op.entityId, op.verb, entry.state, spelled));
+      const carried = entityFields(op.entity, foldedPayload(op.entity, op.entityId, op.verb, entry.state, spelled), entry, op.baseVersion);
       for (const key of this.legacyFold ? [] : Object.keys(carried)) {
         const other = key.includes("_")
           ? key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())

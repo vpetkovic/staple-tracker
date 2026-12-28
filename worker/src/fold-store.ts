@@ -747,10 +747,10 @@ export async function advanceFold(
      * at most `limit` rows, never over the rest of the backlog.
      */
     const read = await env.DB.prepare(
-      `SELECT seq, op_id, entity, entity_id, verb, actor, created_at, server_ts, schema_version, bytes, escapes, fields,
+      `SELECT seq, op_id, entity, entity_id, verb, base_version, actor, created_at, server_ts, schema_version, bytes, escapes, fields,
               CASE WHEN spent - bytes < ?5 THEN payload END AS payload
          FROM (SELECT *, SUM(bytes) OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) AS spent
-                 FROM (SELECT seq, op_id, entity, entity_id, verb, actor, created_at, server_ts,
+                 FROM (SELECT seq, op_id, entity, entity_id, verb, base_version, actor, created_at, server_ts,
                               schema_version, payload, length(CAST(payload AS BLOB)) AS bytes,
                               ${ESCAPES("payload")} AS escapes,
                               CASE WHEN verb = 'create' THEN 0 ELSE (SELECT COUNT(*) FROM json_each(payload)) END AS fields
@@ -999,7 +999,7 @@ async function foldAt(
     .first<{ n: number; bytes: number }>();
   if ((size?.n ?? 0) > FOLD_STEP_OPS || (size?.bytes ?? 0) > TAIL_BYTES) throw foldBehind(base.seq, cutoff);
   const read = await env.DB.prepare(
-    `SELECT seq, op_id, entity, entity_id, verb, payload, actor, created_at, server_ts, schema_version,
+    `SELECT seq, op_id, entity, entity_id, verb, base_version, payload, actor, created_at, server_ts, schema_version,
             length(CAST(payload AS BLOB)) AS bytes, ${ESCAPES("payload")} AS escapes,
             CASE WHEN verb = 'create' THEN 0 ELSE (SELECT COUNT(*) FROM json_each(payload)) END AS fields
        FROM ops

@@ -555,7 +555,9 @@ describe("round 1: what an operation narrates, and what it does not", () => {
     const fresh = fleet!.machine("fresh");
     await sync(fresh);
     const onA = timingOn(a, id, 30);
-    for (const machine of [a, b, fresh]) expect(machine.store.getIssue(id).status, machine.label).toBe(status);
+    for (const machine of [a, b, fresh]) {
+      expect(machine.store.getIssue(id), machine.label).toMatchObject({ status, completedAt: status === "done" ? iso(11) : null });
+    }
     // The elapsed readings, identical on the two devices that hold the history.
     const elapsed = (t: IssueTiming) => ({ wall: t.wall, quality: t.quality.wall, activeSeconds: t.activeSeconds, reviewSeconds: t.reviewSeconds, approximate: t.approximate });
     expect(elapsed(timingOn(b, id, 30)), "b").toEqual(elapsed(onA));
@@ -634,7 +636,7 @@ describe("round 1: what an operation narrates, and what it does not", () => {
     const fresh = fleet!.machine("fresh");
     await sync(fresh);
     for (const machine of [a, b, fresh]) {
-      expect(machine.store.getIssue(x.id).status, machine.label).toBe("in_review");
+      expect(machine.store.getIssue(x.id), machine.label).toMatchObject({ status: "in_review", completedAt: null });
       expect(attemptsOfIssue(machine.db, x.id)[0], machine.label).toMatchObject({ endReason: "review", endedAt: iso(10) });
       expect(timingOn(machine, x.id, 30).workSeconds, machine.label).toBe(min(10));
     }
@@ -773,6 +775,84 @@ describe("round 1: what an operation narrates, and what it does not", () => {
     }
     // Attempt 2's ends follow the decision: done at 31.
     expect(attemptsOfIssue(b.db, x.id)[1]).toMatchObject({ agent: "agent-c", endReason: "done", endedAt: iso(31) });
+  }, 60_000);
+
+  for (const first of ["a", "b"]) {
+    it.each(["in_review", "in_progress", "done"])(`a steal followed by completion, resolved to %s (${first} pushes first)`, async (winner) => {
+      fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
+      const a = fleet.machine("a");
+      const b = fleet.machine("b");
+      const tail = fleet.machine("tail");
+      await sync(a, b, tail);
+      a.use();
+      const { id } = a.store.createIssue({ title: "Shared checkout" });
+      a.store.checkoutIssue(id, "agent-a");
+      await sync(a, b, tail);
+
+      at(10);
+      a.use();
+      a.store.updateIssue(id, { status: "in_review" }, "agent-a");
+      at(90);
+      b.use();
+      b.store.checkoutIssue(id, "agent-b", undefined, { stealIfIdleSeconds: 60 });
+      at(95);
+      b.store.updateIssue(id, { status: "done" }, "agent-b");
+      if (first === "a") await sync(a, b, a);
+      else await sync(b, a, b);
+
+      // A saw the steal as the other side, B saw the review against its completion.
+      const resolver = winner === "done" ? b : a;
+      resolver.use();
+      const record = listConflicts(resolver.db).find(r => r.entityId === id && r.field === "status" &&
+        (r.localValue === winner || r.remoteValue === winner))!;
+      // A record opened by an older client has only the field conflicts as evidence.
+      if (first === "b" && winner === "in_progress") {
+        resolver.db.prepare("DELETE FROM meta WHERE key = ?").run(`conflict_companions:${record.id}`);
+      }
+      at(100);
+      resolver.store.updateIssue(id, { title: "Edited after the race" }, "person");
+      resolveConflict(resolver.db, { id: record.id, choice: record.localValue === winner ? "local" : "remote", actor: "person" });
+      const fresh = fleet.machine("fresh");
+      for (const machine of [resolver, a, b, tail, fresh]) await machine.sync({ pullLimit: 1 });
+      for (const machine of [a, b, tail, fresh]) {
+        expect(machine.store.getIssue(id), machine.label).toMatchObject({
+          title: "Edited after the race",
+          status: winner,
+          completedAt: winner === "done" ? iso(95) : null,
+          checkoutAgent: winner === "in_progress" ? "agent-b" : null,
+          checkoutAt: winner === "in_progress" ? iso(90) : null,
+        });
+        expect(listConflicts(machine.db).filter(r => r.entityId === id), machine.label).toEqual([]);
+      }
+    }, 60_000);
+  }
+
+  it("keeps a later checkout when resolving to the active status", async () => {
+    fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
+    const a = fleet.machine("a");
+    const b = fleet.machine("b");
+    a.use();
+    const { id } = a.store.createIssue({ title: "Review or keep working" });
+    await sync(a, b);
+    a.use();
+    a.store.checkoutIssue(id, "agent-a");
+    b.use();
+    b.store.updateIssue(id, { status: "in_review" }, "person");
+    await sync(a, b, a);
+    a.use();
+    const status = listConflicts(a.db).find(r => r.entityId === id && r.field === "status")!;
+    at(90);
+    a.store.checkoutIssue(id, "agent-c", undefined, { stealIfIdleSeconds: 60 });
+    at(100);
+    resolveConflict(a.db, { id: status.id, choice: "local", actor: "person" });
+    const fresh = fleet.machine("fresh");
+    await sync(a, b, fresh);
+    for (const machine of [a, b, fresh]) {
+      expect(machine.store.getIssue(id), machine.label).toMatchObject({
+        status: "in_progress", completedAt: null, checkoutAgent: "agent-c", checkoutAt: iso(90),
+      });
+      expect(listConflicts(machine.db).filter(r => r.entityId === id), machine.label).toEqual([]);
+    }
   }, 60_000);
 
   it("a status decision REMOTE after a steal settles the stolen attempt to the steal's end, on every device", async () => {

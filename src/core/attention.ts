@@ -636,16 +636,18 @@ export const ATTENTION_KINDS = [
       if (events.length === 0) return [];
       const rows: RowDraft[] = [];
       // Ready means ready now: no local blocker open, and no cross-workspace blocker holding it again.
-      const local = context.store.unresolvedBlockersFor(events.map((event) => event.issue_id));
-      const { crossBlockers: cross, contracts } = resolveGates(context.store, { home: context.home, ids: events.map(event => event.issue_id) });
+      const ids = events.map(event => event.issue_id);
+      const local = context.store.unresolvedBlockersFor(ids);
+      const queued = context.store.queuedByFor(ids);
+      const { crossBlockers: cross, contracts } = resolveGates(context.store, { home: context.home, ids });
       for (const event of events) {
         const issue = open.get(event.issue_id);
-        if (!issue || issue.checkoutAgent || issue.pickupHold) continue;
+        if (!issue || issue.checkoutAgent || issue.pickupHold || queued.has(issue.id)) continue;
         if (contracts.has(issue.id) || (local.get(issue.id) ?? []).length > 0) continue;
         if (holdingCrossBlockers(cross.get(issue.identifier) ?? []).length > 0) continue;
         const category = context.store.categoryOf(issue.status);
         if (category !== "ready" && category !== "unstarted") continue;
-        const id = `${issue.identifier}@${event.seq}`;
+        const id = `${issue.id}@${event.seq}`;
         if (context.dismissed.has(`unblocked/${id}`)) continue;
         rows.push({
           id,
@@ -854,9 +856,14 @@ export function personRule(store: WorkspaceStore, home: string = stapleHome()): 
 
 function dismissedKeys(store: WorkspaceStore): Set<string> {
   const rows = store.db
-    .prepare(`SELECT json_extract(payload, '$.key') AS key FROM events WHERE kind = '${ATTENTION_DISMISSED_EVENT}'`)
-    .all() as Array<{ key: string | null }>;
-  return new Set(rows.flatMap((row) => (row.key ? [row.key] : [])));
+    .prepare(`SELECT issue_id, json_extract(payload, '$.key') AS key FROM events WHERE kind = '${ATTENTION_DISMISSED_EVENT}'`)
+    .all() as Array<{ issue_id: string | null; key: string | null }>;
+  // Older dismissals saved the display number before the sequence, but already had the issue ID.
+  return new Set(rows.flatMap(({ issue_id, key }) => {
+    if (!key) return [];
+    if (issue_id && key.startsWith("unblocked/")) return `unblocked/${issue_id}@${key.split("@").at(-1)}`;
+    return key;
+  }));
 }
 
 // ------------------------------------------------------------------ sources (I-STA-12, STA-797)

@@ -15,7 +15,8 @@ import { editRelation, type RelationAction } from "./typed-relations.js";
 import { horizonInstructionRoots, type ResolvedInstruction, resolveInstructions, trackInstructionMoves } from "./instructions.js";
 import { existsSync } from "node:fs";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { StatementCache } from "./db.js";
+import { afterCommit, StatementCache } from "./db.js";
+import { notifyHubResolvedSafe } from "./hub.js";
 import { EVENT_ORDER, EVENT_ORDER_DESC, insertEvent } from "./event-log.js";
 import { ticketRecords, type TicketRecordsPage } from "./flow-evidence.js";
 import { canonicalIdeaRef, isIdeaNumber, nextIdeaNumber } from "./idea-numbers.js";
@@ -4988,8 +4989,15 @@ export class WorkspaceStore {
      * It cannot recurse: `afterResolution` only emits events. The walk in
      * `recomputeAncestorStatuses` is what climbs, and it is bounded.
      */
-    if (this.isResolvedStatus(next)) this.afterResolution(written);
+    if (this.isResolvedStatus(next)) this.afterDerivedResolution(written);
     return true;
+  }
+
+  /** Surfaces notify for their explicit target. Parents closed by derivation or approval
+   * have no such caller, and other connections must see the outer transaction commit first. */
+  private afterDerivedResolution(row: IssueRow): void {
+    this.afterResolution(row);
+    if (this.slug) afterCommit(this.db, () => notifyHubResolvedSafe(this.slug, row.identifier, this.db));
   }
 
   /**
@@ -5826,7 +5834,7 @@ export class WorkspaceStore {
        * its own `children_complete` before `recomputeAncestorStatuses` closes
        * it — the reverse order swallows the wake exactly when it matters.
        */
-      if (this.isResolvedStatus(next)) this.afterResolution(updated);
+      if (this.isResolvedStatus(next)) this.afterDerivedResolution(updated);
       // Transition site 7 of 7 — unparking is a transition like any other.
       this.recomputeAncestorStatuses(updated, actor ?? null);
       return this.toIssue(updated);
@@ -6283,7 +6291,13 @@ export class WorkspaceStore {
         entity: "issue",
         entityId: row.id,
         verb: "update",
-        payload: { ...next, ...(reopens ? { reopens: true } : {}) },
+        payload: {
+          ...next,
+          ...(reopens ? { reopens: true } : {}),
+          // A resolver can restore the incumbent without making this move a claim edit.
+          ...(statusChanging && categoryBefore === "active" && categoryAfter === "active" && row.checkout_agent
+            ? { incumbentCheckout: { checkoutAgent: row.checkout_agent, checkoutAt: row.checkout_at } } : {}),
+        },
         actor: actor ?? null,
       });
 
@@ -8829,7 +8843,7 @@ export class WorkspaceStore {
                   entity: "issue",
                   entityId: row.id,
                   verb: "update",
-                  payload: { ...this.movedColumns(stolen), previousHolder: claim.heldBy },
+                  payload: { ...this.movedColumns(stolen), previousHolder: claim.heldBy, previousCheckoutAt: row.checkout_at },
                   actor: agent,
                 });
                 emitOverride();

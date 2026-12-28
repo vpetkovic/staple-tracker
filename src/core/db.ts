@@ -139,6 +139,13 @@ export class StatementCache {
  */
 let savepointSeq = 0;
 
+const commitHooks = new WeakMap<DatabaseSync, Array<() => void>>();
+
+/** Best-effort side effects only. A transaction owned outside tx has no observable commit. */
+export function afterCommit(db: DatabaseSync, fn: () => void): void {
+  commitHooks.get(db)?.push(fn);
+}
+
 type WriteGuard = (db: DatabaseSync) => void;
 
 const writeGuards = new WeakMap<DatabaseSync, WriteGuard>();
@@ -222,12 +229,15 @@ export function inTransaction(db: DatabaseSync): boolean {
 export function tx<T>(db: DatabaseSync, fn: () => T): T {
   if (db.isTransaction) {
     const savepoint = `staple_tx_${(savepointSeq += 1)}`;
+    const hooks = commitHooks.get(db);
+    const before = hooks?.length ?? 0;
     db.exec(`SAVEPOINT ${savepoint}`);
     try {
       const result = fn();
       db.exec(`RELEASE ${savepoint}`);
       return result;
     } catch (error) {
+      if (hooks) hooks.length = before;
       try {
         db.exec(`ROLLBACK TO ${savepoint}`);
         db.exec(`RELEASE ${savepoint}`);
@@ -239,11 +249,13 @@ export function tx<T>(db: DatabaseSync, fn: () => T): T {
   }
 
   db.exec("BEGIN IMMEDIATE");
+  const hooks: Array<() => void> = [];
+  commitHooks.set(db, hooks);
+  let result: T;
   try {
     writeGuards.get(db)?.(db);
-    const result = fn();
+    result = fn();
     db.exec("COMMIT");
-    return result;
   } catch (error) {
     try {
       db.exec("ROLLBACK");
@@ -251,7 +263,11 @@ export function tx<T>(db: DatabaseSync, fn: () => T): T {
       // already rolled back (e.g. by a constraint failure aborting the txn)
     }
     throw error;
+  } finally {
+    commitHooks.delete(db);
   }
+  for (const hook of hooks) hook();
+  return result;
 }
 
 /**

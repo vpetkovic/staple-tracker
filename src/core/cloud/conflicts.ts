@@ -110,12 +110,13 @@
  * edits a third"* — and never row by row, which would put the constraint back in
  * reach for no gain.
  */
-import { isOperationContext, trackedFields } from "./narration.js";
+import { isOperationContext, keepsCheckout, separateLifecycleField, trackedFields } from "./narration.js";
 import { reemitEvents, STATUS_MOVING } from "./reemit.js";
 import { releaseWithheldEvents } from "./withheld-events.js";
 import { blockerFacts, coordinationRows, milestoneCheckpointLinks, milestoneReferences, milestoneStreams, readTypedEdges } from "./coordination.js";
 import { milestoneFields, observedBlockers, reconcileStreams, typedEdges } from "./coordination-fields.js";
 import { horizonInstructionRoots, trackInstructionMoves } from "../instructions.js";
+import { isDefined, removalTarget, usableTarget } from "../vocabulary-targets.js";
 import { WorkspaceStore } from "../store.js";
 import { writeEventRow } from "../event-row.js";
 import { createHash } from "node:crypto";
@@ -140,6 +141,7 @@ import {
   ISSUE_COLUMNS,
   MARKED_UNITS,
   PROJECT_COLUMNS,
+  STATUS_UNIT,
   decodeColumn,
   type MarkedUnit,
   applyToDatabase, relationScopes, validRelationScopes,
@@ -248,6 +250,7 @@ const DERIVED: Record<string, string> = {
 
 /** The unit a contested field is the mark of, or undefined. */
 function unitMarkedBy(entity: string, field: string): MarkedUnit | undefined {
+  if (entity === "issue" && field === "status") return STATUS_UNIT;
   const unit = MARKED_UNITS[entity];
   return unit?.mark.column === field ? unit : undefined;
 }
@@ -815,6 +818,19 @@ export function screenForConflicts(
       op = { ...op, payload: settled };
     }
   }
+  if (op.entity === "issue" && op.baseVersion !== null) {
+    const key = separateLifecycleField(op.payload);
+    if (key && db.prepare(`SELECT 1 FROM sync_field_writes
+      WHERE entity = 'issue' AND entity_id = ? AND field = 'status' AND base_version >= ?`).get(op.entityId, op.baseVersion)) {
+      const { [key]: ignored, ...payload } = op.payload;
+      op = { ...op, payload };
+    }
+  }
+  // Screen the resolving write and its own echo before recording any field writes.
+  if (op.entity === "issue" && retainedCheckout(db, op.entityId, op.payload)) {
+    const { checkoutAgent, checkoutAt, ...payload } = op.payload;
+    op = { ...op, payload };
+  }
   if (localDeviceId === null || op.deviceId !== localDeviceId) op = statusOfOpenPlace(db, op);
   // The same record the applier builds, so what a screened operation carries — its seq
   // above all, which settles claims on unique values (`claims.ts`) — cannot drift.
@@ -950,6 +966,15 @@ function contest(
 
   /** Canonical field name -> the newest write of it this device holds. */
   const localWrites = localFieldWrites(db, op.entity, op.entityId, baseVersion);
+  // In the other order, a steal names the exact checkout a decision just restored.
+  // Independent steals name a different predecessor and still contest each other.
+  if (op.entity === "issue" && typeof op.payload.previousCheckoutAt === "string" &&
+      typeof op.payload.previousHolder === "string" && typeof op.payload.status === "string" &&
+      db.prepare("SELECT 1 FROM issues WHERE id = ? AND status = ? AND checkout_agent = ? AND checkout_at = ?")
+        .get(op.entityId, op.payload.status, op.payload.previousHolder, op.payload.previousCheckoutAt)) {
+    localWrites.delete("checkout_agent");
+    localWrites.delete("checkout_at");
+  }
   const bases = trackedFields(op.entity).length ? op.payload.collectionBases : null;
   const observed = new Set<string>();
   let withheld: WithheldStatus | null = null;
@@ -1138,7 +1163,7 @@ function contest(
     });
     if (op.entity === "issue" && named.name === "status") keepStatusOwners(db, conflictId(op.entity, op.entityId, named.name, side.opId, op.opId), op.entityId, local.value, carried, op.payload);
     const unit = unitMarkedBy(op.entity, named.name);
-    if (unit) keepCompanions(db, conflictId(op.entity, op.entityId, named.name, side.opId, op.opId), op.entity, op.entityId, unit, op.payload);
+    if (unit) keepCompanions(db, conflictId(op.entity, op.entityId, named.name, side.opId, op.opId), op.entity, op.entityId, unit, oneSpelling(op.payload));
     if (named.name === wholeField || (op.entity === "milestone" && named.name === "refs")) {
       keepEntries(
         db,
@@ -1184,6 +1209,10 @@ function contest(
       continue;
     }
     if (contested.has(named.name)) continue;
+    // Only a direct status decision will replay the checkout. A contested flow
+    // place withholds its status too, but the checkout clear must still land.
+    if (op.entity === "issue" && contested.has("status") && !contested.has(TICKET_FLOW) && value === null &&
+        (named.name === "checkout_agent" || named.name === "checkout_at")) continue;
     if (withheldWithAnother(op.entity, named, contested)) continue;
     kept[key] = value;
     if (!named.bookkeeping) contentful = true;
@@ -1341,7 +1370,7 @@ function ownerFor(db: DatabaseSync, conflict: ConflictRecord, chosen: unknown): 
 }
 
 /**
- * What each side of a contested mark says beside it (`MARKED_UNITS`), kept with the record like
+ * What each side of a contested status or mark says beside it, kept with the record like
  * a list's entries, device-local in `meta` (`conflict_companions:<id>`): the operation that
  * carried the other side's is gone by the time somebody decides. A rider the other side did not
  * send is left out, because there it did not change. Written once, when detected.
@@ -1358,6 +1387,13 @@ function keepCompanions(db: DatabaseSync, id: string, entity: string, entityId: 
   for (const { key, column, encoding } of [...unit.companions, ...unit.riders]) {
     local[key] = decodeColumn(readField(db, entity, entityId, column).value, encoding);
     if (key in payload) remote[key] = payload[key];
+  }
+  if (unit === STATUS_UNIT && !("checkoutAgent" in remote)) {
+    const held = payload.incumbentCheckout as Companions | undefined;
+    if (typeof held?.checkoutAgent === "string" && typeof held.checkoutAt === "string") {
+      remote.checkoutAgent = held.checkoutAgent;
+      remote.checkoutAt = held.checkoutAt;
+    }
   }
   for (const { key } of unit.companions) remote[key] ??= null;
   db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(companionsKey(id), JSON.stringify({ local, remote }));
@@ -1376,6 +1412,45 @@ function companionsFor(db: DatabaseSync, conflict: ConflictRecord, unit: MarkedU
   if (sameValue(chosen, conflict.localValue)) return kept.local;
   if (sameValue(chosen, conflict.remoteValue)) return kept.remote;
   return chosen === null ? { ...kept.local, ...described } : kept.local;
+}
+
+function retainedCheckout(db: DatabaseSync, id: string, decision: Companions) {
+  if (typeof decision.checkoutSourceOp !== "string") return;
+  const held = db.prepare(`SELECT i.status, i.checkout_agent AS checkoutAgent, i.checkout_at AS checkoutAt, w.op_id
+    FROM issues i JOIN sync_field_writes w ON w.entity = 'issue' AND w.entity_id = i.id
+    WHERE i.id = ? AND w.field IN ('checkoutAgent', 'checkout_agent') ORDER BY w.base_version DESC LIMIT 1`).get(id);
+  if (typeof held?.op_id === "string" && keepsCheckout(held, held.op_id, decision)) {
+    return { checkoutAgent: held.checkoutAgent, checkoutAt: held.checkoutAt };
+  }
+}
+
+/**
+ * A move to review need not have cleared a completion on its own device. Send explicit clears,
+ * even where they change nothing, so a tail reader and the snapshot get the same values.
+ * A later checkout at the chosen status stands. A void leaves any claim visible until release.
+ */
+function lifecycleFor(db: DatabaseSync, conflict: ConflictRecord, status: string, picked: unknown, at: string): Companions {
+  const row = db.prepare(`SELECT status, completed_at AS completedAt, checkout_agent AS checkoutAgent,
+    checkout_at AS checkoutAt, voided_at, (SELECT category FROM workspace_statuses WHERE id = ?) AS category
+    FROM issues WHERE id = ?`).get(status, conflict.entityId);
+  const side: Companions = row?.status === status ? row : companionsFor(db, conflict, STATUS_UNIT, picked);
+  const writtenAt = picked === conflict.localValue ? conflict.localAt : picked === conflict.remoteValue ? conflict.remoteAt : at;
+  const completedAt = row?.category === "done" ? side.completedAt ?? writtenAt ?? at : null;
+  if (row?.voided_at != null) return { completedAt };
+  if (row?.category !== "active") return { completedAt, checkoutAgent: null, checkoutAt: null };
+  // Older records kept the contested checkout fields separately. Recover only the pair
+  // carried by the chosen operation, never another claim made at the same instant.
+  if ((!side.checkoutAgent || !side.checkoutAt) && picked === conflict.remoteValue && conflict.remoteOpId !== null) {
+    const fields = db.prepare(`SELECT field, remote_value FROM sync_conflicts
+      WHERE entity = 'issue' AND entity_id = ? AND remote_op_id = ? AND field IN ('checkout_agent', 'checkout_at')`)
+      .all(conflict.entityId, conflict.remoteOpId);
+    for (const field of fields) side[wireKey(String(field.field))] = decodeValue(field.remote_value as string | null);
+  }
+  if (!side.checkoutAgent || !side.checkoutAt) return { completedAt, checkoutAgent: null, checkoutAt: null };
+  return {
+    completedAt, checkoutAgent: side.checkoutAgent, checkoutAt: side.checkoutAt,
+    checkoutSourceOp: row?.status === status ? statusWriter(db, conflict.entityId) : conflict.remoteOpId,
+  };
 }
 
 /** A place can decide the status, and a mark its riders. */
@@ -1709,7 +1784,11 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     const picked = conflict.entity === "setting" ? settingValueOf(chooseValue(conflict, request)) : chooseValue(conflict, request);
     const ticketFlow = conflict.entity === "issue" && conflict.field === TICKET_FLOW;
     const flowStatus = ticketFlow ? whileVoided(db, conflict.entityId, statusOfSide(db, conflict, request.choice, picked, journal.deviceIdentity())) : null;
-    const chosen = ticketFlow && ticketFlowFrom(picked) !== null ? { ...ticketFlowFrom(picked), flowStatus } : picked;
+    let chosen = ticketFlow && ticketFlowFrom(picked) !== null ? { ...ticketFlowFrom(picked), flowStatus } : picked;
+    if (conflict.entity === "issue" && conflict.field === "status" && typeof picked === "string" && !isDefined(db, "status", picked)) {
+      const removed = removalTarget(db, "status", picked);
+      if (removed) chosen = usableTarget(db, "status", picked, removed.to, null) ?? picked;
+    }
     if (conflict.entity === "setting") assertPersonOnlyChoice(conflict.entityId, chosen, request.person);
     if (conflict.entity === "flow" || conflict.entity === "flowProposal") assertFlowChoice(conflict, request);
     if (conflict.entity === "issue" && (ticketFlow || conflict.field === "status")) assertFlowStatusChoice(db, conflict, request);
@@ -1750,6 +1829,11 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
       );
     }
 
+    if (conflict.entity === "issue" && STATUS_UNIT.riders.some(r => r.column === conflict.field) &&
+        db.prepare("SELECT 1 FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ? AND field = 'status' AND resolved_at IS NULL")
+          .get(conflict.entityId)) {
+      throw new StapleError("validation", "Resolve the status conflict first. It decides completion and checkout together.");
+    }
     const renumbered = freeIdentifier(db, conflict, chosen);
     const actor = request.actor ?? null;
     // The decision's one instant (`Journal.mutationAt`): the row, the record and the event it writes.
@@ -1839,9 +1923,10 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
       companions.flowStateVersion = Math.max(...versions) + 1;
     }
     if (conflict.entity === "issue" && conflict.field === "kind") Object.assign(companions, numberForKind(db, conflict.entityId, chosen));
-    // A void's or a retraction's author, reason and the rest go with the mark that was chosen.
+    // Carry the selected lifecycle fields or the details of the chosen void or retraction.
     const unit = unitMarkedBy(conflict.entity, conflict.field);
-    if (unit) Object.assign(companions, companionsFor(db, conflict, unit, chosen));
+    if (unit === STATUS_UNIT && status !== null) Object.assign(companions, lifecycleFor(db, conflict, status, picked, at));
+    else if (unit) Object.assign(companions, companionsFor(db, conflict, unit, chosen));
     for (const write of writes) {
       const payload: Record<string, unknown> = { ...resolutionPayload(conflict.entity, conflict.field, write.value), ...companions };
       const roots = instructionMoveRoots(db, conflict.entity, write.entityId, payload);
@@ -2176,10 +2261,24 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
        * withheld there (`test/cloud-fleet-sweep.test.ts`, seed 163).
        */
       if (WHOLE[entity] !== field && field !== "order") {
-        for (const record of listConflicts(db)) {
+        const open = listConflicts(db);
+        const losingStatusWrites = new Set<string>();
+        for (const record of open) {
           if (record.entity !== entity || record.entityId !== targetId || record.field !== field) continue;
           if (!sameValue(contestable(entity, field, record.remoteValue), contestable(entity, field, value))) continue;
           close(db, record.id, resolvedAt, existing.resolvedBy, existing.resolvedValue, seq);
+          if (entity === "issue" && field === "status" && record.remoteOpId !== null) losingStatusWrites.add(record.remoteOpId);
+        }
+        // A losing status write can also have contested the winning completion or claim.
+        // Only close records opened by that very write, leaving later edits alone.
+        if (losingStatusWrites.size) {
+          for (const other of open) {
+            if (other.entityId !== targetId || other.remoteOpId === null || !losingStatusWrites.has(other.remoteOpId)) continue;
+            if (STATUS_UNIT.riders.some(r => r.column === other.field)) {
+              close(db, other.id, resolvedAt, existing.resolvedBy, other.localValue, seq);
+            }
+          }
+          forgetClosedEntries(db);
         }
       }
       return false;
@@ -2197,6 +2296,13 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
     // Even an identical choice is a new decision. An intervening decision
     // from another record may have changed the field since this one closed.
   }
+
+  // The issue write immediately before a legacy decision was screened against
+  // its base. Its conflict record has no issue base of its own. Only reapply it
+  // when a dispute here actually withheld the field, never over a settled status.
+  if (entity === "issue" && STATUS_UNIT.riders.some(r => r.column === field) &&
+      !db.prepare(`SELECT 1 FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ?
+        AND field = ? AND resolved_at IS NULL`).get(targetId, field)) return false;
 
   const current = readField(db, entity, targetId, field);
   const unit = unitMarkedBy(entity, field);
@@ -2217,6 +2323,7 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
     ...(typeof payload.derivedStatus === "string" || payload.derivedStatus === null ? { derivedStatus: payload.derivedStatus } : {}),
     ...Object.fromEntries((unit ? [...unit.companions, ...unit.riders] : []).filter(({ key }) => key in payload).map(({ key }) => [key, payload[key]])),
   };
+  if (unit === STATUS_UNIT) Object.assign(companions, retainedCheckout(db, targetId, { ...payload, status: value }));
   if (current.present && (!sameValue(current.value, value) || Object.keys(companions).length > 0)) {
     applyToDatabase(db, {
       entity,
@@ -2306,13 +2413,17 @@ function settleAttemptEnds(db: DatabaseSync, status: ConflictRecord, side: "loca
      * the issue's attempts — an interruption against a close, a minute apart — is nobody's
      * decision yet, and stays open.
      */
-    return record.localAt === status.localAt && record.remoteAt === status.remoteAt;
+    if (record.remoteAt !== status.remoteAt || record.remoteDeviceId !== status.remoteDeviceId) return false;
+    if (record.localAt === status.localAt) return true;
+    // The peer that stole and then finished holds the finish as its status write.
+    // Follow the steal only when that very successor ended in the status mutation.
+    const end = record.localValue as { endReason?: string; endedBy?: string } | null;
+    return status.field === "status" && end?.endReason === "claim_stolen" && typeof end.endedBy === "string" &&
+      !!db.prepare(`SELECT 1 FROM attempts WHERE issue_id = ? AND opened_by = 'steal'
+        AND agent = ? AND started_at = ? AND ended_at = ? AND device_id = ? AND end_reason = 'done'`)
+        .get(issueId, end.endedBy, record.localAt, status.localAt, status.localDeviceId);
   });
-  /**
-   * The end on the same side as the chosen status: the two records pair write for write (same
-   * two instants, same device on each side), so the side that wrote the chosen status wrote the
-   * end that goes with it — a completion, a steal's interruption, whatever that write made.
-   */
+  // The side that wrote the chosen status also wrote the corresponding end.
   for (const record of open) decide(db, { id: record.id, choice: side, actor });
 }
 

@@ -70,7 +70,7 @@ export interface ContractHold {
   missingWorkspace?: string | null;
 }
 
-type CrossRow = CrossBlockerDetail & { resolvedAt: string | null };
+type CrossRow = CrossBlockerDetail & { producerId: string | null; resolvedAt: string | null };
 type Edge = {
   relationId: string | null; consumer: string; target: string; repository: string | null;
   producer: string; identifier: string; type: "blocks" | "contract";
@@ -99,12 +99,12 @@ export function describeCrossBlocker(blocker: { identifier: string; workspace?: 
   return blocker.unresolvable ? `${where} (cannot be resolved on this machine)` : where;
 }
 
-type HardFact = { key: string; identifier: string; title: string; status: string; category: string | null; resolvedAt: string | null; hidden: number };
+type HardFact = { key: string; producerId: string; identifier: string; title: string; status: string; category: string | null; resolvedAt: string | null; hidden: number };
 
 /** Portable links never fall back to numbers. Only legacy hub links use identifiers. */
 function hardFacts(db: DatabaseSync, column: "id" | "identifier", keys: string[]) {
   const categorized = stmt(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_statuses'").get();
-  const facts = stmt(db, `SELECT i.${column} AS key, i.identifier, i.title, i.status,
+  const facts = stmt(db, `SELECT i.${column} AS key, i.id AS producerId, i.identifier, i.title, i.status,
     COALESCE(i.completed_at, i.cancelled_at) AS resolvedAt, ${categorized ? "COALESCE(s.category, '')" : "NULL"} AS category, ${voidedSql(db, "i")} AS hidden
     FROM issues i ${categorized ? "LEFT JOIN workspace_statuses s ON s.id=i.status" : ""}
     WHERE i.${column} IN (SELECT value FROM json_each(?))`).all(JSON.stringify(keys)) as HardFact[];
@@ -120,7 +120,7 @@ function hardRow(workspace: string, identifier: string, facts: Map<string, HardF
   const resolved = !!fact && isResolved(fact);
   return { identifier: fact?.identifier ?? identifier, workspace, status: fact?.status ?? null, resolved,
     unresolvable: !fact, missing: !facts ? "workspace" : !fact ? "task" : null,
-    title: fact?.title ?? null, resolvedAt: fact?.resolvedAt ?? null };
+    title: fact?.title ?? null, producerId: fact?.producerId ?? null, resolvedAt: fact?.resolvedAt ?? null };
 }
 
 /** Legacy links still belong to a slug on this machine. A missing consumer file
@@ -329,7 +329,7 @@ export function ticketCoordination(store: WorkspaceStore, issue: Issue, options:
   const gates = resolveGates(store, { ...options, ids: [issue.id], target: issue.identifier });
   const rows = gates.crossBlockers.get(issue.identifier) ?? [];
   const holds = gates.contracts.get(issue.id) ?? [];
-  const crossBlockers = rows.map(({ resolvedAt: _at, ...row }) => row);
+  const crossBlockers = rows.map(({ producerId: _producer, resolvedAt: _at, ...row }) => row);
   // Keep the original payload for workspaces with Labs off and no stored typed gates.
   const enabled = issue.kind !== "idea" && store.labFlagState("coordination").effective;
   if (!enabled && !gates.hasTypedGates) return { crossBlockers };
