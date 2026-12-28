@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -102,6 +103,36 @@ it.each(["producer", "consumer"])("keeps a dismissed close through a %s renumber
     expect(counts()).toEqual([2, 2]);
     expect(ready()).toMatchObject([{ ref: store.getIssue(task.id).identifier }]);
     expect(ready()[0]!.key).not.toBe(key);
+  } finally { close(); }
+});
+
+it.each(["unchanged", "renumbered"])("does not replay a dismissed pre-upgrade closure on %s tickets", mode => {
+  const { store, lib, hub, task, api, close } = setup();
+  try {
+    hub.addCrossLink(api.identifier, task.identifier);
+    const done = lib.updateIssue(api.id, { status: "done" });
+    const digest = createHash("sha256").update(`${api.identifier}@${done.completedAt}`).digest("hex").slice(0, 32);
+    store.recordCrossBlockersResolved(task.id, [{ identifier: api.identifier, workspace: lib.slug }],
+      `cross_blockers_resolved:${task.identifier}:${digest}`);
+    const event = store.listEvents(0).find(item => item.kind === "cross_blockers_resolved")!;
+    store.journaled(() => insertEvent(store.db, {
+      kind: "attention_dismissed", issueId: task.id, payload: { key: `unblocked/${task.identifier}@${event.seq}` },
+    }));
+    if (mode === "renumbered") {
+      hub.followIdentifierMoves(lib.slug, [moveIdentifier(lib.db, api.id, "LIB-70")!]);
+      hub.followIdentifierMoves(store.slug, [moveIdentifier(store.db, task.id, "APP-83")!]);
+    }
+    const notify = () => hub.notifyResolved(lib.slug, lib.getIssue(api.id).identifier);
+    const ready = () => workspaceAttention(store).filter(item => item.kind === "unblocked");
+    const events = () => store.listEvents(0).filter(item => item.kind === "cross_blockers_resolved");
+    notify();
+    expect(events()).toHaveLength(1);
+    expect(ready()).toEqual([]);
+    lib.updateIssue(api.id, { status: "todo" });
+    lib.updateIssue(api.id, { status: "done" });
+    notify();
+    expect(events()).toHaveLength(2);
+    expect(ready()).toHaveLength(1);
   } finally { close(); }
 });
 

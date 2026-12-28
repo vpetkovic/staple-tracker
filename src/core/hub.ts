@@ -17,6 +17,7 @@ import { assertInTestSandbox } from "./test-sandbox.js";
 import { StapleError, nowIso } from "./types.js";
 import { visibleSql, voidedSql } from "./visibility.js";
 import { readRegistered } from "./workspace-tickets.js";
+import { formerHolderOf } from "./identifier-moves.js";
 import { crossLinkEntityId, type CrossLinkIdentity } from "./cloud/cross-link-key.js";
 import { assertNoHubCycle } from "./hub-cross-blockers.js";
 import { forgetWorkspaceSelections } from "./thread-selections.js";
@@ -1571,6 +1572,38 @@ export class Hub {
     });
   }
 
+  /** Earlier clients hashed the displayed numbers. Rebuild that digest from the recorded
+   * names and today's closure times so a replay after upgrade preserves the original event. */
+  private alreadyReported(
+    db: DatabaseSync,
+    consumerId: string,
+    rows: readonly { workspace: string; identifier: string; producerId: string | null; resolvedAt: string | null }[],
+    openByPath: ReadonlyMap<string, DatabaseSync>,
+  ): boolean {
+    const previous = db.prepare(`SELECT dedup_key, payload FROM events
+      WHERE issue_id = ? AND kind = 'cross_blockers_resolved' ORDER BY seq DESC LIMIT 1`).get(consumerId);
+    if (!previous || !/^cross_blockers_resolved:[^:]+:/.test(String(previous.dedup_key))) return false;
+    const saved = JSON.parse(String(previous.payload)) as { identifier: string; crossBlockers: Array<{ workspace: string; identifier: string }> };
+    if (saved.crossBlockers?.length !== rows.length) return false;
+    const remaining = new Set(rows);
+    const names: string[] = [];
+    for (const { workspace, identifier } of saved.crossBlockers) {
+      const matches = [...remaining].filter(row => row.workspace === workspace);
+      let match = matches.find(row => row.identifier === identifier);
+      if (!match && matches.length) {
+        const repository = this.findBySlug(workspace)?.repositoryId;
+        const former = repository && readRegistered(this.db, "repository_id", repository,
+          producer => formerHolderOf(producer, identifier), { home: dirname(this.path), openByPath });
+        if (former) match = matches.find(row => row.producerId === former);
+      }
+      if (!match) return false;
+      remaining.delete(match);
+      names.push(`${identifier}@${match.resolvedAt ?? ""}`);
+    }
+    const digest = createHash("sha256").update(names.sort().join(",")).digest("hex").slice(0, 32);
+    return previous.dedup_key === `cross_blockers_resolved:${saved.identifier}:${digest}`;
+  }
+
   private notifyDependent(
     dependent: Dependent,
     storeOf: (slug: string) => WorkspaceStore | null,
@@ -1578,6 +1611,13 @@ export class Hub {
   ): void {
     const { consumerId, rows } = this.crossBlockerRows(dependent.blocked_identifier, openByPath);
     if (!rows.length || rows.some(row => !row.resolved)) return;
+    let consumer: WorkspaceStore | null = null;
+    try {
+      consumer = storeOf(dependent.blocked_ws);
+      if (consumer && this.alreadyReported(consumer.db, consumerId, rows, openByPath)) return;
+    } catch {
+      // A missing or unreadable waiting workspace still leaves the hub event below.
+    }
     // Display numbers can change at either end. A second close after a reopen is a new fact.
     const repository = (slug: string) => this.findBySlug(slug)?.repositoryId ?? slug;
     const closures = rows.map(row => JSON.stringify([repository(row.workspace), row.producerId, row.resolvedAt])).sort();
@@ -1597,9 +1637,8 @@ export class Hub {
         key,
         nowIso(),
       );
-    // A missing or unreadable waiting workspace still leaves the hub event above.
     try {
-      storeOf(dependent.blocked_ws)?.recordCrossBlockersResolved(consumerId, rows, key);
+      consumer?.recordCrossBlockersResolved(consumerId, rows, key);
     } catch {
       // The workspace could not be opened or no longer has the ticket.
     }
