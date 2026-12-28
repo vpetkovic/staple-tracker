@@ -126,9 +126,9 @@ export function startPolling(options: PollingOptions): () => void {
       tracker.answered();
       stopWatch();
       publishConnection("live");
-      // The first fingerprint only establishes the baseline — the views already
-      // loaded current data, so refetching on it would be a wasted round trip.
-      if (options.fingerprint.current !== null && options.fingerprint.current !== next) options.onChange();
+      // If bootstrap went ahead without a baseline, a write since its read would
+      // otherwise disappear into the first successful poll. Refresh once then too.
+      if (options.fingerprint.current !== next) options.onChange();
       options.fingerprint.current = next;
     } catch (error) {
       if (error instanceof AuthError) {
@@ -199,18 +199,14 @@ export function refreshAfterWrite(
 /**
  * How long the first bootstrap waits for the baseline. A read lost to a network change (a phone on
  * the tailnet) must not hold the page on its loading screen: past this, the bootstrap goes ahead
- * and the first poll sets the baseline, as it did before.
+ * and the first successful poll refreshes it.
  */
 export const BASELINE_TIMEOUT_MS = 2000;
 
 /**
- * THE BASELINE COMES BEFORE THE FIRST BOOTSTRAP. The poll's first answer is only a baseline, so
- * a change that lands between a read and the baseline is never seen: a Labs flag turned on just
- * after the page's first bootstrap was read kept the page on the old layout until a reload. Read
- * the fingerprint first, when there is none yet, and anything that moves after it moves the next
- * poll and refetches. A refused token is the bootstrap's refusal too, so it is passed on; any
- * other failure, or no answer within `BASELINE_TIMEOUT_MS`, leaves the baseline to the first poll,
- * as before. Once there is one, nothing is read.
+ * Read the fingerprint before the first bootstrap so the next poll can skip a refetch
+ * if nothing changed. Pass a refused token on to the bootstrap. Any other failure or
+ * timeout leaves the baseline unset, so the next successful poll refetches.
  */
 export async function takeBaseline(
   fingerprint: { current: string | null },

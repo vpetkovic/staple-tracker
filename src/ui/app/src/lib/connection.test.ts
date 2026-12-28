@@ -178,6 +178,26 @@ describe("the baseline before the first bootstrap", () => {
     stop();
   });
 
+  it.each([
+    { baseline: null, refreshes: 1 },
+    { baseline: "stable", refreshes: 0 },
+  ])("refreshes only for a missing baseline across identical polls (baseline $baseline)", async ({ baseline, refreshes }) => {
+    const fingerprint = { current: baseline };
+    const onChange = vi.fn();
+    const poll = vi.fn(async () => ({ fingerprint: "stable" }));
+    const stop = startPolling({ poll, fingerprint, onChange, onAuthError: () => {} });
+    try {
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(onChange).toHaveBeenCalledTimes(refreshes);
+      expect(fingerprint.current).toBe("stable");
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(poll).toHaveBeenCalledTimes(2);
+      expect(onChange).toHaveBeenCalledTimes(refreshes);
+    } finally {
+      stop();
+    }
+  });
+
   it("reads nothing once there is a baseline, so a later bootstrap costs no extra round trip", async () => {
     const fingerprint = { current: "f1" as string | null };
     const read = vi.fn(async () => ({ fingerprint: "f2" }));

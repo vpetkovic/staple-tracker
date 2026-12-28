@@ -76,7 +76,10 @@ function useFocusBack(): (event: Event) => void {
 /** A filled verb that stays in the tab order when it cannot be pressed (`aria-disabled`), described by the footer's sentence. */
 const VERB_OFF = "aria-disabled:cursor-not-allowed aria-disabled:bg-muted aria-disabled:text-text-tertiary aria-disabled:shadow-none aria-disabled:hover:bg-muted";
 
-function Verb({ label, enabled, onPress, describedBy, verbRef, wide = false, autoFocus = false, busy = false }: { label: string; enabled: boolean; onPress: () => void; describedBy?: string; verbRef?: React.Ref<HTMLButtonElement>; wide?: boolean; autoFocus?: boolean; busy?: boolean }) {
+function Verb({ label, action, enabled, onPress, describedBy, verbRef, wide = false, autoFocus = false, busy = false }: { label: string; action?: string; enabled: boolean; onPress: () => void; describedBy?: string; verbRef?: React.Ref<HTMLButtonElement>; wide?: boolean; autoFocus?: boolean; busy?: boolean }) {
+  // Preserve focus on the same button, but bind a gesture to the action it
+  // started on. A touch or Space on Stop can finish after Add has appeared.
+  const pressed = useRef<string | undefined>(undefined);
   return (
     <Button
       ref={verbRef}
@@ -86,7 +89,17 @@ function Verb({ label, enabled, onPress, describedBy, verbRef, wide = false, aut
       aria-busy={busy || undefined}
       aria-describedby={describedBy}
       autoFocus={autoFocus}
-      onClick={() => {
+      onPointerDown={() => { pressed.current = action; }}
+      onPointerCancel={() => { pressed.current = undefined; }}
+      onKeyDown={(event) => {
+        if (!action || (event.key !== " " && event.key !== "Enter")) return;
+        if (event.repeat) event.preventDefault();
+        else pressed.current = action;
+      }}
+      onClick={(event) => {
+        const start = pressed.current;
+        pressed.current = undefined;
+        if (action && (event.detail > 1 || (start !== undefined && start !== action))) return;
         if (enabled && !busy) onPress();
       }}
       className={cn("h-9", VERB_OFF, wide && "w-full")}
@@ -705,7 +718,7 @@ function FindFlow({ onClose, onAddFolder, verbRef }: { onClose: () => void; onAd
   };
 
   const right = <DiscoverPane stage={stage} root={root} home={browser.home} available={available} onToggle={discover.toggle} onChange={() => { discover.reset(); setStep("choose"); }} onAddFolder={onAddFolder} />;
-  const verb = <Verb label={foot.verb} enabled={foot.enabled && (foot.kind !== "search" || rootOk)} busy={stage.stage === "results" && stage.adding} onPress={press} describedBy={sentenceId} verbRef={verbRef} wide={!desk} />;
+  const verb = <Verb action={foot.kind} label={foot.verb} enabled={foot.enabled && (foot.kind !== "search" || rootOk)} busy={stage.stage === "results" && stage.adding} onPress={press} describedBy={sentenceId} verbRef={verbRef} wide={!desk} />;
   return (
     <Frame
       left={<FolderBrowser api={browser} locked={locked} phone={!desk} onSubmit={press} />}
@@ -818,7 +831,7 @@ export function WorkspaceDialog({ request, onOpenChange }: { request: WorkspaceD
           // Ctrl or Cmd+Enter presses the verb.
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
-            verbRef.current?.click();
+            if (!event.repeat) verbRef.current?.click();
           }
         }}
       >

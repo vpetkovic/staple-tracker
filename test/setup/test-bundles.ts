@@ -4,8 +4,9 @@
  * `node <bundle.mjs>` instead of booting `tsx` and transpiling ~300 TypeScript files per call.
  *
  * Each module keeps its own `import.meta.url` / `dirname` / `filename`, so relative asset and
- * source lookups resolve identically to source. A per-run `NODE_COMPILE_CACHE` directory is
- * also provided so repeated Node startups reuse V8 bytecode instead of re-parsing the bundle.
+ * source lookups resolve identically to source. Only isolate-env.ts sets `NODE_COMPILE_CACHE`,
+ * after the worker starts, so its children reuse bytecode. Setting it here lets replacement
+ * Vitest workers recreate the cache during or after teardown.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { userInfo } from "node:os";
@@ -130,7 +131,6 @@ export default async function setup(project: TestProject): Promise<() => void> {
   process.env.STAPLE_TEST_MIGRATE_BUNDLE = full.migrateChild;
   process.env.STAPLE_TEST_PACKAGE_ENTRY_BUNDLE = full.packageEntry;
   process.env.STAPLE_TEST_CHROMIUM_AVAILABLE = full.chromiumAvailable ? "1" : "0";
-  if (!process.env.NODE_COMPILE_CACHE) process.env.NODE_COMPILE_CACHE = full.compileCache;
   project.provide("testBundles", full);
 
   project.onTestsRerun(async () => {

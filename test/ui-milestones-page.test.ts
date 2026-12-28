@@ -260,11 +260,10 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
 
   it("starts each member as one line, and the chevron and the right arrow unfold an epic", async () => {
     const { page, context } = await open(refs.plan!);
-    expect(await membersOf(page, refs.plan!)).toEqual([refs.epic]);
+    await expect.poll(() => membersOf(page, refs.plan!), { timeout: 5000 }).toEqual([refs.epic]);
     await page.locator(`[data-member-row="${refs.epic}"]`).focus();
     await page.keyboard.press("ArrowRight");
-    await page.waitForTimeout(80);
-    expect(await membersOf(page, refs.plan!)).toEqual([refs.epic, refs.open]);
+    await expect.poll(() => membersOf(page, refs.plan!)).toEqual([refs.epic, refs.open]);
     await context.close();
   });
 
@@ -579,7 +578,7 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     const { page, context } = await open(refs.order!);
     const it_ = section(page, refs.order!);
     const drawn = () => it_.locator("[data-member-row]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-member-row")));
-    expect(await drawn()).toEqual([refs.first, refs.second]);
+    await expect.poll(drawn, { timeout: 5000 }).toEqual([refs.first, refs.second]);
     // Hold every read of this milestone once the write is sent.
     let release: () => void = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
