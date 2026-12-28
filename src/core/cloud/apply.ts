@@ -297,6 +297,9 @@ const unitOf = (fields: Record<string, Column>, mark: string, companions: readon
   return { mark: field(mark), companions: companions.map(field), riders: riders.map(field) };
 };
 
+/** Only a contested status decides these fields. Two checkouts at the same status can still disagree. */
+export const STATUS_UNIT = unitOf(ISSUE_FIELDS, "status", [], ["completedAt", "checkoutAgent", "checkoutAt"]);
+
 /** The units, by the entity that holds them. */
 export const MARKED_UNITS: Readonly<Partial<Record<string, MarkedUnit>>> = {
   issue: unitOf(ISSUE_FIELDS, "voidedAt", ["voidedBy", "voidReason", "voidRoot", "voidPrior"], ["cancelledAt"]),
