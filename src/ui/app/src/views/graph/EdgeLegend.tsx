@@ -10,6 +10,7 @@
  * The edge HOVER PILL lives here too, because it speaks the Key's vocabulary: pointing at an
  * arrow says what it means (`STA-231 blocks STA-232`) at the arrow's midpoint.
  */
+import type { ReactNode } from "react";
 import { CircleQuestionMark, X } from "lucide-react";
 import { isResolvedStatus } from "@/lib/settings";
 import type { GraphEdgeKind } from "@/lib/types";
@@ -137,6 +138,19 @@ export function GraphKey({
   open: boolean;
   onToggle: () => void;
 }) {
+  return (
+    <CanvasKey open={open} onToggle={onToggle}>
+      <ul aria-label="Legend">
+        <KeyRows facts={facts} outsideOf={outsideOf} />
+      </ul>
+      <p className="staple-key-hint m-0 pointer-coarse:hidden" data-graph-hint="pointer">
+        {KEY_HINT}
+      </p>
+    </CanvasKey>
+  );
+}
+
+export function CanvasKey({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: ReactNode }) {
   if (!open) {
     return (
       <button type="button" className="staple-graph-float staple-graph-chrome staple-graph-key-toggle" onClick={onToggle} aria-expanded={false} data-graph-key-toggle="">
@@ -150,12 +164,7 @@ export function GraphKey({
       <button type="button" className="staple-key-close" aria-label="Hide key" title="Hide key" onClick={onToggle}>
         <X className="size-3.5" aria-hidden />
       </button>
-      <ul aria-label="Legend">
-        <KeyRows facts={facts} outsideOf={outsideOf} />
-      </ul>
-      <p className="staple-key-hint m-0 pointer-coarse:hidden" data-graph-hint="pointer">
-        {KEY_HINT}
-      </p>
+      {children}
     </section>
   );
 }

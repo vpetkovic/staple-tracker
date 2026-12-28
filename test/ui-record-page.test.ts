@@ -124,6 +124,19 @@ function waitForRecordUrl(page: Page, issue: string, tab: string | null) {
 }
 
 describe.skipIf(Boolean(reason))("the record page", () => {
+  it("does not expand the Flows graph behind a record page", async () => {
+    setUnified(true);
+    const { page, close } = await open(`/?ws=acme&view=flows&issue=${refs.plain}&page=full`);
+    await page.locator(PAGE).waitFor();
+    const toggle = page.locator('[aria-label="Expand flow graph"]');
+    await toggle.waitFor({ state: "attached" });
+    await page.keyboard.press("f");
+    await page.keyboard.press("Shift+f");
+    expect(await page.locator('[data-graph-fullscreen="on"]').count()).toBe(0);
+    expect(await toggle.getAttribute("aria-pressed", { timeout: 1000 })).toBe("false");
+    await close();
+  });
+
   it("fills the active panel with Activity and Documents and measures only their prose", async () => {
     setUnified(true);
     const { page, close } = await open(`/?ws=acme&issue=${refs.plain}&page=full&tab=activity`);
