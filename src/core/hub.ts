@@ -22,10 +22,13 @@ import { assertNoHubCycle } from "./hub-cross-blockers.js";
 import { forgetWorkspaceSelections } from "./thread-selections.js";
 
 /** Best-effort cross-workspace fan-out after a resolution; never throws. */
-export function notifyHubResolvedSafe(workspaceSlug: string, identifier: string): void {
+export function notifyHubResolvedSafe(workspaceSlug: string, identifier: string, producer?: DatabaseSync): void {
   try {
+    if (producer && !existsSync(Hub.hubPath())) return;
     const hub = Hub.open();
     try {
+      // A scratch copy can have the same slug and issue numbers as the registered producer.
+      if (producer && hub.findBySlug(workspaceSlug)?.path !== databaseFile(producer)) return;
       hub.notifyResolved(workspaceSlug, identifier);
     } finally {
       hub.close();
@@ -1463,12 +1466,12 @@ export class Hub {
    * graceful-degradation rule from the evaluation).
    */
   crossBlockersOf(identifier: string, stores?: ReadonlyMap<string, WorkspaceStore>): CrossBlockerState[] {
-    return this.crossBlockerRows(identifier, databasesByPath(stores)).map(({ title: _title, missing: _missing, resolvedAt: _at, ...state }) => state);
+    return this.crossBlockerRows(identifier, databasesByPath(stores)).rows.map(({ title: _title, missing: _missing, producerId: _producer, resolvedAt: _at, ...state }) => state);
   }
 
   /** {@link crossBlockersOf}, plus each blocker's title. Read by the web UI's detail only. */
   crossBlockersWithTitles(identifier: string, stores?: ReadonlyMap<string, WorkspaceStore>): CrossBlockerDetail[] {
-    return this.crossBlockerRows(identifier, databasesByPath(stores)).map(({ resolvedAt: _at, ...detail }) => detail);
+    return this.crossBlockerRows(identifier, databasesByPath(stores)).rows.map(({ producerId: _producer, resolvedAt: _at, ...detail }) => detail);
   }
 
   /**
@@ -1505,15 +1508,17 @@ export class Hub {
     const held = openByPath.get(path);
     const db = held ?? openReadOnly(path);
     const options = { hub: this.db, home: dirname(this.path), openByPath, target: target.identifier };
-    const legacy = () => legacyBlockers(this.db, slug, options).get(target.identifier) ?? [];
+    const legacy = (consumerId = target.identifier) => ({
+      consumerId, rows: legacyBlockers(this.db, slug, options).get(target.identifier) ?? [],
+    });
     if (!db) return legacy();
     try {
-      // Older consumer databases have only the hub links.
-      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='foreign_relations'").get()) return legacy();
       const issue = db.prepare("SELECT id FROM issues WHERE identifier=?").get(target.identifier) as { id: string } | undefined;
       if (!issue) return legacy();
+      // Older consumer databases have only the hub links, but still have stable issue IDs.
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='foreign_relations'").get()) return legacy(issue.id);
       const gates = resolveGates({ slug, db }, { ...options, ids: [issue.id] });
-      return gates.crossBlockers.get(target.identifier) ?? [];
+      return { consumerId: issue.id, rows: gates.crossBlockers.get(target.identifier) ?? [] };
     } catch {
       // Opening read-only can succeed before SQLite reads a damaged consumer header.
       return legacy();
@@ -1571,51 +1576,32 @@ export class Hub {
     storeOf: (slug: string) => WorkspaceStore | null,
     openByPath: ReadonlyMap<string, DatabaseSync>,
   ): void {
-    const rows = this.crossBlockerRows(dependent.blocked_identifier, openByPath);
-    const states: CrossBlockerState[] = rows.map(({ title: _title, missing: _missing, resolvedAt: _at, ...state }) => state);
-    if (states.length === 0 || states.some((s) => !s.resolved)) return;
+    const { consumerId, rows } = this.crossBlockerRows(dependent.blocked_identifier, openByPath);
+    if (!rows.length || rows.some(row => !row.resolved)) return;
+    // Display numbers can change at either end. A second close after a reopen is a new fact.
+    const repository = (slug: string) => this.findBySlug(slug)?.repositoryId ?? slug;
+    const closures = rows.map(row => JSON.stringify([repository(row.workspace), row.producerId, row.resolvedAt])).sort();
     const digest = createHash("sha256")
-      .update(states.map((s) => s.identifier).sort().join(","))
+      .update(JSON.stringify([repository(dependent.blocked_ws), consumerId, closures]))
       .digest("hex")
       .slice(0, 32);
+    const key = `cross_blockers_resolved:${digest}`;
     this.stmt(`INSERT OR IGNORE INTO hub_events (kind, payload, dedup_key, created_at)
          VALUES ('cross_blockers_resolved', ?, ?, ?)`)
       .run(
         JSON.stringify({
           workspace: dependent.blocked_ws,
           identifier: dependent.blocked_identifier,
-          blockers: states.map((s) => s.identifier),
+          blockers: rows.map(row => row.identifier),
         }),
-        `cross_blockers_resolved:${dependent.blocked_identifier}:${digest}`,
+        key,
         nowIso(),
       );
-    /**
-     * Keyed on when each blocker finished too, so closing a blocker again after a reopen is
-     * a new fact on the waiting ticket, while a repeated fan-out for the same close is not.
-     */
-    const closure = createHash("sha256")
-      .update(rows.map((row) => `${row.identifier}@${row.resolvedAt ?? ""}`).sort().join(","))
-      .digest("hex")
-      .slice(0, 32);
-    this.recordResolvedInWorkspace(dependent.blocked_ws, dependent.blocked_identifier, states, closure, storeOf);
-  }
-
-  /**
-   * The same fact, on the waiting ticket in its own workspace, where a person's attention
-   * list reads it and where `staple wait` notices it. Best effort: the waiting workspace may
-   * not be on this machine, and the hub event above stands either way.
-   */
-  private recordResolvedInWorkspace(
-    slug: string,
-    identifier: string,
-    states: CrossBlockerState[],
-    digest: string,
-    storeOf: (slug: string) => WorkspaceStore | null,
-  ): void {
+    // A missing or unreadable waiting workspace still leaves the hub event above.
     try {
-      storeOf(slug)?.recordCrossBlockersResolved(identifier, states, `cross_blockers_resolved:${identifier}:${digest}`);
+      storeOf(dependent.blocked_ws)?.recordCrossBlockersResolved(consumerId, rows, key);
     } catch {
-      // The workspace could not be opened or no longer has the ticket: nothing to record on.
+      // The workspace could not be opened or no longer has the ticket.
     }
   }
 

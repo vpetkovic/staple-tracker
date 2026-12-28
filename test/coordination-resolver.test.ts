@@ -7,7 +7,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as hubReads from "../src/core/hub-read.js";
 import * as workspaceOpens from "../src/core/open.js";
 import { ticketCoordination } from "../src/core/coordination/resolver.js";
-import { workspaceAttention } from "../src/core/attention.js";
+import { tx } from "../src/core/db.js";
+import { insertEvent } from "../src/core/event-log.js";
+import { dismissAttention, workspaceAttention } from "../src/core/attention.js";
 import { Hub } from "../src/core/hub.js";
 import { moveIdentifier } from "../src/core/identifier-moves.js";
 import { editSource } from "../src/core/sources.js";
@@ -25,14 +27,14 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function setup() {
+function setup(producerKind: "task" | "epic" = "task") {
   const app = initWorkspace({ global: true, slug: "app" });
   const store = app.store;
   const { store: lib, dbPath: libPath } = initWorkspace({ global: true, slug: "lib" });
   const hub = Hub.open();
   for (const ws of [store, lib]) ws.setSetting("labs.coordination", true, "sam", { via: "settings" });
   const task = store.createIssue({ title: "Consume the SDK" });
-  const api = lib.createIssue({ title: "Ship SDK" });
+  const api = lib.createIssue({ title: "Ship SDK", kind: producerKind });
   const link = (type: "blocks" | "contract" | "may-affect", producer = api.identifier) =>
     store.relation("set", { producer, consumer: task.id, type });
   const row = () => store.queue().effectiveQueue().rows.find(r => r.issueId === task.id)!;
@@ -70,6 +72,126 @@ it.each(["CLI", "MCP"])("reports Ready again once after a portable blocker close
       { issueId: task.id, payload: { crossBlockers: [{ identifier: api.identifier, workspace: lib.slug }] } },
     ]);
     expect(hub.listHubEvents().filter(event => event.kind === "cross_blockers_resolved")).toHaveLength(1);
+  } finally { close(); }
+});
+
+it.each(["producer", "consumer"])("keeps a dismissed close through a %s renumber but reports a new close", endpoint => {
+  const { store, lib, hub, task, api, link, close } = setup();
+  try {
+    link("blocks");
+    const ready = () => workspaceAttention(store).filter(item => item.kind === "unblocked");
+    const notify = () => hub.notifyResolved(lib.slug, lib.getIssue(api.id).identifier);
+    const counts = () => [
+      store.listEvents(0).filter(event => event.kind === "cross_blockers_resolved").length,
+      hub.listHubEvents().filter(event => event.kind === "cross_blockers_resolved").length,
+    ];
+    lib.updateIssue(api.id, { status: "done" });
+    notify();
+    const key = ready()[0]!.key;
+    dismissAttention(store, key, "sam");
+    if (endpoint === "producer") moveIdentifier(lib.db, api.id, "LIB-71");
+    else moveIdentifier(store.db, task.id, "APP-82");
+    expect(ready()).toEqual([]);
+    notify();
+    expect(counts()).toEqual([1, 1]);
+    expect(ready()).toEqual([]);
+
+    lib.updateIssue(api.id, { status: "todo" });
+    lib.updateIssue(api.id, { status: "done" });
+    notify();
+    expect(counts()).toEqual([2, 2]);
+    expect(ready()).toMatchObject([{ ref: store.getIssue(task.id).identifier }]);
+    expect(ready()[0]!.key).not.toBe(key);
+  } finally { close(); }
+});
+
+it("honors a dismissal saved with the old ticket number after renumbering", () => {
+  const { store, lib, hub, task, api, link, close } = setup();
+  try {
+    link("blocks");
+    lib.updateIssue(api.id, { status: "done" });
+    hub.notifyResolved(lib.slug, api.identifier);
+    const event = store.listEvents(0).find(item => item.kind === "cross_blockers_resolved")!;
+    store.journaled(() => insertEvent(store.db, {
+      kind: "attention_dismissed", issueId: task.id, payload: { key: `unblocked/${task.identifier}@${event.seq}` },
+    }));
+    moveIdentifier(store.db, task.id, "APP-54");
+    expect(workspaceAttention(store).filter(item => item.kind === "unblocked")).toEqual([]);
+  } finally { close(); }
+});
+
+it("holds Ready again behind an ancestor gate until the child is released", () => {
+  const { store, lib, hub, api, close } = setup();
+  try {
+    const parent = store.createIssue({ title: "Ship app", kind: "epic" });
+    const child = store.createIssue({ title: "Upgrade SDK", parent: parent.id });
+    store.relation("set", { producer: api.identifier, consumer: child.id, type: "blocks" });
+    store.gateIssue(parent.id, { owner: "sam" }, "builder");
+    lib.updateIssue(api.id, { status: "done" });
+    hub.notifyResolved(lib.slug, api.identifier);
+    const eligibility = () => store.queue().effectiveQueue().rows.find(row => row.issueId === child.id)?.eligibility;
+    const ready = () => workspaceAttention(store).filter(item => item.kind === "unblocked");
+    expect(eligibility()).toBe("gated");
+    expect(ready()).toEqual([]);
+    store.approveGate(parent.id, {}, "sam");
+    expect(eligibility()).toBe("eligible");
+    expect(ready()).toMatchObject([{ ref: child.identifier }]);
+  } finally { close(); }
+});
+
+it("notifies consumers of both nested epics when CLI done lands their last child", async () => {
+  const { store, lib, hub, task, api, link, row, close } = setup("epic");
+  try {
+    const group = lib.createIssue({ title: "Packages", kind: "epic", parent: api.id });
+    const leaf = lib.createIssue({ title: "Publish", parent: group.id });
+    const second = store.createIssue({ title: "Check packages" });
+    link("blocks");
+    store.relation("set", { producer: group.identifier, consumer: second.id, type: "blocks" });
+    expect(row().eligibility).toBe("blocked");
+    const result = await runCliAsync(["done", leaf.identifier, "--ws", lib.slug, "--json"], { STAPLE_HOME: home, STAPLE_AGENT: "sam" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(row().eligibility).toBe("eligible");
+    expect(workspaceAttention(store).filter(item => item.kind === "unblocked").map(item => item.ref).sort())
+      .toEqual([task.identifier, second.identifier]);
+    expect(hub.listHubEvents().filter(event => event.kind === "cross_blockers_resolved")).toHaveLength(2);
+  } finally { close(); }
+});
+
+it("only fans out derived cancellation after commit and discards rolled-back savepoints", () => {
+  const { store, lib, hub, api, link, db, close } = setup("epic");
+  const other = initWorkspace({ global: true, slug: "other" }).store;
+  const opens = vi.spyOn(workspaceOpens, "openWorkspace");
+  const notify = vi.spyOn(Hub.prototype, "notifyResolved");
+  try {
+    const leaf = lib.createIssue({ title: "Publish", parent: api.id });
+    link("blocks");
+    const cancel = () => lib.updateIssue(leaf.id, { status: "cancelled" });
+    const abort = () => { cancel(); throw new Error("abort"); };
+    expect(() => tx(lib.db, abort)).toThrow("abort");
+    tx(lib.db, () => expect(() => tx(lib.db, abort)).toThrow("abort"));
+    expect(notify).not.toHaveBeenCalled();
+    opens.mockClear();
+    tx(lib.db, () => {
+      cancel();
+      expect(notify).not.toHaveBeenCalled();
+    });
+    expect(opens.mock.calls).toEqual([[db]]);
+    expect(workspaceAttention(store).filter(item => item.kind === "unblocked")).toHaveLength(1);
+    expect(hub.listHubEvents()).toHaveLength(1);
+  } finally { notify.mockRestore(); opens.mockRestore(); other.db.close(); close(); }
+});
+
+it("notifies when approval completes a producer whose children have landed", () => {
+  const { store, lib, api, link, row, close } = setup("epic");
+  try {
+    const leaf = lib.createIssue({ title: "Publish", parent: api.id });
+    link("blocks");
+    lib.gateIssue(api.id, { owner: "sam" }, "builder");
+    lib.updateIssue(leaf.id, { status: "done" });
+    expect(row().eligibility).toBe("blocked");
+    lib.approveGate(api.id, {}, "sam");
+    expect(row().eligibility).toBe("eligible");
+    expect(workspaceAttention(store).filter(item => item.kind === "unblocked")).toHaveLength(1);
   } finally { close(); }
 });
 
