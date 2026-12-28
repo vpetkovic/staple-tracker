@@ -31,7 +31,7 @@ import { sortMilestones } from "../milestones/milestones-model";
 import { SectionView } from "../milestones/MilestoneSection";
 import { MilestonesOutline } from "../milestones/MilestonesOutline";
 import { Standing } from "../queue/QueueParts";
-import { queueSummary } from "../queue/queue-summary";
+import { queueSummary } from "../../../../../core/queue-summary";
 import { TreeGrid } from "./TreeGrid";
 import { attachRowCues, buildRowCueIndex } from "@/components/task-list/row-cues";
 

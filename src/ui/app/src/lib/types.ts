@@ -2509,6 +2509,15 @@ export interface HubQueues {
   failed: Array<{ workspace: string; message: string }>;
 }
 
+/** One workspace's plan in numbers, and what an agent asking now is handed. */
+export type WorkspaceQueueSummary = import("../../../../core/queue-summary.js").WorkspaceQueueSummary;
+
+/** `GET /api/queues?summary=1`: what the navigation says about each plan. */
+export interface QueueSummaries {
+  workspaces: WorkspaceQueueSummary[];
+  failed: HubQueues["failed"];
+}
+
 /** `GET /api/queue/next`: the one row an agent should take, and what it stepped over. */
 export interface QueueNext {
   scope?: import("../../../../core/queue-store.js").QueueScope;

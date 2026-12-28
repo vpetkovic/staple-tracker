@@ -89,6 +89,8 @@ describe("why the next pick is the one it is", () => {
 
   it("is first in the order when nothing open is ahead of it", () => {
     expect(whyNext(next, [effective({ identifier: "STA-1", eligibility: "resolved" })], true).wide).toBe("First in the order");
+    // Another workspace's member is shown above it and taken there: it is not ahead here.
+    expect(whyNext(next, [effective({ identifier: "GLX-1", foreign: true, eligibility: "eligible" })], true).wide).toBe("First in the order");
   });
 
   it("gives its place and counts what is ahead, leaving finished rows out", () => {

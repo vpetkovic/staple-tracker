@@ -8,12 +8,15 @@ export interface StaticDemoNode {
   next: Record<string, string>;
 }
 
+/** What every page of the app reads as it opens, exported at each step of the walkthrough. */
+export const EXPORTED_READS: readonly string[] = ['/api/bootstrap', '/api/poll', '/api/settings', '/api/issues', '/api/graph', '/api/projects', '/api/plan', '/api/plan-files', '/api/attention', '/api/inbox', '/api/queues', '/api/queues?summary=1', '/api/queue', '/api/milestones?all=1', '/api/runs', '/api/overlaps', '/api/calibration', '/api/cloud/status', '/api/cloud/shared-workspaces', '/api/members-cache', '/api/labs', '/api/plan?summary=started', '/api/plan?scope=all', '/api/plan?scope=all&summary=started', '/api/flows/waiting', '/api/flows', '/api/flow?flow=staple-default', '/api/flow/versions?flow=staple-default', '/api/flow/editor', '/api/flow/tickets?flow=staple-default'];
+
 /** Only resource selectors distinguish exported reads; presentation filters run in the UI. */
 export function demoReadKey(path: string, body?: {action?: unknown; ref?: unknown}): string {
   const url = new URL(path, 'https://demo.invalid');
   const params = new URLSearchParams();
-  // `root` selects one record's graph; `scope` and `summary` select the plan's other answers.
-  const selectors = ['ref', 'id', 'key', 'roleId', 'documents', 'parent', 'revision', 'issue', 'root', ...(url.pathname === '/api/plan' ? ['scope', 'summary'] : [])];
+  // `root` selects one record's graph; `scope` and `summary` select the plan's other answers, `summary` the queue's.
+  const selectors = ['ref', 'id', 'key', 'roleId', 'documents', 'parent', 'revision', 'issue', 'root', ...(url.pathname === '/api/plan' ? ['scope', 'summary'] : []), ...(url.pathname === '/api/queues' ? ['summary'] : [])];
   if (url.pathname === '/api/sources/detect') {
     selectors.push('type', 'repo', 'branch', 'tagPattern', 'prereleases');
     for (const path of url.searchParams.getAll('path')) params.append('path', path);

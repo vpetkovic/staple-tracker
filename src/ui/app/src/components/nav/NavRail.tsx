@@ -61,6 +61,8 @@ import type { LucideIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useInboxBadge, type InboxBadge } from "@/lib/attention";
+import { autopilotHint, autopilotStatus, liveScopes, queueHint, type AutopilotStatus, type QueueStatus } from "@/lib/nav-status";
+import { useQueueStatus } from "@/lib/queue-status";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { bannerLine, liveStateText } from "@/lib/run-text";
 import { liveRunItems, useRuns } from "@/lib/runs";
@@ -94,6 +96,7 @@ import {
   countBadgeClass,
   MARK_CLASS,
   PendingMark,
+  QueueReadyMark,
   pendingWords,
   RunDot,
   useConnections,
@@ -104,12 +107,10 @@ import {
 } from "./nav-shared";
 import type { RailMode } from "./rail-mode";
 import {
-  autopilotLiveText,
   currentRunRow,
   groupAtWork,
   inboxMarkWords,
   inboxRowMark,
-  liveDotTone,
   openRunOnPlainClick,
   runSubRowAside,
   runSubRowLabel,
@@ -227,6 +228,8 @@ interface RailReads {
   live: readonly RunEntry[];
   /** The live milestone groups: each one rail item, its runs not listed again. */
   groups: readonly MilestoneRunGroup[];
+  autopilot: AutopilotStatus;
+  queue: QueueStatus;
   pending: number;
   connections: ReadonlyArray<Pick<ConnectionView, "health">>;
   projects: ScopeProjects;
@@ -242,6 +245,8 @@ function useRailReads(): RailReads {
     badge: useInboxBadge(),
     live: runs.live,
     groups: runs.groups,
+    autopilot: autopilotStatus(liveScopes(runs.live, runs.groups, { allWorkspaces: isAllWorkspaces(useSessionNav()) })),
+    queue: useQueueStatus(),
     pending: usePendingJoinRequests(),
     connections: useConnections(),
     projects: useScopeProjects(),
@@ -413,9 +418,9 @@ function FullRail({ reads }: { reads: RailReads }) {
   const rows = (id: NavGroup["id"]) =>
     zoneItems(id, scope).map((entry) =>
       entry.view === "autopilot" ? (
-        <AutopilotRow key={entry.id} entry={entry} live={reads.live} groups={reads.groups} />
+        <AutopilotRow key={entry.id} entry={entry} status={reads.autopilot} live={reads.live} groups={reads.groups} />
       ) : (
-        <NavItemRow key={entry.id} entry={entry} badge={reads.badge} projects={reads.projects} features={features} />
+        <NavItemRow key={entry.id} entry={entry} badge={reads.badge} queue={reads.queue} projects={reads.projects} features={features} />
       ),
     );
   return (
@@ -534,7 +539,7 @@ function ProjectSubItems({ projects }: { projects: ScopeProjects }) {
   );
 }
 
-function NavItemRow({ entry, badge, projects, features }: { entry: NavItem; badge: InboxBadge; projects: ScopeProjects; features: RailFeatures }) {
+function NavItemRow({ entry, badge, queue, projects, features }: { entry: NavItem; badge: InboxBadge; queue: QueueStatus; projects: ScopeProjects; features: RailFeatures }) {
   const session = useSessionNav();
   const unified = useUnifiedWorkflow();
   const Icon = entry.icon;
@@ -565,6 +570,7 @@ function NavItemRow({ entry, badge, projects, features }: { entry: NavItem; badg
           <Icon aria-hidden />
           <span className="truncate">{entry.label}</span>
           {entry.view === "attention" ? <InboxRowMark badge={badge} /> : null}
+          {entry.view === "queue" ? <QueueReadyMark status={queue} /> : null}
           {entry.view === "workspaces" ? <WorkspacesRowMark /> : null}
           {entry.view === "flows" ? <FlowsWaitingMark /> : null}
         </button>
@@ -695,6 +701,7 @@ export function InboxRowMark({ badge }: { badge: InboxBadge }) {
  */
 export function RailAutopilotRow({
   entry: { id, label, view: own, icon: Icon },
+  status,
   view,
   run,
   live,
@@ -705,6 +712,7 @@ export function RailAutopilotRow({
   onOpenRun,
 }: {
   entry: NavItem;
+  status: AutopilotStatus;
   view: ViewName;
   run: string | null;
   live: readonly RunEntry[];
@@ -730,7 +738,7 @@ export function RailAutopilotRow({
       >
         <Icon aria-hidden />
         <span className="truncate">{label}</span>
-        <AutopilotLiveMark live={live} groups={groups} />
+        <AutopilotLiveMark status={status} />
       </button>
       {shown.length > 0 ? (
         <ul role="list" aria-label="Live runs" className={SPINE_CLASS}>
@@ -814,12 +822,13 @@ export function RailAutopilotRow({
 }
 
 /** The Autopilot row from the page's reads: the live runs, and where the page is. */
-function AutopilotRow({ entry, live, groups }: { entry: NavItem; live: readonly RunEntry[]; groups: readonly MilestoneRunGroup[] }) {
+function AutopilotRow({ entry, status, live, groups }: { entry: NavItem; status: AutopilotStatus; live: readonly RunEntry[]; groups: readonly MilestoneRunGroup[] }) {
   const session = useSessionNav();
   const railView = useRailView();
   return (
     <RailAutopilotRow
       entry={entry}
+      status={status}
       view={railView}
       run={session.run}
       live={live}
@@ -922,7 +931,7 @@ function IconRow({
             </span>
           </button>
         </TooltipTrigger>
-        <TooltipContent side="right">{hint ? `${label} · ${hint}` : label}</TooltipContent>
+        <TooltipContent side="right" className="max-w-80 break-words">{hint ? `${label} · ${hint}` : label}</TooltipContent>
       </Tooltip>
     </li>
   );
@@ -934,19 +943,21 @@ function NarrowRail({ reads }: { reads: RailReads }) {
   const scope = useZoneScope();
   const features = useStartedFeatures();
   const badgeText = tabBadgeText(reads.badge.waiting);
-  const liveText = autopilotLiveText(liveRunItems(reads.live, reads.groups).length);
-  const liveTone = liveDotTone(reads.live);
   const pending = pendingWords(reads.pending);
   const pendingText = tabBadgeText(reads.pending);
   const attention = needsAttention(reads.connections);
   const workspaces = useWorkspaceAttention();
   const flows = useFlowsAttention();
   // What waits behind an icon, in words and as a mark on its corner: "Inbox · 23 waiting, 4 new",
-  // "Autopilot · 2 live", "Workspaces · 2 need attention", "Flows · 1 needs you", and in words
+  // "Autopilot · 2 live · <what they do>", "Queue · 8 ready · next: APP-12 <title>", "Workspaces · 2 need attention", "Flows · 1 needs you", and in words
   // alone "Features · 3 in progress" (unified workflow).
   const markOf = (entry: NavItem): { hint?: string | null; corner?: ReactNode } => {
     if (entry.view === "attention") return { hint: inboxMarkWords(reads.badge), corner: badgeText ? <CountBadge text={badgeText} fresh={reads.badge.unseen > 0} data-nav-inbox-count /> : undefined };
-    if (entry.view === "autopilot") return { hint: liveText, corner: liveTone ? <CornerDot color={`var(--plain-${liveTone}-fg)`} data-nav-autopilot-live={liveTone} /> : undefined };
+    if (entry.view === "autopilot") {
+      const { tone } = reads.autopilot;
+      return { hint: autopilotHint(reads.autopilot), corner: tone ? <CornerDot color={`var(--plain-${tone}-fg)`} data-nav-autopilot-live={tone} /> : undefined };
+    }
+    if (entry.view === "queue") return { hint: queueHint(reads.queue) };
     if (entry.view === "workspaces") return { hint: workspaces.words, corner: workspaces.count > 0 ? <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> : undefined };
     if (entry.view === "flows") return { hint: flows.words, corner: flows.count > 0 ? <CornerDot color="var(--status-task-in_review)" data-flows-waiting={String(flows.count)} /> : undefined };
     return { hint: entry.subItems === "features" ? featuresInProgressWords(features.features.length + features.more) : undefined };

@@ -305,6 +305,32 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     await close();
   }, 30_000);
 
+  it("never shows one workspace's queue as the total of all of them while that is still being read", async () => {
+    setUnified(false);
+    const { store } = openWorkspace(dbs.acme!);
+    const ref = store.createIssue({ title: "Queued in acme" }).identifier;
+    store.queue().enqueue(ref, {}, "setup");
+    try {
+      const { page, close } = await open(hub, "/?ws=acme&view=tasks");
+      const mark = page.locator("[data-nav-queue-ready]");
+      await expect.poll(() => mark.textContent(), { timeout: 10_000 }).toBe("1 ready");
+      let answer = () => {};
+      const held = new Promise<void>((resolve) => { answer = resolve; });
+      const asked = page.waitForRequest((request) => request.url().includes("/api/queues?summary=1"));
+      await page.route("**/api/queues?summary=1*", async (route) => { await held; await route.continue(); });
+      await chooseWorkspace(page, "");
+      await asked;
+      expect(await mark.count()).toBe(0);
+      answer();
+      await expect.poll(() => mark.textContent(), { timeout: 10_000 }).toBe("1 ready");
+      await close();
+    } finally {
+      store.queue().dequeue(ref, {}, "setup");
+      store.updateIssue(ref, { status: "cancelled" });
+      store.db.close();
+    }
+  }, 30_000);
+
   it("keeps the focus in the rail when [ is pressed on a feature or its fold: Features takes it", async () => {
     setUnified(true);
     const { page, close } = await open(hub, "/?ws=acme&view=tasks");

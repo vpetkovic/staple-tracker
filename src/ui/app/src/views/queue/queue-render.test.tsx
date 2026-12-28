@@ -17,7 +17,7 @@ import { describeRefusal } from "@/lib/refusal";
 import { effective, entry, followUpExample, queue, workedExample } from "./fixtures";
 import { planRows, nextEligible, skippedBefore } from "./queue-model";
 import { NO_FOLDS, sectionLayout, type SectionFolds } from "./queue-lines";
-import { queueSummary } from "./queue-summary";
+import { queueSummary } from "../../../../../core/queue-summary";
 import { deferFor, whyNext } from "./queue-words";
 import {
   BandHead,

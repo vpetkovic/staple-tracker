@@ -3,12 +3,10 @@ import { registerViewGate } from "@/lib/labs";
 import type { ViewName } from "@/lib/session";
 import type { RunEntry, RunTicket } from "@/lib/types";
 import {
-  autopilotLiveText,
   autopilotTabLabel,
   currentRunRow,
   inboxRowMark,
   inboxTabLabel,
-  liveDotTone,
   moreIsCurrent,
   moreSheetViews,
   openRunOnPlainClick,
@@ -65,11 +63,6 @@ describe("the Inbox row's mark", () => {
 });
 
 describe("the Autopilot row and its live runs", () => {
-  it("says how many runs are live, and nothing when none is", () => {
-    expect(autopilotLiveText(2)).toBe("2 live");
-    expect(autopilotLiveText(0)).toBeNull();
-  });
-
   it("lists up to four live runs, and folds a fifth and later into one 'n more'", () => {
     const four = ["a", "b", "c", "d"].map((id) => run(id));
     expect(runSubRows(four)).toEqual({ shown: four, more: 0 });
@@ -160,10 +153,7 @@ describe("the phone's tab bar", () => {
     expect(inboxTabLabel(0)).toBe("Inbox");
   });
 
-  it("dots Autopilot green while any live run is working, amber when every one waits or is paused", () => {
-    expect(liveDotTone([])).toBeNull();
-    expect(liveDotTone([run("a", { state: "paused" }), run("b")])).toBe("ok");
-    expect(liveDotTone([run("a", { state: "paused" }), run("b", { wait: true })])).toBe("tight");
+  it("names Autopilot with how much is live", () => {
     expect(autopilotTabLabel(2)).toBe("Autopilot, 2 live");
     expect(autopilotTabLabel(0)).toBe("Autopilot");
   });

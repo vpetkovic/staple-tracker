@@ -6,7 +6,8 @@
  * Words: two tickets changing one file are an Overlap, never a conflict (conflict is a sync
  * conflict); an agent lets go of a ticket at its next handoff.
  */
-import { clockText, durationText, type RunTone } from "@/lib/run-text";
+import { milestoneDoing } from "@/lib/nav-status";
+import { clockText, durationText, liveStateText, type LiveState, type RunTone } from "@/lib/run-text";
 import type {
   GroupedOverlap,
   GroupedRun,
@@ -16,6 +17,7 @@ import type {
   MilestoneRunGroup,
   OverlapDecisionInput,
   OverlapFileProvenance,
+  RunEntry,
   SpeculativeContract,
 } from "@/lib/types";
 import { timeOfDay } from "./autopilot-text";
@@ -38,10 +40,13 @@ export function atWorkText(n: number): string {
   return `${n} at work`;
 }
 
-/** The group's state: `Working · 3 at work` while any run works, `Paused` once every run is. */
-export function groupPill(group: Pick<MilestoneRunGroup, "state" | "tiles">): { text: string; tone: RunTone } {
-  if (group.state === "paused") return { text: "Paused", tone: "tight" };
-  return { text: group.tiles.atWork > 0 ? `Working · ${atWorkText(group.tiles.atWork)}` : "Working", tone: "ok" };
+/**
+ * The group's state, by the reading the rail has (`milestoneDoing`): `Working · 3 at work` while any
+ * run works, otherwise as a single run's item says it: what it waits on, `Paused` or `Stopping`.
+ */
+export function groupPill(group: Pick<MilestoneRunGroup, "state" | "runs" | "tiles">, live: readonly RunEntry[]): { text: string; tone: RunTone } {
+  const { state, agents, text, tone } = milestoneDoing(group, live);
+  return { text: state === "working" && agents > 0 ? `Working · ${atWorkText(agents)}` : text, tone };
 }
 
 /** The Running now item's line: `Milestone EXE-520 · exercises-api and fds · 3 runs`. */
@@ -60,9 +65,23 @@ export function absentNote(absent: Pick<MilestoneRunGroup["absentWorkspaces"][nu
   return `${absent.slug ?? "A workspace"} is not on this computer — its work is not shown here and this run waits on it`;
 }
 
-/** `Working now · 3 runs` (drawn in capitals). */
-export function workingHeader(n: number): string {
-  return `Working now · ${plural(n, "run")}`;
+/** The panel of runs, titled with the state the header has, in a single run's words (`nowEyebrow`). */
+export const PANEL_WORD: Readonly<Record<LiveState, string>> = { working: "Working now", waiting: "Waiting", paused: "Paused", stopping: "Stopping" };
+
+/** `Working now · 3 runs`, `Waiting · 1 run` (drawn in capitals). */
+export function panelTitle(state: LiveState, n: number): string {
+  return `${PANEL_WORD[state]} · ${plural(n, "run")}`;
+}
+
+/**
+ * What a run with no ticket is doing: its own state while the page holds it (`entry`), and otherwise
+ * what the milestone's answer says of it. One at work is between tickets.
+ */
+export function idleText(run: Pick<GroupedRun, "state">, entry: RunEntry | undefined): string {
+  const picking = "Picking the next ticket";
+  if (entry === undefined) return run.state === "paused" ? "Paused" : picking;
+  const { state, text } = liveStateText(entry);
+  return state === "working" ? picking : text;
 }
 
 /** A count of seconds, compact as every duration on the page: "40s", "12m", "2h 59m". */

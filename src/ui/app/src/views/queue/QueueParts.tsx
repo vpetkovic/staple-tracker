@@ -17,7 +17,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { EffectiveQueueRow, OverlapPolicy, QueuePolicy } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Meter, ReviewMark } from "./QueueRow";
-import type { QueueSummary } from "./queue-summary";
+import type { QueueSummary } from "../../../../../core/queue-summary";
 import { bandWords, countParts, followUpWords, isReviewRow, OVERLAP_POLICY_TEXT, type Why } from "./queue-words";
 
 // ---------- the policy tag ----------

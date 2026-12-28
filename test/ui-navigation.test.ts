@@ -356,6 +356,69 @@ describe("the rail while the server does not answer", () => {
   }, 40_000);
 });
 
+describe("Queue's mark", () => {
+  it("follows the plan with one read per change and none per poll, and goes when a read fails", async () => {
+    const { store } = openWorkspace(dbPath);
+    const refs = ["Queued first", "Queued second"].map((title) => store.createIssue({ title }).identifier);
+    try {
+      await withPage(DESK, async (page) => {
+        const mark = page.locator("[data-nav-queue-ready]");
+        const reads: string[] = [];
+        page.on("request", (request) => { if (request.url().includes("/api/queues?")) reads.push(new URL(request.url()).search); });
+        const polls = async (n: number) => { for (let i = 0; i < n; i += 1) await page.waitForResponse((response) => response.url().includes("/api/poll")); };
+        await polls(2);
+        expect(await mark.count()).toBe(0);
+        expect(reads).toEqual([]);
+        store.queue().enqueue(refs[0]!, {}, "setup");
+        await expect.poll(() => mark.textContent(), { timeout: 10_000 }).toBe("1 ready");
+        await polls(2);
+        // As the Queue page reads: with the member rung.
+        expect(reads).toEqual(["?summary=1&pickup=1"]);
+        // One workspace's page names none in its address, and still has that one's next pick.
+        await page.keyboard.press("[");
+        await expect.poll(() => page.locator('[data-nav-item="view:queue"]').getAttribute("aria-label")).toBe(`Queue, 1 ready · next: ${refs[0]} Queued first`);
+        await page.keyboard.press("[");
+        await mark.waitFor();
+        await page.route("**/api/queues?*", (route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
+        store.queue().enqueue(refs[1]!, {}, "setup");
+        await expect.poll(() => mark.count(), { timeout: 10_000 }).toBe(0);
+        await page.unroute("**/api/queues?*");
+        store.queue().dequeue(refs[1]!, {}, "setup");
+        await expect.poll(() => mark.textContent(), { timeout: 10_000 }).toBe("1 ready");
+      });
+    } finally {
+      store.queue().dequeue(refs[0]!, {}, "setup");
+      for (const ref of refs) store.updateIssue(ref, { status: "cancelled" });
+      store.db.close();
+    }
+  }, 60_000);
+});
+
+describe("a tooltip on the narrow rail", () => {
+  it("wraps a long title, one with no spaces in it too, inside a narrow window", async () => {
+    const { store } = openWorkspace(dbPath);
+    const ref = store.createIssue({ title: `Rename ${"checkoutFormDraftRestorer".repeat(8)} and every one of the places in the app that ask for it by its old name` }).identifier;
+    store.queue().enqueue(ref, {}, "setup");
+    try {
+      await withPage({ viewport: { width: 820, height: 700 } }, async (page) => {
+        const queue = page.locator('[data-nav-item="view:queue"]');
+        await expect.poll(() => queue.getAttribute("aria-label"), { timeout: 10_000 }).toContain(ref);
+        await queue.hover();
+        const tip = page.locator('[data-slot="tooltip-content"]').filter({ hasText: ref });
+        await tip.waitFor();
+        const box = await tip.evaluate((element) => ({ width: element.clientWidth, spills: element.scrollWidth > element.clientWidth, right: element.getBoundingClientRect().right }));
+        expect(box.width).toBeLessThanOrEqual(320);
+        expect(box.spills).toBe(false);
+        expect(box.right).toBeLessThan(820);
+      });
+    } finally {
+      store.queue().dequeue(ref, {}, "setup");
+      store.updateIssue(ref, { status: "cancelled" });
+      store.db.close();
+    }
+  }, 30_000);
+});
+
 describe("the rail in a short window", () => {
   /** The rail's rows a person can see and press now, by name, whether the one filled row is among them, and how far the column is scrolled. */
   const rail = (page: Page) =>

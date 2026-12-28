@@ -24,7 +24,9 @@ staple queue add APP-7      # then the audit log
 ```
 
 MCP: `enqueue_task`. In the web UI, open the **Queue** view and use *Add to queue*,
-or a row's `⋯` menu. With the [unified workflow](unified-workflow.md) on, a started
+or a row's `⋯` menu. *Queue* in the rail says how much of the plan is ready ("8 ready"),
+or *none ready* with an amber dot when the plan holds work and nothing in it can be taken;
+hover it with the rail as icons to read the next pick. With the [unified workflow](unified-workflow.md) on, a started
 feature's page has **Queue** too.
 
 ## 2. Read the order
