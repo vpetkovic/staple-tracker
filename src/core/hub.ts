@@ -15,7 +15,8 @@ import type { WorkspaceStore } from "./store.js";
 import { readWorkspaceManifest } from "./repo-identity.js";
 import { assertInTestSandbox } from "./test-sandbox.js";
 import { StapleError, nowIso } from "./types.js";
-import { voidedSql } from "./visibility.js";
+import { visibleSql, voidedSql } from "./visibility.js";
+import { readRegistered } from "./workspace-tickets.js";
 import { crossLinkEntityId, type CrossLinkIdentity } from "./cloud/cross-link-key.js";
 import { assertNoHubCycle } from "./hub-cross-blockers.js";
 import { forgetWorkspaceSelections } from "./thread-selections.js";
@@ -167,6 +168,17 @@ export interface CrossLink {
   blockedWs: string;
   blockedIdentifier: string;
   type: "blocks";
+}
+
+type Dependent = { blocked_ws: string; blocked_identifier: string };
+
+function databasesByPath(stores?: ReadonlyMap<string, WorkspaceStore>) {
+  const openByPath = new Map<string, DatabaseSync>();
+  for (const store of stores?.values() ?? []) {
+    const file = databaseFile(store.db);
+    if (file) openByPath.set(file, store.db);
+  }
+  return openByPath;
 }
 
 /**
@@ -1451,12 +1463,12 @@ export class Hub {
    * graceful-degradation rule from the evaluation).
    */
   crossBlockersOf(identifier: string, stores?: ReadonlyMap<string, WorkspaceStore>): CrossBlockerState[] {
-    return this.crossBlockerRows(identifier, stores).map(({ title: _title, missing: _missing, resolvedAt: _at, ...state }) => state);
+    return this.crossBlockerRows(identifier, databasesByPath(stores)).map(({ title: _title, missing: _missing, resolvedAt: _at, ...state }) => state);
   }
 
   /** {@link crossBlockersOf}, plus each blocker's title. Read by the web UI's detail only. */
   crossBlockersWithTitles(identifier: string, stores?: ReadonlyMap<string, WorkspaceStore>): CrossBlockerDetail[] {
-    return this.crossBlockerRows(identifier, stores).map(({ resolvedAt: _at, ...detail }) => detail);
+    return this.crossBlockerRows(identifier, databasesByPath(stores)).map(({ resolvedAt: _at, ...detail }) => detail);
   }
 
   /**
@@ -1471,10 +1483,10 @@ export class Hub {
   private withStores<T>(stores: ReadonlyMap<string, WorkspaceStore> | undefined, fn: (storeOf: (slug: string) => WorkspaceStore | null) => T): T {
     const opened = new Map<string, WorkspaceStore | null>();
     const storeOf = (slug: string): WorkspaceStore | null => {
-      const held = stores?.get(slug);
-      if (held !== undefined) return held;
       if (opened.has(slug)) return opened.get(slug)!;
-      const entry = this.get(slug);
+      const entry = this.findBySlug(slug);
+      const held = stores?.get(slug);
+      if (held && databaseFile(held.db) === entry?.path) return held;
       const store = entry?.available ? openWorkspace(entry.path).store : null;
       opened.set(slug, store);
       return store;
@@ -1487,14 +1499,9 @@ export class Hub {
   }
 
   /** Each row also carries when its blocker finished, which tells one close from the next. */
-  private crossBlockerRows(identifier: string, stores?: ReadonlyMap<string, WorkspaceStore>) {
+  private crossBlockerRows(identifier: string, openByPath: ReadonlyMap<string, DatabaseSync>) {
     const target = this.resolveIdentifier(identifier);
     const { slug, path } = target.entry;
-    const openByPath = new Map<string, DatabaseSync>();
-    for (const store of stores?.values() ?? []) {
-      const file = databaseFile(store.db);
-      if (file) openByPath.set(file, store.db);
-    }
     const held = openByPath.get(path);
     const db = held ?? openReadOnly(path);
     const options = { hub: this.db, home: dirname(this.path), openByPath, target: target.identifier };
@@ -1515,29 +1522,56 @@ export class Hub {
     }
   }
 
+  /** Portable links live only on their consumers. Probe verified peers read-only by the
+   * producer's stable identity, since the number saved with the link may have moved. */
+  private portableDependents(slug: string, identifier: string, openByPath: ReadonlyMap<string, DatabaseSync>): Dependent[] {
+    const repository = this.findBySlug(slug)?.repositoryId;
+    if (!repository) return [];
+    const options = { home: dirname(this.path), openByPath };
+    const producerId = readRegistered(this.db, "repository_id", repository, (db, ws) => {
+      if (ws.slug !== slug) return null;
+      return db.prepare(`SELECT id FROM issues WHERE identifier = ? AND ${visibleSql(db)}`).get(identifier)?.id;
+    }, options);
+    if (typeof producerId !== "string") return [];
+
+    const dependents: Dependent[] = [];
+    const peers = this.stmt("SELECT DISTINCT repository_id AS id FROM workspaces WHERE repository_id <> ? ORDER BY id").all(repository);
+    for (const peer of peers) {
+      const matches = readRegistered(this.db, "repository_id", String(peer.id), (db, ws) =>
+        db.prepare(`SELECT ? AS blocked_ws, i.identifier AS blocked_identifier
+          FROM foreign_relations r JOIN issues i ON i.id = r.local_issue_id
+          WHERE r.other_repository_id = ? AND r.other_issue_id = ? AND r.type = 'blocks'
+            AND ${visibleSql(db, "i")}`).all(ws.slug, repository, producerId) as Dependent[], options);
+      if (matches) dependents.push(...matches);
+    }
+    return dependents;
+  }
+
   /**
    * Called after an issue resolves: emits a level-triggered hub event for each
    * cross-workspace dependent whose cross blockers are now all resolved.
    */
   notifyResolved(workspaceSlug: string, identifier: string, stores?: ReadonlyMap<string, WorkspaceStore>): void {
-    const dependents = this.stmt("SELECT blocked_ws, blocked_identifier FROM cross_links WHERE blocker_ws = ? AND blocker_identifier = ?")
-      .all(workspaceSlug, identifier.toUpperCase()) as Array<{
-      blocked_ws: string;
-      blocked_identifier: string;
-    }>;
-    if (dependents.length === 0) return;
+    const ref = identifier.toUpperCase();
+    const openByPath = databasesByPath(stores);
+    const legacy = this.stmt("SELECT blocked_ws, blocked_identifier FROM cross_links WHERE blocker_ws = ? AND blocker_identifier = ?")
+      .all(workspaceSlug, ref) as Dependent[];
+    // Prefixes are unique in the hub. A synced link can overlap a legacy link.
+    const dependents = new Map(legacy.map(row => [row.blocked_identifier, row]));
+    for (const row of this.portableDependents(workspaceSlug, ref, openByPath)) dependents.set(row.blocked_identifier, row);
+    if (!dependents.size) return;
     // Share the consumer stores across notifications for this closure.
     this.withStores(stores, (storeOf) => {
-      for (const dependent of dependents) this.notifyDependent(dependent, storeOf, stores);
+      for (const dependent of dependents.values()) this.notifyDependent(dependent, storeOf, openByPath);
     });
   }
 
   private notifyDependent(
-    dependent: { blocked_ws: string; blocked_identifier: string },
+    dependent: Dependent,
     storeOf: (slug: string) => WorkspaceStore | null,
-    stores?: ReadonlyMap<string, WorkspaceStore>,
+    openByPath: ReadonlyMap<string, DatabaseSync>,
   ): void {
-    const rows = this.crossBlockerRows(dependent.blocked_identifier, stores);
+    const rows = this.crossBlockerRows(dependent.blocked_identifier, openByPath);
     const states: CrossBlockerState[] = rows.map(({ title: _title, missing: _missing, resolvedAt: _at, ...state }) => state);
     if (states.length === 0 || states.some((s) => !s.resolved)) return;
     const digest = createHash("sha256")

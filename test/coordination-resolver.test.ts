@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as hubReads from "../src/core/hub-read.js";
+import * as workspaceOpens from "../src/core/open.js";
 import { ticketCoordination } from "../src/core/coordination/resolver.js";
 import { workspaceAttention } from "../src/core/attention.js";
 import { Hub } from "../src/core/hub.js";
@@ -38,6 +39,89 @@ function setup() {
   const close = () => { hub.close(); lib.db.close(); if (store.db.isOpen) store.db.close(); };
   return { store, lib, hub, task, api, link, row, close, libPath, db: app.dbPath };
 }
+
+it.each(["CLI", "MCP"])("reports Ready again once after a portable blocker closes through %s", async surface => {
+  const { store, lib, hub, task, api, link, row, close } = setup();
+  try {
+    link("blocks");
+    const ready = () => workspaceAttention(store).filter(item => item.kind === "unblocked");
+    expect(row().eligibility).toBe("blocked");
+    expect(ready()).toEqual([]);
+    if (surface === "CLI") {
+      const result = await runCliAsync(["done", api.identifier, "--ws", lib.slug, "--json"], { STAPLE_HOME: home, STAPLE_AGENT: "sam" });
+      expect(result.status, result.stderr).toBe(0);
+    } else {
+      const mcp = await startMcpClient({ home, cwd: home, agent: "sam" });
+      try {
+        const result = await mcp.call("update_task", { ws: lib.slug, ref: api.identifier, status: "cancelled" });
+        expect(result.isError).not.toBe(true);
+      } finally { await mcp.close(); }
+    }
+    expect(row().eligibility).toBe("eligible");
+    expect(ready()).toMatchObject([{ ref: task.identifier }]);
+    expect(hub.listCrossLinks()).toEqual([]);
+    hub.notifyResolved(lib.slug, api.identifier);
+    // A synced relation can later overlap an existing hub link.
+    hub.db.prepare(`INSERT INTO cross_links (blocker_ws, blocker_identifier, blocked_ws, blocked_identifier, type, created_at)
+      VALUES ('lib', ?, 'app', ?, 'blocks', ?)`).run(api.identifier, task.identifier, new Date().toISOString());
+    hub.notifyResolved(lib.slug, api.identifier);
+    expect(ready()).toMatchObject([{ ref: task.identifier }]);
+    expect(store.listEvents(0).filter(event => event.kind === "cross_blockers_resolved")).toMatchObject([
+      { issueId: task.id, payload: { crossBlockers: [{ identifier: api.identifier, workspace: lib.slug }] } },
+    ]);
+    expect(hub.listHubEvents().filter(event => event.kind === "cross_blockers_resolved")).toHaveLength(1);
+  } finally { close(); }
+});
+
+it("matches the producer repository and current issue UUID and opens only its hard dependents for writes", () => {
+  const { store, lib, hub, task, api, link, db, close } = setup();
+  const other = initWorkspace({ global: true, slug: "other" }).store;
+  const opens = vi.spyOn(workspaceOpens, "openWorkspace");
+  try {
+    link("blocks");
+    const twin = other.createIssue({ title: "Same ID elsewhere", status: "done" }, { id: api.id });
+    const unrelated = store.createIssue({ title: "Already clear" });
+    store.relation("set", { producer: twin.identifier, consumer: unrelated.id, type: "blocks" });
+    store.relation("set", { producer: api.identifier, consumer: unrelated.id, type: "may-affect" });
+    moveIdentifier(lib.db, api.id, "LIB-51");
+    moveIdentifier(lib.db, lib.createIssue({ title: "Number reused", status: "done" }).id, api.identifier);
+    lib.updateIssue(api.id, { status: "done" });
+    opens.mockClear();
+    hub.notifyResolved(lib.slug, api.identifier);
+    expect(opens).not.toHaveBeenCalled();
+    // A stale handle under the consumer slug must not receive the event.
+    hub.notifyResolved(lib.slug, "LIB-51", new Map([[store.slug, other]]));
+    expect(opens.mock.calls).toEqual([[db]]);
+    expect(workspaceAttention(store).filter(item => item.kind === "unblocked")).toMatchObject([{ ref: task.identifier }]);
+    expect(hub.listCrossLinks()).toEqual([]);
+  } finally { opens.mockRestore(); other.db.close(); close(); }
+});
+
+it("waits for the last portable blocker, local blocker and contract before showing Ready again", () => {
+  const { store, lib, hub, task, api, link, close } = setup();
+  try {
+    const second = lib.createIssue({ title: "Publish packages" });
+    const local = store.createIssue({ title: "Build app" });
+    const source = lib.createIssue({ title: "Schema" });
+    link("blocks");
+    link("blocks", second.identifier);
+    link("contract", source.identifier);
+    const ready = () => workspaceAttention(store).filter(item => item.kind === "unblocked");
+    const stores = new Map([[store.slug, store], [lib.slug, lib]]);
+    lib.updateIssue(api.id, { status: "done" });
+    hub.notifyResolved(lib.slug, api.identifier, stores);
+    expect(store.listEvents(0).filter(event => event.kind === "cross_blockers_resolved")).toEqual([]);
+    lib.addStatus({ id: "shipped", category: "done" });
+    lib.updateIssue(second.id, { status: "shipped" });
+    hub.notifyResolved(lib.slug, second.identifier, stores);
+    expect(ready()).toEqual([]);
+    store.setBlockedBy(task.id, [local.id]);
+    editSource(lib, source.id, { action: "agree", definition: { kind: "manual", name: "SDK" } }, "sam");
+    expect(ready()).toEqual([]);
+    store.updateIssue(local.id, { status: "done" });
+    expect(ready()).toMatchObject([{ ref: task.identifier }]);
+  } finally { close(); }
+});
 
 it("enforces a portable hard gate by UUID and resolves by the producer's categories", () => {
   const { store, lib, hub, task, api, link, row, close } = setup();
