@@ -498,6 +498,29 @@ describe.skipIf(Boolean(reason))("the Milestones page, pressed in a real browser
     await context.close();
   });
 
+  it.each(["due", "add"])("keeps the %s field in view when the phone menu moves below the screen", async (item) => {
+    const { page, context } = await open("", WS, { width: 375, height: 700 }, true);
+    try {
+      await page.locator('[data-phone-header-slot] [data-milestones-fold-all="expand"]').tap();
+      await section(page, refs.plan!).locator("[data-member-row]").first().waitFor();
+      const menu = page.locator("[data-milestone-menu]").last();
+      await menu.tap();
+      const choice = page.locator(`[role=menu] [data-menu-item="${item}"]`);
+      await choice.waitFor();
+      await choice.focus();
+      await menu.evaluate((button) => { button.closest("[data-milestones-outline]")!.scrollTop = 0; });
+      expect(await menu.evaluate((button) => button.getBoundingClientRect().top)).toBeGreaterThan(700);
+      await page.keyboard.press("Enter");
+      const field = page.locator(item === "due" ? "[data-milestone-due-picker] input" : "[data-milestone-add] input").first();
+      await expect.poll(() => field.evaluate((input) => {
+        const rect = input.getBoundingClientRect();
+        return Math.min(rect.top, window.innerHeight - rect.bottom);
+      })).toBeGreaterThanOrEqual(0);
+    } finally {
+      await context.close();
+    }
+  });
+
   it("draws every row one line high from 760px, each starting chevron, glyph, title at one x for its depth", async () => {
     const { page, context } = await open(refs.rows!);
     await unfoldEpic(page, refs.rows!, refs.rowsEpic!);

@@ -20,7 +20,7 @@
  * Add work is in `⋯`, its popover anchored to the stuck `⋯`.
  */
 import { ArrowUpRight, CalendarDays, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ListMinus, ListPlus, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -61,6 +61,26 @@ import { useMilestoneWork, type MilestoneWork } from "./useMilestoneWork";
 import { clickOnPageKey, openRecordPage } from "@/lib/record-page";
 import { WorkFailure, WorkTree } from "./WorkTree";
 import { unifiedWorkflowOn, useTouchReach } from "@/lib/unified-workflow";
+
+// The next section can push the sticky menu out of view as a field opens.
+// Keep following the button, but stop at the edge of the scrolling outline.
+function menuAnchor(menu: RefObject<HTMLElement | null>) {
+  return {
+    current: {
+      get contextElement() {
+        return menu.current ?? undefined;
+      },
+      getBoundingClientRect() {
+        const button = menu.current;
+        if (!button) return new DOMRect();
+        const rect = button.getBoundingClientRect();
+        const outline = button.closest("[data-milestones-outline]")?.getBoundingClientRect();
+        const y = Math.max((outline?.top ?? 0) - rect.height, Math.min(rect.y, outline?.bottom ?? window.innerHeight));
+        return new DOMRect(rect.x, y, rect.width, rect.height);
+      },
+    },
+  };
+}
 
 /** Writing the milestone's own row in the pickup queue, and what went wrong with the last write. */
 export interface SectionQueue {
@@ -241,8 +261,8 @@ export function SectionView({
   const [dueOpen, setDueOpen] = useState(false);
   const sentinel = useRef<HTMLSpanElement>(null);
   const stuck = useStuck(sentinel);
-  // Under 760px the due field opens from the stuck first line's `⋯`, which stays in view.
   const menuButton = useRef<HTMLButtonElement>(null);
+  const anchor = useMemo(() => menuAnchor(menuButton), []);
   // The view once read is fresher than the list row; until then the row is the header.
   const summary = work.view ?? row;
   const { milestone, progress } = summary;
@@ -262,7 +282,7 @@ export function SectionView({
       open={dueOpen}
       onOpenChange={setDueOpen}
       button={!narrow}
-      anchor={narrow ? menuButton : undefined}
+      anchor={narrow ? anchor : undefined}
     />
   );
   const queued = milestone.planPosition !== null;
@@ -270,7 +290,7 @@ export function SectionView({
   const addWork = finished ? null : (
     <Popover open={addOpen} onOpenChange={setAddOpen}>
       {narrow ? (
-        <PopoverAnchor virtualRef={menuButton} />
+        <PopoverAnchor virtualRef={anchor} />
       ) : (
         <PopoverTrigger asChild>
           <Button variant="outline" size="sm" className="h-7 min-h-0" data-milestone-add-open={milestone.identifier}>
