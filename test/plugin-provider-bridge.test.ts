@@ -45,11 +45,13 @@ const calls = () => existsSync(join(home, "calls")) ? readFileSync(join(home, "c
 const starts = () => calls().filter(line => line.endsWith(" started"));
 const install = () => installPlugin(src, { home, confirm });
 const enable = () => changeActivation(id, { home, action: "enable", confirm });
-const command = async (action: string, args: Record<string, unknown> = {}, service = ops) => {
+async function execute(action: string, args: Record<string, unknown>, service: IntegrationOperations) {
   const result = await service.execute({ action, actor: "alex", ...args });
   expect(JSON.stringify(result).includes(secret)).toBe(false);
   return result;
-};
+}
+// Returns the promise itself, so a refusal can be asserted with expect(...).rejects.
+const command = (action: string, args: Record<string, unknown> = {}, service = ops) => execute(action, args, service);
 const configure = (extra = {}, connectionId?: string) =>
   command("configure", { providerId, config: { ...config, ...extra }, connectionId }) as Promise<PluginProviderConnection>;
 const map = (connectionId: string, containerId = "one", service = ops) =>
