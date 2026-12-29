@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { z } from "zod/v4";
 import { writeFileAtomic } from "../../config/atomic.js";
 import { stmt } from "../db.js";
-import { acquireFileLock } from "../file-lock.js";
+import { acquireFileLock, inspectFileLock } from "../file-lock.js";
 import { journalFor } from "../journal.js";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError } from "../types.js";
@@ -18,6 +18,8 @@ import { assertWorkspaceKey } from "./workspace-key.js";
 const position = z.int().nonnegative();
 const schema = z.strictObject({
   format: z.literal(1), seq: position, dedupKey: z.string().nullable(), deviceId: z.string().nullable(),
+  // First eligible row for each approved event is strictly after this point.
+  approvedAfter: z.partialRecord(z.enum(publicEventNames), position).optional(),
   // One status row can yield a second delivery. Null means the row is complete.
   after: z.enum(publicEventNames).nullable(), failures: position, paused: z.boolean(), nextAttempt: position,
 });
@@ -31,11 +33,16 @@ export function cursorFile(key: string, id: string, name: string) {
   const paths = pluginPaths();
   const dir = join(paths.cursors, key, id);
   const path = join(dir, name + ".json");
+  const lockPath = join(paths.locks, "cursor-" + key + "." + id + "." + name + ".lock");
   return {
     path,
     lock() {
       pluginDirectory(paths, paths.locks, true);
-      return acquireFileLock(join(paths.locks, "cursor-" + key + "." + id + "." + name + ".lock"));
+      return acquireFileLock(lockPath);
+    },
+    inspectLock() {
+      if (pluginDirectory(paths, paths.locks) && lstatSync(lockPath, { throwIfNoEntry: false })?.isFile())
+        return inspectFileLock(lockPath);
     },
     read(): Cursor | undefined {
       const stat = pluginDirectory(paths, dir) && lstatSync(path, { throwIfNoEntry: false });
@@ -73,6 +80,17 @@ export function mismatch(store: WorkspaceStore, cursor: Cursor): string | undefi
   if (current.rowSeq !== null && cursor.dedupKey !== current.dedupKey) return "The event key at the saved cursor changed.";
 }
 
+/** Keep the backlog for continuing approvals. A newly approved event
+ * starts at the current head, even if the watcher was offline at enable. */
+export function withApprovals(store: WorkspaceStore, cursor: Cursor, names: PublicEventName[], replay = false): Cursor {
+  const prior = cursor.approvedAfter;
+  if (!replay && prior && Object.keys(prior).length === names.length && names.every(name => prior[name] !== undefined))
+    return cursor;
+  const head = replay ? 0 : cursorAt(store).seq;
+  const approvedAfter = Object.fromEntries(names.map(name => [name, prior?.[name] ?? head]));
+  return { ...cursor, approvedAfter };
+}
+
 const pageSize = 32;
 export function nextDelivery(store: WorkspaceStore, cursor: Cursor, names: readonly PublicEventName[], through = Number.MAX_SAFE_INTEGER):
   { event?: PublicEvent; next: Cursor; more: boolean } {
@@ -82,6 +100,7 @@ export function nextDelivery(store: WorkspaceStore, cursor: Cursor, names: reado
   let next = cursor;
   for (const row of rows) {
     const events = localEvents(store, row, cursor.deviceId).filter(event => names.includes(event.name) &&
+      row.seq > (cursor.approvedAfter?.[event.name] ?? 0) &&
       (!cursor.after || row.seq !== cursor.seq || publicEventNames.indexOf(event.name) > publicEventNames.indexOf(cursor.after)));
     const event = events[0];
     next = { ...cursor, ...ready, seq: row.seq, dedupKey: row.dedup_key, after: event && events.length > 1 ? event.name : null };

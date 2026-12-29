@@ -6,10 +6,16 @@ import { resolveWorkspace } from "../core/workspace.js";
 
 const duplicate = "An event may be delivered twice.";
 const usage = "Use staple plugins watch --ws <slug> [--plugin <id>] or staple plugins subscriptions --ws <slug>.";
+function approval(subscription: string, events: string[], command: string) {
+  return "Not approved for " + subscription + ": " + events.join(", ") + ". Review with " + command + ".";
+}
+
 function describe(ws: string, notice: WatchNotice) {
   const { type, subscription, seq, event, identifier, failures } = notice;
   const item = [subscription, event, identifier, "at", seq].filter(part => part !== undefined).join(" ");
   switch (type) {
+    case "held": return subscription + " is held by PID " + notice.pid + " on " + notice.host + ". Waiting for it to finish.";
+    case "unapproved": return approval(subscription!, notice.unapproved!, notice.command!);
     case "started": return "Watching " + ws + ". Press Ctrl-C to stop.";
     case "stopped": return "Stopped watching " + ws + ".";
     case "active": return "Active " + item + ".";
@@ -44,7 +50,9 @@ export async function runPluginWatch(positionals: string[], values: {
         const rows = subscriptionStatus(store);
         console.log(json ? JSON.stringify(rows) : rows.map(row =>
           row.subscription + "  " + row.state + "  position " + row.position + (row.after ? " after " + row.after : "") +
-          "  lag " + row.lag + "  failures " + row.failures + (row.reason ? "  " + row.reason : "")).join("\n") || "No subscriptions.");
+          "  lag " + row.lag + "  failures " + row.failures + (row.reason ? "  " + row.reason : "") +
+          (row.lock ? "  " + (row.lock.stale ? "stale lock from PID " : "held by PID ") + row.lock.pid + " on " + row.lock.host : "") +
+          (row.command ? "  " + approval(row.subscription, row.unapproved, row.command) : "")).join("\n") || "No subscriptions.");
         return;
       }
       if (!target || positionals.length !== 3 || (verb !== "retry" && verb !== "skip" && verb !== "reset"))

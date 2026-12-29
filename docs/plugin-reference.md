@@ -272,7 +272,12 @@ never count as completion. The payload contains no comment preview, document
 body or conflict ID. Read a document separately with a grant.
 
 An explicit watch session delivers local-origin events, suppressing plugin
-actors to prevent loops. The key is `<origin device or local>:<dedup key>:<event name>`.
+actors to prevent loops. Delivery requires workspace approval for both the
+subscription and the event name. A newly approved event starts at the log
+head when the watcher first sees that approval, even after a restart. This
+preserves the backlog for previously approved names without replaying past
+events for new ones. An explicit replay includes only approved names.
+The key is `<origin device or local>:<dedup key>:<event name>`.
 A retry can repeat an effect. Use that key with an idempotent receiver.
 Delivery is at least once on the originating device. Acknowledgment advances
 the cursor. After five failures the subscription pauses.

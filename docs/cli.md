@@ -973,9 +973,22 @@ Choose one of the first two commands. The first watches every enabled
 subscription. The second limits delivery to one plugin and prints one JSON
 object per line. Both report identifiers and delivery progress without ticket
 titles or bodies. A second watcher reports the process and host to stop.
+If another process holds a subscription lock, the watcher reports its PID
+and host once. Other subscriptions continue. The watcher takes over when
+the holder exits or releases the lock. `subscriptions` distinguishes held
+and stale locks. Its JSON includes `lock.pid`, `lock.host` and `lock.stale`
+when a lock exists.
 
 A new subscription starts at the end of the log when the watcher first sees
-it enabled. Each subscription receives [public events](plugin-reference.md#event-catalog-1)
+it enabled. If a plugin adds a subscription or an event name, the watcher
+lists what still needs approval once and shows the exact command to review it,
+such as `staple plugins enable acme.tools --ws demo`. You can also find it in
+`subscriptions` under `unapproved` and `command` in JSON. A newly approved
+event starts at the end of the log when the watcher sees the approval.
+Earlier events stay skipped unless you explicitly replay them. Events that
+were already approved keep their place.
+
+Each subscription receives [public events](plugin-reference.md#event-catalog-1)
 from this device in order. Plugin actions, remote changes, ideas and
 planning horizons are excluded. A local conflict decision carries `resolvesConflict: true`.
 A slow subscription can fall behind while others continue.
@@ -1004,6 +1017,9 @@ one pending delivery. Reset discards the backlog and resumes at the current
 head. Replay starts at the requested sequence, inclusive, for the named
 subscription. Stop the other watcher before replaying. A reset after a
 restore or a replay can deliver an event twice.
+
+The watcher checks the database file every second. Moving or replacing it
+stops the watcher. Check the workspace before restarting.
 
 If the device changes, including its first connection, or the log no longer
 matches a saved position, check the workspace and the subscription status
