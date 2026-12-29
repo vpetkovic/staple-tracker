@@ -3,7 +3,7 @@ import { toWireEnvelope } from "../src/core/cloud/wire.js";
 import { pairKeyOf } from "../src/core/coordination/overlap.js";
 import { spawn, spawnSync } from "node:child_process";
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
+  copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
   statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { once } from "node:events";
@@ -693,4 +693,95 @@ it("moves ideas and kept ticket numbers around occupied numbers and settles alia
     expect(check.prepare("SELECT value FROM meta WHERE key='identifier_moves_pending'").get()).toBeUndefined();
     expect(check.prepare("SELECT value FROM meta WHERE key='identifier_alias:" + ticket + "'").get()?.value).toContain("OTH-8");
   } finally { check.close(); }
+});
+
+function fsHook(body: string) {
+  return `import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+    ${body}
+    syncBuiltinESMExports();`;
+}
+
+it("refuses even an empty agent identity for both commands", () => {
+  save();
+  vi.stubEnv("STAPLE_AGENT", "");
+  expect(cli("export", backup, "--force").stderr).toMatch(/person/);
+  expect(cli("restore", backup, "--yes").stderr).toMatch(/person/);
+});
+
+it("protects the hub, home, workspace folders and registered databases even with force", () => {
+  const other = initWorkspace({dir: join(root, "other")});
+  other.store.db.close();
+  const loose = join(root, "standalone.db");
+  copyFileSync(other.dbPath, loose);
+  const hub = Hub.open();
+  hub.register({ slug: "loose", prefix: "LOO", path: loose, kind: "repo" });
+  hub.close();
+  const files = [Hub.hubPath(), other.dbPath, loose, loose + "-wal", join(home, "settings"), join(dirname(path), "secret")];
+  mkdirSync(join(root, ".tasks"));
+  files.push(join(root, ".tasks", "other"));
+  if (process.platform !== "win32") {
+    linkSync(loose, join(root, "hard"));
+    symlinkSync(dirname(other.dbPath), join(root, "link"));
+    symlinkSync(home, join(root, "linked-home"));
+    files.push(join(root, "hard"), join(root, "link", "new"), join(root, "linked-home", "new"));
+  }
+  for (const file of files.reverse()) {
+    const original = existsSync(file) ? readFileSync(file) : null;
+    expect(cli("export", file, "--force").status, file).toBe(4);
+    expect(existsSync(file) ? readFileSync(file).equals(original!) : null).toBe(original ? true : null);
+  }
+});
+
+it.skipIf(process.platform === "win32")("refuses a symlink to an ordinary file on both export and restore", () => {
+  save();
+  const alias = join(root, "alias");
+  symlinkSync(backup, alias);
+  expect(cli("export", alias, "--force").stderr).toMatch(/symbolic link/);
+  expect(cli("restore", alias, "--yes").stderr).toMatch(/symbolic link/);
+});
+
+it.each(["-wal","-shm","-journal"])("refuses a standalone file with a %s sidecar", suffix => {
+  save();
+  writeFileSync(backup + suffix, "existing");
+  expect(cli("export", backup, "--force").stderr).toMatch(/sidecar/);
+  expect(cli("restore", backup, "--yes").stderr).toMatch(/sidecar/);
+});
+
+const noLinks = `fs.linkSync = () => { throw Object.assign(new Error("unsupported"), { code: "EPERM" }); };`;
+
+it.each(["EPERM","ENOTSUP","EOPNOTSUPP","ENOSYS","EINVAL","EXDEV"])("publishes an exclusive verified copy without links on %s", code => {
+  const result = run(fsHook(noLinks.replace("EPERM", code) + `
+    fs.chmodSync = fs.linkSync;
+    const sync = fs.fsyncSync;
+    fs.fsyncSync = fd => {
+      if (fs.fstatSync(fd).isDirectory()) throw new Error("unsupported");
+      fs.writeSync(fd, Buffer.alloc(0));
+      sync(fd);
+    };`), "backup", "export", backup);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toMatch(/readable by others/);
+  restore();
+});
+
+it("removes the exclusive copy on a file sync failure", () => {
+  const result = run(fsHook(noLinks + `
+    const sync = fs.fsyncSync;
+    fs.fsyncSync = fd => {
+      if (fs.existsSync(${JSON.stringify(backup)})) throw new Error("copy sync failed");
+      sync(fd);
+    };`), "backup", "export", backup);
+  expect(result.stderr).toContain("copy sync failed");
+  expect(existsSync(backup)).toBe(false);
+});
+
+it.each([false, true])("never clobbers a concurrent winner without force, fallback=%s", unsupported => {
+  const result = run(fsHook(`
+    const link = fs.linkSync;
+    fs.linkSync = (src, dest) => {
+      fs.writeFileSync(dest, "won");
+      if (${unsupported}) throw Object.assign(new Error("unsupported"), {code:"ENOTSUP"});
+      link(src, dest);
+    };`), "backup", "export", backup);
+  expect(result.status).toBe(4);
+  expect(readFileSync(backup, "utf8")).toBe("won");
 });

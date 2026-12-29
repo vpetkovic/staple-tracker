@@ -28,7 +28,8 @@ export function runBackupCommand(args: string[]): void {
     if (verb === "export") {
       const saved = exportWorkspace(file, values);
       const notice = "Keep this file private. It contains the whole workspace database, including all local attachment bytes. " +
-        "It excludes files beside the database, such as run logs, briefs and the repository manifest.";
+        "It excludes files beside the database, such as run logs, briefs and the repository manifest." +
+        (saved.restricted ? "" : " File permissions could not be verified. This file may be readable by others.");
       if (values.json) console.log(JSON.stringify({ ...saved, notice }));
       else console.log(`Saved ${file} (${saved.size} bytes, ${counts(saved.contents)}).\n${notice}`);
       return;

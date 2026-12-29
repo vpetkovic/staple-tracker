@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
-  chmodSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync,
-  mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+  constants, copyFileSync, existsSync, lstatSync, mkdirSync,
+  mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
+import { privateMode, publish } from "./backup-file.js";
 import { writeAgentsGuide } from "./agents-template.js";
 import { readConnection } from "./cloud/connection.js";
 import { tx } from "./db.js";
@@ -133,14 +134,28 @@ function protectWorkspace(path: string, file: string): void {
   for (const suffix of ["", ...sidecars]) {
     const candidate = path + suffix;
     const other = statSync(candidate, { throwIfNoEntry: false });
-    if (target === candidate || (stat && other && stat.dev === other.dev && stat.ino === other.ino)) {
+    if (target === normalizePath(candidate) || (stat && other && stat.dev === other.dev && stat.ino === other.ino)) {
       throw new StapleError("conflict", "Choose a backup file separate from the workspace database and its SQLite sidecars.");
     }
   }
 }
 
+function protectExport(path: string, file: string): void {
+  protectWorkspace(path, file);
+  const fold = (value: string) => process.platform === "win32" ? value.toLowerCase() : value;
+  const homes = [resolve(stapleHome()), normalizePath(stapleHome())].map(fold);
+  for (const name of [resolve(file), normalizePath(file)].map(fold)) {
+    if (name.split(sep).some(part => part === ".staple" || part === ".tasks") ||
+        homes.some(home => name === home || name.startsWith(home + sep))) {
+      throw new StapleError("conflict", "Choose a backup file outside .staple, .tasks and the Staple home.");
+    }
+  }
+  protectWorkspace(Hub.hubPath(), file);
+  for (const row of registry()) if (row.path) protectWorkspace(row.path, file);
+}
+
 function singleFile(file: string): void {
-  if (sidecars.some(suffix => existsSync(file + suffix))) {
+  if (sidecars.some(suffix => lstatSync(file + suffix, { throwIfNoEntry: false }))) {
     throw new StapleError("conflict", `${file} has SQLite sidecars. Choose a standalone file made by staple backup export.`);
   }
 }
@@ -173,27 +188,6 @@ function staged<T>(parent: string, action: (temp: string) => T): T {
   finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-function flush(path: string): void {
-  const fd = openSync(path, "r");
-  try { fsyncSync(fd); }
-  finally { closeSync(fd); }
-}
-
-function publish(temp: string, file: string, replace: boolean): void {
-  chmodSync(temp, 0o600);
-  flush(temp);
-  if (replace) renameSync(temp, file);
-  else {
-    // One create-if-absent, even when two exports finish together.
-    try { linkSync(temp, file); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      throw new StapleError("conflict", `${file} already exists. Choose another file.`);
-    }
-  }
-  if (process.platform !== "win32") flush(dirname(file));
-}
-
 // SQLite skips CHECK constraints on a file opened read-only. Verify our own
 // private copies with a normal handle in query-only mode to include those too.
 function verifyPrivateCopy(temp: string, label: string): Contents {
@@ -204,26 +198,28 @@ function verifyPrivateCopy(temp: string, label: string): Contents {
   } finally { db.close(); }
 }
 
-function snapshot(db: DatabaseSync, file: string, version: number, force = false) {
+function snapshot(db: DatabaseSync, file: string, version: number, force = false, exportPath?: string) {
   singleFile(file);
   return staged(dirname(file), temp => {
     db.prepare("VACUUM INTO ?").run(temp);
     const contents = verifyPrivateCopy(temp, file);
     if (contents.schema !== version) throw new StapleError("conflict", "The schema changed during backup. Retry the export.");
     const size = statSync(temp).size;
-    publish(temp, file, force);
-    return { file, size, contents };
+    if (exportPath) protectExport(exportPath, file);
+    singleFile(file);
+    const restricted = publish(temp, file, force);
+    return { file, size, contents, restricted };
   });
 }
 
 export function exportWorkspace(file: string, options: Selection & { force?: boolean }) {
   const path = selected(options);
-  protectWorkspace(path, file);
+  protectExport(path, file);
   if (!options.force && existsSync(file)) {
     throw new StapleError("conflict", `${file} already exists. Choose another file or use --force to replace it.`);
   }
   const db = openSqlite(path, { readOnly: true });
-  try { return snapshot(db, file, inspect(db, path).schema, options.force); }
+  try { return snapshot(db, file, inspect(db, path).schema, options.force, path); }
   finally { db.close(); }
 }
 
@@ -398,7 +394,7 @@ export function restoreWorkspace(file: string, options: Selection & { into?: str
   if (options.yes) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   staged(options.yes ? dirname(path) : tmpdir(), temp => {
     copyFileSync(file, temp, constants.COPYFILE_FICLONE);
-    chmodSync(temp, 0o600);
+    privateMode(temp);
     const copied = verifyPrivateCopy(temp, file);
     const after = statSync(file, { bigint: true });
     if (original.ino !== after.ino || original.mtimeNs !== after.mtimeNs) {
