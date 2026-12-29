@@ -7,7 +7,13 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Env } from "../worker/src/env.js";
 import type { NodeSqlite } from "../worker/src/adapters/node-sqlite.js";
-import { acquireLease, renewLease } from "../src/core/cloud/lease.js";
+import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/cloud/backup.js";
+import { publishRegistry } from "../src/core/cloud/hub-registry-service.js";
+import { beginBootstrap } from "../src/core/cloud/sync-state.js";
+import { AutoSyncScheduler } from "../src/core/cloud/auto-sync.js";
+import { fetchCapabilities } from "../src/core/cloud/client.js";
+import { parseEndpoint } from "../src/core/cloud/endpoint.js";
+import { acquireClaim, acquireLease, releaseClaim, renewLease } from "../src/core/cloud/lease.js";
 import { autoSyncStatePath, EMPTY_AUTO_SYNC_STATE, writeAutoSyncState } from "../src/core/cloud/auto-state.js";
 import { readWorkerStatus } from "../src/core/cloud/worker-status.js";
 import { Hub } from "../src/core/hub.js";
@@ -18,6 +24,10 @@ import { deleteConnection, readConnection, writeConnection } from "../src/core/c
 import { credentialStoreFor } from "../src/core/cloud/credential-store.js";
 import { syncRepository } from "../src/core/cloud/sync.js";
 import { removeDir, runCliAtAsync, tempDir } from "./fixtures/characterize-support.js";
+
+// The file-backed operator restore doesn't use S3. Its adapter depends on a
+// package installed only in the separate worker test job.
+vi.mock("../worker/src/adapters/s3-blobs.js", () => ({}));
 
 const deviceId = randomUUID();
 const token = randomUUID();
@@ -31,7 +41,8 @@ async function service(dataDir: string) {
   const root = "../worker/src";
   const { createNodeEnv }: { createNodeEnv(config: { dataDir: string; migrationsDir: string }): Env & { DB: NodeSqlite } } = await import(`${root}/node-env.ts`);
   const { serve }: { serve(request: Request, env: Env): Promise<Response> } = await import(`${root}/service.ts`);
-  const env = createNodeEnv({ dataDir, migrationsDir: join(import.meta.dirname, "../worker/migrations") });
+  const migrationsDir = join(import.meta.dirname, "../worker/migrations");
+  const env = createNodeEnv({ dataDir, migrationsDir });
   const requests: { path: string; auth: boolean }[] = [];
   const hooks: { respond?: (request: Request) => Promise<Response | undefined> } = {};
   const server = createServer(async (req, res) => {
@@ -55,6 +66,23 @@ async function service(dataDir: string) {
   if (!address || typeof address === "string") throw Error("Expected a TCP listener");
   return {
     origin: "http://127.0.0.1:" + address.port, env, requests, hooks,
+    async operatorBackup() {
+      const config = { dataDir, blobStore: "fs" };
+      const { save }: { save(settings: typeof config, db: NodeSqlite["raw"], to: string): Promise<void> } =
+        await import(`${root}/operator/archive.ts`);
+      const { install }: { install(settings: typeof config, from: string, migrations: string): Promise<void> } =
+        await import(`${root}/operator/restore.ts`);
+      const archive = join(dir, "archive");
+      await save(config, env.DB.raw, archive);
+      return async () => {
+        env.DB.close();
+        try {
+          await install(config, archive, migrationsDir);
+        } finally {
+          Object.assign(env, createNodeEnv({ dataDir, migrationsDir }));
+        }
+      };
+    },
     close() { server.close(); env.DB.close(); },
   };
 }
@@ -241,6 +269,9 @@ it.each([
 
 it.each(["applied", "acknowledged"])("checks the latest %s operation, even past the first page", async lane => {
   workspace.store.createIssue({ title: "Green" });
+  await sync();
+  beginBootstrap(workspace.store.db, 1);
+  await sync();
   workspace.store.createIssue({ title: "Black" });
   await sync();
   await copyService();
@@ -250,11 +281,104 @@ it.each(["applied", "acknowledged"])("checks the latest %s operation, even past 
   if (lane === "applied") {
     db.prepare("INSERT OR IGNORE INTO sync_applied SELECT op_id, acknowledged_seq, 'now' FROM sync_outbox").run();
     db.exec("DELETE FROM sync_outbox");
-  } else db.exec("DELETE FROM sync_applied");
+  } else db.exec("DELETE FROM sync_applied WHERE instr(op_id, ':') = 0");
+  source.requests.length = 0;
   destination.env.DB.raw.prepare("UPDATE ops SET op_id='diverged' WHERE seq=?").run(row.n!);
   const before = files();
   expect((await move("--yes")).stderr).toMatch(/diverged/);
+  expect(source.requests).toEqual([]);
   expect(files()).toEqual(before);
+});
+
+it.each(["snapshot", "registry"])("rejects a diverged %s copy using the last operation on the old service", async lane => {
+  const registry = lane === "registry";
+  let target = id;
+  if (registry) {
+    const second = join(dir, "second");
+    mkdirSync(second);
+    initWorkspace({ dir: second, slug: "coffee" }).store.db.close();
+    const hub = Hub.openAt(home);
+    try {
+      target = hub.hubId();
+      connect(target);
+      await publishRegistry(hub, home);
+    } finally {
+      hub.close();
+    }
+  } else {
+    workspace.store.createIssue({ title: "Green" });
+    await sync();
+    const db = workspace.store.db;
+    db.exec("DELETE FROM sync_outbox");
+    beginBootstrap(db, 1);
+    await sync();
+    expect(db.prepare("SELECT op_id FROM sync_applied").all()).toEqual(
+      expect.arrayContaining([{ op_id: expect.stringMatching(/^snap:/) }]));
+    expect(db.prepare("SELECT * FROM sync_applied WHERE instr(op_id, ':') = 0").all()).toHaveLength(0);
+  }
+  await copyService();
+  const db = destination.env.DB.raw;
+  expect(db.prepare("SELECT count(*) AS n FROM ops WHERE repo_id=?").get(target)?.n).toBeGreaterThan(1);
+  db.prepare("UPDATE ops SET op_id='diverged' WHERE repo_id=? AND seq=(SELECT max(seq) FROM ops WHERE repo_id=?)")
+    .run(target, target);
+  source.requests.length = 0;
+  const before = files();
+  const result = await move("--yes", ...(registry ? ["--hub"] : []));
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(/diverged/);
+  expect(source.requests.some(r => r.path.includes("cursor="))).toBe(true);
+  expect(files()).toEqual(before);
+});
+
+it("explains how to move when the old service cannot be read and no local operation is known", async () => {
+  workspace.store.db.exec("UPDATE sync_state SET epoch=1");
+  source.hooks.respond = async () => Response.json({ code: "forbidden", message: token }, { status: 403 });
+  const before = files();
+  const result = await move("--yes");
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(/old service.*readable.*every device.*disconnect.*join/i);
+  expect(result.stderr.includes(token)).toBe(false);
+  expect(files()).toEqual(before);
+});
+
+it("rejects a nonempty destination when the old log is empty", async () => {
+  workspace.store.createIssue({ title: "Green" });
+  await sync();
+  await copyService();
+  source.env.DB.raw.exec("DELETE FROM ops");
+  workspace.store.db.exec("DELETE FROM sync_applied; DELETE FROM sync_outbox");
+  expect((await move("--yes")).stderr).toMatch(/diverged/);
+  expect(readConnection(home, id)?.endpoint).toBe(source.origin);
+});
+
+async function cloudBackup() {
+  await setBackupConsent(home, id, true);
+  const { backupId } = await createBackup(home, id, "Tea");
+  return () => restoreFromBackup(workspace.store.db, home, id, backupId);
+}
+
+it.each(["operator restore", "cloud restore", "same epoch"])("moves an exact copy after a reload in the %s case", async lane => {
+  workspace.store.createIssue({ title: "Green" });
+  await sync();
+  const db = workspace.store.db;
+  const restore = lane === "operator restore" ? await source.operatorBackup() :
+    lane === "cloud restore" ? await cloudBackup() : () => beginBootstrap(db, 1);
+  workspace.store.createIssue({ title: "Black" });
+  await sync();
+  const acknowledgements = () => db.prepare("SELECT * FROM sync_outbox WHERE acknowledged_seq IS NOT NULL ORDER BY client_seq").all();
+  const before = acknowledgements();
+  expect(before.length).toBeGreaterThan(0);
+  await restore();
+  const report = await sync();
+  expect(report.bootstrap).not.toBeNull();
+  expect(report.epoch === 1).toBe(lane === "same epoch");
+  await copyService();
+  source.requests.length = 0;
+  const result = await move("--yes");
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toMatch(/matched/);
+  expect(source.requests.some(r => r.auth)).toBe(true);
+  expect(acknowledgements()).toEqual(before);
 });
 
 it("moves only the registry against its frozen source and names the remaining workspace", async () => {
@@ -267,6 +391,7 @@ it("moves only the registry against its frozen source and names the remaining wo
   expect(result.status, result.stderr).toBe(0);
   expect(readConnection(home, id)?.endpoint).toBe(source.origin);
   expect(readConnection(home, hubId)).toMatchObject({ endpoint: destination.origin, registry: true });
+  expect(result.stdout).toContain("Both operation logs are empty.");
   expect(result.stdout).toContain("staple cloud move --to " + destination.origin + " --ws tea");
   expect(source.requests.some(r => r.path.endsWith(hubId + "/ops?limit=1"))).toBe(true);
 });
@@ -282,36 +407,103 @@ it("completes an interrupted manifest update on rerun without authenticating aga
   expect(destination.requests).toHaveLength(0);
 });
 
-it.each(["push", "heartbeat"])("a move cannot pass an in-flight %s in another process", async lane => {
-  const issue = workspace.store.createIssue({ title: "Held" });
+it.each([
+  ["push", "POST", "/ops"],
+  ["heartbeat", "POST", "/renew"],
+  ["acquireClaim", "POST", "/leases"],
+  ["releaseClaim", "DELETE", "/leases/"],
+  ["publishRegistry", "POST", "/ops"],
+  ["restoreFromBackup", "POST", "/restore"],
+  ["setBackupConsent", "PUT", "/backup"],
+  ["automatic sync", "GET", "/capabilities"],
+] as const)("a move cannot pass an in-flight %s in another process", async (lane, method, path) => {
+  const { store } = workspace;
+  const issue = store.createIssue({ title: "Held" });
   await sync();
-  if (lane === "heartbeat") await acquireLease(workspace.store.db, id, issue.id, "tester", { home });
+  const claim = () => acquireClaim(store, id, issue.id, "tester", { home });
+  if (lane === "heartbeat") await acquireLease(store.db, id, issue.id, "tester", { home });
+  if (lane === "releaseClaim") await claim();
+  const hub = lane === "publishRegistry" ? Hub.openAt(home) : null;
+  const target = hub ? hub.hubId() : id;
+  if (hub) connect(target);
+  const restore = lane === "restoreFromBackup" ? await cloudBackup() : null;
   await copyService();
   source.env.READ_ONLY = "0";
-  workspace.store.createIssue({ title: "Waiting" });
+  if (lane === "push") store.createIssue({ title: "Waiting" });
   let entered!: () => void, release!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
   const hold = new Promise<void>(resolve => { release = resolve; });
   source.hooks.respond = async req => {
-    if (req.method === "POST" && req.url.endsWith(lane === "push" ? "/ops" : "/renew")) {
+    if (req.method === method && req.url.includes(path)) {
       entered();
       await hold;
     }
     return undefined;
   };
-  const running = lane === "push" ? sync() : renewLease(workspace.store.db, id, issue.id, { home });
+  const run = {
+    push: sync,
+    heartbeat: () => renewLease(store.db, id, issue.id, { home }),
+    acquireClaim: claim,
+    releaseClaim: () => releaseClaim(store, id, issue.id, { home }),
+    publishRegistry: () => publishRegistry(hub!, home),
+    restoreFromBackup: () => restore!(),
+    setBackupConsent: () => setBackupConsent(home, id, true),
+    "automatic sync": () => new AutoSyncScheduler({
+      home,
+      // Hold discovery outside syncRepository's own guard. The scheduler must
+      // also protect the retry clock until it has recorded the outcome.
+      syncImpl: async (db, repositoryId, options) => {
+        await fetchCapabilities(parseEndpoint(readConnection(home, repositoryId)!.endpoint), options);
+        return syncRepository(db, repositoryId, options);
+      },
+    }).request({ db: store.db, repositoryId: id }, "session"),
+  };
+  const running = run[lane]();
   try {
     await Promise.race([started, running.then(() => { throw Error("Request never started"); })]);
-    expect((await move("--yes")).stderr).toMatch(/in progress|in use/);
-    expect(readConnection(home, id)?.endpoint).toBe(source.origin);
+    expect((await move("--yes", ...(hub ? ["--hub"] : []))).stderr).toMatch(/in progress|in use/);
+    expect(readConnection(home, target)?.endpoint).toBe(source.origin);
   } finally {
     release();
-    await running;
+    await running.finally(() => hub?.close());
   }
   if (lane === "push") {
     expect((await move("--yes")).stderr).toMatch(/behind/);
     expect(readConnection(home, id)?.endpoint).toBe(source.origin);
   }
+});
+
+it("a move cannot pass an in-flight setConsent in another process", async () => {
+  // The local consent change is synchronous. Pause it just before it replaces
+  // the connection, when it could overwrite a move with the previous address.
+  const preload = join(dir, "pause.mjs");
+  writeFileSync(preload, `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (String(to).endsWith(${JSON.stringify(id + ".json")})) {
+        fs.writeFileSync("ready", "");
+        const deadline = Date.now() + 10000;
+        while (!fs.existsSync("resume") && Date.now() < deadline)
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+      rename(from, to);
+    };
+    syncBuiltinESMExports();
+  `);
+  const running = runCliAtAsync(dir, ["cloud", "auto", "off", "--db", workspace.dbPath], {
+    STAPLE_HOME: home, NODE_OPTIONS: "--import=" + pathToFileURL(preload).href,
+  });
+  try {
+    await vi.waitFor(() => expect(existsSync(join(dir, "ready"))).toBe(true), { timeout: 5000 });
+    expect((await move("--yes")).stderr).toMatch(/in use/);
+  } finally {
+    writeFileSync(join(dir, "resume"), "");
+    const result = await running;
+    expect(result.status, result.stderr).toBe(0);
+  }
+  expect(readConnection(home, id)).toMatchObject({ endpoint: source.origin, auto: false });
 });
 
 it("carries a pending device report withdrawal to the copied registry", async () => {
@@ -428,14 +620,15 @@ it.each(["before", "after"])("an abrupt process exit %s the connection rename le
   expect(readConnection(home, id)?.endpoint).toBe(destination.origin);
 });
 
-it("accepts a compacted prefix with an explicit limit on what could be checked", async () => {
+it("refuses a compacted copy when no operation can be matched", async () => {
   workspace.store.createIssue({ title: "White" });
   await sync();
   await copyService();
   destination.env.DB.raw.exec("DELETE FROM ops");
   const result = await move("--yes");
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toContain("compacted");
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(/diverged/);
+  expect(readConnection(home, id)?.endpoint).toBe(source.origin);
 });
 
 it("never starts publishing an address in a private manifest", async () => {
@@ -468,7 +661,6 @@ it("keeps a handled fleet update handled when the registry moves", async () => {
 });
 
 it("continues publishing a registry with the same prefix and no repeat creates", async () => {
-  const { publishRegistry } = await import("../src/core/cloud/hub-registry-service.js");
   const hub = Hub.openAt(home);
   try {
     const hubId = hub.hubId();

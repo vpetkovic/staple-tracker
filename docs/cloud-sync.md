@@ -119,7 +119,7 @@ staple cloud backup ls
 These point-in-time copies live on the same service as the workspace.
 Disabling stops new backups and deletes none. For a lost server disk,
 the operator needs a [separate server backup](self-hosting.md#back-up-and-restore-the-server).
-For an offline copy of one workspace, see **Back up a workspace to a file**.
+For an offline copy of one workspace, see [Back up a workspace to a file](workspace-backup.md).
 
 **The three consents are separate and per device.** Connecting does not turn on
 automatic sync or backups, and turning either on for your laptop does not turn it
