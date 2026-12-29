@@ -270,7 +270,7 @@ export default function FeaturesPage(): ReactNode {
                   On the <em>horizon</em>.
                 </h2>
                 <p className={styles.sectionLead}>
-                  Write back to your tracker and host your own sync service.
+                  Tracker integrations are read-only today. Write-back is next.
                 </p>
               </div>
 
