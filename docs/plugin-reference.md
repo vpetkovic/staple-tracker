@@ -59,8 +59,8 @@ at `$` and use dot-separated keys and zero-based indices.
   `homepage` is an HTTPS URL. Optional `platforms` lists distinct supported
   systems from `linux`, `darwin` and `win32`. Omit it to allow any system.
 * Names, labels, descriptions and reasons are single lines of visible text.
-  Control, bidirectional and zero-width formatting characters are refused,
-  because people read these strings before they agree to something.
+  Control characters, bidirectional controls and zero-width spaces are refused.
+  Joiners can appear in words and emoji but cannot form an entire label.
 * `manifestVersion` is the integer 1. `api.min` and optional `api.max` are
   inclusive `major.minor` strings within one major, in ascending order.
   A host at 1.H supports 1.0 through 1.H. It accepts a 1.x minimum through H
@@ -117,7 +117,7 @@ keys, nested values, references and implicit scalar conversions are refused.
 | `number` | A finite JSON number with optional inclusive `min` and `max`. `integer: true` requires a safe integer. |
 | `boolean` | JSON `true` or `false`. |
 | `enum` | One of the distinct string values in a nonempty `options` array of `{value, label}`. |
-| `envVar` | The name of a credential environment variable. The plugin gets the name in configuration and its value in the process environment. |
+| `envVar` | The name of a credential environment variable. Workspace and provider configuration pass the name in JSON and the value in the process environment. A command input alone cannot expose another variable. |
 
 A pattern consists of `^`, one character class containing only ASCII letters,
 digits, dots, underscores, spaces and hyphens (ranges allowed), one `+` or `*`,
@@ -220,8 +220,9 @@ A task reference is a string such as `DEMO-1`. A summary contains `id`,
 `identifier`, `title`, `kind`, `status` and `category`. Ideas are excluded.
 Writes are attributed to `plugin:<id>`. Comments have author type `system`.
 Use the delivery key for an idempotent comment on redelivery. Document writes
-target `plugin.<id>.<name>` only, with 1 to 64 characters total from
-`[a-z0-9._-]`. A 32-character plugin ID leaves 24 for the suffix. Writes
+target `plugin.<id>.<name>` only. Omit the `plugin.` prefix from `name`.
+The full key has 1 to 64 characters from `[a-z0-9._-]`. A 32-character
+plugin ID leaves 24 for the suffix. Writes
 cannot set or preserve instructions or change idea or plan records. State
 is local to the workspace and plugin. Use revision zero to create and the
 current revision to replace. On a revision conflict, reread before retrying.
@@ -234,8 +235,9 @@ Each [event](../examples/plugins/protocol/events.schema.json) carries
 Statuses are workspace IDs. Categories are `unstarted`, `ready`, `active`,
 `review`, `gated`, `blocked`, `done` or `cancelled`. Creation uses the original
 title and status. Status events use the recorded destination. Other task
-fields come from lookup at projection time. Unknown event kinds, ideas and
-rows lacking an issue, deduplication key or known destination are excluded.
+fields come from lookup at projection time. Unknown event kinds, ideas,
+planning horizons and rows lacking an issue, deduplication key or known
+destination are excluded.
 
 | Name | Trigger and extra fields |
 |---|---|

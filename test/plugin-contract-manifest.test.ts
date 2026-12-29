@@ -149,3 +149,13 @@ it("names each wrong field in a sentence and never repeats what was typed", () =
   expect(describeProblems(problems)).not.toMatch(/hunter2|https:\/\/x|99|bad key/);
   expect(fieldProblems(fields, { token: "MY_TOKEN", ref: "DEMO-1" })).toEqual([]);
 });
+
+it("refuses invisible consent text while allowing joining marks within words", () => {
+  for (const mark of ["\u00ad", "\u061c", "\u180e"])
+    expect(() => parse({ name: "Tools" + mark })).toThrow(/visible text/);
+  for (const mark of ["\u200c", "\u200d"]) {
+    expect(parse({ name: "a" + mark + "b" }).name).toBe("a" + mark + "b");
+    expect(() => parse({ capabilities: [{ name: "task.read", reason: mark }] })).toThrow(/visible text/);
+    expect(() => parseConfigSchema([{ ...token, label: mark }])).toThrow();
+  }
+});

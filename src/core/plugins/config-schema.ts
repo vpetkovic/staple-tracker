@@ -6,7 +6,7 @@ export const fieldKeySchema = z.string().max(limits.fieldKey).regex(/^[A-Za-z][A
   .refine(key => !Object.hasOwn(Object.prototype, key) && key !== "prototype", "Choose a non-reserved field key.");
 // These strings are printed in consent prompts. Control, bidirectional and invisible characters
 // could redraw or reorder what the person is agreeing to.
-const visible = /^(?=.*\S)[^\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]*$/;
+const visible = /^(?=.*[^\s\u200c\u200d])[^\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]*$/;
 export const labelSchema = z.string().min(1).max(limits.label).regex(visible, "Use visible text on one line.");
 export const descriptionSchema = z.string().min(1).max(limits.description).regex(visible, "Use visible text on one line.");
 export const envVarSchema = z.string().max(limits.envVar).regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
