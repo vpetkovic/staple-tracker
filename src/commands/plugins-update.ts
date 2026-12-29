@@ -14,11 +14,13 @@ function contributions({ contributes }: PluginManifest) {
   ];
 }
 
-function source(plugin: InstalledPlugin) {
-  const { source, digest } = plugin.active;
+function sourceLabel({ active: { source } }: InstalledPlugin) {
+  return source.kind === "github" ? "github:" + source.owner + "/" + source.repo + "@" + source.ref : show(source.path);
+}
+
+function hashes({ active: { source, digest } }: InstalledPlugin) {
   return [
-    ...(source.kind === "github" ? ["  github:" + source.owner + "/" + source.repo + "@" + source.ref,
-      "  Commit " + source.commit, "  Archive SHA-256 " + source.archiveSha256] : ["  " + show(source.path)]),
+    ...(source.kind === "github" ? ["  Commit " + source.commit, "  Archive SHA-256 " + source.archiveSha256] : []),
     "  Content SHA-256 " + digest,
   ];
 }
@@ -58,13 +60,15 @@ function changes(preview: UpdatePreview) {
     lines.push((old ? "Changes " : "Adds ") + field.name + " (" + field.type + ")" +
       (field.default === undefined ? field.required ? ", required" : "" : ", default " + show(JSON.stringify(field.default))));
   }
-  lines.push("", "Installed", ...source(before), "Proposed", ...source(next));
+  const from = sourceLabel(before), to = sourceLabel(next);
+  lines.push("Source: " + (from === to ? from : from + " -> " + to),
+    "Installed", ...hashes(before), "Proposed", ...hashes(next));
   const entry = next.manifest.entrypoint;
   lines.push("Runs: " + (entry.type === "node" ? "node " + show(entry.path) : [entry.command, ...entry.args].map(s => show(JSON.stringify(s))).join(" ")), "");
   for (const cap of next.manifest.capabilities) {
     if (before.manifest.capabilities.some(c => c.name === cap.name)) lines.push("Requests " + cap.name + ": " + show(cap.reason));
   }
-  lines.push(...access(preview), "");
+  lines.push(...access(preview));
   if (movedTag) lines.push("Warning: the same tag now points to different content. Check the publisher before continuing.");
   lines.push(scopes.some(s => !s.reason)
     ? "After confirmation, Staple runs the new program for a handshake before replacing the installed version."

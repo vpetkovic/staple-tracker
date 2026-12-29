@@ -47,11 +47,16 @@ export async function runPluginCommand(pool: PluginPool, store: WorkspaceStore, 
   return { pluginId, command, output };
 }
 
+// An unsupported capability or event name can contain an arbitrary path.
+function publicProblem(message: string) {
+  return /[\\/]/.test(message) ? "Incompatible plugin contract. Check the installed version." : personGuidance(message);
+}
+
 // Project only public metadata. Consent, local paths, entrypoint arguments and
 // configuration values never cross into agent results.
 export function pluginInfo(pluginId: string, store?: WorkspaceStore) {
   const plugin = inspectPlugin(pluginId, undefined, "manifest");
-  if ("problem" in plugin) return { pluginId, problem: personGuidance(plugin.problem) };
+  if ("problem" in plugin) return { pluginId, problem: publicProblem(plugin.problem) };
   const { manifest, active, verification } = plugin;
   const { activation, state, reason } = activationStatus(pluginId, store);
   const workspace = activation?.scope === "workspace";
@@ -77,7 +82,7 @@ export function pluginDoctor(pluginId: string, store?: WorkspaceStore) {
     "plugin-connection": "A saved connection needs attention.",
   };
   const checks = diagnosePlugins(undefined, pluginId).checks.map(({ id, status, detail }) => ({
-    id, status, detail: personGuidance(local[id] ?? detail),
+    id, status, detail: publicProblem(local[id] ?? detail),
   }));
   const issue = checks.find(c => c.status === "warn");
   return { pluginId, scope: store ? "workspace" : "machine", ws: store?.slug, checks,

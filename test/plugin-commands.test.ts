@@ -1,10 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { changeActivation } from "../src/core/plugins/activation.js";
+import { hashPluginTree } from "../src/core/plugins/inventory.js";
 import { installPlugin } from "../src/core/plugins/install.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { bareEnv } from "./fixtures/characterize-support.js";
@@ -312,4 +313,20 @@ it("shares static doctor findings with MCP without returning local paths or star
   for (const text of [home, "install-abcdef", "staging/", "mv -i", sample, trace]) expect(JSON.stringify(answer)).not.toContain(text);
   expect(log()).toBe("");
   expect(existsSync(folder)).toBe(true);
+});
+
+it("keeps paths out of MCP when a future contract includes a path in an unsupported name", async () => {
+  const manifest = join(artifact, "staple-plugin.json");
+  const data = JSON.parse(readFileSync(manifest, "utf8"));
+  data.capabilities.push({ name: trace, reason: "Future method." });
+  writeFileSync(manifest, JSON.stringify(data));
+  const pointer = join(home, "plugins", "installed", pluginId + ".json");
+  const record = JSON.parse(readFileSync(pointer, "utf8"));
+  record.active.digest = hashPluginTree(artifact);
+  renameSync(artifact, join(artifact, "..", record.active.digest));
+  writeFileSync(pointer, JSON.stringify(record));
+  const mcp = await server();
+  const answer = await mcp.call("plugin_doctor", { pluginId, ws });
+  expect(toolPayload(answer)).toMatchObject({ checks: [{ id: "plugin-compatibility", status: "warn" }] });
+  expect(JSON.stringify(answer)).not.toContain(home);
 });

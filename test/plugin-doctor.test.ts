@@ -172,6 +172,7 @@ it("previews changes before digests and explains snapshots only after an accepte
   expect(positions.every(n => n >= 0)).toBe(true);
   expect(positions).toEqual([...positions].sort((a, b) => a - b));
   expect(preview).not.toMatch(/snapshot|cursors/);
+  expect(preview.split("@home/source")).toHaveLength(2);
   const accepted = cli("plugins", "update", id, "--yes").stdout;
   expect(accepted.match(/snapshot/g)).toHaveLength(1);
   expect(accepted.match(/cursors/g)).toHaveLength(1);
