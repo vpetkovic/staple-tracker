@@ -1,11 +1,12 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cursorFile } from "../src/core/plugins/cursor.js";
 import { workspaceKey } from "../src/core/plugins/workspace-key.js";
+import { pluginPaths } from "../src/core/plugins/paths.js";
 import * as database from "../src/core/db.js";
 import * as repository from "../src/core/repo-identity.js";
 import { ensureDeviceId } from "../src/core/cloud/device.js";
@@ -283,4 +284,76 @@ it("rejects a changed event key before resuming and never starts a plugin on a s
   expect(run.stderr).toMatch(/key.*reset/);
   expect(log()).toBe("");
   expect(position.read()!.dedupKey).toBe("another-database");
+}, 10000);
+
+it("reports missing approvals once and keeps only the approved backlog across re-enable", async () => {
+  await install(["notify", "extra"]);
+  const file = join(pluginPaths().workspaces, workspaceKey(workspace.store), id + ".json");
+  const activation = JSON.parse(readFileSync(file, "utf8"));
+  activation.subscriptions = [{ name: "notify", events: ["task.statusChanged"] }];
+  writeFileSync(file, JSON.stringify(activation));
+  const command = "staple plugins enable " + id + " --ws " + ws;
+  await start();
+  expect(output).toContain(command);
+  expect(output).toContain("task.completed");
+  const issue = workspace.store.createIssue({ title: "No create approval" });
+  await new Promise(resolve => setTimeout(resolve, 1250));
+  expect(log()).toBe("");
+  expect(output.split(command)).toHaveLength(3);
+  expect(output).not.toMatch(/Failed|Paused/);
+  expect(status()).toMatchObject([
+    { subscription: id + "/notify", unapproved: ["task.created", "task.completed", "comment.added"], command, failures: 0 },
+    { subscription: id + "/extra", state: "not approved", command, failures: 0 },
+  ]);
+  expect(cli("subscriptions").stdout).toContain(command);
+  await stop();
+
+  // No watcher is running to advance either cursor past these rows.
+  const old = workspace.store.createIssue({ title: "Still private" });
+  workspace.store.updateIssue(old.id, { status: "done" });
+  await enable();
+  await start("--json");
+  await wait(() => expect(log()).toContain("notify task.statusChanged " + old.identifier));
+  workspace.store.updateIssue(issue.id, { status: "done" });
+  await wait(() => expect(log()).toContain("extra task.completed " + issue.identifier));
+  await wait(() => expect(log()).toContain("notify task.completed " + issue.identifier));
+  expect(log()).not.toContain("task.created");
+  expect(log()).not.toContain("task.completed " + old.identifier);
+  expect(log()).not.toContain("extra task.statusChanged " + old.identifier);
+  expect(output).not.toContain(command);
+}, 15000);
+
+it("waits for approval without launching and notices live enable on a named subscription", async () => {
+  await install(["notify"]);
+  const file = join(pluginPaths().workspaces, workspaceKey(workspace.store), id + ".json");
+  const activation = JSON.parse(readFileSync(file, "utf8"));
+  delete activation.subscriptions;
+  writeFileSync(file, JSON.stringify(activation));
+  await start("--subscription", id + "/notify", "--json");
+  const notices = () => output.trim().split("\n").map(line => JSON.parse(line));
+  expect(notices()).toContainEqual(expect.objectContaining({ type: "unapproved", subscription: id + "/notify",
+    command: "staple plugins enable " + id + " --ws " + ws }));
+  const old = workspace.store.createIssue({ title: "Unapproved" });
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  expect(log()).toBe("");
+  expect(notices().filter(n => n.type === "unapproved")).toHaveLength(1);
+  await enable();
+  await wait(() => expect(output).toContain('"active"'));
+  const current = workspace.store.createIssue({ title: "Approved" });
+  await wait(() => expect(log()).toContain("task.created " + current.identifier));
+  expect(log()).not.toContain(old.identifier + " ");
+}, 12000);
+
+it("names the enable command once for a declared subscription with no activation", async () => {
+  await install(["notify"]);
+  await disablePlugin(id, workspace.store);
+  const command = "staple plugins enable " + id + " --ws " + ws;
+  await start();
+  expect(output).toContain(command);
+  expect(status()[0]).toMatchObject({ state: "not enabled", command });
+  workspace.store.createIssue({ title: "Disabled" });
+  await install(["other"], "demo.other");
+  await wait(() => expect(output).toContain("Active demo.other/other"));
+  expect(output.split(command)).toHaveLength(2);
+  expect(log()).toBe("");
 }, 10000);

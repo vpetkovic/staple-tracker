@@ -7,8 +7,8 @@ import { resolveDeviceId } from "../journal.js";
 import { readWithRetry, tolerateLock } from "../poll.js";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError } from "../types.js";
-import { activationStatus } from "./activation.js";
-import { cursorAt, cursorFile, mismatch, nextDelivery, ready, type Cursor } from "./cursor.js";
+import { activationStatus, subscriptionApproved } from "./activation.js";
+import { cursorAt, cursorFile, mismatch, nextDelivery, ready, withApprovals, type Cursor } from "./cursor.js";
 import type { PublicEvent } from "./events.js";
 import { listPlugins, pluginDirectory } from "./inventory.js";
 import { PLUGIN_LIMITS } from "./limits.js";
@@ -22,9 +22,13 @@ function subscriptions(store: WorkspaceStore, key: string) {
     if ("problem" in plugin || !plugin.manifest.contributes.events) return [];
     const { id } = plugin;
     const { activation, state } = activationStatus(id, store);
-    return plugin.manifest.contributes.events.map(({ name, events }) => ({
-      id, name, events, subscription: id + "/" + name, consent: activation?.consent, state, file: cursorFile(key, id, name),
-    }));
+    return plugin.manifest.contributes.events.map(({ name, events }) => {
+      const approved = events.filter(event => subscriptionApproved(activation, name, event));
+      const unapproved = events.filter(event => !approved.includes(event));
+      const command = unapproved.length ? "staple plugins enable " + id + " --ws " + store.slug : undefined;
+      return { id, name, events: approved, unapproved, command, subscription: id + "/" + name,
+        consent: activation?.consent, state, file: cursorFile(key, id, name) };
+    });
   });
 }
 type Subscription = ReturnType<typeof subscriptions>[number];
@@ -41,9 +45,10 @@ export function subscriptionStatus(store: WorkspaceStore) {
     const saved = sub.file.read();
     const cursor = saved ?? head;
     const reason = mismatch(store, cursor);
-    const state = reason ? "mismatch" : !sub.consent ? sub.state : !saved ? "new" :
+    const state = reason ? "mismatch" : !sub.consent ? sub.state : !sub.events.length ? "not approved" : !saved ? "new" :
       cursor.paused ? "paused" : cursor.nextAttempt > Date.now() ? "waiting" : "ready";
     return { subscription: sub.subscription, position: cursor.seq, after: cursor.after, state, reason,
+      unapproved: sub.unapproved, command: sub.command,
       lag: Math.max(0, head.seq - cursor.seq) + (cursor.after ? 1 : 0), failures: cursor.failures, nextAttempt: cursor.nextAttempt || null };
   });
 }
@@ -57,12 +62,13 @@ export function changeSubscription(store: WorkspaceStore, subscription: string, 
     let cursor;
     if (action === "reset") cursor = cursorAt(store);
     else if (action === "replay") {
-      if (!sub.consent) throw new StapleError("forbidden", "Enable the subscription first. Run staple plugins info " + sub.id + ".");
+      if (!sub.events.length) throw new StapleError("forbidden", "Approve the subscription first. Run " + sub.command + ".");
       cursor = cursorAt(store, Math.max(0, from! - 1));
     } else {
       cursor = sub.file.read();
       if (!cursor) throw new StapleError("validation", "Start staple plugins watch --ws " + store.slug + " first.");
       validate(store, sub, cursor);
+      cursor = withApprovals(store, cursor, sub.events);
       if (action === "skip") {
         const through = cursorAt(store).seq;
         for (;;) {
@@ -73,16 +79,19 @@ export function changeSubscription(store: WorkspaceStore, subscription: string, 
         }
       }
     }
+    if (action === "reset" || action === "replay") cursor = withApprovals(store, cursor, sub.events, action === "replay");
     sub.file.save({ ...cursor, ...ready });
     return cursor.seq;
   } finally { lock.release(); }
 }
 
 export interface WatchNotice {
-  type: "started" | "stopped" | "active" | "inactive" | "replay" | "delivered" | "failed" | "paused";
+  type: "unapproved" | "started" | "stopped" | "active" | "inactive" | "replay" | "delivered" | "failed" | "paused";
   subscription?: string;
   seq?: number;
   event?: string;
+  unapproved?: string[];
+  command?: string;
   identifier?: string;
   failures?: number;
   nextAttempt?: number;
@@ -128,6 +137,7 @@ export async function watchPlugins(store: WorkspaceStore, options: WatchOptions)
     return stat ? stat.ino + "/" + stat.ctimeNs : "";
   };
   let inventory: string | undefined;
+  let warned = new Map<string, string>();
   function refresh() {
     for (const sub of active.values()) {
       // A separate CLI can retry, skip or reset while this watcher is idle.
@@ -138,18 +148,25 @@ export async function watchPlugins(store: WorkspaceStore, options: WatchOptions)
     }
     const stamp = revision(paths.installed) + ":" + revision(join(paths.workspaces, key));
     if (stamp === inventory) return;
-    const selected = subscriptions(store, key).filter(s => s.consent && (!options.plugin || options.plugin === s.id) &&
+    const selected = subscriptions(store, key).filter(s => (!options.plugin || options.plugin === s.id) &&
       (!options.subscription || options.subscription === s.subscription));
-    const current = new Map(selected.map(s => [s.subscription, s]));
+    const current = new Map(selected.filter(s => s.consent).map(s => [s.subscription, s]));
     for (const [name, sub] of active) {
       if (current.get(name)?.consent === sub.consent) continue;
       pool.revoke(sub.id, key);
       active.delete(name);
       report({ type: "inactive", subscription: name });
     }
+    const missing = new Map<string, string>();
     for (const sub of selected) {
-      if (!active.has(sub.subscription)) active.set(sub.subscription, sub);
+      if (sub.consent && !active.has(sub.subscription)) active.set(sub.subscription, sub);
+      if (!sub.command) continue;
+      const names = sub.unapproved.join(",");
+      missing.set(sub.subscription, names);
+      if (warned.get(sub.subscription) !== names)
+        report({ type: "unapproved", subscription: sub.subscription, unapproved: sub.unapproved, command: sub.command });
     }
+    warned = missing;
     inventory = stamp;
   }
 
@@ -191,9 +208,14 @@ export async function watchPlugins(store: WorkspaceStore, options: WatchOptions)
     let handedOff = false;
     try {
       const saved = sub.file.read();
-      const cursor = saved ?? cursorAt(store);
+      const cursor = withApprovals(store, saved ?? cursorAt(store), sub.events);
       validate(store, sub, cursor);
-      if (!saved) sub.file.save(cursor);
+      if (cursor !== saved) sub.file.save(cursor);
+      if (!sub.events.length) {
+        sub.saved = cursor;
+        sub.version = version;
+        return;
+      }
       if (!sub.saved) report({ type: cursor.paused ? "paused" : "active", subscription: sub.subscription,
         seq: cursor.seq, failures: cursor.failures });
       sub.saved = cursor;
@@ -234,7 +256,7 @@ export async function watchPlugins(store: WorkspaceStore, options: WatchOptions)
         checkedVersion = version;
         if (inventory === undefined || Date.now() >= refreshAt) {
           refresh();
-          if (!started && options.subscription && !active.has(options.subscription))
+          if (!started && options.subscription && !active.has(options.subscription) && !warned.has(options.subscription))
             throw new StapleError("validation", "Choose an enabled subscription from staple plugins subscriptions --ws " + store.slug + ".");
           refreshAt = Date.now() + 1000;
         }

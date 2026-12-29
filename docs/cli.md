@@ -962,7 +962,15 @@ object per line. Both report identifiers and delivery progress without ticket
 titles or bodies. A second watcher reports the process and host to stop.
 
 A new subscription starts at the end of the log when the watcher first sees
-it enabled. Each subscription receives [public events](plugin-reference.md#event-catalog-1)
+it enabled. If a plugin adds a subscription or an event name, the watcher
+lists what still needs approval once and shows the exact command to review it,
+such as `staple plugins enable acme.tools --ws demo`. You can also find it in
+`subscriptions` under `unapproved` and `command` in JSON. A newly approved
+event starts at the end of the log when the watcher sees the approval.
+Earlier events stay skipped unless you explicitly replay them. Events that
+were already approved keep their place.
+
+Each subscription receives [public events](plugin-reference.md#event-catalog-1)
 from this device in order. Plugin actions, remote changes, ideas and
 planning horizons are excluded. A local conflict decision carries `resolvesConflict: true`.
 A slow subscription can fall behind while others continue.
