@@ -381,7 +381,7 @@ export class IntegrationOperations {
     switch(c.action) {
       case "connections": {
         const connections=this.connections.list();
-        const {pluginConnections,...catalog}=this.plugins.list();
+        const {pluginConnections,...catalog}=this.plugins.list(this.workspaceStore);
         return {...catalog,pluginConnections:pluginConnections.map(connection=>({...connection,
           health:connection.available ? this.caches.health.peek(this.healthKey(connection)) : null})),
           connections:connections.map(connection=>({...connection,health:this.caches.health.peek(this.healthKey(connection))})),

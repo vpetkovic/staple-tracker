@@ -6,7 +6,7 @@
  * Hues are the app's existing status tokens, nothing new: `.status-chip` with `--sc`
  * (geist-tokens.css) for pills, `--status-task-icon-*` for glyphs.
  */
-import { CircleCheck, CircleDot, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, type LucideIcon } from "lucide-react";
+import { Plug, CircleCheck, CircleDot, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ConnectionHealthSnapshot } from "../../../../core/integrations/contracts";
 import { connectionStatus, type StatusTone } from "./connection-status";
@@ -84,8 +84,8 @@ export function LinkStatePill({ item, className }: { item: SourceItem; className
 const STATUS_HUE: Record<StatusTone, string> = { ok: "done", warn: "todo", bad: "blocked", idle: "backlog" };
 
 /** "Connected", "Sign-in needed", "Rate limited · 4 min": a dot, a word, the tone. */
-export function ConnectionStatusPill({ health, now, className }: { health: ConnectionHealthSnapshot | null; now?: number; className?: string }) {
-  const status = connectionStatus(health, now);
+export function ConnectionStatusPill({ health, now, className, inactive }: { inactive?: string; health: ConnectionHealthSnapshot | null; now?: number; className?: string }) {
+  const status = inactive ? { tone: "idle" as const, label: inactive } : connectionStatus(health, now);
   return (
     <span
       role="status"
@@ -117,6 +117,8 @@ export function ConnectionDot({ health, className }: { health: ConnectionHealthS
  * any other provider gets a neutral lettered tile until it has one.
  */
 export function ProviderMark({ providerId, className }: { providerId: string; className?: string }) {
+  if (providerId.includes("/"))
+    return <span title={providerId} className="shrink-0"><Plug aria-hidden data-provider={providerId} className={cn("size-3.5", className)} /></span>;
   if (providerId === "github")
     return (
       <svg aria-hidden viewBox="0 0 16 16" fill="currentColor" data-provider="github" className={cn("size-3.5 shrink-0", className)}>

@@ -1,9 +1,10 @@
 import { stapleHome } from "../../config/home.js";
 import type { ConnectionHealth, IntegrationAdapter, ProviderReadOptions } from "../integrations/contracts.js";
 import { IntegrationReader } from "../integrations/provider.js";
+import type { WorkspaceStore } from "../store.js";
 import { StapleError } from "../types.js";
 import { activationStatus, environmentNames } from "./activation.js";
-import { validateConfig, type ConfigValues } from "./config-schema.js";
+import { describeProblems, fieldProblems, validateConfig, type ConfigValues } from "./config-schema.js";
 import { pluginEnvironment } from "./environment.js";
 import { providerId } from "./ids.js";
 import { inspectPlugin, listPlugins, type InstalledPlugin } from "./inventory.js";
@@ -11,6 +12,7 @@ import type { ProviderContribution } from "./manifest.js";
 import { pluginPool } from "./pool.js";
 import { pluginText, type PluginMethod, type RpcParams, type RpcResult } from "./protocol.js";
 import { PluginProviderConnections, type PluginProviderConnection } from "./provider-connections.js";
+import { readPluginMapping } from "./provider-mapping.js";
 import { machineSession } from "./session.js";
 
 export { disposePluginPool as disposeProviderPool } from "./pool.js";
@@ -51,6 +53,8 @@ function settings(provider: ProviderContribution, input: unknown, set?: string[]
     const host = new URL("https://" + raw).host;
     return { config, host, names: environmentNames(provider.config, config) };
   } catch {
+    const fields = fieldProblems(provider.config, input);
+    if (fields.length) throw new StapleError("validation", describeProblems(fields), { fields });
     throw new StapleError("validation", "Check the provider fields and use environment variable names for credentials. Run staple integrations connections.");
   }
 }
@@ -71,7 +75,7 @@ export class PluginProviders {
     this.connections = new PluginProviderConnections(home);
   }
 
-  list() {
+  list(store?: WorkspaceStore | null) {
     const { connections, problems } = this.connections.list();
     const pluginProviders = new Map<string, ProviderContribution & Availability & {
       id: string; pluginId: string; pluginName: string; pluginVersion: string;
@@ -93,7 +97,13 @@ export class PluginProviders {
     } catch {
       problems.push({ file: "installed", message: "Check the plugin directory. Run staple plugins list." });
     }
-    const pluginConnections = connections.map(c => ({ ...c, ...this.status(c, pluginProviders.get(c.providerId)) }));
+    // Only a missing manifest needs a saved label. Listing must never probe a provider.
+    const saved = store && connections.some(c => !pluginProviders.has(c.providerId)) ? readPluginMapping(store).targets : [];
+    const pluginConnections = connections.map(c => {
+      const provider = pluginProviders.get(c.providerId);
+      const providerLabel = provider?.label ?? saved.find(t => t.providerId === c.providerId && t.host === c.host && t.scopeId === c.scopeId && t.label)?.label;
+      return { ...c, providerLabel, ...this.status(c, provider) };
+    });
     return { pluginProviders: [...pluginProviders.values()], pluginConnections, pluginProblems: problems };
   }
 
@@ -141,9 +151,18 @@ export class PluginProviders {
     const previous = options.connectionId === undefined ? null : this.connections.resolve(options.connectionId);
     if (options.connectionId !== undefined && previous?.providerId !== key)
       throw new StapleError("not_found", "Choose an existing connection for this provider. Run staple integrations connections.");
-    const { host, config, names } = settings(provider, options.config, options.set);
-    try { pluginEnvironment(plugin.id, names); }
-    catch { throw new StapleError("auth", "Supply the name of a set, dedicated credential variable. Run staple plugins info " + plugin.id + "."); }
+    const { host, config } = settings(provider, options.config, options.set);
+    // Never repeat an unapproved variable name. It may be a pasted secret.
+    const fields = provider.config.flatMap(f => {
+      const name = config[f.key];
+      if (f.type !== "envVar" || typeof name !== "string") return [];
+      try { pluginEnvironment(plugin.id, [name]); return []; }
+      catch (error) {
+        return [{ field: f.key, message: error instanceof StapleError && error.code === "auth"
+          ? "is not set in the environment Staple runs in." : "must name a dedicated credential variable." }];
+      }
+    });
+    if (fields.length) throw new StapleError("auth", describeProblems(fields), { fields });
     const binding = { providerId: key, pluginId: plugin.id, host, config };
     const adapter = this.adapter(binding, plugin, provider);
     const health = await new IntegrationReader(adapter).validate();

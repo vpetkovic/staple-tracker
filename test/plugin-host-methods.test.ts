@@ -164,3 +164,13 @@ it("never shows or writes to a ticket a person voided", async () => {
     await expect(Promise.resolve().then(() => handlers[method]({ ...params(method), ref: gone } as never, signal)), method)
       .rejects.toMatchObject({ code: expect.stringMatching(/^(forbidden|not_found)$/) });
 });
+it("lists open tasks by default and finished ones by category, whatever the workspace calls them", async () => {
+  store.addStatus({ id: "shipped", label: "Shipped", category: "done" });
+  const { identifier } = store.createIssue({ title: "Released" });
+  store.db.prepare("UPDATE issues SET status = 'shipped' WHERE identifier = ?").run(identifier);
+  const list = createHostHandlers(context)["task.list"];
+  const titles = async (categories?: ["done"] | ["cancelled"]) => (await list({ invocationId, categories }, signal)).items.map(i => i.title);
+  expect(await titles()).toEqual(["Example"]);
+  expect(await titles(["done"])).toEqual(["Released"]);
+  expect(await titles(["cancelled"])).toEqual([]);
+});

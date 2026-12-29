@@ -102,6 +102,8 @@ it("lists enabled and disabled provider metadata without launching, and refuses 
 it("learns the tenant, rechecks health and saves an edit only after success", async () => {
   const store = new PluginProviderConnections(home);
   await expect(configure({ token: "not-a-variable" })).rejects.toMatchObject({ code: "validation" });
+  await expect(configure({ token: "UNSET_KEY" })).rejects.toMatchObject({ code: "auth", message: expect.not.stringContaining("UNSET_KEY"), detail: { fields: [{ field: "token", message: expect.stringContaining("not set") }] } });
+  await expect(configure({ token: "not-a-variable", limit: false })).rejects.toMatchObject({ code: "validation", detail: { fields: expect.arrayContaining([expect.objectContaining({ field: "token" }), expect.objectContaining({ field: "limit" })]) } });
   await expect(configure({ unknown: true })).rejects.toMatchObject({ code: "validation" });
   expect(calls()).toEqual([]);
   await expect(configure({ team: "deny" })).rejects.toMatchObject({ code: "auth" });
@@ -196,7 +198,11 @@ it("keeps links, counts, mappings and private context through disable, removal a
     expect(await command("counts")).toMatchObject({ [task.id]: { issues: 1 } });
     expect(await command("resolve", { url })).toMatchObject({ id: resourceId, body: "Card details" });
     expect(await command("mapping")).toMatchObject({ targets: [{ connectionId, name: "List one" }] });
-    expect(await command("connections")).toMatchObject({ pluginConnections: [{ id: connectionId, available: false, command: expect.stringContaining("staple plugins") }] });
+    expect(await command("connections")).toMatchObject({ pluginConnections: [{ id: connectionId, providerLabel: "Cards", available: false, command: expect.stringContaining("staple plugins") }] });
+    if (state === "removed") {
+      const other = await command("connections", {}, service(b)) as { pluginConnections: { providerLabel?: string }[] };
+      expect(other.pluginConnections[0]!.providerLabel).toBeUndefined();
+    }
     expect(await command("health", { connectionId })).toMatchObject({ health: [{ state: "unavailable", action: expect.stringContaining("staple plugins") }] });
     await expect(command("refresh", { resourceId })).rejects.toThrow("staple plugins");
     expect(await command("search")).toMatchObject({ remote: [], failures: [{ connectionId, action: expect.stringContaining("staple plugins") }] });
@@ -440,4 +446,15 @@ it("opens connections and reads mapped containers from a relocated home without 
     await disposeProviderPool(to);
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it("reuses a verified process without reading its tree again and verifies the next launch", async () => {
+  const { id: connectionId } = await configure();
+  const root = join(home, "plugins", "artifacts", id);
+  writeFileSync(join(root, readdirSync(root)[0]!, "main.mjs"), "process.exit(1)");
+  expect(await command("containers", { connectionId }, service())).toMatchObject({ items: [{ id: "one" }] });
+  expect(starts()).toHaveLength(1);
+  await disposeProviderPool(home);
+  await expect(command("containers", { connectionId }, service())).rejects.toThrow("files changed");
+  expect(starts()).toHaveLength(1);
 });

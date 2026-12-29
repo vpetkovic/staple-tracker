@@ -4,8 +4,38 @@
  */
 import type { ProviderConnection } from "../../../../core/integrations/connections";
 import type { ConnectionHealthSnapshot, ConnectionState } from "../../../../core/integrations/contracts";
+import type { PluginProviders } from "../../../../core/plugins/provider-adapter";
 
-export type ConnectionView = ProviderConnection & { health: ConnectionHealthSnapshot | null };
+type Catalog = ReturnType<PluginProviders["list"]>;
+export type PluginProvider = Catalog["pluginProviders"][number];
+export type PluginConnection = Catalog["pluginConnections"][number] & { provider?: PluginProvider };
+export type ConnectionView = (ProviderConnection | PluginConnection) & { health: ConnectionHealthSnapshot | null };
+
+export interface PluginCatalog {
+  pluginProviders?: PluginProvider[];
+  pluginConnections?: Array<Catalog["pluginConnections"][number] & { health: ConnectionHealthSnapshot | null }>;
+}
+
+export function pluginViews({ pluginProviders, pluginConnections }: PluginCatalog): ConnectionView[] {
+  return (pluginConnections ?? []).map(c => {
+    const provider = pluginProviders?.find(p => p.id === c.providerId);
+    return { ...c, provider, providerLabel: provider?.label ?? c.providerLabel };
+  });
+}
+
+export function pluginFix(c: ConnectionView, name?: string) {
+  if (!("pluginId" in c) || c.available) return null;
+  if (!c.provider && c.command === "staple plugins list") return {
+    message: name ? `The ${name} plugin is not installed on this computer, so this saved copy cannot be refreshed.`
+      : "This plugin is not installed on this computer. Add it again from where you got it, then enable it.",
+    status: "Not installed",
+    command: "staple plugins add <source>",
+  };
+  if (c.command === "staple plugins enable " + c.pluginId && c.reason.includes("not enabled"))
+    return { message: name ? `This copy can’t refresh while the ${name} plugin is disabled.`
+      : "This plugin is disabled on this computer.", command: c.command, status: "Disabled" };
+  return { message: c.reason, command: c.command };
+}
 
 /** Fired on `window` whenever a surface learns something new about the connections; the rail re-reads on it. */
 export const CONNECTIONS_CHANGED = "staple:connections-changed";
@@ -43,7 +73,7 @@ export function connectionStatus(health: ConnectionHealthSnapshot | null, now = 
 }
 
 /** True when live reads through this connection are expected to work. */
-export const isReady = (connection: ConnectionView): boolean => connection.health?.state === "ready";
+export const isReady = (connection: ConnectionView): boolean => (!("pluginId" in connection) || connection.available) && connection.health?.state === "ready";
 
 /** Fold probe results into the list; a connection without a new snapshot keeps the one it had. */
 export function mergeHealth(connections: readonly ConnectionView[], snapshots: readonly ConnectionHealthSnapshot[]): ConnectionView[] {

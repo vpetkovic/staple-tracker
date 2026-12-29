@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { InlineError } from "../form/primitives";
 import { ListFrame, ProviderTile, SectionHeading } from "./ConnectionsSection";
+import type { WorkspaceMapping } from "./integrations-model";
 
 type Source = IncomingView["sources"][number];
 const positions = { first: "First", checks: "After failing checks", last: "Last" };
@@ -15,7 +16,9 @@ const hint = "text-label leading-relaxed text-text-tertiary";
 const field = "flex min-w-0 flex-col gap-1.5 text-label font-medium";
 const control = "focus-ring h-9 w-full min-w-0 rounded-md border bg-background px-2 text-body font-normal pointer-coarse:h-11";
 
-export function IncomingSection({ mapping }: { mapping: unknown }) {
+export function IncomingSection({ mapping }: { mapping: WorkspaceMapping[] | null }) {
+  const targets = mapping?.flatMap(row => row.targets) ?? [];
+  const pluginsOnly = targets.length > 0 && targets.every(t => t.providerId.includes("/"));
   const [view, setView] = useState<IncomingView>();
   const [expanded, setExpanded] = useState("");
   const [error, setError] = useState("");
@@ -84,7 +87,9 @@ export function IncomingSection({ mapping }: { mapping: unknown }) {
           {open && <SourceEditor source={source} busy={busy} save={save} cancel={() => setExpanded("")} />}
           {open && error && <div className="px-3 pb-3"><InlineError>{error}</InlineError></div>}
         </li>;
-      })}</ListFrame> : <p className={hint}>Map a source below to start receiving issues.</p>}
+      })}</ListFrame> : <p className={hint}>{pluginsOnly
+        ? "Incoming issues come from built-in providers. Plugin sources are for search and links."
+        : "Map a source below to start receiving issues."}</p>}
       {view.activity.length > 0 && <details className="text-body" data-incoming-activity="">
         <summary className="cursor-pointer py-2 font-medium">Recent activity</summary>
         <ListFrame>{view.activity.map(entry => <li key={entry.slug + entry.id + entry.at + entry.reason} className="flex flex-wrap items-center gap-2 p-3">

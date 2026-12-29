@@ -74,6 +74,16 @@ const render = (s: LinkDialogState) => renderToStaticMarkup(<LinkDialogView stat
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ");
 
 describe("link dialog body", () => {
+  it("names an unmapped saved plugin group once", () => {
+    const saved = hit("8");
+    saved.item.ref.providerId = "cedar.tiny-issues/issues";
+    saved.item.key = "TNY-8";
+    const groups = groupResults([{ cached: [saved], remote: [] }], []);
+    const body = text(render(state({ groups }, [saved])));
+    expect(body).toContain("Tiny issues");
+    expect(body).not.toContain("Tiny issues · Tiny issues");
+  });
+
   it("shows the selected result's preview with a Link button naming the target task", () => {
     const html = render(state());
     expect(text(html)).toContain("Link to INT-2");

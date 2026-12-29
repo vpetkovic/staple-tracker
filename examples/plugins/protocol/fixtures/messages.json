@@ -281,6 +281,36 @@
     "expect": true
   },
   {
+    "name": "task.list of finished tasks",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "method": "task.list",
+      "params": {
+        "invocationId": "run01",
+        "categories": [
+          "done"
+        ]
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "task.list with a status name instead of a category",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "method": "task.list",
+      "params": {
+        "invocationId": "run01",
+        "categories": [
+          "shipped"
+        ]
+      }
+    },
+    "expect": false
+  },
+  {
     "name": "task.list reply",
     "input": {
       "jsonrpc": "2.0",

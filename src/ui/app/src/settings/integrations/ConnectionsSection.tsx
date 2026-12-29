@@ -9,7 +9,7 @@
  * `reload()`, which re-reads the list and checks what has no status yet.
  */
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Check, Copy, Loader2, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
+import { Check, Loader2, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -17,7 +17,9 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { integrationConfigure, integrationRead } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { checkedAgo, oldestCheck, type ConnectionView } from "@/integrations/connection-status";
+import { FixCommand } from "@/integrations/FixCommand";
+import { PluginConnectionForm } from "./PluginConnectionForm";
+import { checkedAgo, oldestCheck, pluginFix, type ConnectionView, type PluginProvider } from "@/integrations/connection-status";
 import { providerName } from "@/integrations/link-state";
 import { ConnectionStatusPill, ProviderMark } from "@/integrations/parts";
 import type { Connections } from "@/integrations/useConnections";
@@ -105,7 +107,7 @@ export function ConnectionsSection({ state, ws, onDirtyChange, now: fixedNow }: 
 }) {
   const { connections, loaded, checking, cachedOnly, error, refresh, reload } = state;
   const offered = offeredDetections(state.detected ?? []);
-  const [form, setForm] = useState<Provider | null>(null);
+  const [form, setForm] = useState<Provider | PluginProvider | null>(null);
   const now = useClock(fixedNow);
   const closeForm = () => {
     setForm(null);
@@ -231,6 +233,12 @@ export function ConnectionsSection({ state, ws, onDirtyChange, now: fixedNow }: 
           {form === "clickup" ? formRow("clickup") : null}
           {form === "monday" ? formRow("monday") : null}
           {form === "jira" ? formRow("jira") : null}
+          {form && typeof form !== "string" ? (
+            <li key={form.id} className="px-3 py-3" data-connection-form={form.id}>
+              <PluginConnectionForm provider={form} ws={ws} onCancel={closeForm} onDirtyChange={onDirtyChange}
+                onSaved={async () => { closeForm(); await reload(); }} />
+            </li>
+          ) : null}
         </ListFrame>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -239,7 +247,7 @@ export function ConnectionsSection({ state, ws, onDirtyChange, now: fixedNow }: 
               Add connection
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="min-w-64">
+          <DropdownMenuContent align="start" onCloseAutoFocus={event => { if (form && typeof form !== "string") event.preventDefault(); }} className="min-w-64 max-w-[min(22rem,calc(100vw-2rem))]">
             {CONNECTION_CHOICES.map((choice) => (
               <DropdownMenuItem
                 key={choice.providerId}
@@ -253,6 +261,17 @@ export function ConnectionsSection({ state, ws, onDirtyChange, now: fixedNow }: 
                 {choice.available ? null : (
                   <span className="ml-auto rounded-full border px-1.5 text-caption leading-4 font-medium text-muted-foreground">Soon</span>
                 )}
+              </DropdownMenuItem>
+            ))}
+            {state.pluginProviders?.map(provider => (
+              <DropdownMenuItem key={provider.id} disabled={!provider.available} onSelect={() => setForm(provider)}
+                className="min-w-0 gap-2 py-1.5 data-[disabled]:text-text-tertiary data-[disabled]:opacity-100">
+                <ProviderMark providerId={provider.id} />
+                <span className="min-w-0" title={provider.id}>
+                  <span className="block truncate">{provider.label}</span>
+                  <span className="block truncate text-label text-muted-foreground">{provider.pluginName}</span>
+                  {!provider.available && <span className="block text-label wrap-anywhere">{provider.command}</span>}
+                </span>
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
@@ -292,7 +311,8 @@ function ConnectionRow({ connection: c, checking, now, ws, refresh, reload }: {
   refresh: Connections["refresh"];
   reload: Connections["reload"];
 }) {
-  const name = providerName(c.providerId);
+  const name = providerName(c.providerId, "pluginId" in c ? c.providerLabel : undefined);
+  const problem = pluginFix(c);
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState<"remove" | "switch" | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
@@ -314,8 +334,13 @@ function ConnectionRow({ connection: c, checking, now, ws, refresh, reload }: {
     }
   }
 
-  const fix =
-    health && health.state !== "ready" ? (
+  const fix = problem ? (
+    <div data-connection-fix className={cn(TEXT_INDENT, "mt-2 space-y-1 rounded-lg bg-surface-sunken px-3 py-2 text-label wrap-anywhere @max-[30rem]:ml-0")}>
+      <p>{problem.message}</p>
+      <FixCommand command={problem.command} />
+      {rowError && <InlineError>{rowError}</InlineError>}
+    </div>
+  ) : health && health.state !== "ready" ? (
       <div data-connection-fix className={cn(TEXT_INDENT, "mt-2 space-y-1.5 rounded-lg bg-surface-sunken px-3 py-2.5")}>
         {health.message ? <p className="text-body font-medium wrap-anywhere">{health.message}</p> : null}
         {health.action ? <p className="text-label text-muted-foreground wrap-anywhere">{health.action}</p> : null}
@@ -346,8 +371,8 @@ function ConnectionRow({ connection: c, checking, now, ws, refresh, reload }: {
       providerId={c.providerId}
       title={name}
       meta={meta}
-      metaTitle={meta}
-      trailing={<ConnectionStatusPill health={health} now={now} />}
+      metaTitle={"pluginId" in c ? c.providerId : meta}
+      trailing={<ConnectionStatusPill health={health} now={now} inactive={problem?.status} />}
       actions={
         <>
           <Button variant="ghost" size="icon" aria-label={`Check ${name} connection`} title={`Check ${name} connection`} onClick={() => void refresh(c.id)} className={ICON_BUTTON}>
@@ -386,55 +411,6 @@ function ConnectionRow({ connection: c, checking, now, ws, refresh, reload }: {
       }
       below={fix}
     />
-  );
-}
-
-/** The command inside a fix, in a chip with Copy. No clipboard over plain HTTP: then it selects the text. */
-function FixCommand({ command }: { command: string | null }) {
-  const chip = useRef<HTMLElement>(null);
-  const [done, setDone] = useState<"copied" | "selected" | null>(null);
-  useEffect(() => {
-    if (!done) return;
-    const timer = setTimeout(() => setDone(null), 2000);
-    return () => clearTimeout(timer);
-  }, [done]);
-  if (!command) return null;
-  const select = () => {
-    try {
-      const range = document.createRange();
-      range.selectNodeContents(chip.current!);
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-      setDone("selected");
-    } catch {
-      // Nothing to fall back to; the command is still on screen to copy by hand.
-    }
-  };
-  const copy = async () => {
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(command);
-        setDone("copied");
-        return;
-      }
-    } catch {
-      // Refused (no permission, insecure context): select it instead.
-    }
-    select();
-  };
-  return (
-    <div className="flex min-w-0 items-center gap-1 pt-0.5">
-      <code ref={chip} className="min-w-0 rounded-md border bg-background px-2 py-1 font-sans text-label wrap-anywhere select-all">
-        {command}
-      </code>
-      <Button variant="ghost" size="icon" aria-label="Copy command" title={done === "selected" ? "Selected. Press Ctrl+C or ⌘C to copy" : "Copy command"} onClick={() => void copy()} className={ICON_BUTTON}>
-        {done === "copied" ? <Check aria-hidden className="size-4" /> : <Copy aria-hidden className="size-4" />}
-      </Button>
-      <span role="status" className="sr-only">
-        {done === "copied" ? "Copied" : done === "selected" ? "Command selected. Press Ctrl+C or ⌘C to copy." : ""}
-      </span>
-    </div>
   );
 }
 
