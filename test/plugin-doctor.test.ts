@@ -1,0 +1,165 @@
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { moveHome } from "../src/config/move.js";
+import { initWorkspace } from "../src/core/workspace.js";
+import { activationStatus, changeActivation } from "../src/core/plugins/activation.js";
+import { installPlugin } from "../src/core/plugins/install.js";
+import { hashPluginTree, inspectPlugin } from "../src/core/plugins/inventory.js";
+import { pluginPaths } from "../src/core/plugins/paths.js";
+import { diskTree, runCliAt } from "./fixtures/characterize-support.js";
+
+const base = JSON.parse(readFileSync("examples/plugins/protocol/fixtures/manifest.json", "utf8"))[1].input;
+const id = base.id;
+let dir: string, home: string, src: string, db: string, marker: string, artifact: string;
+let paths: ReturnType<typeof pluginPaths>;
+function cli(...args: string[]) {
+  return runCliAt(dir, [...args, "--db", db], { STAPLE_HOME: home, HOME: dir, XDG_CONFIG_HOME: join(dir, "config") });
+}
+function manifest(extra = {}) {
+  writeFileSync(join(src, "staple-plugin.json"), JSON.stringify({ ...base, ...extra }));
+}
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "diagnosis-"));
+  home = join(dir, "home");
+  paths = pluginPaths(home);
+  marker = join(dir, "marker");
+  vi.stubEnv("STAPLE_HOME", home);
+  mkdirSync(join(dir, ".staple"));
+  const ws = initWorkspace({ dir, slug: "demo" });
+  db = ws.dbPath;
+  src = join(home, "source");
+  mkdirSync(src);
+  manifest({ config: [{ key: "token", label: "Credential", type: "envVar" }] });
+  writeFileSync(join(src, "main.mjs"), [
+    'import {createInterface} from "node:readline"; import {writeFileSync} from "node:fs";',
+    'writeFileSync(' + JSON.stringify(marker) + ', "ran");',
+    'createInterface({input:process.stdin}).on("line", s => { const {id,method}=JSON.parse(s);',
+    'console.log(JSON.stringify({jsonrpc:"2.0", id, result:method==="initialize"?{version:"1.0"}:null})); });',
+  ].join("\n"));
+  const confirm = () => true;
+  const { plugin } = await installPlugin(src, { home, confirm });
+  artifact = join(paths.artifacts, id, plugin.active.digest);
+  await changeActivation(id, { home, store: ws.store, action: "enable", grantRequested: true, confirm });
+  ws.store.db.close();
+});
+afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
+
+it("compares versions, contributions, defaults and grants, then reports rollback limits and retained data", () => {
+  manifest({ version: "1.1.0", contributes: { commands: [{ ...base.contributes.commands[0], name: "notes" }] },
+    config: [{ key: "count", label: "Count", type: "number", default: 2 }],
+    capabilities: [...base.capabilities, { name: "comment.add", reason: "Record progress." }] });
+  const preview = cli("plugins", "update", id, "--to", src);
+  expect(preview.status).toBe(2);
+  for (const part of ["1.0.0", "1.1.0", "title", "notes", "count", "2", "comment.add", "Record progress",
+    "before", "does not sandbox", "--yes", "SHA-256"]) expect(preview.stderr).toContain(part);
+  expect(existsSync(marker)).toBe(false);
+  const updated = cli("plugins", "update", id, "--yes");
+  expect(updated.status, updated.stderr).toBe(0);
+  expect(updated.stdout).toContain("staple plugins grants acme.tools --ws demo --grant comment.add");
+  expect(existsSync(marker)).toBe(true);
+  const rollback = cli("plugins", "rollback", id, "--yes");
+  expect(rollback.status, rollback.stderr).toBe(0);
+  for (const part of ["1.0.0", "comments", "documents", "outside Staple", "cursors", paths.snapshots]) expect(rollback.stdout).toContain(part);
+});
+
+it("is read-only and offline by default and only probes enabled scopes on request", () => {
+  const tree = diskTree(paths.root);
+  const check = cli("plugins", "doctor", "--json");
+  expect(check.status, check.stderr).toBe(0);
+  expect(JSON.parse(check.stdout).checks).toMatchObject([{ status: "pass" }]);
+  expect(JSON.parse(cli("doctor", "--json").stdout).checks).toContainEqual(expect.objectContaining({ id: "plugins", status: "pass" }));
+  expect(diskTree(paths.root)).toEqual(tree);
+  expect(existsSync(marker)).toBe(false);
+  const probe = cli("plugins", "doctor", id, "--probe");
+  expect(probe.stderr).toMatch(/handshake/);
+  expect(existsSync(marker)).toBe(true);
+  rmSync(marker);
+  expect(cli("plugins", "disable", id, "--ws", "demo").status).toBe(0);
+  expect(cli("plugins", "doctor", "--probe").status).toBe(0);
+  expect(existsSync(marker)).toBe(false);
+});
+it("reports stale locks, staging, permissions, obsolete connections, leftovers and broken records with fixes", () => {
+  chmodSync(join(paths.installed, id + ".json"), 0o644);
+  writeFileSync(join(paths.installed, "broken.plugin.json"), "{", { mode: 0o600 });
+  writeFileSync(join(paths.locks, "inventory.lock"), "{}", { mode: 0o600 });
+  mkdirSync(join(paths.staging, "install-abcdef"), { mode: 0o700 });
+  mkdirSync(paths.connections, { mode: 0o700 });
+  writeFileSync(join(paths.connections, "plugin." + "a".repeat(64) + ".json"),
+    JSON.stringify({ format: 1, pluginId: id, providerId: id + "/gone", config: {} }), { mode: 0o600 });
+  writeFileSync(join(paths.root, "stray"), "", { mode: 0o600 });
+  const check = cli("plugins", "doctor", "--json");
+  const warnings = JSON.parse(check.stdout).checks.filter((c: { status: string }) => c.status !== "pass");
+  for (const issue of ["lock", "staging", "permission", "provider", "leftover", "record"])
+    expect(warnings).toContainEqual(expect.objectContaining({ id: expect.stringContaining(issue) }));
+  for (const finding of warnings) expect(finding.fix).toMatchObject({ id: finding.id, command: expect.any(String), description: expect.any(String) });
+});
+it("reports missing credential names, stale activation and changed bytes without echoing values", () => {
+  vi.stubEnv("DEMO_CREDENTIAL", "example-only");
+  expect(cli("plugins", "configure", id, "--ws", "demo", "--set", "token=DEMO_CREDENTIAL", "--yes").status).toBe(0);
+  vi.stubEnv("DEMO_CREDENTIAL", "");
+  const report = () => cli("plugins", "doctor", id).stdout;
+  expect(report()).toContain("DEMO_CREDENTIAL");
+  expect(report()).not.toContain("example-only");
+  const file = join(paths.workspaces, readdirSync(paths.workspaces)[0]!, id + ".json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), digest: "a".repeat(64) }));
+  expect(report()).toMatch(/digest/i);
+  writeFileSync(join(artifact, "main.mjs"), "changed");
+  expect(report()).toMatch(/changed/i);
+  expect(existsSync(marker)).toBe(false);
+});
+it("keeps unsupported plugins visibly incompatible across list, info, activation and doctor without breaking startup", () => {
+  writeFileSync(join(artifact, "staple-plugin.json"), JSON.stringify({ ...base, api: { min: "3.0" } }));
+  const file = join(paths.installed, id + ".json");
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  record.active.digest = hashPluginTree(artifact);
+  renameSync(artifact, join(paths.artifacts, id, record.active.digest));
+  writeFileSync(file, JSON.stringify(record));
+  expect(activationStatus(id, undefined, home)).toMatchObject({ state: "incompatible", reason: expect.stringContaining("3.0") });
+  for (const args of [["list"], ["info", id], ["doctor", id, "--probe"]]) {
+    const output = cli("plugins", ...args).stdout;
+    expect(output).toMatch(/incompatible/i);
+    expect(output).toContain("3.0");
+  }
+  expect(cli("ls").status).toBe(0);
+  expect(existsSync(marker)).toBe(false);
+});
+it("moves the verified plugin tree and keeps the locator on a failed verification", () => {
+  const to = join(dir, "new");
+  const moved = cli("config", "home", to, "--move", "--yes", "--json");
+  expect(moved.status, moved.stderr).toBe(0);
+  expect(inspectPlugin(id, to)).toEqual(inspectPlugin(id, home));
+  const locator = JSON.parse(moved.stdout).locator;
+  const old = readFileSync(locator, "utf8");
+  symlinkSync(join(artifact, "main.mjs"), join(paths.root, "bad-link"));
+  expect(() => moveHome({ from: home, to: join(dir, "bad"), locatorPath: locator })).toThrow(/plugin/i);
+  expect(readFileSync(locator, "utf8")).toBe(old);
+});
+
+it.each([
+  ["future.read", { capabilities: [{ name: "future.read", reason: "New access." }] }],
+  ["future.event", { contributes: { events: [{ name: "notify", description: "Notify.", events: ["future.event"] }] } }],
+  ["panels", { contributes: { ...base.contributes, panels: [] } }],
+])("names the unsupported contract member %s", (name, extra) => {
+  writeFileSync(join(artifact, "staple-plugin.json"), JSON.stringify({ ...base, ...extra }));
+  const plugin = inspectPlugin(id, home, "manifest");
+  expect(plugin).toMatchObject({ incompatible: true, problem: expect.stringContaining(name) });
+});
+it("identifies orphaned artifacts and unexpected files below the inventory", () => {
+  mkdirSync(join(paths.artifacts, id, "a".repeat(64)), { mode: 0o700 });
+  writeFileSync(join(paths.installed, "unexpected.txt"), "", { mode: 0o600 });
+  const output = cli("plugins", "doctor").stdout;
+  expect(output).toContain("unexpected.txt");
+  expect(output).toContain("a".repeat(64));
+});
+it("names retained access and environment variables before running candidate code", () => {
+  vi.stubEnv("RELEASE_CREDENTIAL", "example-only");
+  expect(cli("plugins", "configure", id, "--ws", "demo", "--set", "token=RELEASE_CREDENTIAL", "--yes").status).toBe(0);
+  manifest({ version: "2.0.0", config: [{ key: "token", label: "Credential", type: "envVar" }] });
+  const preview = cli("plugins", "update", id);
+  expect(preview.stderr).toContain("RELEASE_CREDENTIAL");
+  expect(preview.stderr).toContain(base.capabilities[0].reason);
+  expect(preview.stderr).not.toContain("example-only");
+  expect(existsSync(marker)).toBe(false);
+});

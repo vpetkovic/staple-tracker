@@ -83,6 +83,7 @@ import { readUpdateLock, staleLockReason } from "../core/updates/lock.js";
 import { listInstalledVersions } from "../core/updates/retention.js";
 import { discoverSkills } from "../core/updates/skills.js";
 import { detectExternalRuntimeSwap } from "../core/updates/state.js";
+import { pluginCheck } from "../core/plugins/diagnosis.js";
 import { runningBuild } from "../package/version.js";
 import { uiBundleExists, UI_DIST_DIR } from "../ui/server.js";
 
@@ -1644,6 +1645,7 @@ function diagnose(options: { dir?: string; db?: string; ws?: string }): { report
     }),
     guard("ui-assets", "UI bundle", checkUiAssets),
     guard("harnesses", "Harness connectors", checkHarnesses),
+    guard("plugins", "Plugins", pluginCheck),
   ];
 
   const summary: Record<CheckStatus, number> = { pass: 0, warn: 0, fail: 0, skip: 0 };

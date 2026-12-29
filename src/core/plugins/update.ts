@@ -68,7 +68,7 @@ export interface UpdatePreview {
   before: InstalledPlugin;
   next: InstalledPlugin;
   movedTag: boolean;
-  scopes: { scope: string; reason?: string; grants?: string[] }[];
+  scopes: { scope: string; reason?: string; grants?: string[]; envNames?: string[] }[];
 }
 
 export async function updatePlugin(id: string, options: { home?: string; to?: string; network?: PluginNetwork;
@@ -89,7 +89,8 @@ export async function updatePlugin(id: string, options: { home?: string; to?: st
     const initial = localFiles(paths, id, true);
     const changes = initial.map(file => migrate(before, next, file));
     const scopes = changes.map(({ scope, reason, record }) => ({
-      scope, reason, grants: record?.scope === "workspace" ? record.grants : undefined,
+      scope, reason, envNames: record && environmentNames(next.manifest.config ?? [], record.config),
+      grants: record?.scope === "workspace" ? record.grants : undefined,
     }));
     const preview = { before, next, movedTag, scopes };
     if (!await options.confirm(preview)) return { status: "declined" as const };

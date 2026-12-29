@@ -20,6 +20,7 @@
  */
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
+import { verifyPluginHomeMove } from "../install/plugin-home-move.js";
 import { openSqlite } from "../core/sqlite.js";
 import { StapleError } from "../core/types.js";
 import { assertUsableHome, bootstrapLocatorPath, writeBootstrapLocator } from "./locator.js";
@@ -157,6 +158,7 @@ export function moveHome(options: { from: string; to: string; locatorPath?: stri
         `Verification failed: ${missing.join(", ")} did not arrive at ${to}. The old home is untouched.`,
       );
     }
+    verifyPluginHomeMove(from, to);
     const hubCopy = resolve(to, "hub.db");
     if (existsSync(hubCopy)) {
       const db = openSqlite(hubCopy);

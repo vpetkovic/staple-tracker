@@ -397,6 +397,22 @@ describe("disconnected: every ordinary command makes zero outbound calls", () =>
     expect(result.stdout).toContain("a task");
   });
 
+  it("keeps startup, inventory and both doctors silent with a disabled plugin", async () => {
+    const dir = join(repoDir, "offline");
+    mkdirSync(dir);
+    const manifest = JSON.parse(readFileSync(join(REPO_ROOT, "examples/plugins/protocol/fixtures/manifest.json"), "utf8"))[0].input;
+    writeFileSync(join(dir, "staple-plugin.json"), JSON.stringify(manifest));
+    const marker = join(dir, "started");
+    writeFileSync(join(dir, "main.mjs"), 'import {writeFileSync} from "node:fs"; writeFileSync(' + JSON.stringify(marker) + ', "ran");');
+    for (const args of [["plugins", "add", dir, "--yes"], ["ls"], ["plugins", "list"], ["plugins", "info", manifest.id],
+      ["plugins", "doctor"], ["doctor", "--json"], ["plugins", "doctor", "--probe"], ["plugins", "remove", manifest.id, "--yes"]]) {
+      const result = await staple([...args, "--db", dbPath]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.violations).toEqual([]);
+      expect(existsSync(marker)).toBe(false);
+    }
+  }, 30000);
+
   for (const [name, args] of DISCONNECTED_SCENARIOS) {
     it(`${name} attempts no network call`, async () => {
       const result = await staple(args);

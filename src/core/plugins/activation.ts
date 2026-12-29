@@ -104,7 +104,7 @@ export function activationStatus(id: string, store?: WorkspaceStore, home?: stri
   const t = target(id, store, home);
   const enable = "staple plugins enable " + id + t.suffix;
   const plugin = inspectPlugin(id, home, "manifest");
-  if ("problem" in plugin) return { state: "content changed", command: "staple plugins info " + id, reason: plugin.problem };
+  if ("problem" in plugin) return { state: plugin.incompatible ? "incompatible" : "content changed", command: "staple plugins info " + id, reason: plugin.problem };
   try { checkScope(plugin, t); }
   catch { return { state: "incompatible", command: "staple plugins enable " + id + (store ? "" : " --ws <slug>") }; }
   const compat = checkCompatibility(plugin.manifest, { platform: process.platform, nodeVersion: process.versions.node });

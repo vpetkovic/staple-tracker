@@ -133,6 +133,7 @@ function changes({ plugin, record, previous }: ActivationPreview, where: string)
 export async function runPluginsCommand(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     db: { type: "string" }, ws: { type: "string" }, json: { type: "boolean" },
+    to: { type: "string" }, probe: { type: "boolean" },
     yes: { type: "boolean" }, "purge-state": { type: "boolean" },
     grant: { type: "string", multiple: true }, revoke: { type: "string", multiple: true },
     "grant-requested": { type: "boolean" }, "no-grants": { type: "boolean" },
@@ -144,9 +145,11 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
   const noGrants = values["no-grants"];
   const policy = grantRequested || noGrants || values.grant || values.revoke;
   const configure = values.config !== undefined || values.set;
-  if (!action || positionals.length !== (action === "list" ? 1 : 2) || (purgeState && action !== "remove") ||
+  const doctor = action === "doctor";
+  if ((values.to !== undefined && action !== "update") || (values.probe && !doctor) ||
+    !action || positionals.length !== (action === "list" || (doctor && !target) ? 1 : 2) || (purgeState && action !== "remove") ||
     (policy && action !== "enable" && action !== "grants") || (configure && action !== "configure" && action !== "enable") ||
-    (values.yes && !["add", "enable", "configure", "grants", "remove"].includes(action)) || values.ws === "")
+    (values.yes && !["add", "enable", "configure", "grants", "remove", "update", "rollback"].includes(action)) || values.ws === "")
     throw new StapleError("validation", usage);
   function ask(preview: string, question: string, ...flags: string[]) {
     if (values.yes) return true;
@@ -158,6 +161,10 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
   }
   let store: WorkspaceStore | undefined;
   try {
+    if (action === "update" || action === "rollback" || doctor) {
+      if (values.ws) throw new StapleError("validation", "This action applies to the whole installation. Omit --ws.");
+      return await (await import("./plugins-update.js")).runPluginLifecycle(action, target, { ...values, ask, trust });
+    }
     if (action === "list") {
       const plugins = listPlugins();
       console.log(values.json ? json(plugins) : plugins.map(summary).join("\n") || "No plugins installed.");

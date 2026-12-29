@@ -157,6 +157,7 @@ export function runInstallCommand(argv: string[]): void {
     args: argv,
     allowPositionals: true,
     options: {
+      db: { type: "string" }, // Accepted global selector. This operation is machine-local.
       json: { type: "boolean" },
       yes: { type: "boolean" },
       from: { type: "string" },

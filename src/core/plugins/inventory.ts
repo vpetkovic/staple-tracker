@@ -5,9 +5,10 @@ import { z } from "zod/v4";
 import { writeFileAtomic } from "../../config/atomic.js";
 import { StapleError } from "../types.js";
 import { PluginTree, type PluginFile } from "./archive.js";
+import { checkCompatibility } from "./compatibility.js";
 import { pluginIdSchema } from "./ids.js";
 import { PLUGIN_LIMITS } from "./limits.js";
-import { parseManifest, parsePluginJson, type PluginManifest } from "./manifest.js";
+import { parseManifest, parsePluginJson, type ManifestProblem, type PluginManifest } from "./manifest.js";
 import { pluginPaths, type PluginPaths } from "./paths.js";
 import { commitPattern, githubSourceSchema, localSourceSchema } from "./source.js";
 
@@ -20,7 +21,7 @@ const artifact = z.strictObject({ source, digest, installedAt: z.iso.datetime() 
 const recordSchema = z.strictObject({ format: z.literal(1), id: pluginIdSchema, active: artifact, previous: artifact.optional(), snapshot: digest.optional() });
 export type PluginRecord = z.infer<typeof recordSchema>;
 export type InstalledPlugin = PluginRecord & { manifest: PluginManifest; verification: "manifest" | "verified" };
-export type PluginInfo = InstalledPlugin | { id: string; problem: string };
+export type PluginInfo = InstalledPlugin | { id: string; problem: string; incompatible?: boolean };
 
 /** Walk from the trusted home, never through a symlink in managed storage. */
 export function pluginDirectory(paths: PluginPaths, directory: string, create = false): boolean {
@@ -157,6 +158,11 @@ type Inspection = "manifest" | "verify";
 export function inspectPlugin(id: string, home?: string, mode: Inspection = "verify"): PluginInfo {
   const paths = pluginPaths(home);
   if (!pluginIdSchema.safeParse(id).success) return { id, problem: "Invalid plugin id. Use publisher.name." };
+  const incompatible = (reason: string) => ({ id, incompatible: true, problem: "Incompatible. " + reason });
+  function inspected(record: PluginRecord, manifest: PluginManifest, verification: InstalledPlugin["verification"]): PluginInfo {
+    const check = checkCompatibility(manifest, { platform: process.platform, nodeVersion: process.versions.node });
+    return check.compatible ? { ...record, manifest, verification } : incompatible(check.reasons.join(" "));
+  }
   const recover = " Run staple plugins remove " + id + ", then add it again from a trusted source.";
   try {
     const file = join(paths.installed, id + ".json");
@@ -171,17 +177,24 @@ export function inspectPlugin(id: string, home?: string, mode: Inspection = "ver
         const stat = lstatSync(path);
         if (stat.isFile() && stat.size <= PLUGIN_LIMITS.manifestBytes) {
           const manifest = parseManifest(readFileSync(path), { source });
-          if (manifest.id === id) return { ...record, manifest, verification: "manifest" };
+          if (manifest.id === id) return inspected(record, manifest, "manifest");
         }
       } else {
         const files = readPluginTree(root);
         if (contentDigest(files) !== record.active.digest) return { id, problem: "Plugin files changed." + recover };
         const manifest = readTreeManifest(files, source);
-        if (manifest.id === id) return { ...record, manifest, verification: "verified" };
+        if (manifest.id === id) return inspected(record, manifest, "verified");
       }
     }
   } catch (e) {
-    if (e instanceof StapleError && e.code === "schema_ahead") return { id, problem: e.message + recover };
+    if (e instanceof StapleError) {
+      if (e.code === "schema_ahead") return incompatible(e.message + recover);
+      const problems: ManifestProblem[] = Array.isArray(e.detail?.problems) ? e.detail.problems : [];
+      const unsupported = problems.find(p => p.code === "newer_api" || p.code === "newer_manifest" ||
+        p.message.startsWith("Unsupported name ") || (p.code === "unknown_key" && p.path.startsWith("$.contributes.")));
+      if (unsupported) return incompatible(unsupported.code === "unknown_key"
+        ? "Unsupported contribution " + unsupported.path + ". Update Staple." : unsupported.message);
+    }
   }
   return { id, problem: "Cannot read this plugin. Check its installed record and artifact." + recover };
 }

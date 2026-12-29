@@ -195,7 +195,7 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
     ...verbs("budget ingest|history|forget|setup|unsetup|bind|unbind|bindings|capture|collect|live|status"),
     ...verbs("run hook status|clear|install|remove|pair|unpair|bind|unbind"),
   ],
-  "the programs a person installed and what each may ask for: what one reads is held in plugin-host-methods.test.ts": verbs("plugins add|list|info|enable|disable|configure|grants|remove"),
+  "the programs a person installed and what each may ask for: what one reads is held in plugin-host-methods.test.ts": verbs("plugins add|list|info|enable|disable|configure|grants|remove|update|rollback|doctor"),
   "sharing: who and what is connected, by device and member": verbs(
     "cloud status|connect|sync|disconnect|join|requests|approve|deny|share|share-endpoint|restore|purge|fork-id",
     "cloud auto on|off", "cloud devices ls|revoke", "cloud members ls|rename|remove", "cloud backup enable|disable|create|ls|rm", "cloud lease status|acquire|renew|release",
@@ -219,6 +219,7 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
   "labs.ts": { commands: ["labs"] },
   "milestone.ts": { commands: ["milestone"] },
   "plan.ts": { commands: ["plan", "idea", "horizon"] },
+  "plugins-update.ts": { commands: ["plugins"], not: ["unchanged", "restored", "updated", "node", "github"] },
   "plugins.ts": { commands: ["plugins"], not: ["declined", "unchanged", "installed", "removed"] },
   "queue.ts": { commands: ["queue"] },
   "run.ts": { commands: ["run"], not: ["take", "wait"] },

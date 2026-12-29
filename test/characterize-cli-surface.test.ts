@@ -116,7 +116,7 @@ const COMMANDS: ReadonlyArray<{
   // A3 (STA-33) added `config` per the STA-24 plan command table. `--home` is
   // scoped to it — the plan gives that flag to configuration and diagnostic
   // commands only — so no other row above changed.
-  { name: "config", strings: ["home"], booleans: ["json", "move", "yes"], shorts: [] },
+  { name: "config", strings: ["home", "db"], booleans: ["json", "move", "yes"], shorts: [] },
   // A5 (STA-35) added `migrate`, the explicit `.tasks` -> `.staple` path
   // migration. The plan's command table folds migration into `init` and bare
   // `staple`, both of which need A6's consent machinery — and plan §1 step 4
@@ -125,7 +125,7 @@ const COMMANDS: ReadonlyArray<{
   // A8 (STA-38) added `install`, the user-owned runtime installer. Its flags are
   // parsed inside src/install/index.ts (own parseArgs), not the shared `common`
   // set, so the flag row here names the top-level surface only.
-  { name: "install", strings: ["from", "bin-dir", "home", "profile"], booleans: ["json", "yes", "update-path", "check-updates", "rollback"], shorts: [] },
+  { name: "install", strings: ["db", "from", "bin-dir", "home", "profile"], booleans: ["json", "yes", "update-path", "check-updates", "rollback"], shorts: [] },
   // A7 (STA-37) added `doctor`. `--home` and `--dir` scope it (the plan gives
   // `--home` to the configuration and DIAGNOSTIC commands); `--only` names the
   // one check `--fix` may repair, and `--keep` is the extra consent a failed
@@ -222,7 +222,7 @@ const COMMANDS: ReadonlyArray<{
     strings: ["to", "channel", "progress-file", "trigger", "limit", "for", "mode", "target", "window", "priority"],
     booleans: ["json", "yes", "no-restart", "no-skills", "when-idle", "replace-modified", "refresh", "trigger-all"],
     shorts: [] },
-  { name: "plugins", strings: ["db", "ws", "set", "config", "grant", "revoke"], booleans: ["json", "yes", "purge-state", "grant-requested", "no-grants"], shorts: [] },
+  { name: "plugins", strings: ["db", "ws", "set", "config", "grant", "revoke", "to"], booleans: ["probe", "json", "yes", "purge-state", "grant-requested", "no-grants"], shorts: [] },
   // `skill status|install|update`: the bundled agent skill in this computer's harnesses.
   // Machine-level like `budget`, so it takes no --db or --ws.
   { name: "skill", strings: ["harness"], booleans: ["json", "yes", "replace-modified"], shorts: [] },

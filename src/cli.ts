@@ -916,6 +916,7 @@ async function runConfigCommand(rest: string[]): Promise<void> {
     args: rest,
     allowPositionals: true,
     options: {
+      db: { type: "string" }, // Accepted global selector. This operation is machine-local.
       json: { type: "boolean" },
       // Scoped to this command on purpose: the plan gives `--home` to the
       // configuration and diagnostic commands, not to the task surface.
@@ -1817,6 +1818,9 @@ Documents & events
   plugins configure <id> --ws <slug> [--set key=value] [--config <file|->] [--yes]
               Enable also accepts these configuration flags. Use environment variable names for credentials.
   plugins disable <id> [--ws <slug>]       stop access immediately
+  plugins update <id> [--to <tag|commit|directory>] [--yes] [--json]
+  plugins rollback <id> [--yes] [--json]  restore the previous version and local data
+  plugins doctor [<id>] [--probe] [--json]  check files and access, or run a handshake with --probe
   plugins remove <id> [--yes] [--purge-state] [--json]
               Remove the plugin. Keep cached links and connections.
               Local state stays unless you pass --purge-state.
