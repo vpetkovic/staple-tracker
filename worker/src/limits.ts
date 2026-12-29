@@ -120,7 +120,7 @@ export function maxBatchSize(plan: Plan): number {
 }
 
 export function planOf(env: Env): Plan {
-  return env.PLAN === "paid" ? "paid" : "free";
+  return env.PLAN === "paid" || env.PLAN === "selfhost" ? "paid" : "free";
 }
 
 export interface Capabilities {

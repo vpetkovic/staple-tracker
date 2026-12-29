@@ -2,6 +2,7 @@
  * Device lifecycle: connect, list, revoke.
  */
 
+import { timingSafeEqual } from "node:crypto";
 import { type Session, bytes, mintToken, sha256 } from "./auth.js";
 import type { Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
@@ -57,7 +58,7 @@ export async function connect(
     .first<{
       repo_id: string;
       epoch: number;
-      enroll_sha256: ArrayBuffer | null;
+      enroll_sha256: number[] | null;
       vocabulary: string | null;
       has_members: number;
     }>();
@@ -296,19 +297,11 @@ export async function revokeDevice(
   return json({ protocol, deviceId: targetDeviceId, revoked: true });
 }
 
-/**
- * Constant-shape comparison of two digests.
- *
- * This is comparing two HASHES, not two secrets — the enrollment secret's plaintext is
- * never in this process — so the timing argument is weak. It is written this way
- * anyway because `crypto.subtle.timingSafeEqual` is right there and the alternative
- * teaches the wrong habit to whoever edits this next.
- */
-function equalBytes(stored: ArrayBuffer, presented: ArrayBuffer): boolean {
+/** A malformed stored digest is a refusal. timingSafeEqual throws for unlike lengths. */
+function equalBytes(stored: number[], presented: ArrayBuffer): boolean {
   const a = new Uint8Array(stored);
   const b = new Uint8Array(presented);
-  if (a.byteLength !== b.byteLength) return false;
-  return crypto.subtle.timingSafeEqual(a, b);
+  return a.byteLength === b.byteLength && timingSafeEqual(a, b);
 }
 
 function requireString(value: unknown, field: string): string {

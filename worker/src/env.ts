@@ -3,7 +3,8 @@
  * binding resolved at runtime and `PLAN` is a plain string.
  */
 
-import type { BlobStore, SqlDatabase } from "./ports.js";
+import { SyncError } from "./errors.js";
+import type { BlobStore, RequestContext, SqlDatabase } from "./ports.js";
 
 export type Plan = "free" | "paid";
 
@@ -30,9 +31,13 @@ export interface Env {
    * correctness, because the server enforces whatever it advertises.
    */
   PLAN?: string;
+  /** Freeze writes while the operator exports the service. */
+  READ_ONLY?: string;
   WORKER_COMMIT?: string;
 
   SYNC_LIMITER?: RateLimiter;
+  /** Supplied by the entry for this request only. */
+  CONTEXT?: RequestContext;
 
   /**
    * Attachment bytes, one object per file (`blobs.ts`). Optional so a Worker deployed before
@@ -43,7 +48,13 @@ export interface Env {
 
   /**
    * Test-only escape for the TLS requirement. Absent in every committed
-   * configuration; see `assertTls` in http.ts for why loopback does not need it.
+   * configuration. The entry already trusts direct loopback requests.
    */
   ALLOW_INSECURE?: string;
+}
+
+export function assertWritable(env: Env): void {
+  if (env.READ_ONLY === "1") {
+    throw new SyncError("unavailable", "This sync service is read-only while its operator moves it. Try again later.");
+  }
 }

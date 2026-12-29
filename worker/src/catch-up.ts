@@ -29,6 +29,7 @@ const CATCH_UP_REPOS = 4;
  * spent. Answers what it folded, for the log line and for tests.
  */
 export async function catchUpFolds(env: Env): Promise<Array<{ repoId: string; epoch: number; from: number; to: number }>> {
+  if (env.READ_ONLY === "1") return [];
   const behind = await env.DB.prepare(
     `SELECT r.repo_id, r.epoch, r.last_seq,
             COALESCE((SELECT MAX(m.seq) FROM fold_marks m WHERE m.repo_id = r.repo_id AND m.epoch = r.epoch), 0) AS folded

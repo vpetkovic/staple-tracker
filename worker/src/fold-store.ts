@@ -90,7 +90,7 @@
  */
 
 import { entityKey } from "./cursor.js";
-import type { Env } from "./env.js";
+import { assertWritable, type Env } from "./env.js";
 import { SyncError } from "./errors.js";
 import { writtenAs } from "../../src/core/cloud/revision-placement.js";
 import { type FoldOpRow, type FoldedEntity, VOCABULARY_ORDER_ID, claimSeq, foldRow } from "./fold.js";
@@ -998,7 +998,10 @@ async function foldAt(
   )
     .bind(repoId, epoch, base.seq, cutoff, FOLD_STEP_OPS + 1)
     .first<{ n: number; bytes: number }>();
-  if ((size?.n ?? 0) > FOLD_STEP_OPS || (size?.bytes ?? 0) > TAIL_BYTES) throw foldBehind(base.seq, cutoff);
+  if ((size?.n ?? 0) > FOLD_STEP_OPS || (size?.bytes ?? 0) > TAIL_BYTES) {
+    assertWritable(env);
+    throw foldBehind(base.seq, cutoff);
+  }
   const read = await env.DB.prepare(
     `SELECT seq, op_id, entity, entity_id, verb, base_version, payload, actor, created_at, server_ts, schema_version,
             length(CAST(payload AS BLOB)) AS bytes, ${ESCAPES("payload")} AS escapes,
@@ -1014,6 +1017,9 @@ async function foldAt(
     work: FOLD_STEP_WORK, reads: FOLD_STEP_READS, walk: FOLD_STEP_WALK, mayBeEmpty: false,
   });
   if (run.folded < read.results.length) {
+    // A historical snapshot cursor may need more than one step. Never save partial
+    // progress or promise that another request can advance it during a freeze.
+    assertWritable(env);
     if (run.folded > 0) await env.DB.batch([
       ...writeVersions(env, repoId, epoch, run.fold, run.changed, run.keyOf),
       env.DB.prepare(`INSERT OR IGNORE INTO fold_marks (repo_id, epoch, seq, op_count, schema_version, kinds)

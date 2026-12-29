@@ -39,7 +39,7 @@ import {
   renameMember,
 } from "./members.js";
 import { assertSha256, getBlob, putBlob } from "./blobs.js";
-import type { Env } from "./env.js";
+import { assertWritable, type Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
 import { FLEET_BODY_MAX_BYTES, getFleet, putFleetPolicy, reportRuntime, withdrawRuntime } from "./fleet.js";
 import { assertBodySize, assertContentLength, assertRateLimit, assertTls, negotiateProtocol } from "./http.js";
@@ -93,7 +93,8 @@ export async function serve(request: Request, env: Env): Promise<Response> {
 }
 
 async function handle(request: Request, env: Env, startedAt: number): Promise<Response> {
-  assertTls(request, env);
+  assertTls(env);
+  if (request.method !== "GET" && request.method !== "HEAD") assertWritable(env);
 
   const url = new URL(request.url);
   const segments = url.pathname.split("/").filter((s) => s.length > 0);
