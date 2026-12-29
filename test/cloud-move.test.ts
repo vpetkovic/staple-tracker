@@ -699,9 +699,11 @@ it("a move cannot pass an in-flight setConsent in another process", async () => 
     };
     syncBuiltinESMExports();
   `);
-  const running = runCliAtAsync(dir, ["cloud", "auto", "off", "--db", workspace.dbPath], {
+  // Runs beside the move, and is awaited once the move has been refused.
+  const autoOff = () => runCliAtAsync(dir, ["cloud", "auto", "off", "--db", workspace.dbPath], {
     STAPLE_HOME: home, NODE_OPTIONS: "--import=" + pathToFileURL(preload).href,
   });
+  const running = autoOff();
   try {
     await vi.waitFor(() => expect(existsSync(join(dir, "ready"))).toBe(true), { timeout: 5000 });
     expect((await move("--yes")).stderr).toMatch(/in use/);
