@@ -219,6 +219,8 @@ Keep at most 32 host calls in flight per plugin process. Excess calls receive
 
 A task reference is a string such as `DEMO-1`. A summary contains `id`,
 `identifier`, `title`, `kind`, `status` and `category`. Ideas are excluded.
+Task summaries and events shorten titles to at most 4,096 UTF-16 code units
+without splitting a surrogate pair. The stored title stays intact.
 Writes are attributed to `plugin:<id>`. Comments have author type `system`.
 Use the delivery key for an idempotent comment on redelivery. Document writes
 target `plugin.<id>.<name>` only, with 1 to 64 characters total from

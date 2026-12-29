@@ -31,3 +31,8 @@ export const PLUGIN_LIMITS = Object.freeze({
   cursor: 4096,
   jsonDepth: 32,
 });
+
+/** Task titles are unbounded in the workspace. Keep a whole UTF-16 prefix on the wire. */
+export function pluginTitle(title: string): string {
+  return title.slice(0, PLUGIN_LIMITS.text).replace(/[\ud800-\udbff]$/, "");
+}
