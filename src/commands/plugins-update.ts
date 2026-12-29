@@ -38,10 +38,10 @@ function access({ before, next, scopes }: UpdatePreview) {
       lines.push(scope + " keeps access to " + (grants.join(", ") || "no host methods") + ".");
       if (pending?.length) {
         for (const sub of pending) lines.push(sub.name + " stays off for " + sub.events.join(", ") + " in " + scope + ".");
-        lines.push("staple plugins enable " + next.id + " --ws " + scope);
+        lines.push("To review and approve it, run", "staple plugins enable " + next.id + " --ws " + scope);
       }
       if (envNames?.length) lines.push("  Environment variables: " + envNames.join(", "));
-      for (const c of added) lines.push("staple plugins grants " + next.id + " --ws " + scope + " --grant " + c.name);
+      for (const c of added) lines.push("To grant only " + c.name + ", run", "staple plugins grants " + next.id + " --ws " + scope + " --grant " + c.name);
     }
   }
   return lines;
