@@ -12,7 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HUB_TARGET, migrateHub } from "../src/core/schema.js";
 import { readAcpWindow, recordAcpUsage } from "../src/core/telemetry/acp-usage.js";
-import { setBudgetCapture } from "../src/core/telemetry/budget-config.js";
+import { bindBudgetSource, setBudgetCapture } from "../src/core/telemetry/budget-config.js";
 import { collectBudget } from "../src/core/telemetry/collection/service.js";
 import { sessionRefOf } from "../src/core/telemetry/formats.js";
 import { readUsage } from "../src/core/telemetry/read-usage.js";
@@ -33,12 +33,14 @@ afterEach(() => {
   removeDir(home);
 });
 
-it.each([0, 10])("creates the request and snapshot tables from version %i", (version) => {
+it.each([0, 10, 11])("creates the request and snapshot tables from version %i", (version) => {
   const db = new DatabaseSync(":memory:");
   try {
     for (const migration of HUB_TARGET.migrations.slice(0, version)) migration.up(db);
     if (version) {
-      db.exec("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version','10')");
+      db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version',?)").run(String(version));
+      if (version === 11) db.prepare("INSERT INTO usage_requests(request_key,harness,session_ref,observed_at,source,total_tokens) VALUES (?,?,?,?,?,?)")
+        .run("a".repeat(64), "codex", sessionRef, stamp(0), "host", 17);
       const insert = db.prepare(`INSERT INTO acp_usage
         (session_ref, harness, observed_at, context, cost, last_turn, reported_turns, total_tokens) VALUES (?,?,?,?,?,?,?,?)`);
       insert.run(sessionRef, "claude_code", stamp(0), '{"used":7,"size":100}', '{"amount":3,"currency":"USD"}',
@@ -49,7 +51,15 @@ it.each([0, 10])("creates the request and snapshot tables from version %i", (ver
     migrateHub(db);
     expect(db.prepare("SELECT * FROM acp_usage ORDER BY session_ref").all()).toEqual(before);
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'usage_%'").all()).toHaveLength(2);
-    expect(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()?.value).toBe("11");
+    expect(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()?.value).toBe("12");
+    if (version === 11) expect(db.prepare("SELECT * FROM usage_requests").get()).toMatchObject({
+      total_tokens: 17, provider_id: null, account_id: null, workspace_slug: null,
+    });
+    for (const column of ["account", "workspace"]) {
+      expect(db.prepare(`PRAGMA index_info(usage_requests_${column}_idx)`).all().map(r => r.name))
+        .toEqual([column === "account" ? "account_id" : "workspace_slug", "observed_at"]);
+    }
+    expect(() => db.exec("INSERT INTO analytics_account_mappings(discovered_key,account_id,billing_mode,updated_at) VALUES ('x','x','other','now')")).toThrow(/CHECK/);
   } finally { db.close(); }
 });
 
@@ -124,7 +134,7 @@ it("accepts strict v1 host events via stdin, hashes identifiers and prefers host
   recordUsageRequests(home, [native, { ...native, source: "acp" }]);
   expect(view()).toMatchObject({ tokens: 7, costs: [{ amount: 0.5, currency: "USD", costProvenance: "reported" }] });
   expect(JSON.stringify(readUsageLedger(home))).not.toContain("private-");
-  for (const patch of [{ schemaVersion: 2 }, { totalTokens: -1 }, { costAmount: 12 }, { prompt: "secret" }, { observedAt: "today" }, { model: "/private/path" }]) {
+  for (const patch of [{ schemaVersion: 3 }, { totalTokens: -1 }, { costAmount: 12 }, { prompt: "secret" }, { observedAt: "today" }, { model: "/private/path" }]) {
     expect(() => ingestHostUsage(home, () => JSON.stringify({ ...event, ...patch }))).toThrow(/schemaVersion/);
   }
 });
@@ -405,5 +415,62 @@ it("separates lifetime cost from consecutive attempts and tests overlap at the r
     expect(read()?.shared).toBe(true);
     db.exec("DROP TABLE attempt_presence");
     expect(read()).toMatchObject({ tokens: 7, shared: false });
+  } finally { db.close(); }
+});
+
+it("accepts optional v2 host attribution and preserves it across legacy replays", () => {
+  ingestHostUsage(home, () => JSON.stringify(event));
+  expect(readUsageLedger(home).requests[0]).toMatchObject({ providerId: null, accountId: null, workspaceSlug: null });
+  const binding = { providerId: "openai", accountId: "team", workspaceSlug: "repo" };
+  ingestHostUsage(home, () => JSON.stringify({ ...event, schemaVersion: 2, ...binding }));
+  ingestHostUsage(home, () => JSON.stringify({ ...event, observedAt: stamp(2) }));
+  ingestHostUsage(home, () => JSON.stringify({ ...event, schemaVersion: 2, requestId: "other" }));
+  expect(readUsageLedger(home).requests).toMatchObject([{ accountId: null }, binding]);
+  expect(() => ingestHostUsage(home, () => JSON.stringify({ ...event, schemaVersion: 2, accountId: "private@example.com" }))).toThrow(/schemaVersion/);
+});
+
+it("binds native and ACP requests only to matching local attempts at observation time", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(stamp(2)));
+  const db = new DatabaseSync(join(home, "hub.db"));
+  try {
+    migrateHub(db);
+    const add = db.prepare("INSERT INTO attempt_presence(workspace,attempt_id,provider,account_ref,session_refs,started_at,ended_at) VALUES (?,?,?,?,?,?,?)");
+    const refs = JSON.stringify([sessionRef, sessionRefOf("codex", sessionId), sessionRefOf("other", sessionId)]);
+    add.run("repo", "1", "provider", "seat", refs, stamp(0), stamp(4));
+    add.run("other", "2", "provider", "other", refs, stamp(3), null);
+  } finally { db.close(); }
+  fixture(projects, "main.jsonl", assistant(1), assistant(3, "shared"));
+  fixture(".codex/sessions", "rollout-a.jsonl", meta(sessionId), explicit);
+  collect();
+  recordAcpUsage(home, "other", sessionRefOf("other", sessionId), { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }, { requestId });
+  const rows = readUsageLedger(home).requests;
+  expect(rows).toHaveLength(4);
+  for (const row of rows.slice(0, 3)) expect(row).toMatchObject({ workspaceSlug: "repo", providerId: "provider", accountId: "seat" });
+  expect(rows[3]).toMatchObject({ workspaceSlug: null, accountId: null });
+});
+
+it("uses explicit directory bindings without rewriting a captured account when a home is rebound", () => {
+  bindBudgetSource(home, { source: "claude_code_statusline", account: "design", configDir: join(home, ".claude") });
+  const codex = { source: "codex_rollout" as const, codexHome: join(home, ".codex") };
+  bindBudgetSource(home, { ...codex, account: "engineering" });
+  fixture(projects, "main.jsonl", assistant(1));
+  fixture(".codex/sessions", "rollout-a.jsonl", meta(sessionId), explicit);
+  collect();
+  const expected = [{ providerId: "anthropic", accountId: "design" }, { providerId: "openai", accountId: "engineering" }];
+  expect(readUsageLedger(home).requests).toMatchObject(expected);
+  bindBudgetSource(home, { ...codex, account: "other" });
+  collect();
+  expect(readUsageLedger(home).requests).toMatchObject(expected);
+});
+
+it("can read an existing v11 ledger before the first writable hub open", () => {
+  const db = new DatabaseSync(join(home, "hub.db"));
+  try {
+    for (const migration of HUB_TARGET.migrations.slice(0, 11)) migration.up(db);
+    db.prepare("INSERT INTO usage_requests(request_key,harness,session_ref,observed_at,source,total_tokens) VALUES (?,?,?,?,?,?)")
+      .run("a".repeat(64), "claude_code", sessionRef, stamp(1), "host", 15);
+    expect(readUsageLedger(home).requests).toMatchObject([{ totalTokens: 15 }]);
+    expect(db.prepare("SELECT 1 FROM pragma_table_info('usage_requests') WHERE name='account_id'").get()).toBeUndefined();
   } finally { db.close(); }
 });

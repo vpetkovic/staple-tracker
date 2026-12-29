@@ -2,7 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../../../config/atomic.js";
 import { readConfig } from "../../../config/file.js";
-import { claudeConfigDir, expandHomePath } from "../bindings.js";
+import { claudeBindingFor, claudeConfigDir, expandHomePath } from "../bindings.js";
 import { isKnownBinding } from "../config.js";
 import { scanClaudeTranscript } from "../sources/claude-transcript.js";
 import { recordUsageRequests, recordUsageSessionCosts } from "../usage-ledger.js";
@@ -25,7 +25,7 @@ export function collectClaudeTranscripts(home: string, options: CollectOptions =
     for (const binding of config.bindings.filter(isKnownBinding)) {
       if (binding.source === "claude_code_statusline") roots.add(expandHomePath(binding.configDir));
     }
-    const changed: Array<{ path: string; key: string; entry: FileCursor }> = [];
+    const changed: Array<{ path: string; root: string; key: string; entry: FileCursor }> = [];
     for (const root of roots) {
       for (const path of jsonlFiles(join(root, "projects"))) {
         const key = fileKey(path);
@@ -35,16 +35,16 @@ export function collectClaudeTranscripts(home: string, options: CollectOptions =
         try { stat = statSync(path); } catch { continue; }
         summary.scanned++;
         if (prior?.size === stat.size && prior.mtimeMs === stat.mtimeMs) continue;
-        changed.push({ path, key, entry: { size: stat.size, mtimeMs: stat.mtimeMs } });
+        changed.push({ path, root, key, entry: { size: stat.size, mtimeMs: stat.mtimeMs } });
       }
     }
     summary.changed = changed.length;
     changed.sort((a, b) => b.entry.mtimeMs - a.entry.mtimeMs);
-    for (const { path, key, entry } of changed.slice(0, options.maxFiles ?? DEFAULT_MAX_FILES)) {
+    for (const { path, root, key, entry } of changed.slice(0, options.maxFiles ?? DEFAULT_MAX_FILES)) {
       try {
         const offset = resumeOffset(path, previous[key], entry.size) ?? 0;
         const scan = scanClaudeTranscript(path, offset, new Date(entry.mtimeMs).toISOString());
-        if (!recordUsageRequests(home, scan.requests) || !recordUsageSessionCosts(home, scan.sessionCosts)) {
+        if (!recordUsageRequests(home, scan.requests, undefined, claudeBindingFor(config, root)) || !recordUsageSessionCosts(home, scan.sessionCosts)) {
           summary.failed++;
           continue;
         }

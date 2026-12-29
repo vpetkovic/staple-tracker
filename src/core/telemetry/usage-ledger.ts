@@ -6,6 +6,8 @@ import { readConfig } from "../../config/file.js";
 import { tx } from "../db.js";
 import { Hub } from "../hub.js";
 import { openSqlite } from "../sqlite.js";
+import { attributeRequest, usageBindings, type UsageAttribution } from "./usage-attribution.js";
+import type { KnownBinding } from "./config.js";
 import { HARNESS_PATTERN } from "./formats.js";
 
 export const sourcePriority = { host: 3, acp: 2, claude_transcript: 1, codex_rollout: 1 };
@@ -26,7 +28,7 @@ export interface TokenCounts {
   reasoningTokens: number | null;
   totalTokens: number | null;
 }
-export interface UsageRequest extends Observation, TokenCounts {
+export interface UsageRequest extends Observation, TokenCounts, UsageAttribution {
   requestKey: string;
   /** Counts may come from a different source than the winning price. */
   tokenSource?: Observation["source"] | "codex_cumulative" | null;
@@ -74,10 +76,13 @@ function write(home: string, apply: (db: DatabaseSync) => void): boolean {
   }
 }
 
-const requestColumns = `request_key AS requestKey, harness, session_ref AS sessionRef, observed_at AS observedAt,
+const measurementColumns = `request_key AS requestKey, harness, session_ref AS sessionRef, observed_at AS observedAt,
   model, input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens,
   output_tokens AS outputTokens, reasoning_tokens AS reasoningTokens, total_tokens AS totalTokens,
   source, token_source AS tokenSource, cost_amount AS costAmount, cost_currency AS costCurrency, cost_provenance AS costProvenance`;
+
+export const requestColumns = `${measurementColumns},
+  provider_id AS providerId, account_id AS accountId, workspace_slug AS workspaceSlug`;
 
 function larger(a: number | null, b: number | null) {
   return a === null ? b : b === null ? a : Math.max(a, b);
@@ -118,8 +123,14 @@ function merge(previous: UsageRequest, next: UsageRequest): UsageRequest {
   const counts = tokenPriority(winner) === tokenPriority(other) ? mergeCounts(previous, next) : tokens;
   // Keep the original attribution even when a copied message is re-stamped by a fork.
   const owner = same && previous.sessionRef !== next.sessionRef ? previous : winner;
+  const fallback = previous.sessionRef === next.sessionRef ? other : owner;
+  const compatible = (!owner.providerId || owner.providerId === fallback.providerId) &&
+    (!owner.accountId || owner.accountId === fallback.accountId);
   return {
     ...winner, sessionRef: owner.sessionRef, observedAt: owner.observedAt, model: winner.model ?? other.model,
+    providerId: owner.providerId ?? (compatible ? fallback.providerId : null),
+    accountId: owner.accountId ?? (compatible ? fallback.accountId : null),
+    workspaceSlug: owner.workspaceSlug ?? fallback.workspaceSlug,
     tokenSource: tokens.tokenSource ?? tokens.source,
     inputTokens: counts.inputTokens, outputTokens: counts.outputTokens, cacheReadTokens: counts.cacheReadTokens,
     cacheWriteTokens: counts.cacheWriteTokens, reasoningTokens: counts.reasoningTokens, totalTokens: counts.totalTokens,
@@ -131,25 +142,41 @@ function assertIdentity(row: Observation) {
   if (!HARNESS_PATTERN.test(row.harness) || !/^[a-f0-9]{16}$/.test(row.sessionRef)) throw new Error("Invalid usage identity");
 }
 
-export function recordUsageRequests(home: string, rows: readonly UsageRequest[], replaceCodexSession?: string): boolean {
+export function recordUsageRequests(home: string, rows: readonly UsageRequest[], replaceCodexSession?: string, directory?: KnownBinding | null): boolean {
   if (!rows.length) return true;
   return write(home, db => {
     // Rebuild a rewritten rollout atomically, preserving any authoritative host corrections.
-    if (replaceCodexSession) db.prepare("DELETE FROM usage_requests WHERE session_ref=? AND source='codex_rollout'").run(replaceCodexSession);
+    const prior = new Map<string, UsageAttribution>();
+    if (replaceCodexSession) {
+      const removed = db.prepare(`DELETE FROM usage_requests WHERE session_ref=? AND source='codex_rollout'
+        RETURNING request_key AS requestKey, provider_id AS providerId, account_id AS accountId, workspace_slug AS workspaceSlug`);
+      for (const old of removed.all(replaceCodexSession) as unknown as (UsageAttribution & { requestKey: string })[]) {
+        prior.set(old.requestKey, old);
+      }
+    }
+    const bindings = usageBindings(db, [...new Set(rows.map(r => r.sessionRef))]);
     const get = db.prepare(`SELECT ${requestColumns} FROM usage_requests WHERE request_key = ?`);
     const put = db.prepare(`INSERT OR REPLACE INTO usage_requests
       (request_key, harness, session_ref, observed_at, model, input_tokens, cache_read_tokens, cache_write_tokens,
-       output_tokens, reasoning_tokens, total_tokens, source, token_source, cost_amount, cost_currency, cost_provenance)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+       output_tokens, reasoning_tokens, total_tokens, source, token_source, cost_amount, cost_currency, cost_provenance,
+       provider_id, account_id, workspace_slug)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const row of rows) {
       assertIdentity(row);
       if (!/^[a-f0-9]{64}$/.test(row.requestKey)) throw new Error("Invalid usage request digest");
       const existing = get.get(row.requestKey) as unknown as UsageRequest | undefined;
-      const r = existing ? merge(existing, row) : row;
+      const merged = existing ? merge(existing, row) : { ...row, ...prior.get(row.requestKey) };
+      const attempts = bindings.get(merged.sessionRef) ?? [];
+      const r = attributeRequest(merged, attempts);
+      if (directory && !r.accountId && !r.providerId && r.sessionRef === row.sessionRef &&
+          !attempts.some(a => a.accountId || a.providerId)) {
+        r.providerId = directory.provider;
+        r.accountId = directory.accountRef;
+      }
       put.run(r.requestKey, r.harness, r.sessionRef, r.observedAt, usageModel(r.model), r.inputTokens, r.cacheReadTokens,
         r.cacheWriteTokens, r.outputTokens, r.reasoningTokens, r.totalTokens, r.source,
         hasTokens(r) && r.tokenSource !== r.source ? r.tokenSource ?? null : null, r.costAmount ?? null,
-        r.costCurrency ?? null, r.costProvenance ?? null);
+        r.costCurrency ?? null, r.costProvenance ?? null, r.providerId ?? null, r.accountId ?? null, r.workspaceSlug ?? null);
     }
   });
 }
@@ -185,6 +212,9 @@ export function readUsageLedger(home: string, filter: { sinceIso?: string; until
     if (filter.sessionRefs?.length === 0 || !existsSync(path) || !readConfig(home).config.telemetry.budgetCapture) return empty;
     const db = openSqlite(path, { readOnly: true });
     try {
+      // Reads never migrate the user's hub. Older ledgers still have all of the measurements.
+      const columns = db.prepare("SELECT 1 FROM pragma_table_info('usage_requests') WHERE name='account_id'").get()
+        ? requestColumns : measurementColumns;
       const where: string[] = [];
       const params: string[] = [];
       if (filter.sessionRefs) { where.push("session_ref IN (SELECT value FROM json_each(?))"); params.push(JSON.stringify(filter.sessionRefs)); }
@@ -193,7 +223,7 @@ export function readUsageLedger(home: string, filter: { sinceIso?: string; until
       if (filter.sinceIso) { where.push("observed_at >= ?"); params.push(filter.sinceIso); }
       if (filter.untilIso) { where.push("observed_at <= ?"); params.push(filter.untilIso); }
       return {
-        requests: db.prepare(`SELECT ${requestColumns} FROM usage_requests ${suffix()}`).all(...params) as unknown as UsageRequest[],
+        requests: db.prepare(`SELECT ${columns} FROM usage_requests ${suffix()}`).all(...params) as unknown as UsageRequest[],
         sessionCosts: db.prepare(`SELECT harness, session_ref AS sessionRef, source, currency, observed_at AS observedAt,
           cost_amount AS costAmount, cost_provenance AS costProvenance FROM usage_session_costs ${costFilter?.sql ?? suffix()}`).all(...(costFilter?.params ?? params)) as unknown as UsageSessionCost[],
       };
