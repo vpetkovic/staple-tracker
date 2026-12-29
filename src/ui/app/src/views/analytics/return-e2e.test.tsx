@@ -21,6 +21,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { formatMoney, formatMultiple, formatPercent } from "@/components/analytics/format";
 import type { CostModelResponse, CostModelWrite, RoiResponse, RoiTicketsResponse } from "@/lib/analytics-api";
+import { AccountLinks, MonthlyInvoice } from "./BillingSetup";
+import { Hub } from "../../../../../core/hub.ts";
+import { setBudgetCapture } from "../../../../../core/telemetry/budget-config.ts";
 import { setClock } from "../../../../../core/types.ts";
 import { initWorkspace } from "../../../../../core/workspace.ts";
 import { startUiServer, type UiHandle } from "../../../../server.ts";
@@ -219,7 +222,7 @@ describe("A company", () => {
     expect(roi.caveats.map((caveat) => caveat.code)).toContain("no_ai_spend");
     const html = page(roi, await modelOf());
     expect(text(section(html, 'data-notice="no_ai_spend"'))).toContain("AI spend is unknown");
-    expect(roi.planned.returnOnTotalCost).toBeGreaterThan(1);
+    expect(roi.planned.returnOnTotalCost).toBeNull();
     expect(html).not.toContain("Paid for itself");
     expect(html).not.toContain("Saved against hiring");
     expect(text(section(html, 'data-role-row="person"'))).toContain("Employee time, directing the agents");
@@ -391,4 +394,52 @@ describe("where it is saved", () => {
     expect(homeWords({ ...model.home, synced: true })).toBe(`Saved with ${model.home.slug}, and it follows you to your other devices.`);
     expect((await roiOf()).caveats).toContainEqual({ code: "home_not_synced", count: 1, of: null });
   });
+});
+
+it("shows the same monthly reconciliation, local evidence and subscription comparison as the saved model", async () => {
+  const ledger = Hub.openAt(home);
+  try {
+    setBudgetCapture(home, true);
+    for (const [id, amount, mode] of [["bill", 6, "pay_as_you_go"], ["seat", 10, "subscription"]] as const) {
+      ledger.db.prepare(`INSERT INTO usage_requests(request_key,harness,session_ref,observed_at,source,total_tokens,
+        cost_amount,cost_currency,cost_provenance,provider_id,account_id,workspace_slug)
+        VALUES (?,'codex',?,'2026-09-03T12:00:00.000Z','host',10,?,'USD','reported','openai',?,'alpha')`).run(id, id, amount, id);
+      ledger.db.prepare(`INSERT INTO analytics_account_mappings
+        (discovered_key, provider_id, account_id, cost_account_id, billing_mode, updated_at)
+        VALUES (?,'openai',?,?,?,'2026-09-01T12:00:00Z')`).run("openai:" + id, id, "stable-" + id, mode);
+    }
+    let model = (await modelOf()).model;
+    model = (await save(costEdits.entryAdd(model, null, "api", "metered", "2026-09"))).model;
+    model = (await save(costEdits.entry(model, "metered", { accountIds: ["stable-bill"], costSource: "automatic" }))).model;
+    model = (await save(costEdits.entryAdd(model, null, "subscription", "seat", "2026-09"))).model;
+    model = (await save(costEdits.entry(model, "seat", { accountIds: ["stable-seat"], monthlyAmount: 60 }))).model;
+    const captured = await roiOf();
+    const visible = text(page(captured, await modelOf()));
+    for (const word of ["Hiring equivalent", "AI expenditure", "Cost per completion", "Subscription Performance",
+      "Where the money went", "Reported", "This computer", "Difference against API prices −$4.00"]) expect(visible).toContain(word);
+    const bill = model.company.entries.find(entry => entry.id === "metered")!;
+    model = (await save(costEdits.invoice(model, bill, "2026-09", 9.5))).model;
+    const saved = await save(costEdits.directorRate(model, 1));
+    const roi = await roiOf();
+    expect(roi.expenditure.apiCost).toBe(9.5);
+    expect(roi.planned.aiCost).toBe(23.5);
+    expect(text(page(roi, saved))).toContain("Invoice");
+    const cost = costApi(saved);
+    const entry = saved.model.company.entries.find(item => item.id === bill.id)!;
+    const line = roi.expenditure.entries.find(item => item.id === bill.id)!;
+    const form = text(renderToStaticMarkup(<MonthlyInvoice cost={cost} entry={entry} month="2026-09" line={line} />));
+    for (const word of ["Automatic", "Manual", "Captured charges$6.00", "Invoice total", "Difference$3.50", "Counted in Return$9.50"]) expect(form).toContain(word);
+    const accounts = [{ accountId: "bill", providerId: "openai", label: "Team", aliases: ["alias"],
+      billingMode: "pay_as_you_go" as const, costAccountId: "stable-bill", discoveredKey: "openai:bill" }];
+    const links = text(renderToStaticMarkup(<AccountLinks accounts={accounts} cost={cost} entries={[entry]} />));
+    for (const word of ["2 sign-ins", "Pay as you go", "Subscription", "Free / included", "Unclassified"]) expect(links).toContain(word);
+    await save(costEdits.invoice(saved.model, entry, "2026-09", null));
+    expect((await roiOf()).expenditure.apiCost).toBe(6);
+    ledger.db.exec("DELETE FROM analytics_account_mappings");
+    const unresolved = await roiOf();
+    expect(unresolved.planned.spendStatus).toBe("unknown");
+    expect(page(unresolved, await modelOf())).not.toContain("Paid for itself");
+  } finally {
+    ledger.close();
+  }
 });

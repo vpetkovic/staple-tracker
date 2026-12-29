@@ -101,7 +101,7 @@ export function RolePageView({ role, view, cost, tickets, onBack, onSetup, onOpe
   const recognized = recognitionOf(model, role.roleId);
   const rate = `${view.sign}${formatNumber(role.rate)}`;
   const other = tickets.data?.otherAgentHours ?? 0;
-  const lineSum = (line: RoleView["aiLines"][number]) => `${planWords(line, view.sign)}, in this period${!view.hub && role.share < 1 ? shareWords(role.share, "this role's agent time") : ""}: ${money(line.cost)}`;
+  const lineSum = (line: RoleView["aiLines"][number]) => `${planWords(line, view.sign)}, in this period${!line.billingDetail && !view.hub && role.share < 1 ? shareWords(role.share, "this role's agent time") : ""}: ${money(line.cost)}`;
   return (
     <div className="flex flex-col gap-4" data-role-page={role.roleId}>
       <div className="flex flex-wrap items-center justify-between gap-2">

@@ -223,3 +223,13 @@ it("inherits workspaceSlug from an unbound attempt when a request already carrie
     costAccountId: "api", workspaceSlug: "my-repo", costs: [{ amount: 3 }],
   }]);
 });
+
+it("uses the same request price in the invoice month and the requested days", () => {
+  request("s", start, { account: "team" });
+  request("s", late, { account: "team" });
+  const priceRequest = vi.fn(() => ({ amount: 4, currency: "USD" }));
+  const usage = readAnalyticsUsage(hub.db, { ...window, to: "2026-12-07" }, { billingMonths: new Set(["2026-12"]), priceRequest });
+  expect(usage.coverage).toMatchObject({ capturedRequests: 1, pricedRequests: 1 });
+  expect(usage.billingGroups).toHaveLength(2);
+  expect(priceRequest).toHaveBeenCalledTimes(2);
+});

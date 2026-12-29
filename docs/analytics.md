@@ -93,10 +93,27 @@ estimates.
 
 **Role by role** shows hiring value and assigned bills. An idle role adds no
 hiring value. Its paid seats still count in full in the hub’s AI spend.
-Workspace shares follow each role’s agent hours, or its completed tickets when
-it has no hours. Shared bills and directing time use the same rule across all
-roles. Bills without activity to allocate them stay on the hub. For the same
-dates, workspace AI costs plus this unallocated amount equal hub AI spend.
+A metered charge follows its request to the workspace that used it. A linked
+subscription can split its fee by each workspace’s share of that account’s
+priced usage. Otherwise, bills follow the assigned role’s agent hours, then
+its completed tickets when it has no hours. Shared bills and directing time
+use activity across the team. Unattributed requests and bills with no activity
+stay unallocated. For the same dates, workspace AI costs plus the unallocated
+balance equal hub AI expenditure.
+
+**Subscription Performance** divides the estimated API price of covered
+requests by subscription fees. For example, $60 of usage on a $100 plan is
+0.6×, with a difference against API prices of −$40. Pay-as-you-go requests
+are excluded. The comparison affects neither hiring value nor cash cost.
+It needs priced usage and a positive fee.
+
+Open **Where the money went** to see each bill by month. **Invoice** marks
+a reconciled bill, **Reported** a provider charge, **Estimated** a calculated
+price, **Manual** an entered amount and **Assumed** a preset. **This computer**
+identifies local evidence. **Partial** flags gaps. The coverage details show
+priced and captured requests, unclassified or unlinked usage, foreign amounts,
+unmatched sessions and lifetime snapshots excluded from the period. Return,
+Overview and Wrapped hide return multiples when expenditure is unknown.
 
 Open a role for its page: the four figures with where each comes from, the
 tickets it caught with why (the 200 with the most agent time when there are
@@ -144,8 +161,8 @@ Partial months use the fraction of calendar days selected.
 
 A new expense starts in the last month of the selected period. **From** and
 **To** are inclusive months. Leave **To** blank for an ongoing bill, or set
-both to the same month for a one-off charge. Staple prorates each monthly
-amount by calendar day and multiplies subscriptions by their seat count.
+both to the same month for a one-off charge. Staple prorates monthly fees
+by calendar day and multiplies subscriptions by their seat count.
 
 The **Just me** profile suggests a $200 subscription. Accept the price,
 customize it or remove it. An empty profile has unknown AI spend until you
@@ -153,9 +170,38 @@ confirm a free setup. Adding an expense clears that confirmation. Return
 withholds a verdict while spend is unknown or assumed. Existing saved
 profiles retain their amounts and dates.
 
-An **API bill** is the monthly figure on your provider's invoice. The tokens and cost
-on the [Usage](budget-and-estimates.md#7-see-what-agents-used) page cover this
-computer only and are often estimates, so the Return lens does not read them.
+### AI Accounts and monthly invoices
+
+In **AI Accounts**, choose the billing month and classify each sign-in found
+by [Usage](budget-and-estimates.md#7-see-what-agents-used).
+
+- **Subscription** links usage to a plan. Set the fee, quantity and dates
+  on the plan. Choose **Priced usage** or **Agent hours** for allocation.
+- **Pay as you go** links usage to an API bill. Add a bill below if needed.
+- **Free / included** confirms no additional expense for that usage.
+- **Unclassified** leaves the expense unresolved.
+
+Duplicate sign-ins appear together. Link accounts on one bill to the same
+entry. Sign-in mappings stay on this computer. The setup stores stable bill
+identifiers, so another computer can link its own sign-ins to the same bills.
+If you stopped paying, set the last month on each old bill and confirm free
+months without removing your history.
+
+**Manual** uses the monthly amount you enter and works without capture.
+Existing bills keep that behavior. **Automatic** uses eligible charges
+captured on this computer. If pricing is incomplete, a positive monthly
+fallback replaces the entire month’s capture. Without a fallback, missing
+prices can leave spend unknown. Foreign charges stay separate. Enter an
+invoice converted to your profile currency to reconcile them.
+
+**Monthly invoice** compares captured charges with the invoice total and
+shows the difference and the amount counted in Return across all workspaces.
+The invoice replaces the month’s charges or fallback, even when the invoice
+is zero. Clear it to resume the previous method. An invoice syncs with your
+setup. For part of a month, Staple uses the share of captured daily spend
+when all captured requests on the bill have comparable daily prices and
+their total is positive. Otherwise it uses the share of calendar days.
+The breakdown shows which method applied.
 
 Changes are saved as you make them. The setup is kept in one workspace, named at
 the foot of the dialog, and covers every workspace on this computer. If that
@@ -229,7 +275,7 @@ less than zero, and the widget says how many were affected.
   change.
 - **Your time is your figure.** Directing hours come from your monthly
   entries or the daily estimate for months without one.
-- **AI spend is what you enter.** staple reads no invoices, and this page prices no tokens.
+- **Capture is local.** Reconcile monthly bills to include spending on other computers.
 - **The model is often not logged.** Work is grouped by the model each session
   reported. A session that reported only its tool is shown under the tool
   (*Claude, model not logged*), and one that reported neither as *No model

@@ -336,6 +336,13 @@ describe("Wrapped SQLite readers", () => {
     const model = readCostModel([], null);
     const result = readWrapped({ scope, hub: all, query: { ...query, edition: "workspace" }, model });
     const roi = readRoi({ scope, hub: all, query: { ...query, from: "2024-01-01", to: "2024-12-31" }, model });
+    expect(result.roi?.expenditure).toEqual(roi.expenditure);
+    const unknown = readWrapped({ scope, hub: all, query, model: { ...model, model: {
+      ...model.model, scenario: { ...model.model.scenario, mode: "company" },
+      company: { ...model.model.company, director: { ...model.model.company.director, monthlyHours: { "2024-01": 10 } } },
+    } } });
+    expect(unknown.roi?.planned.totalCost).toBeGreaterThan(0);
+    expect(unknown.roi?.planned).toMatchObject({ spendStatus: "unknown", returnOnTotalCost: null, roiPercent: null });
     expect(result.roi?.planned).toEqual(roi.planned);
     expect(result.roi?.measured).toEqual(roi.measured);
     expect(result.shareOfHub).toEqual({ rank: 1, of: 2, doneShare: 0.5, agentHoursShare: null, hubDone: 2, hubAgentHours: 0 });

@@ -23,6 +23,8 @@ import { useId, useState, type ReactNode } from "react";
 import { formatEffortHours, formatMoney } from "@/components/analytics/format";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { AiSpendEntryValue, CostRole, ProfileId } from "@/lib/analytics-api";
+import type { AuthError } from "@/lib/api";
+import { BillingSetup } from "./BillingSetup";
 import { useReturnFocus } from "@/lib/return-focus";
 import { cn } from "@/lib/utils";
 import { costEdits, moveHome, newId, resetProfiles } from "./cost-edits";
@@ -34,7 +36,7 @@ export const SCENARIOS: readonly { id: ProfileId; label: string }[] = [
   { id: "company", label: "A company" },
 ];
 
-export function CostSetupDialog({ open, onOpenChange, view, cost }: { open: boolean; onOpenChange: (open: boolean) => void; view: ReturnView; cost: CostApi }) {
+export function CostSetupDialog({ open, onOpenChange, view, cost, onAuthError }: { onAuthError: (error: AuthError) => void; open: boolean; onOpenChange: (open: boolean) => void; view: ReturnView; cost: CostApi }) {
   const model = cost.model;
   const mode = model.scenario.mode;
   const returnFocus = useReturnFocus(open);
@@ -44,14 +46,12 @@ export function CostSetupDialog({ open, onOpenChange, view, cost }: { open: bool
   const solo = mode === "solo";
   const profile = activeProfile(model);
   const sign = currencySymbol(model.scenario.currency);
-  const money = (value: number) => formatMoney(value, sign);
   const known = new Set(model.roles.roles.map((role) => role.id));
   const shared = profile.entries.filter((entry) => entry.roleId === null || !known.has(entry.roleId));
   const month = view.period.to.slice(0, 7);
   const actual = profile.director.monthlyHours?.[month];
   const actualProblem = cost.problem(`director.monthlyHours.${month}`);
   const actualProblemId = useId();
-  const monthly = profile.entries.filter((entry) => entry.from <= month && (!entry.to || entry.to >= month)).reduce((sum, entry) => sum + monthlyOf(entry), 0);
   const lineOf = (roleId: string) => view.all.find((role) => role.roleId === roleId);
   const found = model.roles.roles.filter((role) => lineOf(role.id)?.present);
   const missing = model.roles.roles.filter((role) => !lineOf(role.id)?.present);
@@ -127,13 +127,9 @@ export function CostSetupDialog({ open, onOpenChange, view, cost }: { open: bool
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <AddButton onClick={() => cost.apply(costEdits.roleAdd(model, newId("role")))}>Recognize another role</AddButton>
-        <p className="text-body">
-          <span className="text-muted-foreground">AI spend for {monthWords(month)} </span>
-          <span className="font-semibold tabular-nums" data-ai-monthly>{monthly || profile.spendConfirmedFree ? money(monthly) : "Unknown"}</span>
-        </p>
       </div>
       <p className="text-label text-pretty text-muted-foreground">
-        Which tickets belong to a role is set on the role&apos;s own page (kinds of agent work, labels, title words, agent names), where you can see what it caught. Removing a role gives its kinds of work to {model.roles.roles.find((role) => role.id === home)?.title ?? "the engineering role"}. Enter the monthly charge from your provider’s invoice for an API bill.
+        Which tickets belong to a role is set on the role&apos;s own page (kinds of agent work, labels, title words, agent names), where you can see what it caught. Removing a role gives its kinds of work to {model.roles.roles.find((role) => role.id === home)?.title ?? "the engineering role"}. Use AI Accounts for one month’s invoice. The amount below applies to every active month.
       </p>
     </Section>
   );
@@ -190,10 +186,11 @@ export function CostSetupDialog({ open, onOpenChange, view, cost }: { open: bool
             </div>
             <p className="text-label text-muted-foreground">Enter the whole month’s hours across all workspaces. Partial months are prorated by day. Leave blank to use hours per active day.</p>
           </Section>
-          {profile.entries.length === 0 ? (
+          {open && <BillingSetup key={mode} cost={cost} initialMonth={month} tz={view.tz} onAuthError={onAuthError} />}
+          {profile.entries.every(entry => entry.to !== null) ? (
             <label className="flex items-center gap-2 text-body">
               <input type="checkbox" checked={profile.spendConfirmedFree ?? false} onChange={(event) => cost.apply(costEdits.confirmFree(model, event.target.checked))} />
-              Confirm {sign}0 / free setup{!profile.spendConfirmedFree ? " (spend is unknown until confirmed)" : ""}
+              Confirm {sign}0 / free setup for months without bills{!profile.spendConfirmedFree ? " (spend is unknown until confirmed)" : ""}
             </label>
           ) : null}
           {solo ? [plans, team] : [team, plans]}
@@ -316,9 +313,9 @@ function SpendLines({ heading, empty, entries, roleId, cost, sign, month, quiet 
               <li key={entry.id} className="flex flex-col gap-1" data-spend-line={entry.kind} data-entry={entry.id}>
                 <div className="grid grid-cols-[minmax(0,1fr)_6.5rem_4.25rem_4.75rem_1.5rem] items-center gap-2 max-sm:grid-cols-[minmax(0,1fr)_4.25rem_1.5rem]">
                   <TextField label={entry.kind === "api" ? "What this API bill is" : "What this subscription is"} value={entry.label} onCommit={(label) => cost.apply(costEdits.entry(model, entry.id, { label }))} className="w-full max-sm:col-span-3" />
-                  <AmountField hideLabel label={entry.kind === "api" ? `${entry.label}, the bill a month` : `${entry.label}, price of one a month`} prefix={sign} suffix="/mo" max={100_000_000} value={entry.monthlyAmount} onCommit={(monthlyAmount) => cost.apply(costEdits.entry(model, entry.id, { monthlyAmount }))} />
+                  <AmountField hideLabel label={entry.kind === "api" ? `${entry.label}, ${entry.costSource === "automatic" ? "monthly fallback" : "the bill a month"}` : `${entry.label}, price of one a month`} prefix={sign} suffix="/mo" max={100_000_000} value={entry.monthlyAmount} onCommit={(monthlyAmount) => cost.apply(costEdits.entry(model, entry.id, { monthlyAmount }))} />
                   {entry.kind === "api" ? (
-                    <span className="text-center text-label text-muted-foreground">API bill</span>
+                    <span className="text-center text-label text-muted-foreground">{entry.costSource === "automatic" ? "Fallback" : "API bill"}</span>
                   ) : (
                     <AmountField hideLabel label={`${entry.label}, how many`} prefix="×" max={100000} value={entry.quantity ?? 1} onCommit={(quantity) => cost.apply(costEdits.entry(model, entry.id, { quantity: Math.round(quantity) }))} />
                   )}
@@ -331,6 +328,10 @@ function SpendLines({ heading, empty, entries, roleId, cost, sign, month, quiet 
                   <MonthField label="From" value={entry.from} max={entry.to ?? undefined} onCommit={(from) => { if (from) cost.apply(costEdits.entry(model, entry.id, { from })); }} />
                   <MonthField optional label="To (blank for ongoing)" value={entry.to} min={entry.from} onCommit={(to) => cost.apply(costEdits.entry(model, entry.id, { to }))} />
                 </div>
+                {entry.kind === "subscription" && !!entry.accountIds?.length &&
+                  <Segmented label={`Allocate ${entry.label} by`} value={entry.allocation ?? "usage"}
+                    options={[{ id: "usage", label: "Priced usage" }, { id: "agent_hours", label: "Agent hours" }]}
+                    onChange={allocation => cost.apply(costEdits.entry(model, entry.id, { allocation }))} />}
                 {dates ? <p className="text-label text-muted-foreground" data-entry-dates>Counted {dates}.</p> : null}
                 {suggested ? (
                   <p className="text-label text-muted-foreground">

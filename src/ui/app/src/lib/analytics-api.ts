@@ -16,6 +16,7 @@ import type {
   DateKey,
   FlowFigureResponse,
   FlowsReport,
+  LocalBillingAccount,
   RoiResponse,
   RoiTicketsResponse,
   WrappedEdition,
@@ -97,4 +98,12 @@ export const saveCostModel = (write: CostModelWrite, scope?: string): Promise<Co
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ actor: "ui", ...write }),
+  });
+
+const accountPath = "/api/analytics/account-mappings";
+export const fetchBillingAccounts = () => apiRequest<{ accounts: LocalBillingAccount[] }>(accountPath);
+export const postBillingAccount = ({ providerId, accountId, billingMode, costAccountId }: LocalBillingAccount) =>
+  apiRequest<{ accounts: LocalBillingAccount[] }>(accountPath, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ providerId, accountId, billingMode, costAccountId }),
   });
