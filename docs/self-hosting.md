@@ -293,7 +293,7 @@ Only MinIO was tested. The other rows follow the providers' documentation.
 
 A server backup covers all repositories, device registrations and remote
 backups on this server. Keep it private and store a copy on another machine.
-For one workspace without a server, see **Back up a workspace to a file**.
+For one workspace without a server, see [Back up a workspace to a file](workspace-backup.md).
 A local export saves one unencrypted SQLite file with the attachment bytes
 on that computer. Check for missing bytes before relying on it. You can
 export while connected. File restore requires both the source and destination
