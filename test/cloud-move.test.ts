@@ -10,7 +10,10 @@ import type { NodeSqlite } from "../worker/src/adapters/node-sqlite.js";
 import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/cloud/backup.js";
 import { publishRegistry } from "../src/core/cloud/hub-registry-service.js";
 import { beginBootstrap } from "../src/core/cloud/sync-state.js";
-import { acquireLease, renewLease } from "../src/core/cloud/lease.js";
+import { AutoSyncScheduler } from "../src/core/cloud/auto-sync.js";
+import { fetchCapabilities } from "../src/core/cloud/client.js";
+import { parseEndpoint } from "../src/core/cloud/endpoint.js";
+import { acquireClaim, acquireLease, releaseClaim, renewLease } from "../src/core/cloud/lease.js";
 import { autoSyncStatePath, EMPTY_AUTO_SYNC_STATE, writeAutoSyncState } from "../src/core/cloud/auto-state.js";
 import { readWorkerStatus } from "../src/core/cloud/worker-status.js";
 import { Hub } from "../src/core/hub.js";
@@ -404,36 +407,103 @@ it("completes an interrupted manifest update on rerun without authenticating aga
   expect(destination.requests).toHaveLength(0);
 });
 
-it.each(["push", "heartbeat"])("a move cannot pass an in-flight %s in another process", async lane => {
-  const issue = workspace.store.createIssue({ title: "Held" });
+it.each([
+  ["push", "POST", "/ops"],
+  ["heartbeat", "POST", "/renew"],
+  ["acquireClaim", "POST", "/leases"],
+  ["releaseClaim", "DELETE", "/leases/"],
+  ["publishRegistry", "POST", "/ops"],
+  ["restoreFromBackup", "POST", "/restore"],
+  ["setBackupConsent", "PUT", "/backup"],
+  ["automatic sync", "GET", "/capabilities"],
+] as const)("a move cannot pass an in-flight %s in another process", async (lane, method, path) => {
+  const { store } = workspace;
+  const issue = store.createIssue({ title: "Held" });
   await sync();
-  if (lane === "heartbeat") await acquireLease(workspace.store.db, id, issue.id, "tester", { home });
+  const claim = () => acquireClaim(store, id, issue.id, "tester", { home });
+  if (lane === "heartbeat") await acquireLease(store.db, id, issue.id, "tester", { home });
+  if (lane === "releaseClaim") await claim();
+  const hub = lane === "publishRegistry" ? Hub.openAt(home) : null;
+  const target = hub ? hub.hubId() : id;
+  if (hub) connect(target);
+  const restore = lane === "restoreFromBackup" ? await cloudBackup() : null;
   await copyService();
   source.env.READ_ONLY = "0";
-  workspace.store.createIssue({ title: "Waiting" });
+  if (lane === "push") store.createIssue({ title: "Waiting" });
   let entered!: () => void, release!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
   const hold = new Promise<void>(resolve => { release = resolve; });
   source.hooks.respond = async req => {
-    if (req.method === "POST" && req.url.endsWith(lane === "push" ? "/ops" : "/renew")) {
+    if (req.method === method && req.url.includes(path)) {
       entered();
       await hold;
     }
     return undefined;
   };
-  const running = lane === "push" ? sync() : renewLease(workspace.store.db, id, issue.id, { home });
+  const run = {
+    push: sync,
+    heartbeat: () => renewLease(store.db, id, issue.id, { home }),
+    acquireClaim: claim,
+    releaseClaim: () => releaseClaim(store, id, issue.id, { home }),
+    publishRegistry: () => publishRegistry(hub!, home),
+    restoreFromBackup: () => restore!(),
+    setBackupConsent: () => setBackupConsent(home, id, true),
+    "automatic sync": () => new AutoSyncScheduler({
+      home,
+      // Hold discovery outside syncRepository's own guard. The scheduler must
+      // also protect the retry clock until it has recorded the outcome.
+      syncImpl: async (db, repositoryId, options) => {
+        await fetchCapabilities(parseEndpoint(readConnection(home, repositoryId)!.endpoint), options);
+        return syncRepository(db, repositoryId, options);
+      },
+    }).request({ db: store.db, repositoryId: id }, "session"),
+  };
+  const running = run[lane]();
   try {
     await Promise.race([started, running.then(() => { throw Error("Request never started"); })]);
-    expect((await move("--yes")).stderr).toMatch(/in progress|in use/);
-    expect(readConnection(home, id)?.endpoint).toBe(source.origin);
+    expect((await move("--yes", ...(hub ? ["--hub"] : []))).stderr).toMatch(/in progress|in use/);
+    expect(readConnection(home, target)?.endpoint).toBe(source.origin);
   } finally {
     release();
-    await running;
+    await running.finally(() => hub?.close());
   }
   if (lane === "push") {
     expect((await move("--yes")).stderr).toMatch(/behind/);
     expect(readConnection(home, id)?.endpoint).toBe(source.origin);
   }
+});
+
+it("a move cannot pass an in-flight setConsent in another process", async () => {
+  // The local consent change is synchronous. Pause it just before it replaces
+  // the connection, when it could overwrite a move with the previous address.
+  const preload = join(dir, "pause.mjs");
+  writeFileSync(preload, `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (String(to).endsWith(${JSON.stringify(id + ".json")})) {
+        fs.writeFileSync("ready", "");
+        const deadline = Date.now() + 10000;
+        while (!fs.existsSync("resume") && Date.now() < deadline)
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+      rename(from, to);
+    };
+    syncBuiltinESMExports();
+  `);
+  const running = runCliAtAsync(dir, ["cloud", "auto", "off", "--db", workspace.dbPath], {
+    STAPLE_HOME: home, NODE_OPTIONS: "--import=" + pathToFileURL(preload).href,
+  });
+  try {
+    await vi.waitFor(() => expect(existsSync(join(dir, "ready"))).toBe(true), { timeout: 5000 });
+    expect((await move("--yes")).stderr).toMatch(/in use/);
+  } finally {
+    writeFileSync(join(dir, "resume"), "");
+    const result = await running;
+    expect(result.status, result.stderr).toBe(0);
+  }
+  expect(readConnection(home, id)).toMatchObject({ endpoint: source.origin, auto: false });
 });
 
 it("carries a pending device report withdrawal to the copied registry", async () => {
