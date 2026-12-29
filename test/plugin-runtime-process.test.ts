@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -202,11 +202,37 @@ it("expires idle sessions, kills unresponsive children and clears their process 
   expect(await pid()).not.toBe(first);
 });
 
-it.each(["natural", "uncaught", "SIGTERM", "SIGKILL", "handled"])("launches from the package and leaves no child after %s host exit", async exit => {
+function packedPool() {
   const chunks = join(testPackageDir(), "chunks");
   const module = readdirSync(chunks).find(name => /^plugins-.*\.mjs$/.test(name))!;
+  return pathToFileURL(join(chunks, module)).href;
+}
+
+it.each(["crash", "noise", "crash-start"])("reports %s before a short-lived host exits", name => {
+  session.config = { trace, mode: name };
+  const source = `
+    const { PluginPool } = await import(${JSON.stringify(packedPool())});
+    const pool = new PluginPool({ home: process.env.STAPLE_HOME });
+    try {
+      await pool.request({ ...${JSON.stringify(session)}, isActive: () => true }, "command.run", ${JSON.stringify(command(name))});
+    } catch (error) {
+      await pool.dispose();
+      console.error(error.message);
+      process.exitCode = 2;
+    }
+  `;
+  const host = spawnSync(process.execPath, ["--input-type=module", "-e", source, "--", "--db", join(home, "scratch.db")], {
+    cwd: home, env: { STAPLE_HOME: home, HOME: home, PATH: process.env.PATH }, timeout: 3500, encoding: "utf8",
+  });
+  expect(host.status, host.stderr).toBe(2);
+  expect(host.stderr).toMatch(/Plugin acme.tools: (invalid protocol output|the process stopped)/);
+  expect(host.stderr).not.toContain("unsettled");
+  expect(gone(entries()[0].pid)).toBe(true);
+});
+
+it.each(["natural", "uncaught", "SIGTERM", "SIGKILL", "handled"])("launches from the package and leaves no child after %s host exit", async exit => {
   const source = [
-    'const { PluginPool } = await import(' + JSON.stringify(pathToFileURL(join(chunks, module)).href) + ');',
+    'const { PluginPool } = await import(' + JSON.stringify(packedPool()) + ');',
     'const pool = new PluginPool({ home: process.env.STAPLE_HOME });',
     'const result = await pool.request({ ...' + JSON.stringify(session) + ', isActive: () => true }, "command.run", ' +
       JSON.stringify(command("good")) + ');',
