@@ -12,9 +12,8 @@
  *   return             =  value ÷ cost
  *
  * Hours are counted two ways and never blended: MEASURED agent time and PLANNED effort (the
- * estimates on the finished tickets). On one workspace, a role's AI lines count for the role's
- * `share` and the shared lines and directing time for `basis.share`; the server applies both,
- * and the page prints them.
+ * estimates on the finished tickets). Workspace allocation is already reflected in the costs.
+ * The activity share describes bills without direct or usage-based attribution.
  */
 import type {
   AgentTypeId,
@@ -43,6 +42,7 @@ export interface AiLine {
   kind: RoiAiEntry["kind"];
   /** The price of one a month (a subscription), or the bill a month (an API bill). */
   perMonth: number;
+  billingDetail?: string;
   /** How many are bought; null for an API bill. */
   quantity: number | null;
   /** The server's cost for the period, the share already applied. */
@@ -85,6 +85,8 @@ export interface LensView {
 }
 
 export interface ReturnView {
+  expenditure: RoiResponse["expenditure"];
+  tz: string;
   currency: string;
   /** The sign amounts are written with ("$" for USD). */
   sign: string;
@@ -145,6 +147,15 @@ function lensView(lens: RoiLens, days: number, fteHoursPerWeek: number): LensVie
 /** The page's view of one ROI answer. `model` is the cost model on screen (the person's latest edit), for the role list. */
 export function returnView(roi: RoiResponse, model: CostModelValue = roi.model.model): ReturnView {
   const { measured, planned } = roi;
+  const pricedLine = (entry: RoiAiEntry): AiLine => {
+    const lines = roi.expenditure.entries.filter(item => item.id === entry.id);
+    const metered = lines.some(item => item.localOnly || item.invoiceAmount !== null);
+    const byUsage = lines.some(item => item.workspaceMethod === "usage");
+    const line = lineOf(entry);
+    if (metered) line.billingDetail = lines.some(item => item.invoiceAmount !== null) ? "reconciled API spend" : "captured API spend";
+    else if (byUsage) line.billingDetail = "allocated by priced usage";
+    return line;
+  };
   const plannedOf = new Map(planned.byRole.map((row) => [row.roleId, row]));
   const listed = new Map(model.roles.roles.map((role) => [role.id, role]));
   const view = (roleId: string): RoleView => {
@@ -164,7 +175,7 @@ export function returnView(roi: RoiResponse, model: CostModelValue = roi.model.m
       present: low?.present ?? false,
       share: low?.share ?? 0,
       aiCost: low?.aiCost ?? 0,
-      aiLines: (low?.aiEntries ?? []).map(lineOf),
+      aiLines: (low?.aiEntries ?? []).map(pricedLine),
       types: [...new Set([...(low?.types ?? []), ...(high?.types ?? [])])],
     };
   };
@@ -183,6 +194,8 @@ export function returnView(roi: RoiResponse, model: CostModelValue = roi.model.m
   const covered = partial?.of != null ? partial.of - partial.count : planned.byRole.reduce((sum, row) => sum + (row.estimatedTickets ?? 0), 0);
   return {
     // The figures were priced with the profile the server read; the words follow it, not the edit in flight.
+    expenditure: roi.expenditure,
+    tz: roi.period.tz,
     currency: roi.model.model.scenario.currency,
     sign: currencySymbol(roi.model.model.scenario.currency),
     mode: roi.model.model.scenario.mode,
@@ -192,7 +205,7 @@ export function returnView(roi: RoiResponse, model: CostModelValue = roi.model.m
     roles,
     absent,
     all: [...roles, ...absent],
-    shared: { cost: measured.sharedAiCost, lines: measured.sharedAiEntries.map(lineOf) },
+    shared: { cost: measured.sharedAiCost, lines: measured.sharedAiEntries.map(pricedLine) },
     director: { hours: measured.director.hours, rate: measured.director.hourlyRate, cost: measured.director.cost, activeDays: roi.basis.activeDaysHub, hoursPerActiveDay: roi.basis.hoursPerActiveDay },
     share: roi.basis.share,
     aiSpend: measured.aiCost,
@@ -217,7 +230,7 @@ export function returnView(roi: RoiResponse, model: CostModelValue = roi.model.m
 }
 
 /** "Copilot $19 × 4 a month", "API bill $230 a month". */
-export const planWords = (line: AiLine, sign: string): string => `${line.label} ${sign}${formatNumber(line.perMonth)}${line.kind === "subscription" ? ` × ${line.quantity ?? 1}` : ""} a month`;
+export const planWords = (line: AiLine, sign: string): string => line.billingDetail ? `${line.label} · ${line.billingDetail}` : `${line.label} ${sign}${formatNumber(line.perMonth)}${line.kind === "subscription" ? ` × ${line.quantity ?? 1}` : ""} a month`;
 
 /** "34%", "0.5%", "under 0.1%": a share said so a small one never reads as nothing. */
 export function sharePercent(share: number): string {
@@ -259,7 +272,7 @@ export const peopleWords = (people: number): string => (people > 0 && people < 0
 
 /** The AI lines of a role or the shared row, each with its arithmetic: price × how many a month, × the share on one workspace (null on the hub). */
 export function aiDetail(lines: readonly AiLine[], sign: string, share: number | null, whose: string): string {
-  return lines.map((line) => `${planWords(line, sign)}${share !== null && share < 1 ? shareWords(share, whose) : ""}`).join(", ");
+  return lines.map((line) => `${planWords(line, sign)}${!line.billingDetail && share !== null && share < 1 ? shareWords(share, whose) : ""}`).join(", ");
 }
 
 // ---------------------------------------------------------------- the cost model, read

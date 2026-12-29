@@ -100,13 +100,15 @@ function peakOf({ capacity, peakMoment, peakLanes, period }: Answer): PeakMoment
 }
 
 function returnsOf({ roi, edition, shareOfHub }: Answer): ReturnYear | null {
-  if (!roi || roi.measured.returnOnTotalCost === null) return null;
+  if (!roi || roi.measured.spendStatus === "unknown" || roi.measured.returnOnTotalCost === null) return null;
   const end = (lens: RoiLens): ReturnEnd => ({ multiple: lens.returnOnTotalCost ?? 0, worth: lens.value });
   return {
     measured: end(roi.measured),
     // With nothing estimated there is no planned count: the server's 0 is "nothing counted", not a return of 0×.
     planned: roi.planned.valueHours > 0 && roi.planned.returnOnTotalCost !== null ? end(roi.planned) : null,
     spend: roi.measured.totalCost,
+    localOnly: roi.expenditure?.localOnly,
+    invoice: roi.expenditure?.entries.some(line => line.invoiceAmount !== null),
     currency: roi.currency,
     ownTime: roi.measured.director.cost > 0,
     prorated: edition === "workspace" && shareOfHub !== null && shareOfHub.of > 1,
@@ -185,7 +187,7 @@ function limitSentence(caveat: Caveat, { definitions, scope }: Answer): string {
     case "default_cost_model":
       return "Some of the rates are Staple's own starting figures, not yours.";
     case "no_ai_spend":
-      return "No AI spend is entered for this year, so the cost is a person's time alone.";
+      return "AI expenditure is incomplete for this year. Return is hidden until the missing spend is resolved.";
     case "local_usage_partial":
       return `${caveat.count.toLocaleString("en-US")}${caveat.of ? ` of ${caveat.of.toLocaleString("en-US")}` : ""} requests did not report their tokens.`;
     case "local_cost_mixed_currencies":

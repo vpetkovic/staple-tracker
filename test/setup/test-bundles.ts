@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build, type Plugin } from "esbuild";
 import type { TestProject } from "vitest/node";
+import { fileNeedsBrowserProbe, selectedTestFiles } from "./run-scope.js";
 
 function removeStaleBundles(dir: string, prefix: string): void {
   if (!existsSync(dir)) return;
@@ -40,7 +41,7 @@ export interface TestBundles {
   readonly migrateChild: string;
   readonly packageEntry: string;
   readonly compileCache: string;
-  readonly chromiumAvailable: boolean;
+  readonly chromiumAvailable: boolean | undefined;
 }
 
 declare module "vitest" {
@@ -84,7 +85,7 @@ async function probeChromiumOnce(): Promise<boolean> {
   }
 }
 
-async function buildAll(dir: string, chromiumAvailable: boolean): Promise<TestBundles> {
+async function buildAll(dir: string, chromiumAvailable: boolean | undefined): Promise<TestBundles> {
   const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as { version: string };
   const cli = join(dir, "cli.mjs");
   const mcp = join(dir, "mcp.mjs");
@@ -124,13 +125,22 @@ export default async function setup(project: TestProject): Promise<() => void> {
   const runDir = join(BUNDLES_ROOT, `${RUN_PREFIX}${process.pid}-${Date.now()}`);
   mkdirSync(runDir, { recursive: true });
 
-  const [bundles, chromiumAvailable] = await Promise.all([buildAll(runDir, false), probeChromiumOnce()]);
+  const selected = await selectedTestFiles(project);
+  const shouldProbeChromium = selected === null || selected.some(fileNeedsBrowserProbe);
+  const [bundles, chromiumAvailable] = await Promise.all([
+    buildAll(runDir, undefined),
+    shouldProbeChromium ? probeChromiumOnce() : Promise.resolve(undefined),
+  ]);
   const full: TestBundles = { ...bundles, chromiumAvailable };
   process.env.STAPLE_TEST_CLI_BUNDLE = full.cli;
   process.env.STAPLE_TEST_MCP_BUNDLE = full.mcp;
   process.env.STAPLE_TEST_MIGRATE_BUNDLE = full.migrateChild;
   process.env.STAPLE_TEST_PACKAGE_ENTRY_BUNDLE = full.packageEntry;
-  process.env.STAPLE_TEST_CHROMIUM_AVAILABLE = full.chromiumAvailable ? "1" : "0";
+  if (full.chromiumAvailable !== undefined) {
+    process.env.STAPLE_TEST_CHROMIUM_AVAILABLE = full.chromiumAvailable ? "1" : "0";
+  } else {
+    delete process.env.STAPLE_TEST_CHROMIUM_AVAILABLE;
+  }
   project.provide("testBundles", full);
 
   project.onTestsRerun(async () => {

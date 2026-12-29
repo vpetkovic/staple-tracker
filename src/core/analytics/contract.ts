@@ -366,13 +366,32 @@ export interface CostTypeRule {
   readonly roleId?: string;
 }
 
+/** Discovery and sign-in aliases live on this device. Only costAccountId crosses into a profile. */
+export interface LocalBillingAccount {
+  providerId: string | null;
+  accountId: string;
+  discoveredKey: string;
+  aliases: string[];
+  label: string;
+  costAccountId: string | null;
+  billingMode: "subscription" | "pay_as_you_go" | "free" | "unclassified";
+}
+
+export interface BillingTerms {
+  readonly costSource?: "manual" | "automatic";
+  /** Stable model identifiers. Provider identities stay in the local hub. */
+  readonly accountIds?: readonly string[];
+  readonly allocation?: "agent_hours" | "usage";
+  readonly invoices?: readonly { readonly month: string; readonly amount: number }[];
+}
+
 /**
  * One AI spend line. On a read every field is present: `kind` is `subscription` when stored
  * without one, `quantity` is 1 for a subscription stored without one and null for an API bill,
  * and `roleId` is null for spend the whole team shares. On a write `kind`, `quantity` and
  * `roleId` are optional, and an API bill carries no quantity.
  */
-export interface AiSpendEntryValue {
+export interface AiSpendEntryValue extends BillingTerms {
   readonly id: string;
   readonly label: string;
   readonly kind: SpendKind;
@@ -387,7 +406,7 @@ export interface AiSpendEntryValue {
 }
 
 /** An entry as a write may send it. */
-export interface AiSpendEntryWrite {
+export interface AiSpendEntryWrite extends BillingTerms {
   readonly id: string;
   readonly label: string;
   readonly kind?: SpendKind;
@@ -491,7 +510,7 @@ export interface RoiAiEntry {
   readonly kind: SpendKind;
   readonly monthlyAmount: number;
   readonly quantity: number | null;
-  /** Prorated over the period by day, times the role's `share` (or `basis.share` on the shared row). */
+  /** Cash allocated to this scope, after monthly reconciliation. */
   readonly cost: number;
 }
 
@@ -510,7 +529,7 @@ export interface RoiRoleValue {
   readonly present: boolean;
   /** Always 1 on the hub. Workspaces carry their share of this role's hours or, without hours, tickets. */
   readonly share: number;
-  /** The sum of the spend entries assigned to this role, each times `share`. Nothing is split between roles. */
+  /** Allocated cost of this role’s entries, including direct charges. */
   readonly aiCost: number;
   readonly aiEntries: readonly RoiAiEntry[];
 }
@@ -541,8 +560,59 @@ export interface RoiLens {
   readonly outputMultiplier: number | null;
 }
 
+export type SpendEvidence = "invoice" | "reported" | "estimated" | "assumed" | "manual";
+
+export interface SubscriptionPerformance {
+  readonly subscriptionFees: number;
+  readonly apiEquivalentValue: number | null;
+  readonly leverage: number | null;
+  readonly differenceAgainstList: number | null;
+}
+
+/** One billing line per effective month. Invoice and difference are whole-month hub figures. */
+export interface ExpenditureLine extends SubscriptionPerformance {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: SpendKind;
+  readonly month: string;
+  readonly accountIds: readonly string[];
+  readonly cashCost: number;
+  readonly meteredCharges: number;
+  /** Scoped usage by price source, independent of the fee or invoice counted as cash. */
+  readonly usageBySource: Readonly<Partial<Record<"reported" | "api_equivalent" | "model_priced", number>>>;
+  readonly invoiceAmount: number | null;
+  readonly invoiceDifference: number | null;
+  readonly provenance: readonly SpendEvidence[];
+  readonly localOnly: boolean;
+  readonly partial: boolean;
+  readonly allocationMethod: "calendar_days" | "daily_spend" | "full_month" | "captured";
+  readonly workspaceMethod: "requests" | "usage" | "agent_hours" | "tickets" | "unallocated";
+  readonly unallocatedHub: number;
+}
+
+export interface Expenditure extends SubscriptionPerformance {
+  readonly entries: readonly ExpenditureLine[];
+  readonly subscriptions: readonly (SubscriptionPerformance & { id: string; label: string })[];
+  readonly cashCost: number;
+  readonly apiCost: number;
+  readonly localOnly: boolean;
+  readonly partial: boolean;
+  readonly coverage: {
+    readonly captureEnabled: boolean;
+    readonly capturedRequests: number;
+    readonly pricedRequests: number;
+    readonly unpricedRequests: number;
+    readonly unclassifiedRequests: number;
+    readonly unlinkedRequests: number;
+    readonly unmatchedSessions: number;
+    readonly foreignCurrencies: readonly { currency: string; amount: number }[];
+    readonly lifetimeExcludedSessions: number;
+  };
+}
+
 /** `GET /api/analytics/roi`. */
 export interface RoiResponse {
+  readonly expenditure: Expenditure;
   readonly asOf: string;
   readonly period: AnalyticsPeriod;
   /** The constants the figures were computed with (the attempt cap, the FTE week), as on `/api/analytics`. */
@@ -566,8 +636,8 @@ export interface RoiResponse {
     readonly hoursPerActiveDay: number;
     /**
      * This scope's share of the hub's agent-hours in the period (its finished tickets' share
-     * when no agent ran anywhere): 1 for the hub. The shared spend and the director's time are
-     * multiplied by it; each role's own spend by that role's `share`.
+     * when no agent ran anywhere): 1 for the hub. Applies to directing time and shared bills
+     * without direct usage evidence.
      */
     readonly share: number;
     readonly scopeAgentHours: number;
@@ -947,5 +1017,5 @@ export interface WrappedReport extends Omit<AnalyticsReport, "period" | "previou
     readonly archetype: { readonly id: string; readonly title: string; readonly summary: string; readonly evidence: string };
   };
   readonly localUsage: WrappedLocalUsage | null;
-  readonly roi: (Pick<RoiResponse, "measured" | "planned"> & Pick<CostModelValue["scenario"], "currency" | "mode">) | null;
+  readonly roi: (Pick<RoiResponse, "measured" | "planned" | "expenditure"> & Pick<CostModelValue["scenario"], "currency" | "mode">) | null;
 }

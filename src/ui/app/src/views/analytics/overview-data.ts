@@ -373,6 +373,8 @@ export function caveatSentences(report: AnalyticsReport, codes: readonly CaveatC
 // ---------------------------------------------------------------- the return tile
 
 export interface ReturnTile {
+  localOnly?: boolean;
+  invoice?: boolean;
   /** Return on total cost from agent time and completed-ticket estimates. Either may be higher. */
   measured: number | null;
   planned: number | null;
@@ -384,6 +386,8 @@ export function returnTile(roi: RoiResponse): ReturnTile {
   const model = roi.model.model;
   const unknown = roi.measured.spendStatus === "unknown";
   return {
+    ...(roi.expenditure?.localOnly ? { localOnly: true } : {}),
+    ...(roi.expenditure?.entries.some(line => line.invoiceAmount !== null) ? { invoice: true } : {}),
     measured: !unknown && roi.measured.valueHours > 0 ? roi.measured.returnOnTotalCost : null,
     // With no estimated ticket there is no planned count: the server's 0 is "nothing counted", not a return of 0×.
     planned: !unknown && roi.planned.valueHours > 0 ? roi.planned.returnOnTotalCost : null,

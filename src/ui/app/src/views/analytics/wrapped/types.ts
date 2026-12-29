@@ -104,7 +104,9 @@ export interface ReturnYear {
   readonly currency: string;
   /** The spend counts the person's own hours beside the AI bill. */
   readonly ownTime: boolean;
-  /** The spend is this workspace's share of the hub's, by agent hours. */
+  readonly localOnly?: boolean;
+  readonly invoice?: boolean;
+  /** The spend is this workspace’s allocated share of the hub. */
   readonly prorated: boolean;
 }
 export interface ReturnEnd {

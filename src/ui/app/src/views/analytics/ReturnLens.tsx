@@ -57,9 +57,9 @@ export function useCostEditor(read: CostModelResponse | undefined, scope: string
   const refused = useRef<SaveStatus | null>(null);
 
   const apply = useCallback(
-    (change: CostEdit | CostModelWrite | null) => {
+    (change: CostEdit | CostModelWrite | null): Promise<boolean> => {
       const current = now.current.response;
-      if (change === null || current === undefined) return;
+      if (change === null || current === undefined) return Promise.resolve(true);
       const edit = "next" in change && "write" in change ? (change as CostEdit) : null;
       const write = withHome(edit ? edit.write : (change as CostModelWrite), current.home);
       const field = edit?.field ?? "model";
@@ -68,13 +68,15 @@ export function useCostEditor(read: CostModelResponse | undefined, scope: string
       inFlight.current += 1;
       if (edit) setDraft(edit.next);
       setSave({ state: "saving" });
-      saveCostModel(write, scope)
+      return saveCostModel(write, scope)
         .then(
           (saved) => {
-            if (sequence !== latest.current) return;
-            setAnswer({ response: saved, over: now.current.read });
-            setDraft(null);
-            setSave(refused.current ?? { state: "saved" });
+            if (sequence === latest.current) {
+              setAnswer({ response: saved, over: now.current.read });
+              setDraft(null);
+              setSave(refused.current ?? { state: "saved" });
+            }
+            return true;
           },
           (error: unknown) => {
             const reason = error instanceof ApiError && (error.code === "conflict" || error.code === "validation") ? error.code : "other";
@@ -82,9 +84,11 @@ export function useCostEditor(read: CostModelResponse | undefined, scope: string
             // The first refusal of a burst is the one to read: a later one does not replace it.
             refused.current ??= { state: "failed", reason, message: reason === "validation" ? refusalSentence(message) : message, field };
             // The latest save already settled: this refusal must not hide behind its "Saved".
-            if (sequence !== latest.current && inFlight.current > 1) return;
-            setDraft(null);
-            setSave(refused.current);
+            if (sequence === latest.current || inFlight.current <= 1) {
+              setDraft(null);
+              setSave(refused.current);
+            }
+            return false;
           },
         )
         .finally(() => {

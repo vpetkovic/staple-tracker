@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readAnalytics } from "../src/core/analytics/service.js";
+import { Hub } from "../src/core/hub.js";
+import { setBudgetCapture } from "../src/core/telemetry/budget-config.js";
 import { setClock } from "../src/core/types.js";
 import { initWorkspace, resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
@@ -244,5 +246,31 @@ describe("the cost model over HTTP", () => {
 
     const metrics = await http(`/api/analytics?scope=alpha&${QUERY}`);
     expect(metrics.body.agents[0].reason).toEqual({ code: "rule", detail: "0" });
+  });
+
+  it("prices a local mapping in workspace ROI and keeps reconciled totals when capture is off", async () => {
+    const hub = Hub.openAt(home);
+    try {
+      setBudgetCapture(home, true);
+      hub.db.prepare(`INSERT INTO usage_requests(request_key,harness,session_ref,observed_at,source,total_tokens,
+        cost_amount,cost_currency,cost_provenance,provider_id,account_id,workspace_slug)
+        VALUES ('req','codex','session','2026-09-02T12:00:00.000Z','host',10,8,'USD','reported','openai','local','alpha')`).run();
+      const route = "/api/analytics/account-mappings";
+      expect((await http(route)).body.accounts).toContainEqual(expect.objectContaining({ accountId: "local", billingMode: "unclassified" }));
+      expect((await http(`/api/analytics/roi?${QUERY}`)).body.planned.returnOnTotalCost).toBeNull();
+      expect((await http(route, { providerId: "openai", accountId: "local", costAccountId: "billing", billingMode: "pay_as_you_go" })).status).toBe(200);
+      const entry = { ...SOLO.entries[0], kind: "api", monthlyAmount: 0, costSource: "automatic", accountIds: ["billing"] };
+      const save = (bill: object) => http("/api/analytics/cost-model", { solo: { ...SOLO, entries: [bill] } });
+      expect((await save(entry)).status).toBe(200);
+      const read = async (scope: string) => (await http(`/api/analytics/roi?scope=${scope}&${QUERY}`)).body;
+      expect((await read("alpha")).expenditure).toMatchObject({ cashCost: 8, localOnly: true });
+      expect((await read("beta")).expenditure.cashCost).toBe(0);
+      expect((await save({ ...entry, invoices: [{ month: "2026-09", amount: 30 }] })).status).toBe(200);
+      expect((await read("hub")).expenditure).toMatchObject({ cashCost: 30, localOnly: false });
+      setBudgetCapture(home, false);
+      expect((await read("hub")).expenditure).toMatchObject({ cashCost: 7, localOnly: false, entries: [{ provenance: ["invoice"] }] });
+    } finally {
+      hub.close();
+    }
   });
 });
