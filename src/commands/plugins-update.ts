@@ -4,7 +4,7 @@ import type { PluginManifest } from "../core/plugins/manifest.js";
 import { rollbackPlugin } from "../core/plugins/rollback.js";
 import { updatePlugin, type UpdatePreview } from "../core/plugins/update.js";
 import { StapleError } from "../core/types.js";
-import { displayPluginText as show } from "./plugins.js";
+import { displayPluginText as show, pluginTextLine } from "./plugins.js";
 
 function contributions({ contributes }: PluginManifest) {
   return [
@@ -32,12 +32,16 @@ function access({ before, next, scopes }: UpdatePreview) {
   for (const c of before.manifest.capabilities) {
     if (!next.manifest.capabilities.some(p => c.name === p.name)) lines.push("Drops " + c.name + ".");
   }
-  for (const { scope, reason, grants, envNames } of scopes) {
+  for (const { scope, reason, grants, envNames, pending } of scopes) {
     if (reason) lines.push(scope + " will be off. " + reason);
     else if (grants) {
       lines.push(scope + " keeps access to " + (grants.join(", ") || "no host methods") + ".");
+      if (pending?.length) {
+        for (const sub of pending) lines.push(sub.name + " stays off for " + sub.events.join(", ") + " in " + scope + ".");
+        lines.push("staple plugins enable " + next.id + " --ws " + scope);
+      }
       if (envNames?.length) lines.push("  Environment variables: " + envNames.join(", "));
-      for (const c of added) lines.push("  To grant it, run staple plugins grants " + next.id + " --ws " + scope + " --grant " + c.name);
+      for (const c of added) lines.push("staple plugins grants " + next.id + " --ws " + scope + " --grant " + c.name);
     }
   }
   return lines;
@@ -71,10 +75,11 @@ function changes(preview: UpdatePreview) {
   }
   lines.push(...access(preview));
   if (movedTag) lines.push("Warning: the same tag now points to different content. Check the publisher before continuing.");
-  lines.push(scopes.some(s => !s.reason)
+  const wrapped = lines.map(line => line ? pluginTextLine(line) : "");
+  wrapped.push(scopes.some(s => !s.reason)
     ? "After confirmation, Staple runs the new program for a handshake before replacing the installed version."
     : "No enabled scope will run the new program.");
-  return lines;
+  return wrapped;
 }
 
 const snapshot = "The snapshot covers configuration, activation, grants, connections and local state.";
@@ -106,8 +111,8 @@ export async function runPluginLifecycle(action: string, id: string | undefined,
   if (!id) throw new StapleError("validation", "Choose a plugin. Run staple plugins list.");
   if (action === "rollback") {
     const result = await rollbackPlugin(id, { confirm: ({ version, digest, scopes }) =>
-      ask(["Restore " + id + " " + version + ".", "Content SHA-256 " + digest,
-        ...scopes.map(s => "Restore " + s.name + " with grants: " + (s.grants.join(", ") || "none")),
+      ask([pluginTextLine("Restore " + id + " " + version + "."), pluginTextLine("Content SHA-256 " + digest),
+        ...scopes.map(s => pluginTextLine("Restore " + s.name + " with grants: " + (s.grants.join(", ") || "none"))),
         snapshot, delivery, limits, "", trust].join("\n"), "Restore the previous version and its local data?") });
     if (json) console.log(JSON.stringify({ ...result, snapshot, delivery, limits }));
     else if (result.status === "restored") console.log(["Restored " + id + " " + result.version + ".", snapshot,
@@ -121,6 +126,6 @@ export async function runPluginLifecycle(action: string, id: string | undefined,
   } });
   if (json) console.log(JSON.stringify(result, (_, v) => typeof v === "string" ? show(v) : v));
   else if (result.status === "updated") console.log(["Updated " + id + " to " + result.preview.next.manifest.version + ".",
-    ...access(result.preview), snapshot, delivery, "To restore the previous version, run staple plugins rollback " + id + "."].join("\n"));
+    ...access(result.preview).map(line => pluginTextLine(line)), snapshot, delivery, "To restore the previous version, run staple plugins rollback " + id + "."].join("\n"));
   else console.log(result.status === "unchanged" ? id + " is already up to date." : "No changes made.");
 }

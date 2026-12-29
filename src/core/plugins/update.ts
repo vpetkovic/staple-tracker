@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { StapleError } from "../types.js";
-import { activationSchema, environmentNames, type Activation } from "./activation.js";
+import { activationSchema, environmentNames, subscriptionApproved, type Activation } from "./activation.js";
 import { validateConfig } from "./config-schema.js";
 import { pluginEnvironment } from "./environment.js";
 import type { PluginNetwork } from "./github.js";
@@ -48,6 +48,11 @@ function migrate(before: InstalledPlugin, next: InstalledPlugin, file: LocalFile
   const record = { ...previous, consent: randomUUID(), digest: next.active.digest };
   if (record.scope === "workspace") {
     const fields = next.manifest.config ?? [];
+    record.subscriptions = (events ?? []).flatMap(({ name, events }) => {
+      const approved = events.filter(event => subscriptionApproved(previous, name, event)
+        && before.manifest.contributes.events?.some(s => s.name === name && s.events.includes(event)));
+      return approved.length ? [{ name, events: approved }] : [];
+    });
     record.grants = record.grants.filter(name => before.manifest.capabilities.some(c => c.name === name)
       && next.manifest.capabilities.some(c => c.name === name));
     try {
@@ -68,7 +73,7 @@ export interface UpdatePreview {
   before: InstalledPlugin;
   next: InstalledPlugin;
   movedTag: boolean;
-  scopes: { scope: string; reason?: string; grants?: string[]; envNames?: string[] }[];
+  scopes: { scope: string; reason?: string; grants?: string[]; envNames?: string[]; pending?: { name: string; events: string[] }[] }[];
 }
 
 export async function updatePlugin(id: string, options: { home?: string; to?: string; network?: PluginNetwork;
@@ -91,6 +96,10 @@ export async function updatePlugin(id: string, options: { home?: string; to?: st
     const scopes = changes.map(({ scope, reason, record }) => ({
       scope, reason, envNames: record && environmentNames(next.manifest.config ?? [], record.config),
       grants: record?.scope === "workspace" ? record.grants : undefined,
+      pending: record?.scope === "workspace" ? next.manifest.contributes.events?.flatMap(({ name, events }) => {
+        const pending = events.filter(event => !subscriptionApproved(record, name, event));
+        return pending.length ? [{ name, events: pending }] : [];
+      }) : undefined,
     }));
     const preview = { before, next, movedTag, scopes };
     if (!await options.confirm(preview)) return { status: "declined" as const };

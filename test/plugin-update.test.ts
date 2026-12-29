@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -14,9 +14,11 @@ import { rollbackPlugin } from "../src/core/plugins/rollback.js";
 import { workspaceSession } from "../src/core/plugins/session.js";
 import { putPluginState, readPluginState } from "../src/core/plugins/state.js";
 import { updatePlugin } from "../src/core/plugins/update.js";
+import { workspaceKey } from "../src/core/plugins/workspace-key.js";
 
 const base = JSON.parse(readFileSync("examples/plugins/protocol/fixtures/manifest.json", "utf8"))[1].input;
-const id = base.id, key = "slug-demo", confirm = () => true;
+const id = base.id, confirm = () => true;
+let key: string;
 let home: string, source: string, marker: string, store: WorkspaceStore;
 const change = (extra: object = {}) => writeFileSync(join(source, "staple-plugin.json"),
   JSON.stringify({ ...base, version: "2.0.0", ...extra }));
@@ -28,6 +30,7 @@ beforeEach(async () => {
   const db = openDb(":memory:");
   migrateWorkspace(db);
   store = new WorkspaceStore(db, "demo", "DEMO");
+  key = workspaceKey(store, home);
   change({ version: "1.0.0" });
   writeFileSync(join(source, "main.mjs"), [
     'import {createInterface} from "node:readline"; import {appendFileSync} from "node:fs";',
@@ -185,7 +188,9 @@ it("does not roll back to files that were changed since they were installed", as
   await updatePlugin(id, { home, confirm });
   const current = inspectPlugin(id, home);
   if ("problem" in current) throw Error(current.problem);
-  writeFileSync(join(pluginPaths(home).artifacts, id, current.previous!.digest, "main.mjs"), "// replaced");
+  const main = join(pluginPaths(home).artifacts, id, current.previous!.digest, "main.mjs");
+  chmodSync(main, 0o600);
+  writeFileSync(main, "// replaced");
   await expect(rollbackPlugin(id, { home, confirm: () => { throw Error("unexpected"); } })).rejects.toThrow("Previous plugin files changed");
   expect(inspectPlugin(id, home)).toEqual(current);
 });
@@ -219,4 +224,33 @@ it("never hands an update a secret that nobody named for it", async () => {
     await updatePlugin(id, { home, confirm });
     expect(activationStatus(id, store, home).state).not.toBe("enabled");
   } finally { vi.unstubAllEnvs(); }
+});
+
+it("keeps only approved event pairs and never revives a dropped event on a later update", async () => {
+  const notify = base.contributes.events[0];
+  const read = () => JSON.parse(readFileSync(join(pluginPaths(home).workspaces, key, id + ".json"), "utf8")).subscriptions;
+  const approved = read();
+  const events = [{ ...notify, events: ["task.completed", "task.created"] }, { ...notify, name: "other" }];
+  change({ contributes: { ...base.contributes, events } });
+  await updatePlugin(id, { home, confirm });
+  expect(read()).toEqual(approved);
+  await changeActivation(id, { home, store, action: "enable", grantRequested: true, confirm });
+  expect(read()).toHaveLength(2);
+  await rollbackPlugin(id, { home, confirm });
+  expect(read()).toEqual(approved);
+  change({ contributes: { ...base.contributes, events: [{ ...notify, events: ["task.created"] }] } });
+  await updatePlugin(id, { home, confirm });
+  expect(read()).toEqual([]);
+  change({ version: "3.0.0" });
+  await updatePlugin(id, { home, confirm });
+  expect(read()).toEqual([]);
+});
+
+it("keeps legacy approvals without subscriptions off after an update", async () => {
+  const file = join(pluginPaths(home).workspaces, key, id + ".json");
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  delete record.subscriptions;
+  writeFileSync(file, JSON.stringify(record));
+  await updatePlugin(id, { home, confirm });
+  expect(JSON.parse(readFileSync(file, "utf8")).subscriptions).toEqual([]);
 });

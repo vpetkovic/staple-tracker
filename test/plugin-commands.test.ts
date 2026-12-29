@@ -147,6 +147,7 @@ it("discovers only static tools and enabled fields without running plugin code",
   expect(toolPayload(await mcp.call("get_plugin", { pluginId }))).toMatchObject({ pluginId, grants: ["document.put"] });
   chmodSync(join(artifact, "main.mjs"), 0o600);
   writeFileSync(join(artifact, "main.mjs"), "changed");
+  chmodSync(join(artifact, "main.mjs"), 0o400);
   expect(toolPayload(await mcp.call("plugin_doctor", { pluginId }))).toMatchObject({ pluginId, problem: expect.stringMatching(/changed/) });
   expect(JSON.stringify(await mcp.call("plugin_doctor", { pluginId }))).not.toContain("Run staple plugins remove");
   expect(log()).toBe("");
@@ -326,6 +327,7 @@ it("keeps paths out of MCP when a future contract includes a path in an unsuppor
   data.capabilities.push({ name: trace, reason: "Future method." });
   chmodSync(manifest, 0o600);
   writeFileSync(manifest, JSON.stringify(data));
+  chmodSync(manifest, 0o400);
   const pointer = join(home, "plugins", "installed", pluginId + ".json");
   const record = JSON.parse(readFileSync(pointer, "utf8"));
   record.active.digest = hashPluginTree(artifact);

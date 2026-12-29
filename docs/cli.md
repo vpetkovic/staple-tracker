@@ -903,6 +903,19 @@ Only the milestone owner checks the goal and accepts `--gate-owner` and
 `--goal-cap`. Other workspaces use scope `milestone-ref`. A cross-workspace
 hold returns `wait` (`waiting_on_others`). An absent workspace is `not_here`.
 
+## Update or diagnose a plugin
+
+Run `staple plugins update <id>` to review the new version. The preview
+names the events that stay off and shows how to approve them for each
+workspace. `staple plugins rollback <id>` restores the prior program,
+approvals, configuration, connections and local state. It leaves delivery
+progress and existing comments, documents and external effects in place.
+
+`staple plugins doctor [id]` checks installed files, permissions and locks
+without starting a plugin. It shows the process and host holding a subscription
+lock and flags stale locks separately. Add `--probe` to run a handshake for
+enabled scopes.
+
 ## Run a plugin command
 
 Use `staple plugins run <id> <command> [json | --input <file> | -] --ws <slug|prefix> [--json]`.
