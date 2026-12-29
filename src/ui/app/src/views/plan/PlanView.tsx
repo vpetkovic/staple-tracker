@@ -27,7 +27,7 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { DetailTabStrip } from "@/detail/tabs/DetailTabStrip";
 import { useIsDesk } from "@/lib/use-media";
 import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
-import { afterHistorySettles, pushPage, replaceUrl, traversalKind } from "@/lib/back-to-close";
+import { afterHistorySettles, replaceUrl, traversalKind } from "@/lib/back-to-close";
 import { personActor } from "@/detail/parts/person";
 import { getPlan, planWrite, type AuthError } from "@/lib/api";
 import { openRecordPage } from "@/lib/record-page";
@@ -47,17 +47,17 @@ import { IdeasBoard, IdeasNothing } from "./IdeasLens";
 import { ImportForm, ImportIdea } from "./ImportIdea";
 import { PlanFilesDialog } from "./PlanFiles";
 import { PlanTimeline } from "./PlanTimeline";
-import { readPlanSub, withPlanSub, type BoardProps, type FeaturesKit, type PlanSub, type Send, type Write } from "./plan-board";
+import { roadmapFinds, usePlanSub, type BoardProps, type FeaturesKit, type PlanSub, type Send, type Write } from "./plan-board";
 import { focusCounts, focusing, focusPlan, type PlanFocus } from "./plan-focus";
 import { inIdeasLens, LENSES, lensHolds, type Lens } from "./plan-model";
 import { PlanSearch } from "./plan-search";
 import { CaptureForm, PLAN_WIDTH, useElementWidth } from "./plan-parts";
-import { hasRememberedLens, keepFolds, loadPlanMemory, readPlanLens, roadmapFoldKeys, savePlanMemory, withPlanLens } from "./plan-memory";
+import { hasRememberedLens, historyFoldKey, keepFolds, loadPlanMemory, readPlanLens, roadmapFoldKeys, savePlanMemory, withPlanLens } from "./plan-memory";
 import { HistoryView, LegacyHistory } from "./HistoryView";
 import { NotScheduledView } from "./NotScheduledView";
 import { NewHorizonDialog } from "./NewHorizonDialog";
 import { PlanNotice, type Notice } from "./PlanNotice";
-import { searchArchivedMatches, type UnifiedRow } from "./roadmap-model";
+import { roadmapHorizons, type UnifiedRow } from "./roadmap-model";
 import { AllWorkspacesPlan } from "./AllWorkspacesPlan";
 import { FeaturesLensControl } from "./FeaturesLensControl";
 import { VoidedIdeas, VoidedMenuRow, VoidedPlanButton } from "@/components/voided/VoidedSection";
@@ -131,19 +131,13 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
     return (params.get("view") === "plan" && sameWorkspace ? readPlanLens(window.location.search) : null) ?? (unified && !hasRememberedLens(workspace) ? "horizons" : memory.current.lens);
   });
   // History or all of Not scheduled, over the Roadmap (or Plan's History with the flag off): in the address, so Back returns.
-  const [sub, setSub] = useState<PlanSub | null>(() => readPlanSub(window.location.search));
+  const subNav = usePlanSub();
+  // Lens requests from a menu, counted: the same lens asked for again still lands in the address.
+  const [asked, setAsked] = useState(0);
+  const sub = subNav.sub;
+  const openSub = (next: PlanSub | null) => subNav.open(next);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [newHorizon, setNewHorizon] = useState(false);
-  const openSub = (next: PlanSub | null) => {
-    if (next === sub) return;
-    // Opening one pushes an entry, so Back comes back to the Roadmap where it was; leaving it goes back.
-    if (next !== null) pushPage(withPlanSub(window.location.href, next));
-    else if (readPlanSub(window.location.search) !== null) {
-      window.history.back();
-      return;
-    }
-    setSub(next);
-  };
   const frame = useRef<HTMLDivElement>(null);
   const scrollReady = useRef(false);
   const deferScroll = useDeferredWrite(200);
@@ -159,13 +153,47 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
       if (unified && traversalKind() === "close") return;
       const next = readPlanLens(window.location.search);
       if (next) chooseLens(next);
-      setSub(readPlanSub(window.location.search));
+      subNav.fromAddress();
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, [unified]);
   // A lens asked for from a menu (the palette's "Features › Roadmap"): lib/features-lens.ts.
-  useEffect(() => onPlanLensRequest(chooseLens), []);
+  // A lens asked for while History or Not scheduled is open is the Roadmap's (or the lens's) own page.
+  useEffect(
+    () =>
+      onPlanLensRequest((next) => {
+        chooseLens(next);
+        subNav.open(null, { replace: true });
+        // The same lens asked for again changes no lens: the count re-runs the effect that writes it into the address.
+        setAsked((count) => count + 1);
+      }),
+    // Once: the request's handler reads only refs and setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  // A link to a horizon that is History's (finished, archived or unused) lands there: History opens
+  // with its section and the horizon unfolded, and the horizon is scrolled to and marked.
+  const landingPlan = written ?? resource.data;
+  const landedOn = useRef<string | null>(null);
+  useEffect(() => {
+    const target = session.milestoneFocus;
+    if (!unified || !landingPlan?.enabled || !target || landedOn.current === target) return;
+    const horizon = landingPlan.horizons.find((candidate) => candidate.identifier === target || candidate.id === target);
+    if (!horizon) return;
+    const groups = roadmapHorizons(landingPlan);
+    const section = groups.finished.includes(horizon) ? "finished" : groups.archived.includes(horizon) ? "archived" : groups.unused.includes(horizon) ? "unused" : null;
+    if (section === null) return;
+    landedOn.current = target;
+    const ids = landingPlan.horizons.map((candidate) => candidate.id);
+    memory.current.folded = keepFolds(memory.current.folded, { [historyFoldKey(section)]: false, [historyFoldKey(horizon.id)]: false }, [NONE, ...ids, ...roadmapFoldKeys(ids)]);
+    savePlanMemory(workspace, memory.current);
+    setFolded(memory.current.folded);
+    chooseLens("horizons");
+    subNav.open("history");
+    // Once per landing, when the plan is there to say where the horizon is.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.milestoneFocus, landingPlan, unified]);
   useEffect(() => {
     memory.current.lens = lens;
     savePlanMemory(workspace, memory.current);
@@ -173,7 +201,7 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
       const url = new URL(window.location.href);
       if (url.searchParams.get("view") === "plan") replaceUrl(withPlanLens(url.href, lens));
     });
-  }, [lens, workspace]);
+  }, [lens, workspace, asked]);
   // The open ticket is shown as its page, straight from the rail or turned from a drawer (Open page).
   const asPage = useRecordPage() !== null;
   // Navigation closes the old drawer first. Restore only after that history operation settles.
@@ -365,7 +393,7 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
       {showVoided ? <VoidedIdeas workspace={workspace} onAuthError={onAuthError} /> : null}
       <TabsContent value={lens} className="min-h-0 flex-1 overflow-hidden">
         {subView === "history" ? (
-          kit ? <HistoryView kit={kit} onBack={() => openSub(null)} /> : <LegacyHistory plan={plan} write={write} onOpen={open} onBack={() => openSub(null)} />
+          kit ? <HistoryView kit={kit} onBack={() => openSub(null)} landing={session.milestoneFocus} /> : <LegacyHistory plan={plan} write={write} onOpen={open} onBack={() => openSub(null)} />
         ) : subView === "not-scheduled" && kit ? (
           <NotScheduledView kit={kit} onBack={() => openSub(null)} />
         ) : (
@@ -408,8 +436,8 @@ export function PlanLens({ lens, plan, focus, text, onClear, ...board }: Omit<Bo
   const shown = useMemo(() => focusPlan(plan, focus, text), [plan, focus, text]);
   const filtering = focusing(focus, text);
   // The Roadmap's search finds horizons by name and what History holds, too.
-  const roadmapFinds = board.kit !== undefined && lens === "horizons" && text.trim() !== "" && (plan.horizons.some((horizon) => horizon.name.toLowerCase().includes(text.trim().toLowerCase())) || searchArchivedMatches(plan, text).features.length + searchArchivedMatches(plan, text).horizons.length > 0);
-  if (filtering && !lensHolds(lens, shown) && !roadmapFinds) {
+  const finds = board.kit !== undefined && lens === "horizons" && roadmapFinds(plan, text);
+  if (filtering && !lensHolds(lens, shown) && !finds) {
     const nothing = (
       <EmptyState
         kind="filtered"
@@ -901,7 +929,8 @@ function PlanSkeleton({ lens, unified = false }: { lens: Lens; unified?: boolean
       {phoneLine
         ? createPortal(
             <div className="flex items-center gap-2.5" aria-hidden data-plan-header-controls-loading="">
-              {Array.from({ length: lens === "horizons" ? 4 : lens === "timeline" ? 3 : 2 }, (_, index) => (
+              {/* The filter, + New and More, on every lens. */}
+              {Array.from({ length: 3 }, (_, index) => (
                 <Skeleton key={index} className="size-8 shrink-0" />
               ))}
             </div>,

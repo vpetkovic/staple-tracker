@@ -96,20 +96,29 @@ export function Timeline({ plan: whole, write, onOpen, selected, filtering = fal
   // A drag ends in a click on the bar; that click must not also open the idea.
   const dragged = useRef(false);
 
-  const span = useMemo(() => timelineRange(plan), [plan]);
+  // Features' plain epics that ran: their real days are on the axis too, never clamped onto its edge.
+  const epicDays = useMemo(() => (roadmap ? (plan.features ?? []).filter((feature) => feature.state !== "dropped").flatMap((feature) => [feature.actual.start, feature.actual.end].filter((day): day is string => day !== null)) : []), [plan, roadmap]);
+  const span = useMemo(() => timelineRange(plan, epicDays), [plan, epicDays]);
   const days = span.to - span.from;
   const px = pxPerDay(range, view, days);
   const chartWidth = Math.ceil(days * px);
   const x = (day: number) => (day - span.from) * px;
   const today = dayIndex(plan.today);
-  // Features (unified workflow): no finished or archived horizon (History's), and the rest is "Not scheduled".
-  const groups = useMemo(() => {
-    const all = timelineRows(plan, folded, filtering);
-    // Finished and archived horizons are out already (`timelineScope`); the rest is "Not scheduled".
-    return roadmap ? all.map((group) => (group.horizon ? group : { ...group, title: "Not scheduled" })) : all;
-  }, [plan, folded, filtering, roadmap]);
   // Features: the plain epics that really ran, read only, on the horizon they sit on.
   const epicsOn = (key: string) => (roadmap ? (plan.features ?? []).filter((feature) => feature.state !== "dropped" && (feature.horizonId ?? "") === key && feature.actual.start !== null) : []);
+  // Features (unified workflow): finished and archived horizons are out already (`timelineScope`),
+  // the rest is "Not scheduled", and a section holding only plain epics that ran is drawn too.
+  const groups = useMemo(() => {
+    const all = timelineRows(plan, folded, filtering);
+    if (!roadmap) return all;
+    const of = new Map(all.map((group) => [group.key, group]));
+    const order: TimelineGroup[] = [
+      ...plan.horizons.map((horizon) => of.get(horizon.id) ?? { key: horizon.id, title: horizon.name, date: horizon.date, horizon, rows: [], undated: [] }),
+      of.get("") ?? { key: "", title: "Not scheduled", date: null, horizon: null, rows: [], undated: [] },
+    ];
+    return order.filter((group) => of.has(group.key) || epicsOn(group.key).length > 0).map((group) => (group.horizon ? group : { ...group, title: "Not scheduled" }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- epicsOn reads only plan and roadmap
+  }, [plan, folded, filtering, roadmap]);
   const months = useMemo(() => monthsIn(span), [span]);
   const shown = useMemo(() => new Set(groups.flatMap((group) => group.rows.map((row) => row.idea.id))), [groups]);
   const edges = useMemo(() => dependencyEdges(plan, shown), [plan, shown]);

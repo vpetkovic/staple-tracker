@@ -305,8 +305,9 @@ export function timelineGroups(plan: PlanData, folded: ReadonlySet<string> = new
 }
 
 /** The days the timeline spans: every planned, baseline and actual day, today and every dated horizon, padded. */
-export function timelineRange(plan: PlanData): { from: number; to: number } {
-  const days: number[] = [dayIndex(plan.today)];
+export function timelineRange(plan: PlanData, extra: readonly string[] = []): { from: number; to: number } {
+  // `extra`: other days the axis must reach (Features' plain epics' real starts and ends).
+  const days: number[] = [dayIndex(plan.today), ...extra.map((day) => dayIndex(day.slice(0, 10)))];
   for (const horizon of plan.horizons) if (horizon.date) days.push(dayIndex(horizon.date));
   for (const idea of plan.ideas) {
     if (idea.maturity === "dropped") continue;

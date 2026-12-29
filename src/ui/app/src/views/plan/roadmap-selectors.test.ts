@@ -17,6 +17,7 @@ import {
   liftOpenFromShipped,
   moveTargetHorizons,
   notScheduledBuckets,
+  openOnly,
   roadmapHorizons,
   searchArchivedMatches,
   shippedWithoutHorizon,
@@ -248,5 +249,72 @@ describe("fold keys", () => {
     // The classic lens's `none` is never one of them, so the two never share a fold.
     expect(sections).not.toContain("none");
     expect(keepFolds({ none: true }, { "roadmap:none": false }, sections)).toEqual({ "roadmap:none": false });
+  });
+});
+
+describe("open work under shipped work, at any depth", () => {
+  // A live parent, its shipped part, and an open part under that shipped part.
+  const nested = (): PlanData => ({
+    enabled: true,
+    today: "2026-12-15",
+    horizons: [horizon("now")],
+    ideas: [],
+    features: [
+      feature("p", { title: "Platform", horizonId: "now", state: "started" }),
+      feature("s", { title: "Loader", parentId: "p", horizonId: "now", state: "shipped", status: "done", actual: { start: "2026-11-01T00:00:00.000Z", end: "2026-12-01T00:00:00.000Z" } }),
+      feature("g", { title: "Loader v2", parentId: "s", horizonId: "now", state: "started" }),
+    ],
+  });
+
+  it("lifts an open grandchild under a live parent's shipped part beside it, Part of that part", () => {
+    const { live, shipped } = liftOpenFromShipped(unifiedSection(nested(), "now"));
+    expect(shipped).toEqual([]);
+    expect(live.map((row) => row.key)).toEqual(["epic:p"]);
+    const parts = live[0]!.children;
+    expect(parts.map((row) => [row.key, row.state, row.parentTitle])).toEqual([
+      ["epic:s", "shipped", null],
+      ["epic:g", "started", "Loader"],
+    ]);
+    // The shipped part keeps nothing open inside it.
+    expect(parts[0]!.children).toEqual([]);
+  });
+
+  it("strips shipped parts from Not scheduled rows and lifts what is open under them", () => {
+    const plan = nested();
+    plan.features = plan.features!.map((one) => ({ ...one, horizonId: null }));
+    const row = openOnly(unifiedSection(plan, null)[0]!);
+    expect(row.children.map((child) => [child.key, child.parentTitle])).toEqual([["epic:g", "Loader"]]);
+    expect(notScheduledBuckets(plan).inProgress.map((one) => one.children.map((child) => child.key))).toEqual([["epic:g"]]);
+  });
+});
+
+describe("a horizon's group, archived or not", () => {
+  it("keeps a reopened archived horizon on the Roadmap, never among the finished", () => {
+    const plan: PlanData = {
+      enabled: true,
+      today: "2026-12-15",
+      horizons: [horizon("back", { archived: true, effectivelyArchived: false, reopened: true, shipped: true, state: "shipped" }), horizon("done", { shipped: true, state: "shipped" })],
+      ideas: [],
+    };
+    const groups = roadmapHorizons(plan);
+    expect(groups.open.map((one) => one.id)).toEqual(["back"]);
+    expect(groups.finished.map((one) => one.id)).toEqual(["done"]);
+  });
+});
+
+describe("History's search", () => {
+  it("lists a match once: a part that matches inside a parent that matches is drawn there", () => {
+    const plan: PlanData = {
+      enabled: true,
+      today: "2026-12-15",
+      horizons: [horizon("old", { archived: true, effectivelyArchived: true, shipped: true, state: "shipped" })],
+      ideas: [],
+      features: [
+        feature("p", { title: "Search speed", horizonId: "old", state: "shipped", status: "done", actual: { start: null, end: "2026-10-01T00:00:00.000Z" } }),
+        feature("c", { title: "Search index", parentId: "p", horizonId: "old", state: "shipped", status: "done", actual: { start: null, end: "2026-09-01T00:00:00.000Z" } }),
+      ],
+    };
+    const found = searchArchivedMatches(plan, "search");
+    expect(found.features.map(({ row }) => row.key)).toEqual(["epic:p"]);
   });
 });

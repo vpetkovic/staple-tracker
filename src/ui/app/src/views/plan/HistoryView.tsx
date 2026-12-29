@@ -10,7 +10,7 @@
  * with today's idea rows: no plain epics and no new row.
  */
 import { MoreHorizontal, RotateCcw, Archive } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { HorizonData, PlanData } from "@/lib/plan-types";
@@ -61,10 +61,22 @@ function horizonRows(plan: PlanData, horizonId: string): UnifiedRow[] {
   return [...live, ...newestShippedFirst(shipped)];
 }
 
-export function HistoryView({ kit, onBack, embedded }: { kit: FeaturesKit; onBack: () => void; /** All workspaces: drawn inside a workspace's section, under the page's own bar and its search. */ embedded?: { query: string } }) {
+export function HistoryView({ kit, onBack, embedded, landing = null }: { kit: FeaturesKit; onBack: () => void; /** All workspaces: drawn inside a workspace's section, under the page's own bar and its search. */ embedded?: { query: string }; /** A link's horizon (identifier or id): scrolled to and marked for a moment. */ landing?: string | null }) {
   const [own, setQuery] = useState("");
   const query = embedded ? embedded.query : own;
   const [more, setMore] = useState(1);
+  const target = landing === null ? null : (kit.plan.horizons.find((horizon) => horizon.identifier === landing || horizon.id === landing) ?? null);
+  const [landed, setLanded] = useState<string | null>(null);
+  useEffect(() => {
+    if (target === null) return;
+    setLanded(target.id);
+    const scroll = window.setTimeout(() => document.querySelector(`[data-plan-history-horizon="${CSS.escape(target.identifier)}"]`)?.scrollIntoView({ block: "start" }), 80);
+    const mark = window.setTimeout(() => setLanded((current) => (current === target.id ? null : current)), 1600);
+    return () => {
+      window.clearTimeout(scroll);
+      window.clearTimeout(mark);
+    };
+  }, [target?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const q = query.trim().toLowerCase();
   const groups = useMemo(() => roadmapHorizons(kit.plan), [kit.plan]);
   const shippedAlone = useMemo(() => shippedWithoutHorizon(kit.plan), [kit.plan]);
@@ -90,7 +102,7 @@ export function HistoryView({ kit, onBack, embedded }: { kit: FeaturesKit; onBac
     );
   };
   const horizonSection = (horizon: HorizonData, kind: "finished" | "archived" | "unused") => (
-    <HistoryHorizon key={horizon.id} kit={kit} horizon={horizon} kind={kind} query={q} folded={kind === "unused" || isFolded(historyFoldKey(horizon.id), true)} onFold={kind === "unused" ? null : fold(historyFoldKey(horizon.id), true)} />
+    <HistoryHorizon key={horizon.id} kit={kit} horizon={horizon} kind={kind} query={q} landed={landed === horizon.id} folded={kind === "unused" || isFolded(historyFoldKey(horizon.id), true)} onFold={kind === "unused" ? null : fold(historyFoldKey(horizon.id), true)} />
   );
   const all = archiveAllOf(finished, searching);
   const nothing = finished.length + archived.length + unused.length + alone.length === 0;
@@ -179,7 +191,7 @@ export function HistoryView({ kit, onBack, embedded }: { kit: FeaturesKit; onBac
 }
 
 /** A horizon inside a History section: the same section line, nested, with its features as rows. */
-function HistoryHorizon({ kit, horizon, kind, query, folded, onFold }: { kit: FeaturesKit; horizon: HorizonData; kind: "finished" | "archived" | "unused"; query: string; folded: boolean; onFold: (() => void) | null }) {
+function HistoryHorizon({ kit, horizon, kind, query, folded, onFold, landed = false }: { kit: FeaturesKit; horizon: HorizonData; kind: "finished" | "archived" | "unused"; query: string; folded: boolean; onFold: (() => void) | null; landed?: boolean }) {
   const [renaming, setRenaming] = useState(false);
   const reach = useTouchReach();
   const counts = horizonCounts(kit.plan, horizon.id);
@@ -198,6 +210,7 @@ function HistoryHorizon({ kit, horizon, kind, query, folded, onFold }: { kit: Fe
       onTitle={renaming ? undefined : () => kit.onOpen(horizon.id)}
       mark={kind === "unused" ? "horizon" : "finished"}
       nested
+      landed={landed}
       folded={folded}
       onFold={rows.length > 0 ? onFold : null}
       data={{ "data-plan-history-horizon": horizon.identifier, "data-plan-history-kind": kind }}

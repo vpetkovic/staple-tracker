@@ -49,13 +49,15 @@ export function NotScheduledPreview({ kit }: { kit: FeaturesKit }) {
   if (kit.filtering && shown.inProgress.length + shown.shaped.length + shown.notStarted.length + shown.quiet.length + shown.inMilestone.length === 0) return null;
   const targets = moveTargetHorizons(kit.plan);
   // Each group's heading counts all it holds; a capped one ends with a quiet link to the rest.
-  const groups = BUCKETS.slice(0, 2).map((bucket) => {
+  // While filtering every match shows, in every bucket and uncapped; otherwise In progress and
+  // Shaped, five rows each, their headings counting all they hold, a capped one ending with a link.
+  const groups = (kit.filtering ? BUCKETS : BUCKETS.slice(0, 2)).map((bucket) => {
     const all = shown[bucket.id];
-    const left = all.length - PREVIEW_ROWS;
-    return { key: bucket.id, label: bucket.label, hint: bucket.hint, rows: all.slice(0, PREVIEW_ROWS), total: all.length, more: left > 0 ? `${left} more ${WORDS[bucket.id]}` : null };
+    const left = kit.filtering ? 0 : all.length - PREVIEW_ROWS;
+    return { key: bucket.id, label: bucket.label, hint: bucket.hint, rows: kit.filtering ? all : all.slice(0, PREVIEW_ROWS), total: all.length, more: left > 0 ? `${left} more ${WORDS[bucket.id]}` : null };
   });
   // The buckets the Roadmap leaves to the full view (Not started, Quiet, In a milestone).
-  const more = shown.notStarted.length + shown.quiet.length + shown.inMilestone.length > 0;
+  const more = !kit.filtering && shown.notStarted.length + shown.quiet.length + shown.inMilestone.length > 0;
   return (
     <PlanSection
       id="none"
@@ -174,22 +176,24 @@ export function NotScheduledView({ kit, onBack, embedded }: { kit: FeaturesKit; 
   const [folds, setFolds] = useState<Partial<Record<Bucket, boolean>>>({});
   const [pages, setPages] = useState<Partial<Record<Bucket, number>>>({});
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
-  const options = { origin, withoutMilestone, includeResearch, sort, query };
-  const buckets = useMemo(() => notScheduledBuckets(kit.plan, options), [kit.plan, origin, withoutMilestone, includeResearch, sort, query]); // eslint-disable-line react-hooks/exhaustive-deps
+  const buckets = useMemo(() => notScheduledBuckets(kit.plan, { origin, withoutMilestone, includeResearch, sort, query }), [kit.plan, origin, withoutMilestone, includeResearch, sort, query]);
+  // The origin tabs' and research toggle's counts: every origin's own, the query and the origin aside.
   const counts = useMemo(
     () => ({
-      all: notScheduledBuckets(kit.plan, { ...options, origin: "all", query: "" }).totalOpen,
-      ideas: notScheduledBuckets(kit.plan, { ...options, origin: "ideas", query: "" }).totalOpen,
-      epics: notScheduledBuckets(kit.plan, { ...options, origin: "epics", query: "" }).totalOpen,
-      research: notScheduledBuckets(kit.plan, { ...options, includeResearch: false, query: "" }).researchHiddenCount,
+      all: notScheduledBuckets(kit.plan, { origin: "all", withoutMilestone, includeResearch }).totalOpen,
+      ideas: notScheduledBuckets(kit.plan, { origin: "ideas", withoutMilestone, includeResearch }).totalOpen,
+      epics: notScheduledBuckets(kit.plan, { origin: "epics", withoutMilestone, includeResearch }).totalOpen,
+      research: notScheduledBuckets(kit.plan, { origin: "all", withoutMilestone, includeResearch: false }).researchHiddenCount,
     }),
-    [kit.plan, withoutMilestone, includeResearch], // eslint-disable-line react-hooks/exhaustive-deps
+    [kit.plan, withoutMilestone, includeResearch],
   );
   const targets = moveTargetHorizons(kit.plan);
   const searching = query.trim() !== "";
   const isFolded = (bucket: (typeof BUCKETS)[number]) => !searching && (folds[bucket.id] ?? bucket.folded);
   const anyOpen = BUCKETS.some((bucket) => buckets[bucket.id].length > 0 && !isFolded(bucket));
-  const everyRow = BUCKETS.flatMap((bucket) => buckets[bucket.id]);
+  // A part can be picked as well as its parent: the bulk move takes both.
+  const flat = (rows: readonly UnifiedRow[]): UnifiedRow[] => rows.flatMap((row) => [row, ...flat(row.children)]);
+  const everyRow = flat(BUCKETS.flatMap((bucket) => buckets[bucket.id]));
   const pickedRows = everyRow.filter((row) => picked.has(row.key));
   const toggle = (row: UnifiedRow) =>
     setPicked((current) => {

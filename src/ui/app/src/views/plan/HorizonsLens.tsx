@@ -17,7 +17,7 @@ import { moveOffered } from "@/detail/plain-actions";
 import { FoldButton, HorizonHeader, RoadmapHorizonSection, type DropMark } from "./HorizonHeader";
 import { FeatureColumns, PlanTree } from "./PlanTree";
 import { FeatureDropRail, kitMenu, MoveMenu, rowContextOf, type BoardProps, type FeaturesKit, type Write } from "./plan-board";
-import { dropBody, dropChanges, horizonDone, horizonsColumns, type BoardColumn } from "./plan-model";
+import { dropBody, dropChanges, horizonDone, horizonsColumns, moveColumns, type BoardColumn } from "./plan-model";
 import { planTree, type TreeRow } from "./plan-tree";
 import { notScheduledBuckets, roadmapHorizons, searchArchivedMatches, sectionHolds, shippedWithoutHorizon } from "./roadmap-model";
 import { ROADMAP_NONE, roadmapFoldKey } from "./plan-memory";
@@ -341,10 +341,12 @@ function InHistory({ kit }: { kit: FeaturesKit }) {
  * where the idea is: otherwise it is not marked and the pointer says no drop. A drop writes what
  * the board's drop has always written.
  */
-export function useDropTarget(lens: Pick<LensContext, "plan" | "write" | "dragging" | "onDrag">, column: BoardColumn) {
+export function useDropTarget(lens: Pick<LensContext, "plan" | "columns" | "write" | "dragging" | "onDrag">, column: BoardColumn) {
   const [over, setOver] = useState(false);
   const { dragging } = lens;
-  const allowed = dragging !== null && dropChanges(dragging, column.drop) && moveOffered(dragging, column.drop);
+  // Never onto a horizon work may not be moved to: archived, or shipped (`moveColumns`).
+  const target = moveColumns(lens.columns).some((candidate) => candidate.key === column.key);
+  const allowed = dragging !== null && target && dropChanges(dragging, column.drop) && moveOffered(dragging, column.drop);
   const mark: DropMark = !allowed ? null : over ? "over" : "allowed";
   const handlers = {
     onDragOver: (event: DragEvent) => {
@@ -366,7 +368,7 @@ export function useDropTarget(lens: Pick<LensContext, "plan" | "write" | "draggi
       const id = event.dataTransfer.getData("text/plain");
       const idea = lens.plan.ideas.find((candidate) => candidate.id === id);
       // Only a move the idea's lifecycle state offers is sent (plain-actions, from the core table).
-      if (idea && dropChanges(idea, column.drop) && moveOffered(idea, column.drop)) void lens.write("update", { ref: idea.id, ...dropBody(column.drop) });
+      if (idea && target && dropChanges(idea, column.drop) && moveOffered(idea, column.drop)) void lens.write("update", { ref: idea.id, ...dropBody(column.drop) });
     },
   };
   return { mark, handlers, state: dragging === null ? undefined : allowed ? "allowed" : "refused" };
@@ -383,7 +385,7 @@ function SectionTree({ lens, column, rows, label }: { lens: LensContext; column:
       selected={lens.selected}
       onDrag={lens.onDrag}
       label={label}
-      menu={(row, tabIndex) => <MoveMenu idea={row.idea} column={column} columns={lens.columns} write={lens.write} tabIndex={tabIndex} />}
+      menu={(row, tabIndex) => <MoveMenu idea={row.idea} column={column} columns={moveColumns(lens.columns)} write={lens.write} tabIndex={tabIndex} />}
     />
   );
 }
@@ -508,14 +510,14 @@ export function DropRail({ lens }: { lens: Pick<LensContext, "plan" | "columns" 
   return (
     <div role="group" aria-label="Move to" className="absolute inset-x-0 top-0 z-20 flex flex-wrap items-center gap-1.5 border-b bg-card px-4 py-1.5 shadow-sm" data-plan-drop-rail>
       <span className="shrink-0 text-caption text-text-tertiary">Move to</span>
-      {lens.columns.map((column) => (
+      {moveColumns(lens.columns).map((column) => (
         <RailTarget key={column.key} lens={lens} column={column} />
       ))}
     </div>
   );
 }
 
-function RailTarget({ lens, column }: { lens: Pick<LensContext, "plan" | "write" | "dragging" | "onDrag">; column: BoardColumn }) {
+function RailTarget({ lens, column }: { lens: Pick<LensContext, "plan" | "columns" | "write" | "dragging" | "onDrag">; column: BoardColumn }) {
   const { mark, handlers, state } = useDropTarget(lens, column);
   return (
     <div

@@ -6,10 +6,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { OfferedAction } from "@/lib/plan-types";
-import { feature, horizon, idea, kitOf, planOf } from "./fixtures";
-import { canMove, horizonIdOf, moveRows, readPlanSub, withPlanSub, type SendResult } from "./plan-board";
+import { feature, horizon, idea, kitOf, planOf, shippedFeature } from "./fixtures";
+import { canMove, horizonIdOf, liveRowsDeep, moveRows, readPlanSub, withPlanSub, type SendResult } from "./plan-board";
 import type { Notice } from "./PlanNotice";
-import { unifiedSection } from "./roadmap-model";
+import { liftOpenFromShipped, unifiedSection } from "./roadmap-model";
 import { RoadmapBoard } from "./HorizonsLens";
 
 const schedule: OfferedAction = { id: "schedule", label: "Schedule", who: "person" };
@@ -79,5 +79,61 @@ describe("the sub-view's address", () => {
     const there = withPlanSub("http://x/?view=plan&plan-lens=horizons", "history");
     expect(there).toBe("http://x/?view=plan&plan-lens=horizons&plan-sub=history");
     expect(withPlanSub(there, null)).toBe("http://x/?view=plan&plan-lens=horizons");
+  });
+});
+
+describe("where a row may not go", () => {
+  it("never onto a horizon it is already carried on, nor for a row carried elsewhere", () => {
+    // Inherits Now from no parent here, but the server says it is carried there: moving it there changes nothing.
+    expect(canMove(rows["Inherits Now"]!, "now")).toBe(false);
+    expect(canMove({ ...rows["Set on Now"]!, where: "on Next" }, "next")).toBe(false);
+  });
+
+  it("refuses a drop onto an archived horizon that reopened, and leaves it out of the rail", () => {
+    const reopened = planOf({
+      horizons: [horizon("now", { name: "Now" }), horizon("old", { name: "Old", archived: true, effectivelyArchived: false, reopened: true })],
+      ideas: [idea("x", { title: "Back on Old", horizonId: "old", carriedBy: "old" })],
+      features: [feature("e", { title: "Epic on Now" })],
+    });
+    const dragging = unifiedSection(reopened, "now")[0]!;
+    const html = renderToStaticMarkup(<RoadmapBoard kit={kitOf(reopened, { dragging })} />);
+    expect(html).toMatch(/data-plan-section="ACM-old" data-plan-drop="refused"/);
+    expect(html).not.toContain('data-plan-drop-target="old"');
+  });
+});
+
+describe("finishing a horizon", () => {
+  it("moves every unfinished row on it, the parts under its rows too", () => {
+    const deep = planOf({
+      horizons: [horizon("now", { name: "Now" })],
+      features: [feature("p", { title: "Platform" }), feature("c", { title: "Child", parentId: "p" }), feature("g", { title: "Grandchild", parentId: "c" }), shippedFeature("s", "2026-12-01T00:00:00.000Z", { title: "Done", parentId: "p" })],
+    });
+    const { live } = liftOpenFromShipped(unifiedSection(deep, "now"));
+    expect(liveRowsDeep(live).map((row) => row.id)).toEqual(["p", "c", "g"]);
+  });
+});
+
+describe("Undo after a move", () => {
+  const archivedPlan = planOf({
+    horizons: [horizon("now", { name: "Now" }), horizon("old", { name: "Old", archived: true, effectivelyArchived: false, reopened: true })],
+    features: [feature("e", { title: "Back on Old", horizonId: "old" })],
+  });
+  const row = unifiedSection(archivedPlan, "old")[0]!;
+
+  it("is not offered off an archived horizon, which takes no work back", async () => {
+    const notices: Array<Notice | null> = [];
+    await moveRows(async () => ({ plan: archivedPlan, idea: null, moved: ["e"], refused: [] }), archivedPlan, [row], "now", (notice) => notices.push(notice));
+    expect(notices[0]!.text).toBe("Moved Back on Old to Now.");
+    expect(notices[0]!.actions).toEqual([]);
+  });
+
+  it("names what could not be moved back", async () => {
+    const notices: Array<Notice | null> = [];
+    const send = async (_verb: string, body: Record<string, unknown>): Promise<SendResult> =>
+      body.horizonId === "next" ? { plan, idea: null, moved: ["e"], refused: [] } : { plan, idea: null, moved: [], refused: [{ ref: "e", message: "Now is shipped." }] };
+    await moveRows(send, plan, [rows["Epic on Now"]!], "next", (notice) => notices.push(notice));
+    notices[0]!.actions!.find((action) => action.id === "undo")!.run();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(notices.at(-1)).toMatchObject({ text: "1 feature could not be moved back.", detail: ["Epic on Now: Now is shipped."] });
   });
 });

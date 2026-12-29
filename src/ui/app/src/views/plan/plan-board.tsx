@@ -3,7 +3,8 @@
  * lists the moves its state offers and is how a phone or a keyboard moves it.
  */
 import { MoreHorizontal } from "lucide-react";
-import { useState, type DragEvent, type KeyboardEvent } from "react";
+import { useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { pushPage, replaceUrl } from "@/lib/back-to-close";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -18,7 +19,7 @@ import { moveActionOf, moveOffered, planActionItems, type PlanItem } from "@/det
 import { dropBody, dropChanges, type BoardColumn, type DropTarget } from "./plan-model";
 import { useTouchReach } from "@/lib/unified-workflow";
 import { cn } from "@/lib/utils";
-import { moveTargetHorizons } from "./roadmap-model";
+import { moveTargetHorizons, searchArchivedMatches } from "./roadmap-model";
 import type { Notice } from "./PlanNotice";
 import type { FeatureMenuProps } from "./PlanTree";
 import type { UnifiedRow } from "./roadmap-model";
@@ -141,6 +142,8 @@ export function horizonIdOf(row: UnifiedRow): string | null {
 export function canMove(row: UnifiedRow, horizonId: string | null): boolean {
   if (row.state === "shipped" || row.state === "dropped" || row.where !== null) return false;
   if (horizonIdOf(row) === horizonId) return false;
+  // An idea already carried there (its parent's horizon) would not move.
+  if (row.item.kind === "idea" && row.item.idea.carriedBy === horizonId) return false;
   if (row.item.kind === "idea") return moveOffered(row.item.idea, { horizon: horizonId });
   const schedule = row.item.feature.actions.find((action) => action.id === "schedule");
   return schedule !== undefined && !schedule.disabledReason;
@@ -162,6 +165,9 @@ export async function moveRows(send: Send, plan: Pick<PlanData, "horizons">, row
   const moved = result.moved ?? [];
   const refused = result.refused ?? [];
   const titleOf = new Map(rows.map((row) => [row.id, row.title]));
+  // An archived horizon takes no work back (the server refuses it): a move off one is offered no Undo.
+  const archived = new Set(plan.horizons.filter((horizon) => horizon.archived).map((horizon) => horizon.id));
+  const undoable = moved.length > 0 && moved.every((id) => !archived.has(before.get(id) ?? ""));
   const undo = async () => {
     notify(null);
     const groups = new Map<string | null, string[]>();
@@ -169,14 +175,20 @@ export async function moveRows(send: Send, plan: Pick<PlanData, "horizons">, row
       const was = before.get(id) ?? null;
       groups.set(was, [...(groups.get(was) ?? []), id]);
     }
-    for (const [was, refs] of groups) await send("bulk-schedule", { refs, horizonId: was });
+    const back: Array<{ ref: string; message: string }> = [];
+    for (const [was, refs] of groups) {
+      const answer = await send("bulk-schedule", { refs, horizonId: was });
+      back.push(...(answer?.refused ?? []));
+    }
+    // What could not go back is said, by name, never dropped.
+    if (back.length > 0) notify({ key: `undo:${Date.now()}`, text: `${count(back.length)} could not be moved back.`, detail: back.map((refusal) => `${titleOf.get(refusal.ref) ?? refusal.ref}: ${refusal.message}`) });
   };
   const target = name(plan, horizonId);
   const text = words && moved.length > 0 ? words(moved.length) : moved.length === 0 ? `Nothing moved to ${target}.` : moved.length === 1 && rows.length === 1 ? `Moved ${rows[0]!.title} to ${target}.` : `Moved ${count(moved.length)} to ${target}.`;
   notify({
     key: `move:${Date.now()}`,
     text: refused.length > 0 && moved.length > 0 ? `${text} ${refused.length} could not move.` : text,
-    actions: moved.length > 0 ? [{ id: "undo", label: "Undo", run: () => void undo() }] : [],
+    actions: undoable ? [{ id: "undo", label: "Undo", run: () => void undo() }] : [],
     detail: refused.map((refusal) => `${titleOf.get(refusal.ref) ?? refusal.ref}: ${refusal.message}`),
   });
   return result;
@@ -378,4 +390,52 @@ export function withPlanSub(href: string, sub: PlanSub | null): string {
   if (sub === null) url.searchParams.delete("plan-sub");
   else url.searchParams.set("plan-sub", sub);
   return url.toString();
+}
+
+/**
+ * A Features page's sub-view, kept in the address (`plan-sub`). Opened from the Roadmap it pushes
+ * an entry, so Back (and ← Roadmap, which goes back) returns to the Roadmap where it was. From one
+ * sub-view to the other, or leaving one the page was opened on (a link, a fresh tab), it replaces
+ * the address instead, so leaving never steps out of Staple. `replace` (the palette's lens
+ * request, which is closing its own overlay entry) always replaces.
+ */
+export function usePlanSub() {
+  const [sub, setSub] = useState<PlanSub | null>(() => readPlanSub(window.location.search));
+  const pushed = useRef(false);
+  const open = (next: PlanSub | null, { replace = false }: { replace?: boolean } = {}) => {
+    const now = readPlanSub(window.location.search);
+    if (next !== null) {
+      if (now === null && !replace) {
+        pushPage(withPlanSub(window.location.href, next));
+        pushed.current = true;
+      } else if (now !== next) replaceUrl(withPlanSub(window.location.href, next));
+      setSub(next);
+      return;
+    }
+    if (pushed.current && now !== null && !replace) {
+      // The popstate that follows puts the Roadmap back.
+      pushed.current = false;
+      window.history.back();
+      return;
+    }
+    pushed.current = false;
+    if (now !== null) replaceUrl(withPlanSub(window.location.href, null));
+    setSub(null);
+  };
+  /** After a Back or Forward: the sub-view the address names. */
+  const fromAddress = () => {
+    const next = readPlanSub(window.location.search);
+    if (next === null) pushed.current = false;
+    setSub(next);
+  };
+  return { sub, open, fromAddress };
+}
+
+/** Whether the Roadmap's search finds anything beyond the rows a filter keeps: a horizon by its name, or what History holds. */
+export function roadmapFinds(plan: Pick<PlanData, "ideas" | "horizons" | "features">, text: string): boolean {
+  const q = text.trim().toLowerCase();
+  if (q === "") return false;
+  if (plan.horizons.some((horizon) => horizon.name.toLowerCase().includes(q))) return true;
+  const found = searchArchivedMatches(plan, text);
+  return found.horizons.length + found.features.length > 0;
 }

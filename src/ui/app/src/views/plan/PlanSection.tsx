@@ -93,7 +93,18 @@ export function PlanSection({ id, title, name, onTitle, mark = null, folded, onF
   if (cells) {
     // On the rows' grid: the chevron where a top row's is, the counts in Stage and Progress, the date on the rows' right edge.
     return (
-      <section aria-label={name} data-plan-section={id} {...data} className={cn("relative", className)}>
+      <section
+        aria-label={name}
+        data-plan-section={id}
+        data-plan-landed={landed ? "" : undefined}
+        {...data}
+        className={cn(
+          "relative",
+          "after:pointer-events-none after:absolute after:inset-0 after:z-[7] after:opacity-0 after:shadow-[inset_0_0_0_2px_var(--color-ring)] after:transition-opacity after:duration-700 after:content-[''] motion-reduce:after:hidden",
+          landed && "after:opacity-100 after:duration-150",
+          className,
+        )}
+      >
         <header className={cn(FEATURE_GRID, "min-h-[42px] border-b border-border/70 bg-card hover:bg-surface-hover @max-[740px]/plan:grid-cols-[minmax(0,1fr)_auto_32px]")} data-plan-section-header={id} data-plan-section-grid="">
           <div className="flex min-w-0 items-center gap-2">
             {lead}

@@ -7597,9 +7597,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           case "/api/plan/bulk-schedule": {
             // Many ideas and plain epics onto one horizon, or off every horizon (null); each held to its own state.
             if (!Array.isArray(body.refs)) throw new StapleError("validation", "Moving needs refs: the ideas or epics to move.", { field: "refs" });
-            if (!("horizonId" in body)) throw new StapleError("validation", "Moving needs horizonId: a horizon's id or identifier, or null to take them off.", { field: "horizonId" });
-            const { done, refused } = plan.bulkSchedule((body.refs as unknown[]).map((one) => String(one)), (body.horizonId ?? null) as string | null, actor, person);
-            json(res, 200, { plan: planAnswer(), idea: null, moved: done, refused });
+            if (!("horizonId" in body) || (body.horizonId !== null && typeof body.horizonId !== "string")) {
+              throw new StapleError("validation", "Moving needs horizonId: a horizon's id or identifier, or null to take them off.", { field: "horizonId" });
+            }
+            // A plain epic is scheduled on a horizon only in the unified workflow, as `epic-horizon` is: off, each is refused.
+            const { done, unchanged, refused } = plan.bulkSchedule((body.refs as unknown[]).map((one) => String(one)), body.horizonId, actor, { ...person, plainEpics: unified });
+            json(res, 200, { plan: planAnswer(), idea: null, moved: done, unchanged, refused });
             return;
           }
           case "/api/plan/horizon-run":

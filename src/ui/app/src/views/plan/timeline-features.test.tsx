@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { feature, horizon, idea, planOf, shippedFeature } from "./fixtures";
 import { Timeline, timelineScope } from "./PlanTimeline";
+import { dayIndex, timelineRange } from "./plan-model";
 
 const plan = planOf({
   horizons: [
@@ -69,5 +70,29 @@ describe("the Timeline on Features", () => {
     expect(html).toContain("1 idea without dates");
     expect(html).not.toContain("data-plan-meter");
     expect(html).not.toContain("data-plan-timeline-epic");
+  });
+});
+
+describe("plain epics on the Features Timeline", () => {
+  const epicsOnly = planOf({
+    today: "2026-12-15",
+    horizons: [horizon("now", { name: "Now", date: null, memberCount: 0, ideaCount: 0 })],
+    features: [feature("old", { title: "Old migration", horizonId: null, actual: { start: "2025-02-10T00:00:00.000Z", end: null } })],
+  });
+  const draw = () => renderToStaticMarkup(<Timeline plan={epicsOnly} write={async () => true} onOpen={() => {}} selected={null} roadmap width={1280} />);
+
+  it("draws a Not scheduled section holding only plain epics, so a workspace of epics is never empty", () => {
+    const html = draw();
+    expect(html).not.toContain("data-plan-timeline-empty");
+    expect(html).toContain('data-plan-timeline-group="none"');
+    expect(html).toContain('data-plan-timeline-epic="ACM-OLD"');
+  });
+
+  it("reaches back to an epic's real start, never clamping it onto the axis's edge", () => {
+    expect(timelineRange(epicsOnly).from).toBeGreaterThan(dayIndex("2025-02-10"));
+    expect(timelineRange(epicsOnly, ["2025-02-10T00:00:00.000Z"]).from).toBe(dayIndex("2025-02-01"));
+    // Its bar starts past the axis's first day: clamped, it would sit at 0.
+    const left = Number(/style="left:([\d.]+)px[^"]*" data-plan-timeline-epic-bar/.exec(draw())?.[1]);
+    expect(left).toBeGreaterThan(0);
   });
 });

@@ -451,9 +451,12 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
         [`?ws=acme&view=milestones&issue=${ref}`, "[data-phone-header-slot] [data-lens-control]"],
       ] as const) {
         await page.goto(`http://127.0.0.1:${port}/${path}&page=full&tab=overview&token=${ui.token}`);
+        // The record page is up (its back control drawn) before it is closed: a tap
+        // during its own load could land before the page behind it is restored.
+        await page.locator("[data-record-phone-header] [data-record-back]").waitFor({ timeout: 10_000 });
         await page.locator("[data-record-back]").first().tap();
         // The shell draws its header again as the page closes; the page's controls find it.
-        await page.locator(controls).waitFor();
+        await page.locator(controls).waitFor({ timeout: 10_000 });
       }
     } finally {
       await close();
@@ -472,7 +475,8 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
       const port = (ui.server.address() as AddressInfo).port;
       await page.goto(`http://127.0.0.1:${port}/?ws=acme&view=plan&plan-lens=horizons&token=${ui.token}`);
       await page.locator("[data-plan-loading]").waitFor();
-      expect(await page.locator("[data-phone-header-slot] [data-plan-header-controls-loading] > *").count()).toBe(4);
+      // The filter, + New and More: the controls that follow, in their places.
+      expect(await page.locator("[data-phone-header-slot] [data-plan-header-controls-loading] > *").count()).toBe(3);
       await page.locator("[data-phone-header-slot] [data-plan-header-controls]").waitFor({ timeout: 10_000 });
       expect(await page.locator("[data-plan-header-controls-loading]").count()).toBe(0);
     } finally {

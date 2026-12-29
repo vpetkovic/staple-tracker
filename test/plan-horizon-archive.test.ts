@@ -151,6 +151,42 @@ describe("archiving a horizon, in the store", () => {
     expect(refused(() => plan.archiveHorizon(horizon, "vp", PERSON)).message).toMatch(/take it off the queue before archiving/);
   });
 
+  it("counts an open plain epic scheduled on it as its open work even when a person also put it in a plain milestone", () => {
+    const horizon = plan.createHorizon({ name: "Epic home" }, "vp", PERSON).id;
+    const epic = store.createIssue({ title: "Running epic", kind: "epic" });
+    const task = store.createIssue({ title: "Its task", parent: epic.identifier });
+    plan.scheduleEpic(epic.identifier, horizon, "vp", PERSON);
+    const milestone = store.milestones().create({ title: "Polish" }, "vp") as { milestone: { identifier: string } };
+    store.milestones().addMember(milestone.milestone.identifier, epic.id, {}, "vp");
+    store.updateIssue(task.id, { status: "in_progress", assignee: "codex" }, "agent");
+    // The hand placement wins for membership, but the epic is still this horizon's open work.
+    expect(store.milestones().get(horizon).members.map((m) => m.issueId)).toEqual([]);
+    const view = horizonOf(horizon);
+    expect(view).toMatchObject({ state: "active", openWork: 1 });
+    expect(view.actions.map((a) => a.id)).not.toContain("archive");
+    expect(refused(() => plan.archiveHorizon(horizon, "vp", PERSON)).message).toMatch(/is active; it cannot be archived while it holds open work/);
+    // Removing it is refused for the same work.
+    expect(refused(() => plan.removeHorizon(horizon, "vp", PERSON)).message).toMatch(/holds open work/);
+    // Its work landing settles it: planned, and Archive is offered again.
+    store.updateIssue(task.id, { status: "done" }, "agent");
+    store.updateIssue(epic.id, { status: "done" }, "agent");
+    expect(horizonOf(horizon).openWork).toBe(0);
+    expect(horizonOf(horizon).actions.map((a) => a.id)).toContain("archive");
+  });
+
+  it("is not finished with while queued or waiting for approval: an archived horizon then reads reopened", () => {
+    const queued = plan.createHorizon({ name: "Queued later" }, "vp", PERSON).id;
+    plan.archiveHorizon(queued, "vp", PERSON);
+    expect(horizonOf(queued)).toMatchObject({ effectivelyArchived: true, reopened: false });
+    store.db.prepare("INSERT INTO queue_entries (issue_id, rank, added_by, added_at) VALUES (?, 2048, 'vp', '2026-11-07T00:00:00.000Z')").run(queued);
+    expect(horizonOf(queued)).toMatchObject({ archived: true, queued: true, effectivelyArchived: false, reopened: true });
+
+    const gated = plan.createHorizon({ name: "Gated later" }, "vp", PERSON).id;
+    plan.archiveHorizon(gated, "vp", PERSON);
+    store.db.prepare("UPDATE issues SET gate_state = 'pending' WHERE id = ?").run(gated);
+    expect(horizonOf(gated)).toMatchObject({ archived: true, awaitingApproval: true, effectivelyArchived: false, reopened: true });
+  });
+
   it("shows an archived horizon reopened when work comes back to it, and never writes the flag", () => {
     const { horizon } = shippedHorizon("Reopens");
     plan.archiveHorizon(horizon, "vp", PERSON);
@@ -216,6 +252,27 @@ describe("archiving a horizon, in the store", () => {
     expect(refused(() => plan.bulkSchedule([], next, "vp", PERSON)).message).toMatch(/needs the ideas or epics to move/);
   });
 
+  it("names one issue once however it is spelled, and counts what is already there as unchanged, not moved", () => {
+    const next = plan.view().horizons[1]!.id;
+    const a = shaped("Spelled twice");
+    const epic = store.createIssue({ title: "Epic spelled twice", kind: "epic" });
+    const first = plan.bulkSchedule([epic.id, epic.identifier, a], next, "vp", PERSON);
+    expect(first).toEqual({ done: [epic.id, a], unchanged: [], refused: [] });
+    const again = plan.bulkSchedule([a, epic.identifier], next, "vp", PERSON);
+    expect(again).toEqual({ done: [], unchanged: [a, epic.id], refused: [] });
+    // Nothing was written for them: no new schedule event.
+    const events = () => (store.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind IN ('idea_updated', 'epic_scheduled')").get() as { n: number }).n;
+    const before = events();
+    plan.bulkSchedule([a, epic.id], next, "vp", PERSON);
+    expect(events()).toBe(before);
+    // A plain epic is refused where the caller says the unified workflow is off.
+    const off = plan.bulkSchedule([epic.id, a], null, "vp", { ...PERSON, plainEpics: false });
+    expect(off.done).toEqual([a]);
+    expect(off.refused).toEqual([{ ref: epic.id, message: expect.stringMatching(/is a plain epic .*unified workflow, which is off/) }]);
+    // A ref that names nothing is refused, the rest go ahead.
+    expect(plan.bulkSchedule(["NOPE-999", a], next, "vp", PERSON).refused.map((r) => r.ref)).toEqual(["NOPE-999"]);
+  });
+
   it("archives the visible horizons an Archive all names, and says which it held back", () => {
     const empty = plan.createHorizon({ name: "Empty" }, "vp", PERSON).id;
     const held = plan.createHorizon({ name: "Still held" }, "vp", PERSON).id;
@@ -261,6 +318,25 @@ describe("archiving a horizon, in the store", () => {
     const done = store.createIssue({ title: "Shipped epic", kind: "epic" });
     store.updateIssue(done.id, { status: "done" }, "agent");
     expect(plan.plainEpics().find((f) => f.id === done.id)!.actions[0]!.disabledReason).toMatch(/a finished epic keeps the horizon it finished on/);
+  });
+
+  it("names the checked-out ticket over a more recent unclaimed one, and inherits research and milestone from an epic above", () => {
+    const epic = store.createIssue({ title: "Two tasks", kind: "epic" });
+    const claimed = store.createIssue({ title: "Claimed", parent: epic.identifier });
+    const unclaimed = store.createIssue({ title: "Unclaimed", parent: epic.identifier });
+    store.checkoutIssue(claimed.identifier, "claude");
+    store.updateIssue(unclaimed.id, { status: "in_progress", assignee: "codex" }, "agent");
+    expect(store.getIssue(unclaimed.id).updatedAt >= store.getIssue(claimed.id).updatedAt).toBe(true);
+    expect(plan.plainEpics().find((f) => f.id === epic.id)!.activeWork).toMatchObject({ ref: claimed.identifier, agent: "claude" });
+
+    const parent = store.createIssue({ title: "Research parent", kind: "epic" });
+    const child = store.createIssue({ title: "Research child", kind: "epic", parent: parent.identifier });
+    const idea = plan.capture({ title: "Explored" }, "agent").id;
+    plan.adopt(idea, parent.identifier, "agent", { purpose: "exploration" });
+    const milestone = store.milestones().create({ title: "Spikes" }, "vp") as { milestone: { id: string; identifier: string } };
+    store.milestones().addMember(milestone.milestone.identifier, parent.id, {}, "vp");
+    const childFeature = plan.plainEpics().find((f) => f.id === child.id)!;
+    expect(childFeature).toMatchObject({ researchOnly: true, parentId: parent.id, milestone: { id: milestone.milestone.id, title: "Spikes" } });
   });
 
   it("says where an idea's work stands, its sub-ideas' included", () => {
@@ -451,8 +527,19 @@ describe("archiving and bulk moves on the CLI and HTTP", () => {
       const off = await http("/api/plan/bulk-schedule", { refs: [made.idea], horizonId: null });
       expect(off.body.moved).toEqual([made.idea]);
       expect((await http("/api/plan/bulk-schedule", { refs: [made.idea] })).body.error).toMatch(/needs horizonId/);
+      for (const horizonId of [42, true, { id: target.id }]) {
+        const bad = await http("/api/plan/bulk-schedule", { refs: [made.idea], horizonId });
+        expect(bad.status, JSON.stringify(horizonId)).toBe(409);
+        expect(bad.body.error).toMatch(/needs horizonId/);
+      }
     } finally {
       overrideLabsEnvForTests(null);
     }
+    // With the unified workflow off, a plain epic is refused, as epic-horizon is absent; ideas still move.
+    const off = await http("/api/plan/bulk-schedule", { refs: [made.epic, made.idea], horizonId: target.id });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    expect(off.body.moved).toEqual([made.idea]);
+    expect(off.body.refused).toEqual([{ ref: made.epic, message: expect.stringMatching(/unified workflow, which is off/) }]);
+    expect(off.body.plan.features).toBeUndefined();
   }, 60_000);
 });

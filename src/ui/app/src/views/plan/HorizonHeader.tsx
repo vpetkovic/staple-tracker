@@ -406,7 +406,9 @@ export function RoadmapHorizonSection({
     { key: "upNext", label: phases.hasMultiplePhases ? "Up next" : null, rows: phases.upNext },
     { key: "exploring", label: phases.hasMultiplePhases ? "Exploring" : null, rows: phases.exploring },
   ];
-  const remaining = liveRowsDeep([...phases.inProgress, ...phases.upNext, ...phases.exploring]);
+  // Finishing works on the whole horizon, as its counts do, never only on what a filter left.
+  const whole = horizonPhases(kit.plan, horizon.id);
+  const remaining = liveRowsDeep([...whole.inProgress, ...whole.upNext, ...whole.exploring]);
   const reorder = (before: string | null) => void kit.write("horizon-update", { ref: horizon.id, before });
   const after = (horizonId: string) => {
     // Move down: before the horizon that follows the one below, or to the end.
@@ -677,7 +679,7 @@ function RemoveHorizonDialog({ horizon, counts, archive, write, onClose }: { hor
         <DialogTitle>Remove {horizon.name}?</DialogTitle>
         <DialogDescription>
           {counts.open === 0 ? "No open feature is on it." : `${counts.open === 1 ? "1 feature loses" : `${counts.open} features lose`} this horizon and go${counts.open === 1 ? "es" : ""} to Not scheduled.`}{" "}
-          {counts.shipped > 0 ? `What shipped keeps it. ` : ""}This cannot be undone.
+          {counts.shipped > 0 ? `What shipped on it moves to Shipped without a horizon, in History. ` : ""}This cannot be undone.
         </DialogDescription>
         <div className="mt-2 flex flex-wrap justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>

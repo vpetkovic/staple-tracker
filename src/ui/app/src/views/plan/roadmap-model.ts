@@ -230,24 +230,34 @@ const isShipped = (row: UnifiedRow) => row.state === "shipped";
 export function liftOpenFromShipped(rows: readonly UnifiedRow[]): { live: UnifiedRow[]; shipped: UnifiedRow[] } {
   const live: UnifiedRow[] = [];
   const shipped: UnifiedRow[] = [];
-  const split = (row: UnifiedRow, liftedFrom: string | null) => {
-    if (!isShipped(row)) {
-      live.push(liftedFrom === null ? row : { ...row, parentTitle: liftedFrom });
-      return null;
-    }
+  // A shipped row keeps only its shipped parts; each open one under it (at any depth) goes to `out`, Part of the shipped row above it.
+  const shippedPart = (row: UnifiedRow, out: UnifiedRow[]): UnifiedRow => {
     const kept: UnifiedRow[] = [];
     for (const child of row.children) {
       if (child.where !== null) continue;
-      if (isShipped(child)) {
-        const inner = split(child, row.title);
-        if (inner !== null) kept.push(inner);
-      } else live.push({ ...child, parentTitle: row.title });
+      if (isShipped(child)) kept.push(shippedPart(child, out));
+      else out.push({ ...liveRow(child), parentTitle: row.title });
     }
     return { ...row, children: kept };
   };
+  // A live row keeps its parts; a shipped part of it keeps its shipped parts, and its open ones are lifted beside it.
+  const liveRow = (row: UnifiedRow): UnifiedRow => ({
+    ...row,
+    children: row.children.flatMap((child) => {
+      if (child.where !== null) return [child];
+      if (!isShipped(child)) return [liveRow(child)];
+      const lifted: UnifiedRow[] = [];
+      return [shippedPart(child, lifted), ...lifted];
+    }),
+  });
   for (const row of rows) {
-    const done = split(row, null);
-    if (done !== null) shipped.push(done);
+    if (!isShipped(row)) {
+      live.push(liveRow(row));
+      continue;
+    }
+    const lifted: UnifiedRow[] = [];
+    shipped.push(shippedPart(row, lifted));
+    live.push(...lifted);
   }
   return { live, shipped };
 }
@@ -324,7 +334,8 @@ export function roadmapHorizons(plan: Pick<PlanData, "ideas" | "horizons" | "fea
   const groups: RoadmapHorizons = { open: [], finished: [], archived: [], unused: [] };
   for (const horizon of plan.horizons) {
     if (horizon.effectivelyArchived) (holdsAnything(plan, horizon) ? groups.archived : groups.unused).push(horizon);
-    else if (!horizon.awaitingApproval && horizon.shipped) groups.finished.push(horizon);
+    // Finished only while not archived: a reopened archived horizon stays open, with its Reopened mark.
+    else if (!horizon.archived && !horizon.awaitingApproval && horizon.shipped) groups.finished.push(horizon);
     else groups.open.push(horizon);
   }
   return groups;
@@ -395,9 +406,17 @@ function sortRows(rows: UnifiedRow[], sort: NonNullable<NotScheduledOptions["sor
   return [...rows].sort((a, b) => matchRank(b, query) - matchRank(a, query) || by(a, b) || a.key.localeCompare(b.key));
 }
 
-/** Strip what a Not scheduled row should not drag in: rows carried on another horizon, and shipped or dropped ones under it. */
-function openOnly(row: UnifiedRow): UnifiedRow {
-  return { ...row, children: row.children.filter((child) => child.where === null && child.state !== "shipped" && child.state !== "dropped").map(openOnly) };
+/**
+ * Strip what a Not scheduled row should not drag in: rows carried on another horizon, and shipped
+ * or dropped ones under it; an open row under one of those is lifted into its place, Part of it.
+ */
+export function openOnly(row: UnifiedRow): UnifiedRow {
+  const lift = (child: UnifiedRow): UnifiedRow[] => {
+    if (child.where !== null) return [];
+    if (child.state !== "shipped" && child.state !== "dropped") return [openOnly(child)];
+    return child.children.flatMap(lift).map((open) => (open.parentTitle === null ? { ...open, parentTitle: child.title } : open));
+  };
+  return { ...row, children: row.children.flatMap(lift) };
 }
 
 /**
@@ -477,9 +496,12 @@ export function searchArchivedMatches(plan: Pick<PlanData, "ideas" | "horizons" 
   };
   for (const horizon of archived) take(horizon, unifiedSection(plan, horizon.id));
   take(null, shippedWithoutHorizon(plan));
+  // A match inside another match's rows is drawn there already: it is not listed twice.
+  const inside = new Set(found.flatMap(({ row }) => everyRow(row.children).map((child) => child.key)));
   const seen = new Set<string>();
   const features = found
     .sort((a, b) => b.rank - a.rank)
+    .filter(({ row }) => !inside.has(row.key))
     .filter(({ row }) => (seen.has(row.key) ? false : (seen.add(row.key), true)))
     .map(({ horizon, row }) => ({ horizon, row }));
   return { horizons, features };

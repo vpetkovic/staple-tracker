@@ -58,3 +58,14 @@ describe("all of Not scheduled", () => {
     expect(html).not.toContain("Started 1");
   });
 });
+
+describe("Not scheduled on the Roadmap while filtering", () => {
+  it("shows every match, in every bucket and uncapped, with no View all of the rest", () => {
+    const html = renderToStaticMarkup(<NotScheduledPreview kit={kitOf(plan, { filtering: true, text: "un" })} />);
+    // "Untouched" is Not started, a bucket the Roadmap otherwise leaves to the full view.
+    expect(html).toContain("Untouched");
+    expect(html).not.toContain("data-plan-ready-more");
+    const all = renderToStaticMarkup(<NotScheduledPreview kit={kitOf(plan, { filtering: true, text: "" })} />);
+    expect(all.match(/data-plan-feature-row=/g)).toHaveLength(15);
+  });
+});

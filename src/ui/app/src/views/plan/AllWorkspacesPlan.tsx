@@ -26,7 +26,7 @@ import { WorkspaceTile } from "@/components/workspaces/InspectPreview";
 import { personActor } from "@/detail/parts/person";
 import { getAllWorkspacesPlan, planWrite, type AuthError } from "@/lib/api";
 import { ALL_WORKSPACES } from "@/lib/features-lens";
-import { afterHistorySettles, pushPage, replaceUrl, traversalKind } from "@/lib/back-to-close";
+import { afterHistorySettles, replaceUrl, traversalKind } from "@/lib/back-to-close";
 import { openRecordPage } from "@/lib/record-page";
 import { namesIdeaNumber, type AllWorkspacesPlanData, type PlainEpicFeatureData } from "@/lib/plan-types";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
@@ -45,7 +45,7 @@ import { FeaturesLensControl } from "./FeaturesLensControl";
 import { IdeasBoard } from "./IdeasLens";
 import { PlanTimeline } from "./PlanTimeline";
 import { FeatureColumns } from "./PlanTree";
-import { readPlanSub, withPlanSub, type FeaturesKit, type PlanSub, type Send, type Write } from "./plan-board";
+import { roadmapFinds, usePlanSub, type FeaturesKit, type PlanSub, type Send, type Write } from "./plan-board";
 import { focusPlan, focusing } from "./plan-focus";
 import { inIdeasLens, lensHolds, type Lens } from "./plan-model";
 import { hasRememberedLens, loadPlanMemory, readPlanLens, savePlanMemory, withPlanLens } from "./plan-memory";
@@ -74,22 +74,31 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   // Each workspace's folds, by the Roadmap's keys (`roadmapFoldKey`, `historyFoldKey`); for the visit only.
   const [folds, setFolds] = useState<Record<string, Record<string, boolean>>>({});
-  const [sub, setSub] = useState<PlanSub | null>(() => readPlanSub(window.location.search));
+  const subNav = usePlanSub();
+  // Lens requests from a menu, counted: the same lens asked for again still lands in the address.
+  const [asked, setAsked] = useState(0);
+  const sub = subNav.sub;
   const [subQuery, setSubQuery] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
   // The row being dragged and its workspace: only that workspace's sections are targets.
   const [dragging, setDragging] = useState<{ workspace: string; row: UnifiedRow } | null>(null);
   const openSub = (next: PlanSub | null) => {
-    if (next === sub) return;
-    if (next !== null) pushPage(withPlanSub(window.location.href, next));
-    else if (readPlanSub(window.location.search) !== null) {
-      window.history.back();
-      return;
-    }
     setSubQuery("");
-    setSub(next);
+    subNav.open(next);
   };
-  useEffect(() => onPlanLensRequest(setLens), []);
+  // A lens asked for while History or Not scheduled is open is that lens's own page.
+  useEffect(
+    () =>
+      onPlanLensRequest((next) => {
+        setLens(next);
+        subNav.open(null, { replace: true });
+        // The same lens asked for again changes no lens: the count re-runs the effect that writes it into the address.
+        setAsked((count) => count + 1);
+      }),
+    // Once: the request's handler reads only refs and setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
   useEffect(() => {
     const onPop = () => {
       // An overlay closing (the palette that just asked for a lens) steps back onto the entry it
@@ -97,7 +106,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
       if (traversalKind() === "close") return;
       const next = readPlanLens(window.location.search);
       if (next) setLens(next);
-      setSub(readPlanSub(window.location.search));
+      subNav.fromAddress();
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -108,7 +117,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
       const url = new URL(window.location.href);
       if (url.searchParams.get("view") === "plan") replaceUrl(withPlanLens(url.href, lens));
     });
-  }, [lens]);
+  }, [lens, asked]);
 
   const text = session.filters.text;
   const setText = (next: string) => session.setFilters({ ...session.filters, text: next });
@@ -292,46 +301,41 @@ function WorkspaceSection({ section, context }: { section: Section; context: Sec
     context.open(workspace, idea?.identifier ?? idea?.number ?? horizon?.identifier ?? id);
   };
   const openFeature = (feature: PlainEpicFeatureData) => context.open(workspace, feature.identifier);
+  // This workspace's own kit: its writes, its move targets, its folds; nothing reaches another workspace.
+  const kit: FeaturesKit = {
+    plan,
+    shown,
+    send,
+    write,
+    notify: context.notify,
+    onOpen: openIdea,
+    onOpenFeature: openFeature,
+    onOpenPage: (row) => context.openPage(workspace, row.item.kind === "idea" ? (row.item.idea.identifier ?? row.item.idea.number ?? row.item.idea.id) : row.item.feature.identifier),
+    filtering: context.filtering,
+    text: context.text,
+    selected: selectedIdea ?? selectedFeature,
+    folded: context.folds[workspace] ?? {},
+    onFold: (changes) => context.onFold(workspace, changes),
+    onSub: context.onSub,
+    stick: "workspace",
+    dragging: context.dragging?.workspace === workspace ? context.dragging.row : null,
+    onDrag: (row) => context.onDrag(row ? { workspace, row } : null),
+    workspace,
+  };
   let body: ReactNode;
   if (!plan.enabled) body = <Quiet data-plan-workspace-off="">Planning is not set up in this workspace yet.</Quiet>;
+  // History and Not scheduled have their own search, and History holds what no live feature does: neither waits on the Roadmap's.
+  else if (context.lens === "horizons" && context.sub === "history") body = <HistoryView kit={kit} onBack={() => context.onSub(null)} embedded={{ query: context.subQuery }} />;
+  else if (context.lens === "horizons" && context.sub === "not-scheduled") body = <NotScheduledView kit={kit} onBack={() => context.onSub(null)} embedded={{ query: context.subQuery }} />;
   // On Ideas a workspace with nothing yet still gets Raw's capture field: that is where its first feature starts.
   else if (!hasFeatures(plan) && !(context.lens === "ideas" && !context.filtering)) body = <Quiet data-plan-workspace-empty="">No features yet</Quiet>;
-  else if (context.filtering && !lensHolds(context.lens, shown)) body = <Quiet data-plan-workspace-nothing="">Nothing here matches.</Quiet>;
-  else if (context.lens === "horizons") {
-    // This workspace's own kit: its writes, its move targets, its folds; nothing reaches another workspace.
-    const kit: FeaturesKit = {
-      plan,
-      shown,
-      send,
-      write,
-      notify: context.notify,
-      onOpen: openIdea,
-      onOpenFeature: openFeature,
-      onOpenPage: (row) => context.openPage(workspace, row.item.kind === "idea" ? (row.item.idea.identifier ?? row.item.idea.number ?? row.item.idea.id) : row.item.feature.identifier),
-      filtering: context.filtering,
-      text: context.text,
-      selected: selectedIdea ?? selectedFeature,
-      folded: context.folds[workspace] ?? {},
-      onFold: (changes) => context.onFold(workspace, changes),
-      onSub: context.onSub,
-      stick: "workspace",
-      dragging: context.dragging?.workspace === workspace ? context.dragging.row : null,
-      onDrag: (row) => context.onDrag(row ? { workspace, row } : null),
-      workspace,
-    };
-    body =
-      context.sub === "history" ? (
-        <HistoryView kit={kit} onBack={() => context.onSub(null)} embedded={{ query: context.subQuery }} />
-      ) : context.sub === "not-scheduled" ? (
-        <NotScheduledView kit={kit} onBack={() => context.onSub(null)} embedded={{ query: context.subQuery }} />
-      ) : (
-        <WorkspaceRoadmap kit={kit} context={context} />
-      );
-  }
+  // The Roadmap's search also finds horizons by name and what History holds, as on one workspace.
+  else if (context.filtering && !lensHolds(context.lens, shown) && !(context.lens === "horizons" && roadmapFinds(plan, context.text))) body = <Quiet data-plan-workspace-nothing="">Nothing here matches.</Quiet>;
+  else if (context.lens === "horizons") body = <WorkspaceRoadmap kit={kit} context={context} />;
   else if (context.lens === "ideas") {
     body = (
       <div data-plan-workspace-ideas="">
-        <IdeasBoard plan={shown} write={write} onOpen={openIdea} selected={selectedIdea} filtering={context.filtering} capture={(title) => write("capture", { title })} />
+        <IdeasBoard plan={shown} write={write} onOpen={openIdea} selected={selectedIdea} filtering={context.filtering} capture={(title) => write("capture", { title })} kit={kit} />
       </div>
     );
   } else {
@@ -339,7 +343,7 @@ function WorkspaceSection({ section, context }: { section: Section; context: Sec
     const rows = shown.ideas.filter((idea) => idea.maturity !== "dropped").length + shown.horizons.length;
     body = (
       <div style={{ height: Math.min(560, Math.max(220, 34 * (rows + 2) + 44)) }} data-plan-workspace-timeline="">
-        <PlanTimeline plan={shown} write={write} onOpen={openIdea} selected={selectedIdea} filtering={context.filtering} />
+        <PlanTimeline plan={shown} write={write} onOpen={openIdea} selected={selectedIdea} filtering={context.filtering} roadmap onOpenFeature={openFeature} />
       </div>
     );
   }

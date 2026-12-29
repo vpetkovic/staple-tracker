@@ -387,7 +387,8 @@ Roadmap as soon as it ships, onto one line with **Archive all** and **View in Hi
 filter is on, Archive all archives the ones shown; a queued one is skipped and the line says
 `Archive 2 of 3`. **Finish horizon…** in a horizon's ⋯ shows only what is left on it, with
 **Move remaining to…**; the page says the horizon is finished only when the server does. Removing
-a horizon asks first, says how many features lose it, and offers Archive instead. A new horizon
+a horizon asks first, says how many features lose it, and offers Archive instead; what shipped on
+it is then listed in History under *Shipped without a horizon*. A new horizon
 whose name an archived one holds offers to rename the archived one (`Q3 · Sep 2026`) or restore it.
 
 ### How a horizon reads

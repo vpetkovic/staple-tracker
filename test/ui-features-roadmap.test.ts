@@ -32,6 +32,7 @@ const PERSON = { person: { via: "plan_view" } } as const;
 let home: string;
 let ui: UiHandle;
 let browser: Browser;
+let autumn = "";
 
 function setUnified(on: boolean): void {
   updateConfig(home, { labs: { unifiedWorkflow: on } });
@@ -70,6 +71,7 @@ beforeAll(async () => {
   for (let n = 1; n <= 14; n++) shaped(`Summer idea ${n}`, next!.id);
   // A finished horizon: its one idea shipped.
   const q3 = plan.createHorizon({ name: "Autumn" }, "vp", PERSON).id;
+  autumn = plan.view().horizons.find((horizon) => horizon.id === q3)!.identifier;
   const shippedIdea = shaped("Wallets", q3);
   plan.adopt(shippedIdea, work("Wallets work", ["done"]).identifier, "agent");
   // An archived one, for Plan with the flag off.
@@ -78,7 +80,22 @@ beforeAll(async () => {
   // Not scheduled: shaped ideas and started plain epics.
   for (const title of ["Loyalty points", "Price alerts"]) shaped(title, null);
   for (const title of ["Search speed", "Print a ticket"]) work(title, ["done", "in_progress"]);
+  // A plain epic with a part of its own, for picking a part in Not scheduled.
+  const imports = store.createIssue({ title: "Imports", kind: "epic" });
+  const csv = store.createIssue({ title: "CSV import", kind: "epic", parent: imports.identifier });
+  const parse = store.createIssue({ title: "Parse rows", parent: csv.identifier, assignee: "dev" });
+  store.updateIssue(parse.id, { status: "in_progress" }, "dev");
   store.db.close();
+  // A second workspace, for All workspaces: its writes and its moves are its own.
+  const beta = initWorkspace({ global: true, slug: "beta" });
+  const betaPlan = beta.store.plan();
+  betaPlan.upgradeRecords();
+  const betaLaunch = betaPlan.view().horizons[0]!.id;
+  betaPlan.updateHorizon(betaLaunch, { name: "Beta launch" }, "vp", PERSON);
+  // All workspaces hides a horizon holding nothing: this one holds a feature, so it is drawn and a target.
+  betaPlan.capture({ title: "Beta pricing", maturity: "shaped", plan: READY_PLAN, horizon: betaLaunch }, "vp", PERSON);
+  betaPlan.capture({ title: "Beta idea", maturity: "shaped", plan: READY_PLAN, horizon: null }, "vp", PERSON);
+  beta.store.db.close();
   ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
   browser = await chromium.launch();
@@ -256,6 +273,91 @@ describe.skipIf(Boolean(reason))("Features › Roadmap in a browser", () => {
       await expect.poll(() => page.locator("[data-plan-bulk-bar]").count()).toBe(0);
       await page.locator('[data-plan-notice-action="undo"]').click();
       await expect.poll(() => rows.count(), { timeout: 10_000 }).toBe(2);
+    } finally {
+      await close();
+    }
+  });
+
+  it("leaves History opened from a link for the Roadmap, never for the page before Staple", async () => {
+    setUnified(true);
+    const { page, close } = await open("/?ws=acme&view=plan&plan-lens=horizons&plan-sub=history");
+    try {
+      await page.locator("[data-plan-history]").waitFor();
+      await page.locator("[data-plan-sub-back]").click();
+      await page.locator("[data-plan-roadmap]").waitFor();
+      expect(page.url().startsWith(at())).toBe(true);
+      expect(param(page, "plan-sub")).toBeNull();
+      expect(param(page, "view")).toBe("plan");
+    } finally {
+      await close();
+    }
+  });
+
+  it("lands a link to a finished horizon in History, its section and the horizon open", async () => {
+    setUnified(true);
+    const { page, close } = await open(`/?ws=acme&view=plan&plan-lens=horizons&focus=${autumn}`);
+    try {
+      await page.locator("[data-plan-history]").waitFor({ timeout: 10_000 });
+      expect(param(page, "plan-sub")).toBe("history");
+      await page.locator(`[data-plan-history-horizon="${autumn}"] [data-plan-feature-row]`, { hasText: "Wallets" }).waitFor({ timeout: 10_000 });
+    } finally {
+      await close();
+    }
+  });
+
+  it("picks a part as well as its parent in Not scheduled", async () => {
+    setUnified(true);
+    const { page, close } = await open("/?ws=acme&view=plan&plan-lens=horizons&plan-sub=not-scheduled");
+    try {
+      const parent = page.locator("[data-plan-feature-row]", { hasText: "Imports" }).first();
+      await parent.locator("[data-plan-tree-disclosure]").click();
+      const part = page.locator("[data-plan-feature-row]", { hasText: "CSV import" });
+      await part.locator("[data-plan-pick]").click();
+      await page.locator("[data-plan-bulk-bar]").waitFor();
+      expect(await page.locator("[data-plan-bulk-bar]").innerText()).toContain("1 picked");
+    } finally {
+      await close();
+    }
+  });
+
+  it("keeps each workspace's moves and drops its own on All workspaces", async () => {
+    setUnified(true);
+    const { page, close } = await open("/?view=plan&plan-lens=horizons");
+    try {
+      const beta = page.locator('[data-plan-workspace="beta"]');
+      const acme = page.locator('[data-plan-workspace="acme"]');
+      const row = beta.locator("[data-plan-feature-row]", { hasText: "Beta idea" });
+      await row.waitFor({ timeout: 10_000 });
+      // A drag in one workspace marks only that workspace's sections.
+      const transfer = await page.evaluateHandle(() => new DataTransfer());
+      await row.dispatchEvent("dragstart", { dataTransfer: transfer });
+      await expect.poll(() => beta.locator('[data-plan-drop="allowed"]').count()).toBeGreaterThan(0);
+      expect(await acme.locator('[data-plan-drop="allowed"]').count()).toBe(0);
+      await row.dispatchEvent("dragend", { dataTransfer: transfer });
+      // Its menu moves it onto its own workspace's horizons only, and the write lands there.
+      await row.hover();
+      await row.locator("[data-plan-row-menu]").click();
+      const menu = page.locator("[data-plan-row-menu-content]");
+      await menu.waitFor();
+      expect(await menu.locator('[role="menuitem"]', { hasText: "Spring" }).count()).toBe(0);
+      await menu.locator('[role="menuitem"]', { hasText: "Beta launch" }).click();
+      await expect.poll(() => beta.locator('section[aria-label="Beta launch"] [data-plan-feature-row]', { hasText: "Beta idea" }).count(), { timeout: 10_000 }).toBe(1);
+      expect(await acme.locator("[data-plan-feature-row]", { hasText: "Beta idea" }).count()).toBe(0);
+      await page.locator('[data-plan-notice-action="undo"]').click();
+      await expect.poll(() => beta.locator('section[aria-label="Not scheduled"] [data-plan-feature-row]', { hasText: "Beta idea" }).count(), { timeout: 10_000 }).toBe(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it("draws plain epics and no finished horizon on All workspaces' Timeline", async () => {
+    setUnified(true);
+    const { page, close } = await open("/?view=plan&plan-lens=timeline");
+    try {
+      const acme = page.locator('[data-plan-workspace="acme"]');
+      await acme.locator("[data-plan-timeline-epic]").first().waitFor({ timeout: 10_000 });
+      expect(await acme.locator("[data-plan-timeline-epic-name]").allInnerTexts()).toEqual(expect.arrayContaining([expect.stringContaining("Search speed")]));
+      expect(await acme.locator("[data-plan-timeline-group]").allInnerTexts()).not.toEqual(expect.arrayContaining([expect.stringContaining("Autumn")]));
     } finally {
       await close();
     }

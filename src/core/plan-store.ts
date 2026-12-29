@@ -522,9 +522,10 @@ export interface BatchRefusal {
   message: string;
 }
 
-/** What a batch write did: the ids it wrote, in order, and the refs it refused. */
+/** What a batch write did: the ids it wrote, in order, the ids it left as they were (already there), and the refs it refused. */
 export interface BatchResult {
   done: string[];
+  unchanged: string[];
   refused: BatchRefusal[];
 }
 
@@ -1890,7 +1891,7 @@ export class PlanStore {
       queued,
       archived,
       effectivelyArchived: archived && settled,
-      reopened: archived && !settled && (open > 0 || held > 0 || awaitingApproval),
+      reopened: archived && !settled,
       shippedAt: shipped ? row.completed_at : null,
     };
   }
@@ -1978,12 +1979,21 @@ export class PlanStore {
     return facts.horizons.filter((row) => wanted.has(row.id)).flatMap((row) => this.stepsIn(facts, row.id));
   }
 
-  /** Members of a horizon, put there or derived, that are not resolved: the work removing it would strand. */
+  /**
+   * Work of a horizon that is not resolved: the work removing or archiving it would strand. Its
+   * members, put there or derived, and the work its plan places on it that a person also put in a
+   * plain milestone by hand: that placement wins for membership, but the work is still this
+   * horizon's (a plain epic scheduled on it, a record's own work), as `assertRemovable` reads it.
+   */
   private openWorkOf(horizonId: string): number {
     const resolved = [...this.resolvedStatuses()];
     const rows = this.db
-      .prepare(`SELECT i.status FROM ${MILESTONE_MEMBERSHIP} m JOIN issues i ON i.id = m.issue_id WHERE m.milestone_id = ? AND ${visibleSql(this.db, "i")}`)
-      .all(horizonId) as Array<{ status: string }>;
+      .prepare(
+        `SELECT i.status FROM issues i WHERE ${visibleSql(this.db, "i")} AND i.id IN (
+           SELECT m.issue_id FROM ${MILESTONE_MEMBERSHIP} m WHERE m.milestone_id = ?
+           UNION SELECT p.issue_id FROM plan_members p WHERE p.milestone_id = ?)`,
+      )
+      .all(horizonId, horizonId) as Array<{ status: string }>;
     return rows.filter((row) => !resolved.includes(row.status)).length;
   }
 
@@ -4213,31 +4223,50 @@ export class PlanStore {
    * (its state does not offer a move, a finished epic, a record's work) leaves the rest to move,
    * and the answer names each with why, so a bulk triage or a Finish horizon says what it left.
    */
-  bulkSchedule(refs: readonly string[], horizon: string | null, actor: string | null, options: PlanWriteOptions = {}): BatchResult {
+  bulkSchedule(refs: readonly string[], horizon: string | null, actor: string | null, options: PlanWriteOptions & { plainEpics?: boolean } = {}): BatchResult {
     this.assertEnabled();
     this.steer("horizon", null, options);
-    if (horizon !== null) this.scheduleTargetRow(horizon);
+    const target = horizon === null ? null : this.scheduleTargetRow(horizon).id;
     return this.batch(refs, "Moving needs the ideas or epics to move: refs.", (ref) => {
-      if (this.isPlainEpic(ref)) return this.scheduleEpic(ref, horizon, actor, options).id;
-      return this.update(ref, { horizon }, actor, options).id;
+      const row = this.row(ref, false);
+      const plain = row.kind === PROMOTED_KIND && row.plan_maturity === null;
+      if (plain && options.plainEpics === false) {
+        throw new StapleError("validation", `${row.identifier} is a plain epic (no idea behind it): scheduling one on a horizon is part of the unified workflow, which is off here.`, { kind: row.kind });
+      }
+      // Already where it is asked to go: nothing moves, and it is not counted as moved.
+      // Anything that is neither (a task, say) goes on to the write, which refuses it with why.
+      const record = plain ? undefined : this.facts().records.get(row.id);
+      const at = plain ? (this.listedHorizon(row.plan_horizon_id) ? row.plan_horizon_id : null) : record?.horizonId;
+      if (at !== undefined && at === target) return { id: row.id, changed: false };
+      return { id: plain ? this.scheduleEpic(row.id, target, actor, options).id : this.update(row.id, { horizon: target }, actor, options).id, changed: true };
     });
   }
 
-  /** Run `one` for each ref named once, in order: what it did, and what it refused with why. */
-  private batch(refs: readonly string[], none: string, one: (ref: string) => string): BatchResult {
+  /**
+   * Run `one` for each issue named once, in order: what it changed, what it left as it was, and
+   * what it refused with why. Two refs naming one issue (its id and its number) are one.
+   */
+  private batch(refs: readonly string[], none: string, one: (ref: string) => string | { id: string; changed: boolean }): BatchResult {
     const named = [...new Set(refs.map((ref) => (typeof ref === "string" ? ref.trim() : "")).filter((ref) => ref !== ""))];
     if (named.length === 0) throw new StapleError("validation", none);
     const done: string[] = [];
+    const unchanged: string[] = [];
     const refused: BatchRefusal[] = [];
+    const seen = new Set<string>();
     for (const ref of named) {
       try {
-        done.push(one(ref));
+        const id = this.store.getIssue(ref).id;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const result = one(ref);
+        if (typeof result === "string") done.push(result);
+        else (result.changed ? done : unchanged).push(result.id);
       } catch (error) {
         if (!(error instanceof StapleError)) throw error;
         refused.push({ ref, message: error.message });
       }
     }
-    return { done, refused };
+    return { done, unchanged, refused };
   }
 
   /** Restore an archived horizon to the Roadmap: the person's, whatever its state. Nothing else changes. */
