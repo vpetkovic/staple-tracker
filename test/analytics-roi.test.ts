@@ -11,7 +11,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../src/core/analytics/home.js";
-import { readRoi, type AnalyticsScope } from "../src/core/analytics/service.js";
+import { readRoi, readWrapped, type AnalyticsScope } from "../src/core/analytics/service.js";
+import { recordUsageRequests, requestKeyOf, type UsageRequest } from "../src/core/telemetry/usage-ledger.js";
+import { Hub } from "../src/core/hub.js";
+import { upsertAccountMapping } from "../src/core/telemetry/account-mappings.js";
+import { setBudgetCapture } from "../src/core/telemetry/budget-config.js";
 import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
@@ -219,5 +223,218 @@ describe("moving the model", () => {
     const stored = beta.store.db.prepare("SELECT value FROM meta WHERE key = 'setting:analytics.solo'").get() as { value: string };
     const entry = JSON.parse(stored.value).value.entries[0];
     for (const field of ["kind", "quantity", "roleId"]) expect(entry).not.toHaveProperty(field);
+  });
+});
+
+it("allows confirmed free months after a historical bill without erasing its cost", () => {
+  save({ solo: { ...PROFILE, spendConfirmedFree: true, entries: [
+    { id: "old", label: "Ended", monthlyAmount: 30, from: "2026-09", to: "2026-09" },
+  ] } });
+  expect(roiFor(scopeOf(alpha, beta), "2026-10-01", "2026-10-31").planned).toMatchObject({ aiCost: 0, spendStatus: "confirmed" });
+  expect(roiFor(scopeOf(alpha, beta), "2026-09-01", "2026-10-31").planned.aiCost).toBe(30);
+});
+
+it("counts a synced invoice once without local telemetry, prorating by calendar day", () => {
+  save({ solo: { ...PROFILE, entries: [{ id: "bill", kind: "api", label: "API", monthlyAmount: 150,
+    accountIds: ["stable"], costSource: "automatic", from: "2026-09", to: null, invoices: [{ month: "2026-09", amount: 90 }] }] } });
+  const roi = roiFor(scopeOf(alpha, beta), "2026-09-01", "2026-09-10");
+  expect(roi.expenditure.entries[0]).toMatchObject({ cashCost: 30, invoiceAmount: 90, localOnly: false,
+    allocationMethod: "calendar_days", provenance: ["invoice"] });
+  expect(roi.measured.aiCost).toBe(30);
+  expect(roi.planned.aiCost).toBe(30);
+});
+
+describe("billing evidence from a local hub", () => {
+  let ledger: Hub;
+  const base = { label: "Plan", from: "2026-09", to: null, monthlyAmount: 0 };
+  const api = { ...base, id: "api", accountIds: ["bill"], kind: "api", costSource: "automatic" };
+  const invoice = { ...api, invoices: [{ month: "2026-09", amount: 120 }] };
+  beforeEach(() => {
+    setBudgetCapture(home, true);
+    ledger = Hub.openAt(home);
+    for (const [accountId, billingMode] of Object.entries({ bill: "pay_as_you_go", seat: "subscription", second: "subscription", included: "free" })) {
+      upsertAccountMapping(ledger.db, { accountId, providerId: "openai", billingMode, costAccountId: accountId });
+    }
+  });
+  afterEach(() => ledger.close());
+  let serial = 0;
+  function request(account: string, amount: number | null, workspace: string | null, day = "05", currency = "USD") {
+    const key = String(++serial);
+    ledger.db.prepare(`INSERT INTO usage_requests(request_key,harness,session_ref,observed_at,source,total_tokens,
+      cost_amount,cost_currency,cost_provenance,provider_id,account_id,workspace_slug)
+      VALUES (?,'codex',?,?,'host',10,?,?,?,'openai',?,?)`).run(key, key, `2026-09-${day}T12:00:00.000Z`,
+      amount, amount === null ? null : currency, amount === null ? null : "reported", account, workspace);
+  }
+  function read(scope = scopeOf(alpha, beta), to = "30") {
+    return readRoi({ scope, hub: scopeOf(alpha, beta), hubDb: ledger.db, model: readCostModel([alpha, beta], null, home),
+      query: { from: "2026-09-01", to: "2026-09-" + to, tz: "UTC", now: "2026-11-01T00:00:00.000Z" } });
+  }
+  function tokens(accountId: string, overrides: Partial<UsageRequest> = {}) {
+    const sessionRef = String(++serial).padStart(16, "0");
+    expect(recordUsageRequests(home, [{
+      requestKey: requestKeyOf("codex", sessionRef, "response"), harness: "codex", sessionRef,
+      observedAt: "2026-09-05T12:00:00.000Z", source: "codex_rollout", providerId: "openai", accountId,
+      workspaceSlug: "alpha", model: "gpt-6-astra", inputTokens: 100_000, cacheReadTokens: 40_000,
+      cacheWriteTokens: null, outputTokens: 10_000, reasoningTokens: 6_000, totalTokens: 150_000, ...overrides,
+    }])).toBe(true);
+  }
+  const seat = { ...base, id: "sub", label: "Codex Pro", accountIds: ["seat"], monthlyAmount: 20 };
+
+  it("values Codex rollouts once for subscription leverage while charging only the fee", () => {
+    tokens("seat");
+    save({ solo: { ...PROFILE, entries: [seat] } });
+    const roi = read();
+    // $1 fresh + $0.04 cache reads + $0.50 output, including the 6,000 reasoning tokens.
+    expect(roi.expenditure).toMatchObject({ apiEquivalentValue: 1.54, leverage: 1.54 / 20, apiCost: 0,
+      entries: [{ usageBySource: { model_priced: 1.54 }, provenance: ["manual"] }] });
+    expect(roi.planned.aiCost).toBe(20);
+    expect(roi.measured.aiCost).toBe(20);
+  });
+
+  it("uses estimates for automatic API spend in Return and Wrapped until the invoice replaces them", () => {
+    tokens("bill");
+    save({ solo: { ...PROFILE, entries: [api] } });
+    expect(read().expenditure.entries[0]).toMatchObject({ cashCost: 1.54, provenance: ["estimated"], localOnly: true });
+    const scope = scopeOf(alpha, beta);
+    const wrapped = readWrapped({ scope, hub: scope, hubDb: ledger.db, model: readCostModel([alpha, beta], null, home),
+      query: { year: 2026, edition: "overall", tz: "UTC", now: "2027-01-01T12:00:00Z" } });
+    expect(wrapped.roi?.planned.aiCost).toBe(1.54);
+    save({ solo: { ...PROFILE, entries: [invoice] } });
+    expect(read().expenditure.entries[0]).toMatchObject({ cashCost: 120, meteredCharges: 1.54,
+      usageBySource: { model_priced: 1.54 }, invoiceDifference: 118.46, provenance: ["invoice"], localOnly: false });
+  });
+
+  it("keeps provider prices and separates estimated charges by workspace", () => {
+    tokens("bill");
+    tokens("bill", { source: "host", workspaceSlug: "beta", costAmount: 7, costCurrency: "USD", costProvenance: "reported" });
+    tokens("seat", { source: "host", costAmount: 9, costCurrency: "USD", costProvenance: "api_equivalent" });
+    save({ solo: { ...PROFILE, entries: [api, seat] } });
+    expect(read().expenditure).toMatchObject({ apiCost: 8.54, apiEquivalentValue: 9,
+      entries: [{ usageBySource: { model_priced: 1.54, reported: 7 } }, { usageBySource: { api_equivalent: 9 } }] });
+    expect(read(scopeOf(alpha)).expenditure.entries[0]).toMatchObject({ cashCost: 1.54, provenance: ["estimated"] });
+    expect(read(scopeOf(beta)).expenditure.entries[0]).toMatchObject({ cashCost: 7, provenance: ["reported"] });
+  });
+
+  it("leaves unknown models and requests before a rate starts unpriced", () => {
+    tokens("bill", { model: "unknown-model" });
+    tokens("bill", { observedAt: "2026-09-02T23:59:59.999Z" });
+    save({ solo: { ...PROFILE, entries: [api] } });
+    const roi = read();
+    expect(roi.expenditure.coverage).toMatchObject({ capturedRequests: 2, pricedRequests: 0, unpricedRequests: 2 });
+    expect(roi.measured).toMatchObject({ aiCost: 0, spendStatus: "unknown", returnOnTotalCost: null });
+  });
+
+  it("uses the ledger total to distinguish inclusive and separate Gemini thoughts", () => {
+    upsertAccountMapping(ledger.db, { accountId: "gemini", providerId: "google", billingMode: "pay_as_you_go", costAccountId: "google" });
+    const host = { source: "host", harness: "gemini", providerId: "google", model: "gemini-2.5-flash" } as const;
+    tokens("gemini", host);
+    tokens("gemini", { ...host, totalTokens: 156_000 });
+    save({ solo: { ...PROFILE, entries: [{ ...api, accountIds: ["google"] }] } });
+    expect(read().planned.aiCost).toBeCloseTo(0.0562 + 0.0712, 6);
+  });
+
+  it("replaces charges, prorates by daily spend only with complete pricing, and keeps window diagnostics local", () => {
+    request("bill", 10, "alpha");
+    request("bill", 70, "beta", "22");
+    save({ solo: { ...PROFILE, entries: [invoice] } });
+    expect(read().expenditure.entries[0]).toMatchObject({ cashCost: 120, meteredCharges: 80, invoiceDifference: 40, localOnly: false });
+    const partial = read(scopeOf(alpha, beta), "10");
+    expect(partial.expenditure.entries[0]).toMatchObject({ cashCost: 15, meteredCharges: 10, invoiceDifference: 40, allocationMethod: "daily_spend" });
+    expect(partial.expenditure.coverage).toMatchObject({ capturedRequests: 1, pricedRequests: 1 });
+    request("bill", null, "beta", "25");
+    expect(read(scopeOf(alpha, beta), "10").expenditure.entries[0]).toMatchObject({ cashCost: 40, allocationMethod: "calendar_days" });
+    save({ solo: { ...PROFILE, entries: [{ ...api, monthlyAmount: 60 }] } });
+    expect(read().expenditure.entries[0]).toMatchObject({ cashCost: 60, provenance: ["manual"] });
+    expect(read(scopeOf(alpha, beta), "10").measured.aiCost).toBe(20);
+  });
+  it("conserves usage shares, direct cash and idle seats without mixing subscription value into either lens", () => {
+    request("bill", 18, "alpha");
+    request("bill", 12, null);
+    request("seat", 75, "beta");
+    request("seat", 25, "alpha");
+    request("second", 5, "beta");
+    worked(alpha, "Build", "2026-09-10T10:00:00.000Z");
+    save({ solo: { ...PROFILE, entries: [api,
+      { ...base, id: "sub", accountIds: ["seat"], monthlyAmount: 20, allocation: "usage" },
+      { ...base, id: "sub2", accountIds: ["second"], monthlyAmount: 10 },
+      { ...base, id: "idle", roleId: "writer", monthlyAmount: 10 },
+    ] } });
+    const hub = read();
+    expect(hub.expenditure).toMatchObject({ apiCost: 30, subscriptionFees: 40, apiEquivalentValue: 105,
+      leverage: 105 / 40, differenceAgainstList: 65, localOnly: true });
+    expect(hub.expenditure.subscriptions).toMatchObject([{ leverage: 5, differenceAgainstList: 80 },
+      { leverage: 0.5, differenceAgainstList: -5 }, { leverage: null }]);
+    expect(hub.expenditure.entries[0]).toMatchObject({ provenance: ["reported"], workspaceMethod: "requests" });
+    const a = read(scopeOf(alpha)), b = read(scopeOf(beta));
+    expect(a.expenditure.subscriptions[1]).toMatchObject({ apiEquivalentValue: null, leverage: null, differenceAgainstList: null });
+    expect(b.expenditure.subscriptions[1]).toMatchObject({ apiEquivalentValue: 5, leverage: 0.5, differenceAgainstList: -5 });
+    for (const lens of ["measured", "planned"] as const) {
+      expect(hub[lens].aiCost).toBe(70);
+      expect(a[lens].aiCost).toBe(23);
+      expect(b[lens].aiCost).toBe(25);
+      expect(a[lens].aiCost + b[lens].aiCost + hub.basis.unallocatedAiSpendHub).toBe(hub[lens].aiCost);
+    }
+  });
+  it("excludes foreign prices until invoiced and guards both lenses against unclassified costs", () => {
+    request("bill", 7, "alpha", "05", "EUR");
+    request("bill", 5, "alpha");
+    save({ solo: { ...PROFILE, entries: [api] } });
+    expect(read().expenditure.coverage.foreignCurrencies).toEqual([{ currency: "EUR", amount: 7 }]);
+    expect(read().measured).toMatchObject({ aiCost: 5, spendStatus: "unknown", returnOnTotalCost: null });
+    save({ solo: { ...PROFILE, entries: [invoice] } });
+    expect(read().planned).toMatchObject({ aiCost: 120, spendStatus: "confirmed" });
+    request("other", 8, null);
+    expect(read().expenditure.coverage.unclassifiedRequests).toBe(1);
+    expect(read().planned).toMatchObject({ spendStatus: "unknown", returnOnTotalCost: null });
+  });
+  it("distinguishes estimated charges, list-only usage, manual overrides and zero invoices", () => {
+    request("bill", 6, "alpha");
+    ledger.db.exec("UPDATE usage_requests SET cost_provenance='model_priced'");
+    save({ solo: { ...PROFILE, entries: [api] } });
+    expect(read().expenditure.entries[0]).toMatchObject({ cashCost: 6, localOnly: true, provenance: ["estimated"] });
+    save({ solo: { ...PROFILE, entries: [{ ...api, monthlyAmount: 15, costSource: "manual" }] } });
+    expect(read().expenditure.entries[0]).toMatchObject({ meteredCharges: 6, cashCost: 15, localOnly: false, provenance: ["manual"] });
+    save({ solo: { ...PROFILE, entries: [{ ...invoice, invoices: [{ month: "2026-09", amount: 0 }] }] } });
+    expect(read().measured).toMatchObject({ aiCost: 0, spendStatus: "confirmed" });
+    ledger.db.exec("UPDATE usage_requests SET cost_provenance='api_equivalent'");
+    save({ solo: { ...PROFILE, entries: [api] } });
+    expect(read().measured).toMatchObject({ aiCost: 0, spendStatus: "unknown" });
+  });
+  it("uses calendar days when the only price is a lifetime snapshot outside the selected days", () => {
+    request("bill", null, "alpha");
+    ledger.db.prepare("INSERT INTO usage_session_costs VALUES ('codex',?,'acp','USD','2026-09-22T12:00:00.000Z',25,'reported')").run(String(serial));
+    save({ solo: { ...PROFILE, entries: [invoice] } });
+    const partial = read(scopeOf(alpha, beta), "10");
+    expect(partial.expenditure.entries[0]).toMatchObject({ cashCost: 40, invoiceDifference: 95, allocationMethod: "calendar_days" });
+    expect(partial.expenditure.coverage).toMatchObject({ pricedRequests: 0, capturedRequests: 1 });
+  });
+  it("recognizes a classified free account for the period after a paid plan ends", () => {
+    request("included", null, "alpha");
+    save({ solo: { ...PROFILE, entries: [{ ...base, id: "old", from: "2026-08", to: "2026-08", monthlyAmount: 50 }] } });
+    expect(read().planned).toMatchObject({ spendStatus: "confirmed", aiCost: 0 });
+  });
+  it("keeps idle automatic API months confirmed at zero when capture is on, and unknown when capture is off", () => {
+    save({ solo: { ...PROFILE, entries: [api, { ...base, id: "sub", accountIds: ["seat"], monthlyAmount: 200 }] } });
+    expect(read().measured).toMatchObject({ aiCost: 200, spendStatus: "confirmed" });
+    setBudgetCapture(home, false);
+    expect(read().measured).toMatchObject({ aiCost: 200, spendStatus: "unknown" });
+  });
+  it("falls back to manual amount on boundary lifetime snapshots and isolates partial windows from out-of-window unpriced usage", () => {
+    // Positive fallback: unpriced request inside Sep 1-10 + lifetime snapshot on Sep 22 must fall back to prorated manual $20.
+    request("bill", null, "alpha", "05");
+    ledger.db.prepare("INSERT INTO usage_session_costs VALUES ('codex',?,'acp','USD','2026-09-22T12:00:00.000Z',25,'reported')").run(String(serial));
+    save({ solo: { ...PROFILE, entries: [{ ...api, monthlyAmount: 60 }] } });
+    const withFallback = read(scopeOf(alpha, beta), "10");
+    expect(withFallback.expenditure.entries[0]).toMatchObject({ cashCost: 20, provenance: ["manual"], allocationMethod: "calendar_days" });
+    expect(withFallback.measured).toMatchObject({ aiCost: 20, spendStatus: "confirmed" });
+
+    // Zero fallback: fully priced USD request inside Sep 1-10 must not be tainted by an unpriced request on Sep 25.
+    ledger.db.exec("DELETE FROM usage_requests; DELETE FROM usage_session_costs");
+    request("bill", 10, "alpha", "05");
+    request("bill", null, "alpha", "25");
+    save({ solo: { ...PROFILE, entries: [api] } });
+    const partialZero = read(scopeOf(alpha, beta), "10");
+    expect(partialZero.expenditure.entries[0]).toMatchObject({ cashCost: 10, localOnly: true, provenance: ["reported"], allocationMethod: "captured" });
+    expect(partialZero.measured).toMatchObject({ aiCost: 10, spendStatus: "confirmed" });
   });
 });

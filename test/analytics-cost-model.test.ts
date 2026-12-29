@@ -377,3 +377,20 @@ describe("calendar days in a zone", () => {
     expect(() => Zone.of("Nowhere/Special")).toThrow(/IANA/);
   });
 });
+
+it("validates billing identities, effective months and bounded monthly invoices", () => {
+  const bill = { id: "bill", label: "API", kind: "api", from: "2026-09", to: "2026-10", monthlyAmount: 0,
+    accountIds: ["stable"], costSource: "automatic", allocation: "usage", invoices: [{ month: "2026-09", amount: 0 }] };
+  const check = (...entries: unknown[]) => costModelPartProblem("company", { ...DEFAULT_COST_MODEL.company, entries });
+  expect(check(bill)).toBeNull();
+  const next = { ...bill, id: "next", from: "2026-10", to: null, invoices: [] };
+  expect(check(bill, next)).toMatch(/overlap/);
+  expect(check(bill, { ...next, from: "2026-11" })).toBeNull();
+  for (const patch of [{ costSource: "auto" }, { allocation: "none" }, { accountIds: ["a", "a"] },
+    { accountIds: ["local:id"] }, { accountIds: [] }, { kind: "subscription" },
+    { invoices: [...bill.invoices, ...bill.invoices] }, { invoices: Array(241).fill(bill.invoices[0]) },
+    ...["2026-13", "2026-9", "2026-12"].map(month => ({ invoices: [{ month, amount: 1 }] })),
+    ...[-1, Infinity, NaN, 100_000_001].map(amount => ({ invoices: [{ month: bill.from, amount }] }))]) {
+    expect(check({ ...bill, ...patch })).not.toBeNull();
+  }
+});

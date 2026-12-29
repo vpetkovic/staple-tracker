@@ -260,7 +260,9 @@ describe("across devices", () => {
     fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
     const a = fleet.machine("a");
     const b = fleet.machine("b");
-    const saved = save(a, { roles: ROLES, scenario: SCENARIO, company: company() }, "2026-11-27T09:00:00.000Z");
+    const entries = [...SPEND(100, "legacy"), { ...SPEND(0)[0]!, accountIds: ["stable"], costSource: "automatic" as const,
+      invoices: [{ month: "2026-10", amount: 42 }] }];
+    const saved = save(a, { roles: ROLES, scenario: SCENARIO, company: { ...company(), entries } }, "2026-11-27T09:00:00.000Z");
     expect(saved.home.synced).toBe(true);
     await a.sync();
     await b.sync();

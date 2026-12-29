@@ -27,7 +27,7 @@ export interface WrappedExtras {
   readonly hubRows?: readonly WorkspaceRows[];
   readonly hubRefs?: ScopeInfo["workspaces"];
   readonly localUsage?: WrappedLocalUsage | null;
-  readonly roi?: Pick<RoiResponse, "model" | "measured" | "planned" | "caveats">;
+  readonly roi?: Pick<RoiResponse, "model" | "measured" | "planned" | "expenditure" | "caveats">;
 }
 
 const yearOf = (day: string) => Number(day.slice(0, 4));
@@ -452,7 +452,7 @@ export function wrappedReport(rows: readonly WorkspaceRows[], scopeInfo: ScopeIn
       archetype: archetype(current, edition),
     },
     localUsage,
-    roi: roi ? { measured: roi.measured, planned: roi.planned, currency: roi.model.model.scenario.currency, mode: roi.model.model.scenario.mode } : null,
+    roi: roi ? { expenditure: roi.expenditure, measured: roi.measured, planned: roi.planned, currency: roi.model.model.scenario.currency, mode: roi.model.model.scenario.mode } : null,
     caveats,
   };
 }

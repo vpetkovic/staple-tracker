@@ -3,7 +3,7 @@
  *
  *   the answer      the return on total cost as one big figure with its verdict, beside a scale
  *                   that shows where break-even is and which side of it the work landed
- *   five figures    to hire, it cost, saved, leverage, team to match (the Overview's tile row)
+ *   five figures    hiring value, AI expenditure, directing time, total and unit cost
  *   role by role    each role the work would need: its rate, the hours of its work counted two
  *                   ways, what hiring it would cost, and what its agents cost. A role opens to
  *                   the tickets it caught and how it is recognized.
@@ -14,7 +14,7 @@
  */
 import { ChevronRight, CircleCheck, OctagonAlert, Settings2, type LucideIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { formatDayRange, formatEffortHours, formatMoney, formatMultiple, formatNumber, formatPercent } from "@/components/analytics/format";
+import { formatDayRange, formatEffortHours, formatMoney, formatMultiple, formatNumber } from "@/components/analytics/format";
 import { ReturnRange } from "@/components/analytics/ReturnRange";
 import { StatTile } from "@/components/analytics/StatTile";
 import { HelpToggle, ShowDetails } from "@/components/plain/PlainCard";
@@ -26,9 +26,10 @@ import { afterHistorySettles, replaceUrl } from "@/lib/back-to-close";
 import { cn } from "@/lib/utils";
 import { CostSetupDialog, SCENARIOS } from "./CostSetupDialog";
 import { costEdits } from "./cost-edits";
-import { AssumedTag, Segmented, type CostApi } from "./return-parts";
+import { ExpenditureDetails } from "./ExpenditureDetails";
+import { AssumedTag, Evidence, Segmented, type CostApi } from "./return-parts";
 import { RolePage } from "./RolePage";
-import { aiDetail, assumedFigures, assumedWords, isAssumed, netFigure, peopleWords, returnView, scenarioWords, sharePercent, shareWords, type ReturnView, type RoleView } from "./return-model";
+import { aiDetail, assumedFigures, assumedWords, isAssumed, returnView, scenarioWords, sharePercent, shareWords, type ReturnView, type RoleView } from "./return-model";
 
 export function ReturnPage({ roi, stale = false, cost, error, onRetry, query, onAuthError, onOpenTicket }: {
   roi: RoiResponse | undefined;
@@ -76,7 +77,7 @@ export function ReturnPage({ roi, stale = false, cost, error, onRetry, query, on
   if (!roi || !cost) return <ReturnSkeleton />;
   const view = returnView(roi, cost.model);
   const role = view.all.find((item) => item.roleId === roleId);
-  const dialog = <CostSetupDialog open={setup} onOpenChange={setSetup} view={view} cost={cost} />;
+  const dialog = <CostSetupDialog onAuthError={onAuthError} open={setup} onOpenChange={setSetup} view={view} cost={cost} />;
   if (role) {
     return (
       <div ref={root} className={cn("transition-opacity", stale && "opacity-60")} aria-busy={stale || undefined} data-stale={stale ? "" : undefined}>
@@ -89,6 +90,7 @@ export function ReturnPage({ roi, stale = false, cost, error, onRetry, query, on
     <div ref={root} className={cn("flex flex-col gap-5 transition-opacity", stale && "opacity-60")} aria-busy={stale || undefined} data-stale={stale ? "" : undefined} data-return>
       <Answer view={view} cost={cost} onSetup={() => setSetup(true)} />
       <Figures view={view} />
+      <ExpenditureDetails view={view} />
       <RoleByRole view={view} cost={cost} onOpenRole={openRole} onSetup={() => setSetup(true)} />
       <ReturnMethod view={view} />
       {dialog}
@@ -139,7 +141,7 @@ function Answer({ view, cost, onSetup }: { view: ReturnView; cost: CostApi; onSe
       </div>
       {unknown ? (
         <Notice tone="tight" action={<NoticeButton onClick={onSetup}>Set AI cost</NoticeButton>} data="no_ai_spend">
-          AI spend is unknown for this period. Enter your bills or confirm a free setup to see the return.
+          AI spend is unknown for this period. Classify accounts, enter bills or confirm a free setup to see the return.
         </Notice>
       ) : primary.multiple === null ? (
         <h2 className="text-display font-semibold" data-nothing-spent>Nothing was spent in this period, so there is no return to work out.</h2>
@@ -167,6 +169,7 @@ function Answer({ view, cost, onSetup }: { view: ReturnView; cost: CostApi; onSe
           <div className="min-w-0 max-w-3xl">
             <p className="text-reading text-pretty text-text-secondary" data-answer-sentence>
               Hiring value is <b className="font-semibold text-foreground">{money(primary.value)}</b> and total cost is <b className="font-semibold text-foreground">{money(view.cost)}</b>.
+              {" "}Net benefit is <b className="font-semibold text-foreground">{money(primary.net)}</b>.
               {view.roiPercent !== null ? <> ROI is {formatNumber(view.roiPercent, 1)}%.</> : null}
               {view.aiMultiple !== null ? <> Return on AI spend alone is {formatMultiple(view.aiMultiple)}.</> : null}
             </p>
@@ -212,36 +215,25 @@ function NoticeButton({ onClick, children }: { onClick: () => void; children: Re
 
 function Figures({ view }: { view: ReturnView }) {
   const money = (value: number) => formatMoney(value, view.sign);
-  const solo = view.mode === "solo";
-  const words = scenarioWords(view.mode);
-  const { primary, spendStatus } = view;
-  const unknown = spendStatus === "unknown";
-  const weeks = formatNumber(view.period.weeks);
-  const net = spendStatus === "confirmed" ? netFigure(primary.net, null, money) : {
-    label: "Estimated net value", value: unknown ? null : money(primary.net), sentence: "Hiring value less the assumed cost.",
-  };
-  const aiShare = view.cost > 0 ? view.aiSpend / view.cost : 0;
+  const { primary, expenditure } = view;
+  const unknown = view.spendStatus === "unknown";
+  const evidence = new Set(expenditure.entries.flatMap(line => line.provenance));
   return (
     <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5 max-xl:[&>*:last-child]:col-span-2" data-return-figures>
-      <StatTile label="To hire the team" value={money(primary.value)} sentence={<>{formatEffortHours(primary.hours)} of {view.planned ? "completed-ticket estimates" : "agent time"} at role rates.</>} />
-      <StatTile label={spendStatus === "confirmed" ? "It cost with AI" : "Estimated total cost"} value={unknown ? null : money(view.cost)} emptyText={`AI spend unknown. Directing time costs ${money(view.director.cost)}.`} sentence={<>{money(view.aiSpend)} of AI spend and {formatEffortHours(view.director.hours)} of {words.personShort}.</>}>
-        <span role="img" aria-label={`AI spend is ${formatPercent(aiShare)} of the cost; the rest is ${words.personShort}`} className="mt-1 flex h-2 w-full gap-[2px]">
-          {view.aiSpend > 0 ? <span className="min-w-[3px] rounded-full bg-[var(--viz-series-2)]" style={{ flexGrow: view.aiSpend, flexBasis: 0 }} /> : null}
-          {view.director.cost > 0 ? <span className="min-w-[3px] rounded-full bg-[var(--viz-accent)]" style={{ flexGrow: view.director.cost, flexBasis: 0 }} /> : null}
-        </span>
-        <span aria-hidden className="flex flex-wrap gap-x-3 text-caption text-muted-foreground">
-          <span className="inline-flex items-center gap-1"><span className="size-2 rounded-full bg-[var(--viz-series-2)]" />AI</span>
-          <span className="inline-flex items-center gap-1"><span className="size-2 rounded-full bg-[var(--viz-accent)]" />{solo ? "Your time" : "Employee"}</span>
+      <StatTile label="Hiring equivalent" value={money(primary.value)} sentence={<>{formatEffortHours(primary.hours)} of {view.planned ? "completed-ticket estimates" : "agent time"} at role rates.</>} />
+      <StatTile label="AI expenditure" value={unknown ? null : money(view.aiSpend)} emptyText="Incomplete spend"
+        sentence={`${money(expenditure.subscriptionFees)} subscriptions · ${money(expenditure.apiCost)} API`}>
+        <span className="flex flex-wrap gap-1">
+          {[...evidence].map(tag => <Evidence key={tag}>{tag[0]!.toUpperCase() + tag.slice(1)}</Evidence>)}
+          {expenditure.localOnly && <Evidence>This computer</Evidence>}
+          {expenditure.partial && <Evidence>Partial</Evidence>}
         </span>
       </StatTile>
-      <StatTile label={net.label} value={net.value} emptyText="Needs AI spend" sentence={net.sentence} />
-      <StatTile
-        label={solo ? "Your leverage" : "Output per employee"}
-        value={primary.leverage === null ? null : formatMultiple(primary.leverage)}
-        sentence={`${view.planned ? "Estimated hours" : "Agent hours"} per hour spent directing.`}
-        emptyText="No directing time counted"
-      />
-      <StatTile label="Team to match it" value={peopleWords(primary.fte)} unit="people" sentence={`Full-time for these ${weeks} weeks, to put in the same hours.`} />
+      <StatTile label={view.mode === "solo" ? "Your time" : "Employee time"} value={money(view.director.cost)}
+        sentence={`${formatEffortHours(view.director.hours)} directing at ${money(view.director.rate)}/h.`} />
+      <StatTile label="Total cost" value={unknown ? null : money(view.cost)} emptyText="Needs AI spend" sentence="AI expenditure plus directing time." />
+      <StatTile label="Cost per completion" value={unknown || view.costPerItem === null ? null : money(view.costPerItem)}
+        emptyText={unknown ? "Needs AI spend" : "No completions"} sentence="Includes tickets without estimates." />
     </div>
   );
 }
@@ -519,13 +511,13 @@ function ReturnMethod({ view }: { view: ReturnView }) {
         <li>Return = value of the work ÷ (AI spend + the directing person&apos;s time). Value = each role&apos;s hours × that role&apos;s rate.</li>
         <li>Completed tickets contribute their estimates unless a descendant carries the plan. Agent time counts sessions separately, capped at {view.attemptCapHours} hours each.</li>
         <li>Directing time uses actual monthly hours prorated by calendar day when entered. Other months use hours per active day across the hub. Approval wait time is excluded.</li>
-        <li>Subscriptions and monthly API bills count by day between their effective months, including paid seats on idle roles.</li>
+        <li>Subscription fees include idle seats. API invoices replace captured charges. See Where the money went for the allocation of each bill.</li>
         {view.spendStatus !== "unknown" && view.costPerItem !== null && view.aiCostPerItem !== null ? (
           <li>Cost per completed ticket is {formatMoney(view.costPerItem, view.sign)}, including {formatMoney(view.aiCostPerItem, view.sign)} for AI.</li>
         ) : null}
         {view.share < 1 ? (
           <li data-method-share>
-            This is one workspace: it carries {sharePercent(view.share)} of the shared AI spend and of the directing time, based on agent hours. Role expenses use each role’s own hours. Where there are no hours, completed tickets determine the share.
+            This is one workspace: it carries {sharePercent(view.share)} of the shared AI spend without usage attribution and of directing time, based on agent hours. Role expenses use each role’s own hours. Where there are no hours, completed tickets determine the share.
           </li>
         ) : null}
         <li>The role of a ticket is read from the kind of agent work it was and from your rules (labels, title words, agent names, kinds, workspaces). You can see and change that by opening the role; it is not a recorded fact.</li>

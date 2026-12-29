@@ -292,7 +292,9 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
      * So it is an ordinary refusal the view that asked renders, not the token screen.
      */
     const envelope = (await res.clone().json().catch(() => ({}))) as Partial<ErrorEnvelope>;
-    if (envelope.detail?.["reason"] === "cross_origin") throw new ApiError(res.status, envelope);
+    if (envelope.detail?.["reason"] === "cross_origin" || envelope.detail?.["reason"] === "local_only") {
+      throw new ApiError(res.status, envelope);
+    }
   }
 
   if (res.status === 401 || res.status === 403) {
