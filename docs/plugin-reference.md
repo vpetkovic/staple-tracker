@@ -10,6 +10,10 @@ Staple limits what it can ask Staple for. It does not sandbox it. Hashes
 identify content and prove nothing about the publisher. Review the source,
 executable and requested access before enabling a plugin.
 
+See [Use a plugin](plugins.md) to install one or [Build a plugin](plugin-authoring.md)
+to start from the template. The [TypeScript helper](../examples/plugins/sdk/index.ts)
+is optional. The wire format below works in any language.
+
 Start with this `staple-plugin.json` at the package root and a prebuilt
 `main.mjs` beside it. The command accepts a task reference and reads its title.
 The [complete session](../examples/plugins/protocol/session.jsonl) shows the
@@ -295,7 +299,7 @@ JSON to parse.
 
 ## Outside version 1
 
-There is no marketplace, publisher verification, payment requirement or
+There is no publisher review, payment requirement or
 plugin dependency manager. No custom UI, raw database access, migrations,
 claim, queue, gate, status or lifecycle methods, external provider writes or
 pull request discovery. No automatic installs or updates, package build

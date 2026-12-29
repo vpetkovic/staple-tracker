@@ -78,6 +78,13 @@ the reference pages at the end are for looking things up.
 | [Working with a teammate](working-with-a-teammate.md) | Let another person join a workspace by approving a short code |
 | [Several repositories](hub.md) | Work across several repositories from one machine |
 
+## Plugins
+
+| Page | What it is for |
+|---|---|
+| [Use a plugin](plugins.md) | Check the source, approve access and run commands, watchers and providers |
+| [Build a plugin](plugin-authoring.md) | Test a command locally and package it for a GitHub release |
+
 ## The web UI
 
 | Page | What it is for |
