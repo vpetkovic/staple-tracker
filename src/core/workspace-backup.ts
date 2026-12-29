@@ -224,8 +224,15 @@ export function exportWorkspace(file: string, options: Selection & { force?: boo
     throw new StapleError("conflict", `${file} already exists. Choose another file or use --force to replace it.`);
   }
   const db = openSqlite(path, { readOnly: true });
-  try { return snapshot(db, file, inspect(db, path).schema, options.force, path); }
-  finally { db.close(); }
+  try {
+    let schema: number;
+    try { schema = inspect(db, path).schema; }
+    catch (error) {
+      if (error instanceof StapleError) throw error;
+      throw new StapleError("conflict", `Cannot read the SQLite workspace at ${path}. ${String(error)}`);
+    }
+    return snapshot(db, file, schema, options.force, path);
+  } finally { db.close(); }
 }
 
 function requireOffline(...ids: Array<string | null | undefined>): void {
@@ -437,6 +444,9 @@ function saveCurrent(db: DatabaseSync, plan: RestorePlan): boolean {
       locked.slug !== current.slug || locked.prefix !== current.prefix || locked.schema !== current.schema) {
     throw new StapleError("conflict", "The workspace changed during restore. Preview it again.");
   }
+  // A writer could have committed content since planning. Report exactly
+  // what the second connection will snapshot while we hold the write lock.
+  Object.assign(current, locked);
   checkIdentity(registry(), path, plan.repositoryId);
   mkdirSync(dirname(safety), { recursive: true, mode: 0o700 });
   // VACUUM cannot run inside a transaction. This second connection sees
@@ -468,9 +478,59 @@ function installExisting(plan: RestorePlan, temp: string, created: string[]): bo
   return restricted;
 }
 
-function installNew(plan: RestorePlan, temp: string, created: string[]): boolean {
-  const {path, address, repositoryId} = plan;
+// Called under the hub lock. Remember the previous row for a publication
+// error, without undoing a concurrent registration or touching its file.
+function registerDestination(hub: Hub, plan: RestorePlan) {
+  const { path, address, repositoryId } = plan;
+  const existing = hub.findBySlug(address.slug);
+  if (existing?.path && (normalizePath(existing.path) !== path ||
+      (existing.repositoryId && existing.repositoryId !== repositoryId))) {
+    throw new StapleError("conflict", `The hub already has a workspace called ${address.slug}.`);
+  }
+  const other = hub.findByRepositoryId(repositoryId);
+  if (other?.path && existsSync(other.path)) {
+    throw new StapleError("conflict", `Repository ${repositoryId} already has a workspace at ${other.path}.`);
+  }
+  const optOut = hub.db.prepare("SELECT * FROM registry_optouts WHERE repository_id=?").get(repositoryId);
+  hub.register({ ...address, path, kind: "repo" });
+  hub.recordRepositoryId(address.slug, repositoryId);
+  return () => tx(hub.db, () => {
+    const row = hub.findBySlug(address.slug);
+    if (existsSync(path) || row?.path !== path || row.repositoryId !== repositoryId) return;
+    if (existing) {
+      hub.db.prepare("UPDATE workspaces SET path=?, last_seen_at=?, repository_id=? WHERE slug=?")
+        .run(existing.path, existing.lastSeenAt, existing.repositoryId, address.slug);
+    } else hub.db.prepare("DELETE FROM workspaces WHERE slug=?").run(address.slug);
+    if (optOut) hub.db.prepare("INSERT OR IGNORE INTO registry_optouts(repository_id,slug,reason,created_at) VALUES(?,?,?,?)")
+      .run(repositoryId, String(optOut.slug), String(optOut.reason), String(optOut.created_at));
+  });
+}
+
+function prepareFolder(plan: RestorePlan, temp: string, created: string[], moved: Map<string, string>) {
+  const { path, address } = plan;
   const dir = dirname(path);
+  const guide = writeAgentsGuide(dir, address);
+  if (guide.written) created.push(guide.path);
+  const ignore = join(dir, WORKSPACE_GITIGNORE_FILENAME);
+  if (createGuideFile(ignore, WORKSPACE_GITIGNORE_BODY)) created.push(ignore);
+  recheck(plan);
+  installManifest(plan, created);
+  // A lost database can leave a journal that belongs to its former file.
+  // Move these aside only after registration is locked and before publishing.
+  if (lstatSync(path, { throwIfNoEntry: false })) throw new StapleError("conflict", `${path} already exists.`);
+  for (const suffix of sidecars) {
+    const old = path + suffix;
+    const stat = lstatSync(old, { throwIfNoEntry: false });
+    if (!stat) continue;
+    if (!stat.isFile()) throw new StapleError("conflict", `Move ${old} aside before restoring. It is not a regular file.`);
+    const saved = temp + suffix;
+    renameSync(old, saved);
+    moved.set(old, saved);
+  }
+}
+
+function installNew(plan: RestorePlan, temp: string, created: string[]): boolean {
+  const {path, repositoryId} = plan;
   const hub = Hub.open();
   const moved = new Map<string, string>();
   try {
@@ -479,44 +539,9 @@ function installNew(plan: RestorePlan, temp: string, created: string[]): boolean
     // After publication even a caller using --ws can open the complete result.
     const undoRegistration = tx(hub.db, () => {
       recheck(plan);
-      const existing = hub.findBySlug(address.slug);
-      if (existing?.path && (normalizePath(existing.path) !== path ||
-          (existing.repositoryId && existing.repositoryId !== repositoryId))) {
-        throw new StapleError("conflict", `The hub already has a workspace called ${address.slug}.`);
-      }
-      const other = hub.findByRepositoryId(repositoryId);
-      if (other?.path && existsSync(other.path)) {
-        throw new StapleError("conflict", `Repository ${repositoryId} already has a workspace at ${other.path}.`);
-      }
-      const optOut = hub.db.prepare("SELECT * FROM registry_optouts WHERE repository_id=?").get(repositoryId);
-      hub.register({ ...address, path, kind: "repo" });
-      hub.recordRepositoryId(address.slug, repositoryId);
-      const guide = writeAgentsGuide(dir, address);
-      if (guide.written) created.push(guide.path);
-      const ignore = join(dir, WORKSPACE_GITIGNORE_FILENAME);
-      if (createGuideFile(ignore, WORKSPACE_GITIGNORE_BODY)) created.push(ignore);
-      recheck(plan);
-      installManifest(plan, created);
-      // A lost database can leave a journal that belongs to its former file.
-      // Move these aside only after registration is locked and before publishing.
-      if (lstatSync(path, { throwIfNoEntry: false })) throw new StapleError("conflict", `${path} already exists.`);
-      for (const suffix of sidecars) {
-        const old = path + suffix;
-        if (!lstatSync(old, { throwIfNoEntry: false })) continue;
-        const saved = temp + suffix;
-        renameSync(old, saved);
-        moved.set(old, saved);
-      }
-      return () => tx(hub.db, () => {
-        const row = hub.findBySlug(address.slug);
-        if (existsSync(path) || row?.path !== path || row.repositoryId !== repositoryId) return;
-        if (existing) {
-          hub.db.prepare("UPDATE workspaces SET path=?, last_seen_at=?, repository_id=? WHERE slug=?")
-            .run(existing.path, existing.lastSeenAt, existing.repositoryId, address.slug);
-        } else hub.db.prepare("DELETE FROM workspaces WHERE slug=?").run(address.slug);
-        if (optOut) hub.db.prepare("INSERT OR IGNORE INTO registry_optouts(repository_id,slug,reason,created_at) VALUES(?,?,?,?)")
-          .run(repositoryId, String(optOut.slug), String(optOut.reason), String(optOut.created_at));
-      });
+      const undo = registerDestination(hub, plan);
+      prepareFolder(plan, temp, created, moved);
+      return undo;
     });
     try {
       recheck({ ...plan, manifestId: repositoryId });

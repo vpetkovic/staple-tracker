@@ -911,7 +911,8 @@ const interruptSnapshot = `
     const {statSync} = require("node:fs");
     Atomics.store(ready, 0, 1);
     Atomics.notify(ready, 0);
-    for (;;) {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
       const size = statSync(file, {throwIfNoEntry:false})?.size;
       if (size > 8 * 1024 * 1024) { process.kill(process.pid, "SIGKILL"); break; }
     }
@@ -935,7 +936,8 @@ const phases = [
   ["before lock", /^ATTACH/i, kill, false],
   ["locked before snapshot", /^BEGIN IMMEDIATE/i, kill, false],
   ["mid snapshot", /^VACUUM INTO/i, interruptSnapshot, true],
-  ["after snapshot", /^VACUUM INTO/i, kill, false],
+  ["snapshot written", /^VACUUM INTO/i, kill, false],
+  ["after snapshot publication", /^DROP /i, kill, true],
   ["after drops", /^CREATE TABLE/i, kill, true],
   ["mid row copy", /^INSERT INTO main\./i, `
     const total = db.prepare("SELECT count(*) n FROM replacement.sqlite_schema WHERE type='table'").get().n;
@@ -980,6 +982,12 @@ it.skipIf(process.platform === "win32").each(phases)("SIGKILL at %s leaves exact
   const fresh = phase.startsWith("random") ? listing.stdout.includes("Plant herbs") : ["after commit","cleanup"].includes(phase);
   expect(allTables(path)).toEqual(fresh ? allTables(prepared) : previous);
   ordinaryCommands(ticket, fresh ? "Plant herbs" : "Old");
+  if (phase === "after snapshot publication" || fresh) {
+    const folder = join(dirname(path), "snapshots");
+    const published = readdirSync(folder).filter(name => name.endsWith(".db"));
+    expect(published).toHaveLength(1);
+    expect(allTables(join(folder, published[0]!))).toEqual(previous);
+  }
   if (phase === "mid snapshot") {
     const folder = join(dirname(path), "snapshots");
     const partial = join(folder, readdirSync(folder)[0]!, "workspace.db");
@@ -1047,4 +1055,35 @@ it("does not delete a published workspace if removing the staging directory fail
     };`), "backup", "restore", backup, "--into", dir, "--yes");
   expect(result.status, result.stderr).toBe(0);
   expect(existsSync(dest)).toBe(true);
+});
+
+it("reports the locked counts including a ticket committed during preparation", () => {
+  save();
+  const db = new DatabaseSync(path);
+  db.exec("UPDATE issues SET kind='idea' WHERE title='Plant herbs'");
+  db.close();
+  const result = run(onSql(/^ATTACH/i, `
+    const writer = new DatabaseSync(${JSON.stringify(path)});
+    writer.exec("UPDATE issues SET kind='task' WHERE title='Plant herbs'");
+    writer.close();`), "backup", "restore", backup, "--yes");
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("Replaced 1 ticket,");
+});
+
+it("leaves a directory at a missing workspace's sidecar path untouched", () => {
+  save();
+  const dir = join(root, "copy");
+  const sidecar = join(dir, ".staple", "staple.db-wal");
+  mkdirSync(sidecar, {recursive:true});
+  writeFileSync(join(sidecar, "keep"), "important");
+  expect(cli("restore", backup, "--into", dir, "--yes").status).toBe(4);
+  expect(readFileSync(join(sidecar, "keep"), "utf8")).toBe("important");
+});
+
+it("identifies the live database when exporting a damaged workspace", () => {
+  writeFileSync(path, "broken");
+  const result = cli("export", backup);
+  expect(result.status).toBe(4);
+  expect(result.stderr).toContain(path);
+  expect(existsSync(backup)).toBe(false);
 });
