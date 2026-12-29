@@ -1,3 +1,4 @@
+import type { CostProvenance } from "../telemetry/usage-ledger.js";
 import type { Expenditure, ExpenditureLine, SpendEvidence, SubscriptionPerformance } from "./contract.js";
 import { activeProfile, inForce, kindOf, monthLength, monthlyCostOf, type AiSpendEntry, type CostModel, type RoiResult } from "./cost-model.js";
 import type { AnalyticsUsage, UsageGroup } from "./usage-reader.js";
@@ -35,7 +36,8 @@ function combined(lines: readonly SubscriptionPerformance[]) {
 
 function prices(groups: UsageGroup[], currency: string, scope: Scope) {
   let total = 0, selected = 0, unallocated = 0;
-  let complete = true, daily = true, pricedInScope = false;
+  let complete = true, daily = true, priced = false;
+  const usageBySource: Partial<Record<CostProvenance, number>> = {};
   const provenance = new Set<SpendEvidence>();
   for (const group of groups) {
     if (group.pricedRequests < group.capturedRequests) complete = false;
@@ -45,17 +47,19 @@ function prices(groups: UsageGroup[], currency: string, scope: Scope) {
         continue;
       }
       if (price.sessionLifetime) daily = false;
-      provenance.add(price.costProvenance === "reported" ? "reported" : "estimated");
+      priced = true;
       total += price.amount;
       const allocated = group.workspaceSlug !== null && scope.workspaces.has(group.workspaceSlug);
       if (!allocated) unallocated += price.amount;
       if (scope.hub || (allocated && scope.selected.has(group.workspaceSlug!))) {
         selected += price.amount;
-        pricedInScope = true;
+        const source = price.costProvenance;
+        usageBySource[source] = (usageBySource[source] ?? 0) + price.amount;
+        provenance.add(source === "reported" ? "reported" : "estimated");
       }
     }
   }
-  return { total, selected, pricedInScope, unallocated, daily, complete: complete && provenance.size > 0, provenance };
+  return { total, selected, usageBySource, unallocated, daily, complete: complete && priced, provenance };
 }
 
 function owns(entry: AiSpendEntry, group: UsageGroup) {
@@ -111,9 +115,9 @@ function resolveMonth(entry: AiSpendEntry, month: string, fraction: number, grou
   const cashCost = localOnly ? captured.selected : cash * allocation.share;
   const line: ExpenditureLine = {
     id: entry.id, label: entry.label, kind, month, accountIds: entry.accountIds ?? [],
-    cashCost, meteredCharges: sub ? 0 : captured.selected,
+    cashCost, meteredCharges: sub ? 0 : captured.selected, usageBySource: captured.usageBySource,
     invoiceAmount: invoice, invoiceDifference: invoice === null ? null : invoice - whole.total,
-    ...performance(sub ? cashCost : 0, sub && captured.pricedInScope ? captured.selected : null),
+    ...performance(sub ? cashCost : 0, sub && captured.provenance.size ? captured.selected : null),
     provenance, localOnly, allocationMethod, workspaceMethod: allocation.method,
     unallocatedHub: localOnly ? captured.unallocated : cash * allocation.unallocated,
     partial: unknown || (sub && groups.length > 0 && !captured.complete),
@@ -181,7 +185,8 @@ export function resolveExpenditure(model: CostModel, days: readonly string[], us
     partial: unknown || entries.some(line => line.partial),
     coverage: {
       captureEnabled: coverage?.captureEnabled ?? false, capturedRequests: coverage?.capturedRequests ?? 0,
-      pricedRequests: coverage?.pricedRequests ?? 0, unclassifiedRequests: coverage?.unclassifiedRequests ?? 0,
+      pricedRequests: coverage?.pricedRequests ?? 0, unpricedRequests: coverage?.unpricedRequests ?? 0,
+      unclassifiedRequests: coverage?.unclassifiedRequests ?? 0,
       unlinkedRequests, unmatchedSessions: coverage?.unmatchedSessions ?? 0,
       foreignCurrencies: [...foreign].map(([currency, amount]) => ({ currency, amount })),
       lifetimeExcludedSessions: coverage?.lifetimeExcludedSessions ?? 0,

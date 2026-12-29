@@ -17,12 +17,15 @@ const split: Record<ExpenditureLine["workspaceMethod"], string> = {
 export function ExpenditureDetails({ view }: { view: ReturnView }) {
   const spend = view.expenditure;
   const { coverage } = spend;
+  const estimatedSubscription = spend.entries.some(line => line.kind === "subscription" && line.usageBySource.model_priced != null);
   const money = (value: number) => billingMoney(value, view.sign);
   return (
     <>
       {spend.apiEquivalentValue !== null && (
         <section className="space-y-2 rounded-lg border bg-card p-4" aria-label="Subscription Performance">
-          <h3 className="text-label font-medium text-muted-foreground">Subscription Performance <Evidence>This computer</Evidence></h3>
+          <h3 className="text-label font-medium text-muted-foreground">
+            Subscription Performance {estimatedSubscription && <Evidence>Estimated</Evidence>} <Evidence>This computer</Evidence>
+          </h3>
           <p className="text-reading font-semibold tabular-nums">
             {spend.leverage !== null && formatMultiple(spend.leverage)} API-equivalent usage
           </p>
@@ -51,6 +54,13 @@ export function ExpenditureDetails({ view }: { view: ReturnView }) {
                 {line.apiEquivalentValue !== null && <> · Estimated API value {money(line.apiEquivalentValue)} · Difference {money(line.differenceAgainstList!)}</>}</p>
                 : <p>Metered charges on this computer {money(line.meteredCharges)}
                   {line.invoiceAmount !== null && <> · Whole invoice {money(line.invoiceAmount)} · Difference for the month {money(line.invoiceDifference!)}</>}</p>}
+              {line.usageBySource.model_priced != null && (
+                <p>
+                  {line.usageBySource.reported != null && <><Evidence>Reported</Evidence> {money(line.usageBySource.reported)} · </>}
+                  {line.usageBySource.api_equivalent != null && <>API-equivalent {money(line.usageBySource.api_equivalent)} · </>}
+                  <Evidence>Estimated</Evidence> {money(line.usageBySource.model_priced)}
+                </p>
+              )}
               <p>{timing[line.allocationMethod]} · {split[line.workspaceMethod]}
                 {line.unallocatedHub > 0 && <> · {money(line.unallocatedHub)} unallocated across the hub</>}</p>
             </li>
@@ -59,6 +69,7 @@ export function ExpenditureDetails({ view }: { view: ReturnView }) {
         <div className="mt-2 space-y-1 border-t pt-3 text-label text-muted-foreground">
           <h4 className="font-medium text-foreground">Usage coverage · This computer</h4>
           <p>{coverage.captureEnabled ? `${coverage.pricedRequests} of ${coverage.capturedRequests} captured requests priced` : "Capture off"}
+            {coverage.unpricedRequests > 0 && ` · ${coverage.unpricedRequests} unpriced`}
             {" · "}{coverage.unclassifiedRequests} unclassified · {coverage.unlinkedRequests} without a linked bill</p>
           <p>{coverage.unmatchedSessions} unmatched sessions · {coverage.lifetimeExcludedSessions} sessions with excluded lifetime snapshots</p>
           {coverage.foreignCurrencies.map(({ amount, currency }) => <p key={currency}>{billingMoney(amount, currency + " ")} captured separately. No currency conversion.</p>)}

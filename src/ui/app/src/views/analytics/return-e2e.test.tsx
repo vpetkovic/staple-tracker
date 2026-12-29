@@ -417,24 +417,37 @@ it("shows the same monthly reconciliation, local evidence and subscription compa
     const visible = text(page(captured, await modelOf()));
     for (const word of ["Hiring equivalent", "AI expenditure", "Cost per completion", "Subscription Performance",
       "Where the money went", "Reported", "This computer", "Difference against API prices −$4.00"]) expect(visible).toContain(word);
+    for (const id of ["bill", "seat"]) {
+      ledger.db.prepare(`INSERT INTO usage_requests(request_key,harness,session_ref,observed_at,source,model,
+        input_tokens,output_tokens,total_tokens,provider_id,account_id,workspace_slug)
+        VALUES (?,'codex',?,'2026-09-03T12:00:00.000Z','codex_rollout','gpt-6-astra',
+          100000,0,100000,'openai',?,'alpha')`).run("tokens-" + id, "tokens-" + id, id);
+    }
+    const mixed = text(page(await roiOf(), await modelOf()));
+    expect(mixed).toContain("Subscription Performance Estimated");
+    expect(mixed).toContain("Reported $6.00 · Estimated $1.00");
+    expect(mixed).toContain("Estimated API value $11.00");
+
     const bill = model.company.entries.find(entry => entry.id === "metered")!;
     model = (await save(costEdits.invoice(model, bill, "2026-09", 9.5))).model;
     const saved = await save(costEdits.directorRate(model, 1));
     const roi = await roiOf();
     expect(roi.expenditure.apiCost).toBe(9.5);
     expect(roi.planned.aiCost).toBe(23.5);
-    expect(text(page(roi, saved))).toContain("Invoice");
+    const reconciled = text(page(roi, saved));
+    expect(reconciled).toContain("Invoice");
+    expect(reconciled).toContain("Reported $6.00 · Estimated $1.00");
     const cost = costApi(saved);
     const entry = saved.model.company.entries.find(item => item.id === bill.id)!;
     const line = roi.expenditure.entries.find(item => item.id === bill.id)!;
     const form = text(renderToStaticMarkup(<MonthlyInvoice cost={cost} entry={entry} month="2026-09" line={line} />));
-    for (const word of ["Automatic", "Manual", "Captured charges$6.00", "Invoice total", "Difference$3.50", "Counted in Return$9.50"]) expect(form).toContain(word);
+    for (const word of ["Automatic", "Manual", "Captured charges$7.00", "Estimated $1.00", "Invoice total", "Difference$2.50", "Counted in Return$9.50"]) expect(form).toContain(word);
     const accounts = [{ accountId: "bill", providerId: "openai", label: "Team", aliases: ["alias"],
       billingMode: "pay_as_you_go" as const, costAccountId: "stable-bill", discoveredKey: "openai:bill" }];
     const links = text(renderToStaticMarkup(<AccountLinks accounts={accounts} cost={cost} entries={[entry]} />));
     for (const word of ["2 sign-ins", "Pay as you go", "Subscription", "Free / included", "Unclassified"]) expect(links).toContain(word);
     await save(costEdits.invoice(saved.model, entry, "2026-09", null));
-    expect((await roiOf()).expenditure.apiCost).toBe(6);
+    expect((await roiOf()).expenditure.apiCost).toBe(7);
     ledger.db.exec("DELETE FROM analytics_account_mappings");
     const unresolved = await roiOf();
     expect(unresolved.planned.spendStatus).toBe("unknown");

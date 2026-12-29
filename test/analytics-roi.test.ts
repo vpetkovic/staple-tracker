@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../src/core/analytics/home.js";
-import { readRoi, type AnalyticsScope } from "../src/core/analytics/service.js";
+import { readRoi, readWrapped, type AnalyticsScope } from "../src/core/analytics/service.js";
+import { recordUsageRequests, requestKeyOf, type UsageRequest } from "../src/core/telemetry/usage-ledger.js";
 import { Hub } from "../src/core/hub.js";
 import { upsertAccountMapping } from "../src/core/telemetry/account-mappings.js";
 import { setBudgetCapture } from "../src/core/telemetry/budget-config.js";
@@ -268,6 +269,70 @@ describe("billing evidence from a local hub", () => {
     return readRoi({ scope, hub: scopeOf(alpha, beta), hubDb: ledger.db, model: readCostModel([alpha, beta], null, home),
       query: { from: "2026-09-01", to: "2026-09-" + to, tz: "UTC", now: "2026-11-01T00:00:00.000Z" } });
   }
+  function tokens(accountId: string, overrides: Partial<UsageRequest> = {}) {
+    const sessionRef = String(++serial).padStart(16, "0");
+    expect(recordUsageRequests(home, [{
+      requestKey: requestKeyOf("codex", sessionRef, "response"), harness: "codex", sessionRef,
+      observedAt: "2026-09-05T12:00:00.000Z", source: "codex_rollout", providerId: "openai", accountId,
+      workspaceSlug: "alpha", model: "gpt-6-astra", inputTokens: 100_000, cacheReadTokens: 40_000,
+      cacheWriteTokens: null, outputTokens: 10_000, reasoningTokens: 6_000, totalTokens: 150_000, ...overrides,
+    }])).toBe(true);
+  }
+  const seat = { ...base, id: "sub", label: "Codex Pro", accountIds: ["seat"], monthlyAmount: 20 };
+
+  it("values Codex rollouts once for subscription leverage while charging only the fee", () => {
+    tokens("seat");
+    save({ solo: { ...PROFILE, entries: [seat] } });
+    const roi = read();
+    // $1 fresh + $0.04 cache reads + $0.50 output, including the 6,000 reasoning tokens.
+    expect(roi.expenditure).toMatchObject({ apiEquivalentValue: 1.54, leverage: 1.54 / 20, apiCost: 0,
+      entries: [{ usageBySource: { model_priced: 1.54 }, provenance: ["manual"] }] });
+    expect(roi.planned.aiCost).toBe(20);
+    expect(roi.measured.aiCost).toBe(20);
+  });
+
+  it("uses estimates for automatic API spend in Return and Wrapped until the invoice replaces them", () => {
+    tokens("bill");
+    save({ solo: { ...PROFILE, entries: [api] } });
+    expect(read().expenditure.entries[0]).toMatchObject({ cashCost: 1.54, provenance: ["estimated"], localOnly: true });
+    const scope = scopeOf(alpha, beta);
+    const wrapped = readWrapped({ scope, hub: scope, hubDb: ledger.db, model: readCostModel([alpha, beta], null, home),
+      query: { year: 2026, edition: "overall", tz: "UTC", now: "2027-01-01T12:00:00Z" } });
+    expect(wrapped.roi?.planned.aiCost).toBe(1.54);
+    save({ solo: { ...PROFILE, entries: [invoice] } });
+    expect(read().expenditure.entries[0]).toMatchObject({ cashCost: 120, meteredCharges: 1.54,
+      usageBySource: { model_priced: 1.54 }, invoiceDifference: 118.46, provenance: ["invoice"], localOnly: false });
+  });
+
+  it("keeps provider prices and separates estimated charges by workspace", () => {
+    tokens("bill");
+    tokens("bill", { source: "host", workspaceSlug: "beta", costAmount: 7, costCurrency: "USD", costProvenance: "reported" });
+    tokens("seat", { source: "host", costAmount: 9, costCurrency: "USD", costProvenance: "api_equivalent" });
+    save({ solo: { ...PROFILE, entries: [api, seat] } });
+    expect(read().expenditure).toMatchObject({ apiCost: 8.54, apiEquivalentValue: 9,
+      entries: [{ usageBySource: { model_priced: 1.54, reported: 7 } }, { usageBySource: { api_equivalent: 9 } }] });
+    expect(read(scopeOf(alpha)).expenditure.entries[0]).toMatchObject({ cashCost: 1.54, provenance: ["estimated"] });
+    expect(read(scopeOf(beta)).expenditure.entries[0]).toMatchObject({ cashCost: 7, provenance: ["reported"] });
+  });
+
+  it("leaves unknown models and requests before a rate starts unpriced", () => {
+    tokens("bill", { model: "unknown-model" });
+    tokens("bill", { observedAt: "2026-09-02T23:59:59.999Z" });
+    save({ solo: { ...PROFILE, entries: [api] } });
+    const roi = read();
+    expect(roi.expenditure.coverage).toMatchObject({ capturedRequests: 2, pricedRequests: 0, unpricedRequests: 2 });
+    expect(roi.measured).toMatchObject({ aiCost: 0, spendStatus: "unknown", returnOnTotalCost: null });
+  });
+
+  it("uses the ledger total to distinguish inclusive and separate Gemini thoughts", () => {
+    upsertAccountMapping(ledger.db, { accountId: "gemini", providerId: "google", billingMode: "pay_as_you_go", costAccountId: "google" });
+    const host = { source: "host", harness: "gemini", providerId: "google", model: "gemini-2.5-flash" } as const;
+    tokens("gemini", host);
+    tokens("gemini", { ...host, totalTokens: 156_000 });
+    save({ solo: { ...PROFILE, entries: [{ ...api, accountIds: ["google"] }] } });
+    expect(read().planned.aiCost).toBeCloseTo(0.0562 + 0.0712, 6);
+  });
+
   it("replaces charges, prorates by daily spend only with complete pricing, and keeps window diagnostics local", () => {
     request("bill", 10, "alpha");
     request("bill", 70, "beta", "22");

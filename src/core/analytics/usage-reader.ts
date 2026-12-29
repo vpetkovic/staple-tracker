@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { readConfig } from "../../config/file.js";
 import { discoveredKey, readUsageAccountsWithMappings, usageHome, type BillingMode, type UsageAccount } from "../telemetry/account-mappings.js";
 import { attributeRequest, usageBindings } from "../telemetry/usage-attribution.js";
-import { requestColumns, sourcePriority, type UsageRequest, type UsageSessionCost } from "../telemetry/usage-ledger.js";
+import { hasTokens, requestColumns, sourcePriority, type UsageRequest, type UsageSessionCost } from "../telemetry/usage-ledger.js";
 import { sumCosts, sumTokens, usageTotals, type UsageCostTotal, type UsageTotals } from "../telemetry/usage-totals.js";
 import { monthLength } from "./cost-model.js";
 import { nextDate, Zone } from "./local-time.js";
@@ -51,10 +51,10 @@ export interface UsageReaderOptions {
 
 function requestPrice(row: UsageRequest, selected: boolean, options: UsageReaderOptions): UsageCostTotal | null {
   if (selected) return { amount: row.costAmount!, currency: row.costCurrency!, costProvenance: row.costProvenance! };
-  if (row.costAmount != null) return null;
+  if (row.costAmount != null || !hasTokens(row)) return null;
   const price = options.priceRequest?.(row);
   return price && Number.isFinite(price.amount) && price.amount >= 0 && /^[A-Z]{3}$/.test(price.currency)
-    ? { ...price, costProvenance: "model_priced" } : null;
+    ? { amount: price.amount, currency: price.currency, costProvenance: "model_priced" } : null;
 }
 
 /** Return uses inclusive local date keys. Exact instants already describe [from, to). */

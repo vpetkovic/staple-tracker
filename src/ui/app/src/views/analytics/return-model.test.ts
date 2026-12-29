@@ -47,7 +47,7 @@ function answer(patch: Partial<RoiResponse> = {}): RoiResponse {
     model: MODEL,
     expenditure: { entries: [], subscriptions: [], subscriptionFees: 109.33, apiCost: 0, cashCost: 109.33,
       apiEquivalentValue: null, leverage: null, differenceAgainstList: null, localOnly: false, partial: false,
-      coverage: { captureEnabled: false, capturedRequests: 0, pricedRequests: 0, unclassifiedRequests: 0,
+      coverage: { captureEnabled: false, capturedRequests: 0, pricedRequests: 0, unpricedRequests: 0, unclassifiedRequests: 0,
         unlinkedRequests: 0, unmatchedSessions: 0, foreignCurrencies: [], lifetimeExcludedSessions: 0 } },
     measured: lens("measured", {
       valueHours: 50,

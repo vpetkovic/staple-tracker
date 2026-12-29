@@ -119,6 +119,14 @@ it("separates currencies and price sources, drops overlapping ACP turns and pric
   expect(result.coverage).toMatchObject({ capturedRequests: 5, pricedRequests: 4, unpricedRequests: 1, currencies: ["EUR", "USD"] });
 });
 
+it("does not ask for a model price without token counts", () => {
+  request("empty", start);
+  hub.db.exec("UPDATE usage_requests SET total_tokens = NULL");
+  const priceRequest = vi.fn(() => ({ amount: 1, currency: "USD" }));
+  expect(readAnalyticsUsage(hub.db, window, { priceRequest }).coverage.unpricedRequests).toBe(1);
+  expect(priceRequest).not.toHaveBeenCalled();
+});
+
 it("does not price requests already covered by a winning snapshot", () => {
   request("s", start);
   lifetime("s", 5);

@@ -118,7 +118,9 @@ export function MonthlyInvoice({ cost, entry, month, line }: {
         {" "}An invoice replaces either amount for {monthWords(month)}. Clear it to undo.
       </p>
       <div className="grid grid-cols-2 items-end gap-3 tabular-nums sm:grid-cols-4">
-        <div><span className="block text-label text-muted-foreground">Captured charges</span>{money(line?.meteredCharges)}</div>
+        <div><span className="block text-label text-muted-foreground">Captured charges</span>{money(line?.meteredCharges)}
+          {line?.usageBySource.model_priced != null && <div><Evidence>Estimated</Evidence> {money(line.usageBySource.model_priced)}</div>}
+        </div>
         <label className="text-label text-muted-foreground">Invoice total
           <input key={`${month}-${invoice}`} type="number" min={0} max={100_000_000} step="any" placeholder="Optional"
             className="focus-ring block h-control-md min-h-0 w-full rounded-md border bg-card px-2 text-body text-foreground"
