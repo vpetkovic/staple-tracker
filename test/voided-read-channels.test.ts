@@ -196,7 +196,7 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
     ...verbs("run hook status|clear|install|remove|pair|unpair|bind|unbind"),
   ],
   "sharing: who and what is connected, by device and member": verbs(
-    "cloud status|connect|sync|disconnect|join|requests|approve|deny|share|share-endpoint|restore|purge|fork-id",
+    "cloud status|connect|move|sync|disconnect|join|requests|approve|deny|share|share-endpoint|restore|purge|fork-id",
     "cloud auto on|off", "cloud devices ls|revoke", "cloud members ls|rename|remove", "cloud backup enable|disable|create|ls|rm", "cloud lease status|acquire|renew|release",
   ),
   "what two devices disagree on, a void among it, which a person must see to settle": verbs("cloud conflicts|resolve"),

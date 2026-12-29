@@ -12,6 +12,7 @@
 import { withCachedProtocol } from "./worker-status.js";
 import { clearAutoSyncState } from "./auto-state.js";
 import { cloudCodeOf, cloudError, connectDevice, fetchCapabilities, sessionProtocol, purgeRemoteRepository, revokeRemoteDevice, listRemoteDevices, type Capabilities, type RemoteDevice, type RequestOptions } from "./client.js";
+import { connectionGuard } from "./connection-guard.js";
 import { CONNECTION_SCHEMA_VERSION, deleteConnection, readConnection, writeConnection, type CloudConnection } from "./connection.js";
 import { credentialStoreFor, selectCredentialStore, type SelectOptions } from "./credential-store.js";
 import { ensureDeviceId } from "./device.js";
@@ -77,6 +78,7 @@ export async function performConnect(
     );
   }
 
+  using _guard = connectionGuard(args.home, preview.repositoryId);
   const deviceId = ensureDeviceId(args.home);
 
   const capabilities = await fetchCapabilities(preview.endpoint, args);
@@ -172,6 +174,7 @@ export function performDisconnect(
   repositoryId: string,
   options: SelectOptions = {},
 ): DisconnectOutcome {
+  using _guard = connectionGuard(home, repositoryId);
   const connection = readConnection(home, repositoryId);
   if (!connection) {
     return { wasConnected: false, credentialRemoved: false, recordRemoved: false };

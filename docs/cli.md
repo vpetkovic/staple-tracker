@@ -928,6 +928,7 @@ Guide: [Cloud sync](cloud-sync.md). Off until you connect.
 |---|---|
 | `staple cloud` | This machine's connection, read from local files. `--refresh` asks the service. |
 | `staple cloud connect --endpoint U --token S` | Connect after showing what will be sent. Automatic sync stays off. |
+| `staple cloud move --to URL [--hub] [--yes]` | Preview a new sync address for this workspace or, with `--hub`, just the hub registry. Freeze the old service before copying. The preview checks public capabilities only. With `--yes`, Staple sends the existing credential to the new address, verifies the copy and switches all local checkouts. A published address in the current checkout changes in Git. |
 | `staple cloud sync` | Send this machine's changes and fetch the others'. `--all` does every connected workspace. |
 | `staple cloud auto on\|off` | Let this machine sync without being asked. |
 | `staple cloud conflicts` | Fields two machines set differently. `cloud resolve <id> --take local\|remote` settles one. |

@@ -1,0 +1,505 @@
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Env } from "../worker/src/env.js";
+import type { NodeSqlite } from "../worker/src/adapters/node-sqlite.js";
+import { acquireLease, renewLease } from "../src/core/cloud/lease.js";
+import { autoSyncStatePath, EMPTY_AUTO_SYNC_STATE, writeAutoSyncState } from "../src/core/cloud/auto-state.js";
+import { readWorkerStatus } from "../src/core/cloud/worker-status.js";
+import { Hub } from "../src/core/hub.js";
+import { initWorkspace } from "../src/core/workspace.js";
+import { bindJournal } from "../src/core/journal.js";
+import { readWorkspaceManifest, writeRepositoryEndpoint } from "../src/core/repo-identity.js";
+import { deleteConnection, readConnection, writeConnection } from "../src/core/cloud/connection.js";
+import { credentialStoreFor } from "../src/core/cloud/credential-store.js";
+import { syncRepository } from "../src/core/cloud/sync.js";
+import { removeDir, runCliAtAsync, tempDir } from "./fixtures/characterize-support.js";
+
+const deviceId = randomUUID();
+const token = randomUUID();
+let dir: string, home: string, id: string;
+let workspace: ReturnType<typeof initWorkspace>;
+let source: Awaited<ReturnType<typeof service>>, destination: typeof source;
+
+// The production Node adapter and router run with the root install. No worker test runner or bindings.
+async function service(dataDir: string) {
+  // Keep the worker compilation (Web Streams and JS modules) in its own tsconfig.
+  const root = "../worker/src";
+  const { createNodeEnv }: { createNodeEnv(config: { dataDir: string; migrationsDir: string }): Env & { DB: NodeSqlite } } = await import(`${root}/node-env.ts`);
+  const { serve }: { serve(request: Request, env: Env): Promise<Response> } = await import(`${root}/service.ts`);
+  const env = createNodeEnv({ dataDir, migrationsDir: join(import.meta.dirname, "../worker/migrations") });
+  const requests: { path: string; auth: boolean }[] = [];
+  const hooks: { respond?: (request: Request) => Promise<Response | undefined> } = {};
+  const server = createServer(async (req, res) => {
+    const body: Buffer[] = [];
+    for await (const part of req) body.push(part);
+    const path = req.url!;
+    requests.push({ path, auth: !!req.headers.authorization });
+    const request = new Request("http://127.0.0.1" + path, {
+      headers: new Headers(req.headers as Record<string, string>), method: req.method,
+      body: body.length ? Buffer.concat(body) : undefined,
+    });
+    const reply = await hooks.respond?.(request) ?? await serve(request, {
+      ...env, CONTEXT: { secureTransport: true, clientIp: "127.0.0.1" },
+    });
+    res.writeHead(reply.status, Object.fromEntries(reply.headers));
+    res.end(await reply.text());
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw Error("Expected a TCP listener");
+  return {
+    origin: "http://127.0.0.1:" + address.port, env, requests, hooks,
+    close() { server.close(); env.DB.close(); },
+  };
+}
+
+function connect(repositoryId: string) {
+  const secret = repositoryId === id ? token : randomUUID();
+  credentialStoreFor(home, "file").write(repositoryId, secret);
+  writeConnection(home, {
+    repositoryId, endpoint: source.origin, deviceId, schemaVersion: 1, label: "laptop",
+    protocol: 5, connectedAt: new Date().toISOString(), credentialMechanism: "file",
+    auto: true, backup: true, registry: true,
+  });
+  for (const { env } of [source, destination]) {
+    env.DB.raw.prepare("INSERT INTO repos (repo_id, epoch, last_seq, last_fencing_token, created_at) VALUES (?,1,0,0,1)").run(repositoryId);
+    env.DB.raw.prepare("INSERT INTO devices (repo_id,device_id,token_sha256,created_at) VALUES (?,?,?,1)")
+      .run(repositoryId, deviceId, createHash("sha256").update(secret).digest());
+  }
+}
+
+beforeEach(async () => {
+  dir = tempDir("move");
+  home = join(dir, "home");
+  vi.stubEnv("STAPLE_HOME", home);
+  mkdirSync(join(dir, "repo"));
+  workspace = initWorkspace({ dir: join(dir, "repo"), slug: "tea" });
+  id = workspace.repository.repositoryId;
+  bindJournal(workspace.store.db, deviceId);
+  source = await service(join(dir, "old"));
+  destination = await service(join(dir, "new"));
+  connect(id);
+  writeRepositoryEndpoint(join(dir, "repo", ".staple"), source.origin);
+});
+
+afterEach(() => {
+  source.close();
+  destination.close();
+  workspace.store.db.close();
+  vi.unstubAllEnvs();
+  removeDir(dir);
+});
+
+function move(...args: string[]) {
+  return runCliAtAsync(dir, ["cloud", "move", "--db", workspace.dbPath, "--to", destination.origin, ...args], { STAPLE_HOME: home });
+}
+
+function files() {
+  return [home, join(dir, "repo")].flatMap(root => readdirSync(root, { recursive: true, encoding: "utf8" })
+    .map(file => join(root, file)).filter(file => statSync(file).isFile() && !file.endsWith("-shm"))
+    .map(file => [file, createHash("sha256").update(readFileSync(file)).digest("hex")]));
+}
+
+it("previews only unauthenticated discovery and leaves every local file alone", async () => {
+  const before = files();
+  const result = await move();
+  expect(result.status, result.stderr).toBe(2);
+  expect(result.stdout).toContain(source.origin);
+  expect(result.stdout).toContain(destination.origin);
+  expect(result.stdout).toContain("the sync service at 127.0.0.1, run by whoever operates it");
+  expect(result.stdout).toMatch(/--yes/);
+  expect(destination.requests).toEqual([{ path: "/v1/capabilities", auth: false }]);
+  expect(source.requests).toEqual([]);
+  expect(files()).toEqual(before);
+});
+
+function sync() {
+  return syncRepository(workspace.store.db, id, { home, attempts: 1 });
+}
+
+async function copyService() {
+  source.env.READ_ONLY = "1";
+  const copy = join(dir, "copy");
+  mkdirSync(copy);
+  source.env.DB.raw.prepare("VACUUM INTO ?").run(join(copy, "sync.db"));
+  destination.close();
+  destination = await service(copy);
+}
+
+it("moves a frozen copy and resumes incremental push and pull with the same consent, credential and queue", async () => {
+  workspace.store.createIssue({ title: "Oolong" });
+  await sync();
+  await copyService();
+  destination.env.READ_ONLY = "1";
+  workspace.store.createIssue({ title: "Sencha" });
+  const db = workspace.store.db;
+  const state = () => ["sync_state", "sync_outbox", "sync_applied"].map(table => db.prepare("SELECT * FROM " + table).all());
+  const before = state();
+  const connection = readConnection(home, id);
+  writeAutoSyncState(home, id, { ...EMPTY_AUTO_SYNC_STATE, consecutiveFailures: 4 });
+  const result = await move("--yes");
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toMatch(/read-only/);
+  expect(result.stdout).toMatch(/Git/);
+  expect(result.stdout).toMatch(/matched/i);
+  expect(readConnection(home, id)).toEqual({ ...connection, endpoint: destination.origin });
+  expect(credentialStoreFor(home, "file").read(id) === token).toBe(true);
+  expect(state()).toEqual(before);
+  expect(readWorkspaceManifest(workspace.dbPath)?.endpoint).toBe(destination.origin);
+  expect(existsSync(autoSyncStatePath(home, id))).toBe(false);
+  expect(readWorkerStatus(home)[destination.origin]).toBeDefined();
+  expect(destination.requests).toContainEqual({ path: "/v1/repos/" + id + "/ops?limit=1", auth: true });
+  destination.env.READ_ONLY = "0";
+  const report = await sync();
+  expect(report.bootstrap).toBeNull();
+  expect(report.pushed.applied).toBeGreaterThan(0);
+  expect(report.pulled.operations).toBeGreaterThan(0);
+  expect(report.pending).toBe(0);
+  expect(destination.requests.some(r => /connect|join|snapshot/.test(r.path))).toBe(false);
+});
+
+it("refuses an agent before discovery", async () => {
+  expect((await move("--yes", "--agent", "helper")).stderr).toMatch(/person/);
+  expect(destination.requests).toHaveLength(0);
+});
+
+it("refuses an unconnected workspace", async () => {
+  deleteConnection(home, id);
+  expect((await move("--yes")).stderr).toMatch(/not connected/);
+  expect(destination.requests).toHaveLength(0);
+});
+
+it.each([
+  ["http://127.0.0.2:1", /https/],
+  ["http://127.0.0.1:1/base", /path/],
+  ["http://127.0.0.1:1", /reach/],
+] as const)("refuses an unusable origin %s", async (address, message) => {
+  const result = await runCliAtAsync(dir, ["cloud", "move", "--db", workspace.dbPath, "--to", address, "--yes"], { STAPLE_HOME: home });
+  expect(result.stderr).toMatch(message);
+  expect(readConnection(home, id)?.endpoint).toBe(source.origin);
+});
+
+it.each([
+  ["wrong service", /sync service/, () => Response.json({})],
+  ["incompatible protocol", /protocol/, () => Response.json({ protocol: { min: 100, max: 101 }, maxPullLimit: 50 })],
+  ["redirect", /redirect/, () => Response.redirect(source.origin)],
+] as const)("rejects %s before sending a credential", async (_name, message, respond) => {
+  destination.hooks.respond = async () => respond();
+  const result = await move("--yes");
+  expect(result.stderr).toMatch(message);
+  expect(destination.requests).toEqual([{ path: "/v1/capabilities", auth: false }]);
+  expect(source.requests).toEqual([]);
+  expect(readConnection(home, id)?.endpoint).toBe(source.origin);
+});
+
+it.each([
+  ["unknown token", /credential|token/, "DELETE FROM devices"],
+  ["revoked token", /revoked/, "UPDATE devices SET revoked_at = 5"],
+  ["another epoch", /epoch/, "UPDATE repos SET epoch = 2"],
+  ["behind", /behind.*by 7|7 .*behind/, "UPDATE repos SET last_seq = 0"],
+] as const)("rejects %s without changing local state", async (name, message, sql) => {
+  workspace.store.db.exec("UPDATE sync_state SET epoch=1, head_seq=" + (name === "behind" ? 7 : 0));
+  destination.env.DB.raw.exec(sql);
+  const before = files();
+  const result = await move("--yes");
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(message);
+  if (name === "revoked token") expect(result.status).toBe(13);
+  expect(files()).toEqual(before);
+});
+
+it.each([
+  ["wrong repository", /repository/, () => Response.json({ code: "forbidden", message: token }, { status: 403 })],
+  ["malformed log", /sync service/, () => Response.json({})],
+  ["redirected log", /redirect/, () => Response.redirect(source.origin)],
+] as const)("rejects a %s and never echoes a response secret", async (_name, message, respond) => {
+  workspace.store.db.exec("UPDATE sync_state SET epoch=1");
+  destination.hooks.respond = async request => request.url.includes("/ops") ? respond() : undefined;
+  const before = files();
+  const result = await move("--yes");
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(message);
+  expect((result.stdout + result.stderr).includes(token)).toBe(false);
+  expect(source.requests).toHaveLength(0);
+  expect(files()).toEqual(before);
+});
+
+it.each(["applied", "acknowledged"])("checks the latest %s operation, even past the first page", async lane => {
+  workspace.store.createIssue({ title: "Green" });
+  workspace.store.createIssue({ title: "Black" });
+  await sync();
+  await copyService();
+  const db = workspace.store.db;
+  const row = db.prepare("SELECT max(acknowledged_seq) AS n FROM sync_outbox").get()!;
+  expect(row.n).toBeGreaterThan(1);
+  if (lane === "applied") {
+    db.prepare("INSERT OR IGNORE INTO sync_applied SELECT op_id, acknowledged_seq, 'now' FROM sync_outbox").run();
+    db.exec("DELETE FROM sync_outbox");
+  } else db.exec("DELETE FROM sync_applied");
+  destination.env.DB.raw.prepare("UPDATE ops SET op_id='diverged' WHERE seq=?").run(row.n!);
+  const before = files();
+  expect((await move("--yes")).stderr).toMatch(/diverged/);
+  expect(files()).toEqual(before);
+});
+
+it("moves only the registry against its frozen source and names the remaining workspace", async () => {
+  const hub = Hub.openAt(home);
+  const hubId = hub.hubId();
+  hub.close();
+  connect(hubId);
+  source.env.READ_ONLY = "1";
+  const result = await move("--hub", "--yes");
+  expect(result.status, result.stderr).toBe(0);
+  expect(readConnection(home, id)?.endpoint).toBe(source.origin);
+  expect(readConnection(home, hubId)).toMatchObject({ endpoint: destination.origin, registry: true });
+  expect(result.stdout).toContain("staple cloud move --to " + destination.origin + " --ws tea");
+  expect(source.requests.some(r => r.path.endsWith(hubId + "/ops?limit=1"))).toBe(true);
+});
+
+it("completes an interrupted manifest update on rerun without authenticating again", async () => {
+  writeConnection(home, { ...readConnection(home, id)!, endpoint: destination.origin });
+  const preview = await move();
+  expect(preview.status).toBe(2);
+  expect(readWorkspaceManifest(workspace.dbPath)?.endpoint).toBe(source.origin);
+  expect((await move("--yes")).status).toBe(0);
+  expect(readWorkspaceManifest(workspace.dbPath)?.endpoint).toBe(destination.origin);
+  expect((await move("--yes")).stdout).toMatch(/already/i);
+  expect(destination.requests).toHaveLength(0);
+});
+
+it.each(["push", "heartbeat"])("a move cannot pass an in-flight %s in another process", async lane => {
+  const issue = workspace.store.createIssue({ title: "Held" });
+  await sync();
+  if (lane === "heartbeat") await acquireLease(workspace.store.db, id, issue.id, "tester", { home });
+  await copyService();
+  source.env.READ_ONLY = "0";
+  workspace.store.createIssue({ title: "Waiting" });
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  source.hooks.respond = async req => {
+    if (req.method === "POST" && req.url.endsWith(lane === "push" ? "/ops" : "/renew")) {
+      entered();
+      await hold;
+    }
+    return undefined;
+  };
+  const running = lane === "push" ? sync() : renewLease(workspace.store.db, id, issue.id, { home });
+  try {
+    await Promise.race([started, running.then(() => { throw Error("Request never started"); })]);
+    expect((await move("--yes")).stderr).toMatch(/in progress|in use/);
+    expect(readConnection(home, id)?.endpoint).toBe(source.origin);
+  } finally {
+    release();
+    await running;
+  }
+  if (lane === "push") {
+    expect((await move("--yes")).stderr).toMatch(/behind/);
+    expect(readConnection(home, id)?.endpoint).toBe(source.origin);
+  }
+});
+
+it("carries a pending device report withdrawal to the copied registry", async () => {
+  const hub = Hub.openAt(home);
+  const hubId = hub.hubId();
+  hub.close();
+  connect(hubId);
+  const pending = (origin: string) => join(home, "updates", "withdraw-" +
+    createHash("sha256").update(JSON.stringify([hubId, deviceId, origin])).digest("hex"));
+  const { withdrawFleetReport } = await import("../src/core/cloud/fleet.js");
+  const result = await withdrawFleetReport({ home, fetchImpl: async () => { throw Error("offline"); } });
+  expect(result.pending).toBe(true);
+  expect(existsSync(pending(source.origin))).toBe(true);
+  expect((await move("--hub", "--yes")).status).toBe(0);
+  expect(existsSync(pending(destination.origin))).toBe(true);
+});
+
+it("reports other published checkouts and the hub, verifying the highest position across checkouts", async () => {
+  const hub = Hub.openAt(home);
+  connect(hub.hubId());
+  hub.close();
+  const second = join(dir, "second");
+  mkdirSync(join(second, ".staple"), { recursive: true });
+  cpSync(join(dir, "repo", ".staple", "repository.json"), join(second, ".staple", "repository.json"));
+  const clone = initWorkspace({ dir: second, slug: "other" });
+  expect(clone.repository.repositoryId).toBe(id);
+  clone.store.db.exec("UPDATE sync_state SET epoch=1, head_seq=42");
+  clone.store.db.close();
+  const result = await move();
+  expect(result.stdout).toContain(join(second, ".staple", "repository.json"));
+  expect(result.stdout).toContain("staple cloud move --to " + destination.origin + " --hub");
+  expect((await move("--yes")).stderr).toMatch(/behind by 42/);
+  expect(readConnection(home, id)?.endpoint).toBe(source.origin);
+});
+
+it("rejects a sync that finishes during verification before the connection is swapped", async () => {
+  await sync();
+  await copyService();
+  source.env.READ_ONLY = "0";
+  let pushed = false;
+  destination.hooks.respond = async req => {
+    if (!pushed && req.url.endsWith("/ops?limit=1")) {
+      pushed = true;
+      workspace.store.createIssue({ title: "Late" });
+      await sync();
+    }
+    return undefined;
+  };
+  expect((await move("--yes")).stderr).toMatch(/changed during/);
+  expect(pushed).toBe(true);
+  expect(readConnection(home, id)?.endpoint).toBe(source.origin);
+});
+
+it("requires the destination to accept this device's opaque saved position", async () => {
+  workspace.store.db.exec("UPDATE sync_state SET epoch=1, cursor='unknown-to-server'");
+  const before = files();
+  const result = await move("--yes");
+  expect(result.stderr).toMatch(/saved position/);
+  expect(result.status).toBe(15);
+  expect(files()).toEqual(before);
+});
+
+it("refuses a registry with a different history from the frozen source", async () => {
+  const hub = Hub.openAt(home);
+  const hubId = hub.hubId();
+  hub.close();
+  connect(hubId);
+  source.env.DB.raw.prepare("UPDATE repos SET epoch=2 WHERE repo_id=?").run(hubId);
+  expect((await move("--yes", "--hub")).stderr).toMatch(/epoch/);
+  expect(readConnection(home, hubId)?.endpoint).toBe(source.origin);
+});
+
+it("refuses a missing credential before sending any scoped request", async () => {
+  credentialStoreFor(home, "file").delete(id);
+  expect((await move("--yes")).stderr).toMatch(/credential is missing/);
+  expect(destination.requests).toEqual([{ path: "/v1/capabilities", auth: false }]);
+});
+
+it("does not assume that a gap in a retained log is a matching operation", async () => {
+  workspace.store.createIssue({ title: "Old" });
+  await sync();
+  await copyService();
+  destination.env.DB.raw.exec("DELETE FROM ops WHERE seq = (SELECT MAX(seq) FROM ops)");
+  expect((await move("--yes")).stderr).toMatch(/diverged/);
+  expect(readConnection(home, id)?.endpoint).toBe(source.origin);
+});
+
+it.each(["before", "after"])("an abrupt process exit %s the connection rename leaves a complete record and a retryable move", async phase => {
+  await sync();
+  await copyService();
+  const preload = join(dir, "interrupt.mjs");
+  writeFileSync(preload, `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      const interrupt = String(to).endsWith(${JSON.stringify(id + ".json")});
+      if (interrupt && ${phase === "before"}) process.exit(73);
+      rename(from, to);
+      if (interrupt) process.exit(73);
+    };
+    syncBuiltinESMExports();
+  `);
+  const old = readConnection(home, id);
+  const result = await runCliAtAsync(dir, ["cloud", "move", "--db", workspace.dbPath, "--to", destination.origin, "--yes"], {
+    STAPLE_HOME: home, NODE_OPTIONS: "--import=" + pathToFileURL(preload).href,
+  });
+  expect(result.status, result.stderr).toBe(73);
+  expect(readConnection(home, id)).toEqual({ ...old, endpoint: phase === "before" ? source.origin : destination.origin });
+  expect(readWorkspaceManifest(workspace.dbPath)?.endpoint).toBe(source.origin);
+  const retry = await move("--yes");
+  expect(retry.status, retry.stderr).toBe(0);
+  expect(readWorkspaceManifest(workspace.dbPath)?.endpoint).toBe(destination.origin);
+  expect(readConnection(home, id)?.endpoint).toBe(destination.origin);
+});
+
+it("accepts a compacted prefix with an explicit limit on what could be checked", async () => {
+  workspace.store.createIssue({ title: "White" });
+  await sync();
+  await copyService();
+  destination.env.DB.raw.exec("DELETE FROM ops");
+  const result = await move("--yes");
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain("compacted");
+});
+
+it("never starts publishing an address in a private manifest", async () => {
+  writeRepositoryEndpoint(join(dir, "repo", ".staple"), null);
+  expect((await move("--yes")).status).toBe(0);
+  expect(readWorkspaceManifest(workspace.dbPath)?.endpoint).toBeUndefined();
+});
+
+it("counts the synthetic snapshot cutoff even when no log operation was applied", async () => {
+  workspace.store.db.exec("UPDATE sync_state SET epoch=1; INSERT INTO sync_applied VALUES ('snap:88:issue x', 4, 'now')");
+  expect((await move("--yes")).stderr).toMatch(/behind by 88/);
+});
+
+it("keeps a handled fleet update handled when the registry moves", async () => {
+  const { readCachedFleet } = await import("../src/core/cloud/fleet.js");
+  const hub = Hub.openAt(home);
+  const hubId = hub.hubId();
+  hub.close();
+  connect(hubId);
+  const scope = createHash("sha256").update(JSON.stringify([hubId, deviceId, source.origin])).digest("hex");
+  mkdirSync(join(home, "updates"), { recursive: true });
+  writeFileSync(join(home, "updates", "fleet.json"), JSON.stringify({
+    scope, status: "ok", fetchedAt: null, handledTriggerNonce: 9, policy: null, devices: [],
+    updateState: "current", targetVersion: null, errorCode: null,
+  }));
+  expect(readCachedFleet(home)?.handledTriggerNonce).toBe(9);
+  expect((await move("--hub", "--yes")).status).toBe(0);
+  expect(readCachedFleet(home)?.handledTriggerNonce).toBe(9);
+  expect(readCachedFleet(home)?.scope).not.toBe(scope);
+});
+
+it("continues publishing a registry with the same prefix and no repeat creates", async () => {
+  const { publishRegistry } = await import("../src/core/cloud/hub-registry-service.js");
+  const hub = Hub.openAt(home);
+  try {
+    const hubId = hub.hubId();
+    connect(hubId);
+    const first = await publishRegistry(hub, home);
+    expect(first.applied).toBeGreaterThan(0);
+    await copyService();
+    const moved = await move("--hub", "--yes");
+    expect(moved.status, moved.stderr).toBe(0);
+    const next = await publishRegistry(hub, home);
+    expect(next.upToDate).toBe(true);
+    expect(next.published).toBe(0);
+    expect(next.endpoint).toBe(destination.origin);
+  } finally {
+    hub.close();
+  }
+});
+
+it("waits out a rate limit on a later page without restarting the log check", async () => {
+  workspace.store.createIssue({ title: "Matcha" });
+  await sync();
+  await copyService();
+  let paused = false;
+  destination.hooks.respond = async request => {
+    if (!paused && request.url.includes("limit=500")) {
+      paused = true;
+      return Response.json({ code: "rate_limited" }, { status: 429, headers: { "Retry-After": "1" } });
+    }
+    return undefined;
+  };
+  const result = await move("--yes");
+  expect(paused).toBe(true);
+  expect(result.status, result.stderr).toBe(0);
+  const pages = destination.requests.filter(r => r.path.includes("limit=500"));
+  expect(pages).toHaveLength(2);
+  expect(pages[0]).toEqual(pages[1]);
+});
+
+it("warns when the operator advertises read-only mode", async () => {
+  destination.hooks.respond = async request => request.url.endsWith("/capabilities")
+    ? Response.json({ protocol: { min: 1, max: 7 }, maxPullLimit: 500, readOnly: true }) : undefined;
+  expect((await move()).stdout).toContain("The new service is read-only. Writes will wait");
+});

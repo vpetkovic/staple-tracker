@@ -58,6 +58,7 @@ import {
   type AutoSyncTrigger,
 } from "./auto.js";
 import { readAutoSyncState, writeAutoSyncState, type AutoSyncState } from "./auto-state.js";
+import { connectionGuard } from "./connection-guard.js";
 import { syncProgressMark } from "./sync-state.js";
 
 export type AutoSyncOutcome =
@@ -247,6 +248,16 @@ export class AutoSyncScheduler {
       this.debug?.(`${trigger} skipped (${decision.reason})`);
       return { status: "skipped", reason: decision.reason };
     }
+
+    // Include the retry clock in the run. Otherwise the old service's failure
+    // could put the new one in backoff just after a move cleared the clock.
+    let guard;
+    try {
+      guard = connectionGuard(home, target.repositoryId);
+    } catch {
+      return { status: "skipped", reason: "cancelled" };
+    }
+    using _guard = guard;
 
     /**
      * The attempt is recorded BEFORE it is made.

@@ -44,6 +44,7 @@ import {
   type JoinRequestState,
   type RequestOptions,
 } from "./client.js";
+import { connectionGuard } from "./connection-guard.js";
 import { CONNECTION_SCHEMA_VERSION, writeConnection, type CloudConnection } from "./connection.js";
 import { selectCredentialStore, type SelectOptions } from "./credential-store.js";
 import { ensureDeviceId } from "./device.js";
@@ -182,6 +183,7 @@ export async function completeJoin(
     throw new StapleError("validation", "completeJoin needs the approved read that carried the credential.");
   }
   // Re-selected, as in `performConnect`: a keychain can lock while a person was approving.
+  using _guard = connectionGuard(args.home, ticket.repositoryId);
   const selection = selectCredentialStore(args.home, args.credential ?? {});
   selection.store.write(ticket.repositoryId, state.token);
 

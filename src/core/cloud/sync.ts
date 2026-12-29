@@ -28,6 +28,7 @@
  *
  * There is no fifth state where some operations quietly did not go.
  */
+import { connectionGuard } from "./connection-guard.js";
 import { LIVE_RUN_STATES } from "../run-store.js";
 import { horizonInstructionRoots, instructionMoves } from "../instructions.js";
 import { beforeApply, reemitEvents } from "./reemit.js";
@@ -372,7 +373,7 @@ export function openSession(home: string, repositoryId: string): Session {
  * per-request timeout in `client.ts` bounds each attempt, and this bounds how
  * many there are.
  */
-async function attempt<T>(
+export async function attempt<T>(
   work: () => Promise<T>,
   options: SyncOptions,
 ): Promise<T> {
@@ -502,6 +503,7 @@ export async function syncRepository(
   repositoryId: string,
   options: SyncOptions,
 ): Promise<SyncReport> {
+  using _guard = connectionGuard(options.home, repositoryId);
   const store = new WorkspaceStore(db, "", "");
   const moves = instructionMoves(store);
   try {
