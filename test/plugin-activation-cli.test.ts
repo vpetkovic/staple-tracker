@@ -137,7 +137,7 @@ it("names the right scope and gives providers no host methods", async () => {
   expect(cli(["enable", provider, ...ws]).stderr).toContain("staple plugins enable acme.cards");
   const preview = cli(["enable", provider]).stderr;
   expect(preview).toContain("does not sandbox");
-  expect(preview.match(/It cannot read or change your tickets\./g)).toHaveLength(1);
+  expect(preview.match(/Staple gives it no access to your tickets\./g)).toHaveLength(1);
   expect(preview).not.toMatch(/Will grant|Granted access|Requests no host access/);
   expect(cli(["enable", provider, "--grant", "task.read", "--yes"]).status).toBe(2);
   expect(cli(["enable", provider, "--yes"]).status).toBe(0);

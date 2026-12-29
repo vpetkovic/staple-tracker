@@ -49,7 +49,7 @@ function details(plugin: InstalledPlugin, record?: Activation): string {
   if (record?.scope !== "workspace") {
     for (const provider of providers ?? []) lines.push("  Provider " + show(provider.name) + " (read only)");
   }
-  if (machine) lines.push("It cannot read or change your tickets.");
+  if (machine) lines.push("Staple gives it no access to your tickets.");
   else if (manifest.capabilities.length) {
     lines.push("", "Requests");
     for (const capability of manifest.capabilities) lines.push("  " + capability.name + ": " + show(capability.reason));
