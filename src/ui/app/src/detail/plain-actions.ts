@@ -694,6 +694,8 @@ const ONE_CLICK: Record<string, (ref: string) => { verb: string; body: Record<st
 const HORIZON_ONE_CLICK: Record<string, (ref: string) => { verb: string; body: Record<string, unknown> }> = {
   queue: (ref) => ({ verb: "horizon-queue", body: { ref } }),
   remove: (ref) => ({ verb: "horizon-remove", body: { ref } }),
+  archive: (ref) => ({ verb: "horizon-archive", body: { ref } }),
+  unarchive: (ref) => ({ verb: "horizon-unarchive", body: { ref } }),
 };
 
 /** Whether a record's state offers an action at all (it may still be held back by a reason). */

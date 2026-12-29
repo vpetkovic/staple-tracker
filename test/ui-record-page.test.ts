@@ -466,12 +466,13 @@ describe.skipIf(Boolean(reason))("the record page", () => {
     ["queue", "openTask", "data-queue-entry"],
     ["inbox", "review", "data-identifier"],
     ["tasks&lens=graph", "loose", "data-issue"],
-    ["plan&plan-lens=horizons", "plain", "data-plan-feature"],
+    ["plan&plan-lens=horizons&plan-sub=not-scheduled", "plain", "data-plan-feature"],
   ])("inspects a row in place from %s", async (view, key, attribute) => {
     setUnified(true);
     const { page, close } = await open(`/?ws=acme&view=${view}`);
     try {
-      if (key === "plain") await page.locator("[data-plan-ready-fold]").click();
+      // Features › all of Not scheduled: the plain epic is in a plain milestone, a bucket that starts folded.
+      if (key === "plain") await page.locator('[data-plan-section-fold="ns:inMilestone"]').click();
       const row = page.locator(`[${attribute}="${refs[key]}"]`);
       await row.click({ timeout: 5000 });
       if (view.includes("graph")) {

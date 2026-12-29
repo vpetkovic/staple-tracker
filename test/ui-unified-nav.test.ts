@@ -201,11 +201,9 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     expect(param(page, "ws")).toBeNull();
     expect(param(page, "view")).toBe("plan");
     await page.locator('[data-plan-lens-on="horizons"]').waitFor();
-    // Each workspace's plain epic is a feature on its Roadmap, under Not scheduled, which starts folded.
-    expect(await page.locator("[data-plan-feature]").count()).toBe(0);
-    await page.locator('[data-plan-workspace="globex"] [data-plan-sub-horizon="none"] [data-plan-sub-fold]').click();
+    // Each workspace's plain epic is a feature on its Roadmap, in Not scheduled's In progress, its stage saying it has no plan.
     await expect.poll(() => page.locator('[data-plan-workspace="globex"] [data-plan-feature]').innerText(), { timeout: 10_000 }).toContain("Checkout: one page (globex)");
-    expect(await page.locator('[data-plan-workspace="globex"] [data-plan-no-plan]').count()).toBe(1);
+    expect(await page.locator('[data-plan-workspace="globex"] [data-plan-feature] [data-plan-row-stage]').getAttribute("aria-label")).toBe("Started, no plan");
     await page.goto(`${at(hub)}/?view=tasks&token=${hub.token}`);
     await page.locator("[data-nav-item]").first().waitFor();
     // ⌘K: "horizons" finds Features › Roadmap and says what it was called.
@@ -262,7 +260,7 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
 
     it("after a drawer on it was turned into a page, with another page between", () =>
       from("/?ws=acme&view=plan&plan-lens=horizons", async (page) => {
-        await page.locator("[data-plan-view]").getByRole("button", { name: /Not scheduled/, expanded: false }).click();
+        // Not scheduled is open on the Roadmap: the started plain epic is in its In progress.
         await page.locator("[data-plan-view]").getByText(FEATURE).first().click();
         await drawer(page).waitFor();
         await page.locator("[data-detail-open-page]").click();

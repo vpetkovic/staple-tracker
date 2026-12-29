@@ -586,6 +586,7 @@ describe("the horizon lifecycle on every surface", () => {
     { action: "date", http: (h) => ["horizon-update", { ref: h.id, date: "2027-09-30" }], cli: (h) => ["horizon", "set", h.identifier, "--date", "2027-09-30"], mcp: (h) => ["update_milestone", { ref: h.identifier, target_date: "2027-09-30" }] },
     { action: "reorder", http: (h) => ["horizon-update", { ref: h.id, before: null }], cli: (h) => ["horizon", "mv", h.identifier, "--end"], mcp: null },
     { action: "remove", http: (h) => ["horizon-remove", { ref: h.id }], cli: (h) => ["horizon", "rm", h.identifier], mcp: null },
+    { action: "archive", http: (h) => ["horizon-archive", { ref: h.id }], cli: (h) => ["horizon", "archive", h.identifier], mcp: null },
     { action: "queue", http: (h) => ["horizon-queue", { ref: h.id }], cli: (h) => ["queue", "add", h.identifier], mcp: (h) => ["enqueue_task", { ref: h.identifier }] },
   ];
 

@@ -54,6 +54,8 @@ describe("workspace migration 017", () => {
 
     // The same history on a version-16 file.
     undoFlows(db);
+    // 041's column. Dropped so the walk from 16 can add it again.
+    db.exec("ALTER TABLE issues DROP COLUMN plan_archived");
     // 039's columns. Dropped so the walk from 16 can add them again.
     for (const column of ["voided_at", "voided_by", "void_reason", "void_root", "void_prior", "scaffold_generation", "scaffold_promoted"]) db.exec(`ALTER TABLE issues DROP COLUMN ${column}`);
     db.exec("ALTER TABLE document_revisions DROP COLUMN retracted; ALTER TABLE comments DROP COLUMN retracted_by; ALTER TABLE comments DROP COLUMN retraction_reason");
@@ -99,10 +101,10 @@ describe("workspace migration 017", () => {
     // 030's table. Dropped so the walk from 16 can create it again.
     db.exec("DROP TABLE IF EXISTS plan_blockers");
     db.prepare("UPDATE meta SET value = '16' WHERE key = 'schema_version'").run();
-    expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+    expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
 
     migrateWorkspace(db);
-    expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 40, pending: [] });
+    expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 41, pending: [] });
     expect(owned()).toEqual(recorded);
     expect(db.prepare("SELECT value FROM meta WHERE key = 'derived_status_publish_owed'").get()).toEqual({ value: "1" });
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all()).toEqual([
@@ -118,6 +120,8 @@ describe("workspace migration 017", () => {
     const store = new WorkspaceStore(db, "legacy", "LEG");
     store.createIssue({ title: "a leaf" });
     undoFlows(db);
+    // 041's column. Dropped so the walk from 16 can add it again.
+    db.exec("ALTER TABLE issues DROP COLUMN plan_archived");
     // 039's columns. Dropped so the walk from 16 can add them again.
     for (const column of ["voided_at", "voided_by", "void_reason", "void_root", "void_prior", "scaffold_generation", "scaffold_promoted"]) db.exec(`ALTER TABLE issues DROP COLUMN ${column}`);
     db.exec("ALTER TABLE document_revisions DROP COLUMN retracted; ALTER TABLE comments DROP COLUMN retracted_by; ALTER TABLE comments DROP COLUMN retraction_reason");

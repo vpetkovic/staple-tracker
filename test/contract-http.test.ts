@@ -957,16 +957,21 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/plan-idea",
       "/api/plan/adopt",
       "/api/plan/blocker",
+      // Many ideas and plain epics onto one horizon or off every one, each held to its own state (test/plan-horizon-archive.test.ts).
+      "/api/plan/bulk-schedule",
       "/api/plan/capture",
       "/api/plan/decision",
       // The unified workflow's: the person schedules a plain epic (test/plain-epic-horizon.test.ts); 404 while it is off.
       "/api/plan/epic-horizon",
       "/api/plan/files-ignore",
       "/api/plan/files-import",
+      // A horizon the person is done with, and back (test/plan-horizon-archive.test.ts).
+      "/api/plan/horizon-archive",
       "/api/plan/horizon-create",
       "/api/plan/horizon-queue",
       "/api/plan/horizon-remove",
       "/api/plan/horizon-run",
+      "/api/plan/horizon-unarchive",
       "/api/plan/horizon-update",
       "/api/plan/import",
       "/api/plan/promote",

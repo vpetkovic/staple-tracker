@@ -13,6 +13,7 @@ const DATES = [{ id: "plan_dates", label: "Change the planned dates", who: "pers
 
 function idea(id: string, extra: Partial<IdeaData> = {}): IdeaData {
   return {
+    underway: false, activeWork: null, moving: false, lastActivityAt: "2026-01-01T00:00:00.000Z",
     id, identifier: null, number: null, promoted: false, kind: "idea", title: `Idea ${id}`, description: null, briefLine: null,
     maturity: "shaped", stage: "scheduled", parentId: null, horizonId: null, planned: { start: null, target: null }, baseline: null, rank: 0,
     links: [], explorations: [], missingLinks: [], linkCount: 0, resolvedLinks: 0, units: ZERO, unsized: false, own: ZERO, umbrella: false, carriedBy: null,

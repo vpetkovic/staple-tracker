@@ -188,6 +188,8 @@ export const ISSUE_FIELDS: Record<string, Column> = {
   planTicketNumber: col("plan_ticket_number"),
   // An idea made more complete while raw: it reads exploring (migration 029, plan.ts `MATURITY_READ`).
   planExplored: col("plan_explored"),
+  // The person archived the horizon: drawn in History, still a listed horizon (migration 041).
+  planArchived: col("plan_archived"),
   // A voided record: when, by whom, why, with which subtree, and what a restore puts back (migration 039).
   voidedAt: col("voided_at"),
   voidedBy: col("voided_by"),
@@ -242,6 +244,7 @@ export const SPARSE_ISSUE_FIELDS: ReadonlySet<string> = new Set([
   "planIdeaNumber",
   "planTicketNumber",
   "planExplored",
+  "planArchived",
   "pickupHold",
   "paths",
   "gateRecalledBy",

@@ -135,6 +135,15 @@ export function horizonsColumns(plan: PlanData): BoardColumn[] {
 }
 
 /**
+ * The columns work may be moved to from a move menu, a drop or the drop rail: Not scheduled and
+ * every horizon that is neither archived (the server refuses moving work onto one) nor shipped
+ * (moving work onto it would reopen what the person sees as done). The lens still draws them all.
+ */
+export function moveColumns(columns: readonly BoardColumn[]): BoardColumn[] {
+  return columns.filter((column) => !column.horizon || (!column.horizon.archived && !horizonDone(column.horizon)));
+}
+
+/**
  * A horizon the server reads as shipped: its milestone is done. Never read from the cards, nor
  * from its progress: a member reopened or held for review, a record still being explored, or an
  * idea whose work sits on another horizon can leave every counted unit landed while it is open.
@@ -296,8 +305,9 @@ export function timelineGroups(plan: PlanData, folded: ReadonlySet<string> = new
 }
 
 /** The days the timeline spans: every planned, baseline and actual day, today and every dated horizon, padded. */
-export function timelineRange(plan: PlanData): { from: number; to: number } {
-  const days: number[] = [dayIndex(plan.today)];
+export function timelineRange(plan: PlanData, extra: readonly string[] = []): { from: number; to: number } {
+  // `extra`: other days the axis must reach (Features' plain epics' real starts and ends).
+  const days: number[] = [dayIndex(plan.today), ...extra.map((day) => dayIndex(day.slice(0, 10)))];
   for (const horizon of plan.horizons) if (horizon.date) days.push(dayIndex(horizon.date));
   for (const idea of plan.ideas) {
     if (idea.maturity === "dropped") continue;

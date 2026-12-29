@@ -143,7 +143,7 @@ describe("a horizon's delivery", () => {
 
   it("offers its run setting in every state but shipped, Queue while it holds work, and holds Queue back once it is queued", () => {
     const now = horizon("Now");
-    expect(now.actions.map((action) => action.id)).toEqual(["rename", "date", "reorder", "run", "remove"]);
+    expect(now.actions.map((action) => action.id)).toEqual(["rename", "date", "reorder", "run", "remove", "archive"]);
     const record = plan.capture({ title: "Work", maturity: "shaped", plan: READY_PLAN, horizon: now.id }, "vp", PERSON).id;
     plan.adopt(record, store.createIssue({ title: "Some work" }).identifier, "agent");
     expect(horizon("Now").actions.map((action) => [action.id, action.who, action.disabledReason])).toEqual([
