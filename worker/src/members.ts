@@ -23,7 +23,7 @@
  */
 
 import { type Session, bearerToken, bytes, mintToken, sha256 } from "./auth.js";
-import type { Env } from "./env.js";
+import { assertWritable, type Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
 import { assertJoinRateLimit, readJson } from "./http.js";
 import { capabilities } from "./limits.js";
@@ -333,6 +333,8 @@ export async function collectJoinRequest(
     return json({ status: "pending", expiresAt });
   }
 
+  // Polls can still read a pending or closed request. Collecting an approval writes a device.
+  assertWritable(env);
   // The plaintext exists in exactly this scope and is returned exactly once.
   const token = mintToken();
   const tokenDigest = await sha256(token);

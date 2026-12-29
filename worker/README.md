@@ -743,6 +743,10 @@ cp wrangler.toml wrangler.local.toml            # then edit: add account_id,
 git check-ignore -v wrangler.local.toml         # must print a match
 ```
 
+To freeze writes before moving the service, set `READ_ONLY = "1"` beside `PLAN` under
+`[vars]` and redeploy. Reads stay available. Writes and approved join collections return
+a retryable 503, and scheduled catch-up pauses. Remove the variable and redeploy to resume writes.
+
 **Every remote operation** goes through the override:
 
 ```bash
