@@ -3,6 +3,8 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { StartupError } from "./config.js";
 
+export class ServerBusy extends StartupError {}
+
 /**
  * Hold SQLite's OS lock on a dedicated file for the lifetime of a server or offline
  * restore. Never unlink it: two processes could otherwise lock different inodes.
@@ -51,7 +53,7 @@ function lockFile(dataDir: string, name: string, restoring: boolean): () => void
     if (err instanceof StartupError) throw err;
     if ((err as { errcode?: number }).errcode === 5) {
       if (name === "operator.lock") throw new StartupError("A restore or operator command is running. Try again when it finishes.");
-      throw new StartupError("Another server or restore is already using DATA_DIR. Stop it before trying again.");
+      throw new ServerBusy("Another server or restore is already using DATA_DIR. Stop it before trying again.");
     }
     throw new StartupError("Set DATA_DIR to a writable directory where the service can lock its files.");
   }

@@ -9,7 +9,7 @@ import { DEVICE, ORIGIN, OTHER_REPO, REPO, call, coreEnv, expectError, hexDigest
 import { generateLog, insertOps } from "./log-generator.js";
 
 const root = `/v1/repos/${REPO}`;
-const frozen = { ...env, READ_ONLY: "1" };
+const frozen = { ...env, READ_ONLY: " true " };
 const hash = "a".repeat(64);
 
 function request(path: string, token?: string, method = "GET"): Request {
@@ -152,7 +152,7 @@ it("leaves a backlog untouched until the scheduler is unfrozen", async () => {
   await seedRepo();
   await insertOps(env.DB, REPO, generateLog({ seed: 7, count: 10 }));
   const before = await tables();
-  await scheduledCatchUp({ ...coreEnv, READ_ONLY: "1" });
+  await scheduledCatchUp({ ...coreEnv, READ_ONLY: "on" });
   await unchanged(before);
   await scheduledCatchUp(coreEnv);
   expect((await tables()).fold_marks).not.toBe(before.fold_marks);
@@ -164,4 +164,13 @@ it("advertises the freeze only while it is active", async () => {
   const paused = await worker.fetch(request(url), frozen);
   expect(await normal.json()).not.toHaveProperty("readOnly");
   expect(await paused.json()).toHaveProperty("readOnly", true);
+});
+
+it("only allows writes when READ_ONLY is unset, empty or explicitly disabled", async () => {
+  const connect = (READ_ONLY?: string) =>
+    worker.fetch(request(root + "/connect", undefined, "POST"), { ...env, READ_ONLY });
+  for (const value of [undefined, "", "  ", " 0 ", "false", " FaLsE ", " No ", "OFF"]) {
+    expect((await connect(value)).status, String(value)).toBe(400);
+  }
+  for (const value of ["1", "true", " YES ", "On", "typo"]) await refused(await connect(value));
 });

@@ -643,6 +643,9 @@ Stop the server before `restore` or `import`.
   By default the server ignores forwarded headers and allows plain HTTP only on loopback.
 - `PLAN` defaults to `selfhost`, with the same limits as `paid`. `READ_ONLY=1`
   freezes writes and scheduled catch-up while keeping reads available.
+  Both `READ_ONLY` and `TRUST_PROXY` accept `1`, `true`, `yes` or `on` to enable,
+  and `0`, `false`, `no`, `off`, empty or unset to disable. Case and surrounding
+  whitespace do not matter. The Node server and its commands refuse any other value.
 - `BLOB_STORE` defaults to `fs` for attachments under `DATA_DIR`. Set it to `s3`
   for an existing bucket. Set `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`,
   `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and `S3_FORCE_PATH_STYLE` (`1` for
@@ -800,7 +803,10 @@ git check-ignore -v wrangler.local.toml         # must print a match
 
 To freeze writes before moving the service, set `READ_ONLY = "1"` beside `PLAN` under
 `[vars]` and redeploy. Reads stay available. Writes and approved join collections return
-a retryable 503, and scheduled catch-up pauses. Remove the variable and redeploy to resume writes.
+a retryable 503, and scheduled catch-up pauses. The values `1`, `true`, `yes` and `on`
+freeze writes. An absent or empty setting, `0`, `false`, `no` or `off` allows writes.
+Case and surrounding whitespace do not matter. An unrecognized value freezes the
+Worker for safety. Remove the variable and redeploy to resume writes.
 
 **Every remote operation** goes through the override:
 
