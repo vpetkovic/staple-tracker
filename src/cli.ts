@@ -1808,6 +1808,12 @@ Autopilot runs
               (staple run drive --help)
 
 Documents & events
+  plugins add <source> [--yes] [--json]   install a local directory or github:owner/repo@tag-or-full-commit
+  plugins list [--json]                    list plugins on this computer
+  plugins info <id> [--json]               show source, content and requested access
+  plugins remove <id> [--yes] [--purge-state] [--json]
+              Remove the plugin. Keep cached links and connections.
+              Local state stays unless you pass --purge-state.
   integrations <action>                connections, health, search, resolve, preview, link, create, unlink, refresh, stack, share, discover
               See staple integrations --help. Uses installed gh; no provider writes.
 
@@ -3770,6 +3776,8 @@ async function main() {
       }
       break;
     }
+
+    case "plugins": return (await import("./commands/plugins.js")).runPluginsCommand(rest);
 
     case "integrations": {
       const { runIntegrationsCommand } = await import("./commands/integrations.js");

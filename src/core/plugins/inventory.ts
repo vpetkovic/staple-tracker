@@ -60,7 +60,7 @@ export function readPluginTree(root: string, local = false): PluginFile[] {
         if (!current.isFile() || current.ino !== stat.ino || current.dev !== stat.dev || current.size !== stat.size) throw changed;
         const bytes = Buffer.alloc(stat.size);
         for (let offset = 0; offset < bytes.length;) {
-          const count = readSync(fd, bytes, offset, bytes.length - offset);
+          const count = readSync(fd, bytes, offset, bytes.length - offset, null);
           if (!count) throw changed;
           offset += count;
         }
