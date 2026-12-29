@@ -778,7 +778,9 @@ it("keeps account mappings machine-local, checks auth and validates writes", asy
   const body = { ...identity, costAccountId: "shared", billingMode: "pay_as_you_go", label: "Work" };
   expect((await fetch(origin + path, { method: "POST", body: JSON.stringify(body) })).status).toBe(401);
   expect((await api(path, { origin: "https://foreign.example", body })).status).toBe(403);
-  expect((await fetch(origin + path, { headers: { "x-staple-token": ui.token, "x-forwarded-for": "192.0.2.1" } })).status).toBe(403);
+  const remote = await fetch(origin + path, { headers: { "x-staple-token": ui.token, "x-forwarded-for": "192.0.2.1" } });
+  expect(remote.status).toBe(403);
+  expect((await remote.json()).detail?.reason).toBe("local_only");
   expect((await api(path, { body: { ...body, billingMode: "wrong" } })).status).toBe(409);
   const before = (await api(path)).body.accounts;
   expect(before).not.toContainEqual(expect.objectContaining(identity));

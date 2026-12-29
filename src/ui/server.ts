@@ -3548,7 +3548,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         return;
       }
       if (url.pathname === ACCOUNT_MAPPINGS_ROUTE && !fromThisComputer(req)) {
-        deny(res, 403, "forbidden", "Account mappings are only available on this computer.");
+        const message = "Account mappings are only available on this computer.";
+        json(res, 403, { error: message, message, code: "forbidden", detail: { reason: "local_only" }, retryable: false });
         return;
       }
       if ((url.pathname === ACCOUNT_MAPPINGS_ROUTE && req.method === "POST") ||
