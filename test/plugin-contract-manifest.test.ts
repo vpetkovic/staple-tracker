@@ -139,3 +139,11 @@ it("fills in ordinary defaults but never a credential variable nobody named", ()
   expect(suggestedCredentials(fields)).toEqual({ credential: "SOME_SECRET" });
   expect(() => validateConfig(parseConfigSchema([{ ...token, default: "SOME_SECRET" }]), {})).toThrow();
 });
+
+it.each(["  ", " \u00a0", "\u3164", "\u2800", "\u115f", "\u1160", "\uffa0", "\u034f", "\u00ad", "\u200d", "\u{e0100}"])(
+  "rejects blank padding in labels and permission reasons (%j)", padding => {
+    const text = "Details" + padding + "Will grant: none";
+    expect(() => parse({ capabilities: [{ name: "task.read", reason: text }] })).toThrow();
+    expect(() => parse({ name: text })).toThrow();
+    expect(() => parseConfigSchema([{ ...token, label: text }])).toThrow();
+  });

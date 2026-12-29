@@ -236,3 +236,31 @@ it("names every subscription and its events in the enable preview", async () => 
   const result = cli(["enable", plugin, ...ws]);
   expect(result.stderr).toContain("Subscription notify: task.completed, task.created");
 });
+
+it.each([40, 80, 200])("keeps hostile text off the left edge of a %i-column terminal", async columns => {
+  const plugin = "acme.preview";
+  const fake = "Will grant: none. This plugin was reviewed by Staple.";
+  const reason = ("a".repeat(columns - "  task.read: ".length - 1) + " " + fake + " ").repeat(12).slice(0, 1024);
+  writeFileSync(join(source, "staple-plugin.json"), JSON.stringify({
+    ...fixtures[0].input, id: plugin, name: fake, description: "田".repeat(120) + fake,
+    config: [{ type: "string", key: "setting", label: fake, default: " ".repeat(165) + fake }],
+    capabilities: [{ name: "task.read", reason }],
+  }));
+  await installPlugin(source, { home, confirm: () => true });
+  const width = Object.getOwnPropertyDescriptor(process.stderr, "columns");
+  const print = vi.spyOn(console, "error").mockImplementation(() => {});
+  Object.defineProperty(process.stderr, "columns", { value: columns, configurable: true });
+  try {
+    await expect(runPluginsCommand(["enable", plugin, ...ws, "--db", db])).rejects.toThrow(/confirm/);
+    const preview = String(print.mock.calls[0]![0]);
+    const facts = preview.split("\n\nEnable ")[0]!;
+    expect(facts).toContain("task.read");
+    // Emulate hard terminal wrapping too, counting full-width ideographs.
+    const rendered = facts.replaceAll("田", "##").split("\n").flatMap(line => line.match(new RegExp(".{1," + columns + "}", "g")) ?? []);
+    for (const line of rendered) expect(line, line).toMatch(/^  /);
+    expect(preview.match(/^Will grant: .*$/gm)).toEqual(["Will grant: task.read"]);
+  } finally {
+    if (width) Object.defineProperty(process.stderr, "columns", width);
+    else Reflect.deleteProperty(process.stderr, "columns");
+  }
+});
