@@ -43,9 +43,7 @@ function access({ before, next, scopes }: UpdatePreview) {
 
 function changes(preview: UpdatePreview) {
   const { before, next, movedTag, scopes } = preview;
-  const lines = [show(next.manifest.name) + " (" + next.id + ")",
-    "Installed " + before.manifest.version, ...source(before), "Proposed " + next.manifest.version, ...source(next)];
-  if (movedTag) lines.push("Warning: the same tag now points to different content. Check the publisher before continuing.");
+  const lines = [show(next.manifest.name) + " (" + next.id + ") " + before.manifest.version + " -> " + next.manifest.version];
   const prior = contributions(before.manifest), proposed = contributions(next.manifest);
   for (const item of prior) if (!proposed.includes(item)) lines.push("Removes " + item);
   for (const item of proposed) if (!prior.includes(item)) lines.push("Adds " + item);
@@ -60,11 +58,14 @@ function changes(preview: UpdatePreview) {
     lines.push((old ? "Changes " : "Adds ") + field.name + " (" + field.type + ")" +
       (field.default === undefined ? field.required ? ", required" : "" : ", default " + show(JSON.stringify(field.default))));
   }
+  lines.push("", "Installed", ...source(before), "Proposed", ...source(next));
+  const entry = next.manifest.entrypoint;
+  lines.push("Runs: " + (entry.type === "node" ? "node " + show(entry.path) : [entry.command, ...entry.args].map(s => show(JSON.stringify(s))).join(" ")), "");
   for (const cap of next.manifest.capabilities) {
     if (before.manifest.capabilities.some(c => c.name === cap.name)) lines.push("Requests " + cap.name + ": " + show(cap.reason));
   }
-  const entry = next.manifest.entrypoint;
-  lines.push(...access(preview), "Runs: " + (entry.type === "node" ? "node " + show(entry.path) : [entry.command, ...entry.args].map(s => show(JSON.stringify(s))).join(" ")));
+  lines.push(...access(preview), "");
+  if (movedTag) lines.push("Warning: the same tag now points to different content. Check the publisher before continuing.");
   lines.push(scopes.some(s => !s.reason)
     ? "After confirmation, Staple runs the new program for a handshake before replacing the installed version."
     : "No enabled scope will run the new program.");
@@ -111,7 +112,7 @@ export async function runPluginLifecycle(action: string, id: string | undefined,
   }
   const result = await updatePlugin(id, { to: options.to, confirm: preview => {
     if (preview.movedTag && options.yes && !json) console.error("Warning: the same tag now points to different content.");
-    return ask([...changes(preview), snapshot, delivery, "", trust].join("\n"), "Update this plugin?");
+    return ask([...changes(preview), "", trust].join("\n"), "Update this plugin?");
   } });
   if (json) console.log(JSON.stringify(result, (_, v) => typeof v === "string" ? show(v) : v));
   else if (result.status === "updated") console.log(["Updated " + id + " to " + result.preview.next.manifest.version + ".",

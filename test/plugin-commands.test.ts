@@ -299,3 +299,17 @@ it("retires a provider launched by integration tools on machine disable", async 
   expect((await mcp.call("disable_plugin", { pluginId: id, scope: "machine", actor: "writer" })).isError).toBeFalsy();
   await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 2000 });
 });
+
+it("shares static doctor findings with MCP without returning local paths or starting a plugin", async () => {
+  const mcp = await server();
+  const folder = join(home, "plugins", "staging", "install-abcdef");
+  mkdirSync(folder, { mode: 0o700 });
+  const answer = await mcp.call("plugin_doctor", { pluginId, ws, probe: true });
+  expect(toolPayload(answer)).toMatchObject({ pluginId, checks: expect.arrayContaining([
+    expect.objectContaining({ id: "plugin-staging", status: "warn" }),
+  ]) });
+  expect(JSON.stringify(answer)).toContain("A person can run staple plugins doctor " + pluginId);
+  for (const text of [home, "install-abcdef", "staging/", "mv -i", sample, trace]) expect(JSON.stringify(answer)).not.toContain(text);
+  expect(log()).toBe("");
+  expect(existsSync(folder)).toBe(true);
+});

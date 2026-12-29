@@ -163,3 +163,31 @@ it("names retained access and environment variables before running candidate cod
   expect(preview.stderr).not.toContain("example-only");
   expect(existsSync(marker)).toBe(false);
 });
+
+it("previews changes before digests and explains snapshots only after an accepted update", () => {
+  manifest({ version: "1.1.0", config: [{ key: "count", label: "Count", type: "number", default: 2 }] });
+  const preview = cli("plugins", "update", id).stderr;
+  const pieces = ["1.0.0", "1.1.0", "Adds count", "SHA-256", "Requests task.read", "keeps access", "before replacing", "does not sandbox"];
+  const positions = pieces.map(p => preview.indexOf(p));
+  expect(positions.every(n => n >= 0)).toBe(true);
+  expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  expect(preview).not.toMatch(/snapshot|cursors/);
+  const accepted = cli("plugins", "update", id, "--yes").stdout;
+  expect(accepted.match(/snapshot/g)).toHaveLength(1);
+  expect(accepted.match(/cursors/g)).toHaveLength(1);
+});
+
+it("explains a candidate handshake failure with a redacted reason and log location", () => {
+  vi.stubEnv("RELEASE_CREDENTIAL", "example-only");
+  expect(cli("plugins", "configure", id, "--ws", "demo", "--set", "token=RELEASE_CREDENTIAL", "--yes").status).toBe(0);
+  writeFileSync(join(src, "main.mjs"), [
+    'import {createInterface} from "node:readline";',
+    'createInterface({input:process.stdin}).on("line", s => console.log(JSON.stringify({jsonrpc:"2.0",id:JSON.parse(s).id,',
+    'error:{code:-32000,message:"Cannot open index "+process.env.RELEASE_CREDENTIAL,data:{code:"unavailable"}}})));',
+  ].join("\n"));
+  const failed = cli("plugins", "update", id, "--yes");
+  expect(failed.status).not.toBe(0);
+  expect(failed.stderr).toContain("Cannot open index");
+  expect(failed.stderr).toContain(join(paths.logs, id + ".log"));
+  expect(failed.stderr).not.toMatch(/example-only|plugins doctor/);
+});

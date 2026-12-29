@@ -107,9 +107,10 @@ export async function updatePlugin(id: string, options: { home?: string; to?: st
         for (const { file, record } of changes) {
           if (!record || checked.has(record.scope)) continue;
           try { await probeScope(next, record, file.key, home); }
-          catch {
+          catch (error) {
+            const reason = error instanceof StapleError ? error.message : "The process could not start.";
             throw new StapleError("unavailable", "The new version of " + id + " failed its " + record.scope +
-              " startup handshake. The installed version is unchanged. Run staple plugins doctor " + id + ".");
+              " startup handshake. The installed version is unchanged. Log: " + join(paths.logs, id + ".log") + ". " + reason);
           }
           checked.add(record.scope);
         }

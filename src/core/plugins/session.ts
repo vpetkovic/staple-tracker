@@ -20,7 +20,7 @@ function consent(id: string, store?: WorkspaceStore, home?: string) {
     const reason = status.reason ? " " + status.reason : "";
     throw new StapleError("forbidden", "Plugin " + id + " " + problem + "." + reason + " Run " + status.command + ".");
   }
-  const plugin = inspectPlugin(id, home);
+  const plugin = inspectPlugin(id, home, "manifest");
   if ("problem" in plugin) throw new StapleError(plugin.incompatible ? "protocol_unsupported" : "validation", plugin.problem);
   const record = status.activation;
   const isActive = activationCheck(record, store, home);

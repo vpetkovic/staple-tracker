@@ -1,6 +1,7 @@
 import type { WorkspaceStore } from "../store.js";
 import { StapleError } from "../types.js";
 import { activationStatus, disablePlugin } from "./activation.js";
+import { diagnosePlugins } from "./diagnosis.js";
 import { pluginEnvironment } from "./environment.js";
 import { inspectPlugin, listPluginIds } from "./inventory.js";
 import { PLUGIN_LIMITS as limits } from "./limits.js";
@@ -48,8 +49,8 @@ export async function runPluginCommand(pool: PluginPool, store: WorkspaceStore, 
 
 // Project only public metadata. Consent, local paths, entrypoint arguments and
 // configuration values never cross into agent results.
-export function pluginInfo(pluginId: string, store?: WorkspaceStore, verify = false) {
-  const plugin = inspectPlugin(pluginId, undefined, verify ? "verify" : "manifest");
+export function pluginInfo(pluginId: string, store?: WorkspaceStore) {
+  const plugin = inspectPlugin(pluginId, undefined, "manifest");
   if ("problem" in plugin) return { pluginId, problem: personGuidance(plugin.problem) };
   const { manifest, active, verification } = plugin;
   const { activation, state, reason } = activationStatus(pluginId, store);
@@ -62,6 +63,25 @@ export function pluginInfo(pluginId: string, store?: WorkspaceStore, verify = fa
     events: manifest.contributes.events?.map(e => e.name) ?? [],
     providers: manifest.contributes.providers?.map(p => p.name) ?? [],
   };
+}
+
+// Never pass local repair commands, file names or paths to the agent. The
+// static report deliberately avoids activationStatus, which can recover a switch.
+export function pluginDoctor(pluginId: string, store?: WorkspaceStore) {
+  const local: Record<string, string> = {
+    "plugin-permissions": "Check plugin file permissions.",
+    "plugin-leftover": "Unexpected plugin files were found.",
+    "plugin-staging": "An abandoned staging directory was found.",
+    "plugin-lock": "A plugin lock is stale or unreadable.",
+    "plugin-provider": "A connection has no available provider.",
+    "plugin-connection": "A saved connection needs attention.",
+  };
+  const checks = diagnosePlugins(undefined, pluginId).checks.map(({ id, status, detail }) => ({
+    id, status, detail: personGuidance(local[id] ?? detail),
+  }));
+  const issue = checks.find(c => c.status === "warn");
+  return { pluginId, scope: store ? "workspace" : "machine", ws: store?.slug, checks,
+    ...(issue && { problem: issue.detail, guidance: personGuidance("Run staple plugins doctor " + pluginId + ".") }) };
 }
 
 export function pluginPage(store: WorkspaceStore, cursor = "0") {

@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { PLUGIN_LIMITS as limits } from "./core/plugins/limits.js";
-import { escapePluginControls, personGuidance, pluginInfo, pluginPage, revokePlugin, runPluginCommand } from "./core/plugins/operations.js";
+import { escapePluginControls, personGuidance, pluginDoctor, pluginInfo, pluginPage, revokePlugin, runPluginCommand } from "./core/plugins/operations.js";
 import { disposePluginPool, pluginPool } from "./core/plugins/pool.js";
 import type { WorkspaceStore } from "./core/store.js";
 import { StapleError } from "./core/types.js";
@@ -86,7 +86,7 @@ export function registerPluginTools(server: McpServer, { storeFor, requireActor,
     description: "Diagnose one plugin that cannot run. Verify installed files and check activation without starting it. " + data + " " + approval,
     inputSchema: { pluginId, scope, ws },
     annotations: { title: "Diagnose plugin", ...local },
-  }, ({ pluginId, scope, ws }) => run(() => pluginInfo(pluginId, target(scope, ws), true)));
+  }, ({ pluginId, scope, ws }) => run(() => pluginDoctor(pluginId, target(scope, ws))));
 
   server.registerTool("disable_plugin", {
     description: "Revoke local access for this workspace's commands and events, or use machine scope for providers. Keeps installed files and state. " + approval,
