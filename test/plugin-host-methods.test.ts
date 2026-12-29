@@ -152,3 +152,15 @@ it("rejects a plugin echoing configured credentials into comments, documents or 
   expect(store.listDocuments(ref)).toHaveLength(0);
   expect(await handlers["state.get"]({ invocationId }, signal)).toEqual({ revision: 0, value: null });
 });
+it("never shows or writes to a ticket a person voided", async () => {
+  const { id: gone } = store.createIssue({ title: "Filed by mistake" });
+  store.putDocument(gone, own, "original");
+  store.setSetting("labs.retraction", true, "owner", { via: "settings" });
+  store.voids().void(gone, { reason: "Filed twice" }, "owner", { person: { via: "test" } });
+  const handlers = createHostHandlers(context);
+  const { items } = await handlers["task.list"]({ invocationId }, signal);
+  expect(items.map(item => item.title)).toEqual(["Example"]);
+  for (const method of ["task.read", "document.read", "comment.add", "document.put"] as const)
+    await expect(Promise.resolve().then(() => handlers[method]({ ...params(method), ref: gone } as never, signal)), method)
+      .rejects.toMatchObject({ code: expect.stringMatching(/^(forbidden|not_found)$/) });
+});
