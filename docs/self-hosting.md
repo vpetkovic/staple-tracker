@@ -478,7 +478,9 @@ The preview reads public capabilities and exits with status 2. Check the
 address and who operates it **before** confirming. Confirmation sends the
 current credential to that operator. It keeps the existing choices for
 automatic sync, backups and registry publishing. It checks the repository,
-epoch and server position. If a device sees an older copy, stop and reconcile
+epoch, server position and the device's latest operation. It does not compare
+the whole history, so freezing the old service before the copy is what keeps
+the two the same. If a device sees an older copy, stop and reconcile
 the source before proceeding. Never reset its cursor or discard its outbox.
 
 The connection is shared across local checkouts. If the workspace published
