@@ -95,37 +95,47 @@ try {
           await capture('/api/flow-settings');
           // Include every fictional record, including the rows opened from Analytics.
           const records = session.store.listIssues({includeResolved: true});
-          const refs = new Set(records.flatMap(issue => [issue.id, ...(issue.identifier ? [issue.identifier] : [])]));
-          // Ideas are opened by id and by number (a Roadmap row, a Map node).
-          for (const idea of session.store.plan().view().ideas) { refs.add(idea.id); if (idea.number) refs.add(idea.number); }
-          if (snapshot.idea) refs.add(snapshot.idea);
-          for (const ref of refs) {
-            const query = `ref=${encodeURIComponent(ref)}`;
-            await capture(`/api/issue?${query}`);
-            await capture(`/api/plan-idea?${query}`);
-            await capture(`/api/forecast?${query}`);
-            await capture(`/api/timing/quality?parent=${encodeURIComponent(ref)}&limit=1`);
-            await capture(`/api/agent-context?${query}`);
-            await capture(`/api/agent-context?${query}&documents=1`);
-            await capture(`/api/events?issue=${encodeURIComponent(ref)}`);
-            await capture(`/api/graph?root=${encodeURIComponent(ref)}`);
-            for (const doc of session.store.listDocuments(ref)) {
-              await capture(`/api/document?${query}&key=${encodeURIComponent(doc.key)}`);
-              await capture(`/api/revisions?${query}&key=${encodeURIComponent(doc.key)}`);
-              for (const revision of session.store.listDocumentRevisions(ref, doc.key)) await capture(`/api/document?${query}&key=${encodeURIComponent(doc.key)}&revision=${revision.revision}`);
+          // The app opens a record by id or by number (a Roadmap row, a Map node). Both names give
+          // the same answer, so each record is read once and the answer exported under every name.
+          const names = new Map(records.map(issue => [issue.id, issue.identifier ? [issue.identifier] : []]));
+          for (const idea of session.store.plan().view().ideas) {
+            names.set(idea.id, [...new Set([...(names.get(idea.id) ?? []), ...(idea.number ? [idea.number] : [])])]);
+          }
+          if (snapshot.idea && !names.has(snapshot.idea) && ![...names.values()].flat().includes(snapshot.idea)) names.set(snapshot.idea, []);
+          for (const [ref, others] of names) {
+            const read = async (pathOf: (name: string) => string) => {
+              await capture(pathOf(ref));
+              for (const name of others) node.reads[demoReadKey(pathOf(name))] = node.reads[demoReadKey(pathOf(ref))]!;
+            };
+            const documents = session.store.listDocuments(ref);
+            await read(name => `/api/issue?ref=${encodeURIComponent(name)}`);
+            await read(name => `/api/plan-idea?ref=${encodeURIComponent(name)}`);
+            await read(name => `/api/forecast?ref=${encodeURIComponent(name)}`);
+            await read(name => `/api/timing/quality?parent=${encodeURIComponent(name)}&limit=1`);
+            await read(name => `/api/agent-context?ref=${encodeURIComponent(name)}`);
+            await read(name => `/api/agent-context?ref=${encodeURIComponent(name)}&documents=1`);
+            await read(name => `/api/events?issue=${encodeURIComponent(name)}`);
+            await read(name => `/api/graph?root=${encodeURIComponent(name)}`);
+            for (const doc of documents) {
+              const key = encodeURIComponent(doc.key);
+              await read(name => `/api/document?ref=${encodeURIComponent(name)}&key=${key}`);
+              await read(name => `/api/revisions?ref=${encodeURIComponent(name)}&key=${key}`);
+              for (const revision of session.store.listDocumentRevisions(ref, doc.key)) await read(name => `/api/document?ref=${encodeURIComponent(name)}&key=${key}&revision=${revision.revision}`);
             }
-            if (!session.store.listDocuments(ref).some(doc => doc.key === 'worklog')) await capture(`/api/document?${query}&key=worklog`);
+            if (!documents.some(doc => doc.key === 'worklog')) await read(name => `/api/document?ref=${encodeURIComponent(name)}&key=worklog`);
             for (const file of session.store.listFiles(ref)) {
               const response = await fetch(`http://127.0.0.1:${session.port}/api/file?id=${file.id}`, {headers: {'x-staple-token': session.ui.token}});
               node.reads[demoReadKey(`/api/file?id=${file.id}`)] = data({status: response.status, body: Buffer.from(await response.arrayBuffer()).toString('base64'), encoding: 'base64', contentType: response.headers.get('content-type') ?? 'application/octet-stream'});
             }
             if (snapshot.coordination && session.store.getIssue(ref).kind !== 'idea') {
-              for (const blocks of ['', 'sources-current', 'verified-current', 'checkpoints-met', 'sources-current,verified-current,checkpoints-met']) {
-                await capture(`/api/flow-gates/check?${query}${blocks ? '&blocks=' + blocks : ''}`);
+              // This answer repeats the name it was asked with, so each name is asked.
+              for (const name of [ref, ...others]) for (const blocks of ['', 'sources-current', 'verified-current', 'checkpoints-met', 'sources-current,verified-current,checkpoints-met']) {
+                await capture(`/api/flow-gates/check?ref=${encodeURIComponent(name)}${blocks ? '&blocks=' + blocks : ''}`);
               }
             }
-            if (session.store.getIssue(ref).kind === 'milestone') await capture(`/api/milestone?${query}`);
-            node.reads[demoReadKey('/api/integrations/read', {action: 'list', ref})] = data({status: 200, body: new ExternalLinkStore(session.store).list(ref)});
+            if (session.store.getIssue(ref).kind === 'milestone') await read(name => `/api/milestone?ref=${encodeURIComponent(name)}`);
+            const links = data({status: 200, body: new ExternalLinkStore(session.store).list(ref)});
+            for (const name of [ref, ...others]) node.reads[demoReadKey('/api/integrations/read', {action: 'list', ref: name})] = links;
           }
           const run = new URL(snapshot.location, 'http://demo.invalid').searchParams.get('run');
           if (run) await capture(`/api/run?id=${encodeURIComponent(run)}`);
