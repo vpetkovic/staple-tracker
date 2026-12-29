@@ -8,7 +8,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Env } from "../worker/src/env.js";
 import type { NodeSqlite } from "../worker/src/adapters/node-sqlite.js";
 import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/cloud/backup.js";
-import { publishRegistry } from "../src/core/cloud/hub-registry-service.js";
+import { connectionGuard } from "../src/core/cloud/connection-guard.js";
+import { performConnect, performDisconnect } from "../src/core/cloud/connect.js";
+import { buildConnectPreview } from "../src/core/cloud/preview.js";
+import { completeJoin } from "../src/core/cloud/join.js";
+import { patchFleetPolicy, syncFleet, withdrawFleetReport } from "../src/core/cloud/fleet.js";
+import { publishRegistry, restoreRegistry, setHubBackupConsent } from "../src/core/cloud/hub-registry-service.js";
 import { beginBootstrap } from "../src/core/cloud/sync-state.js";
 import { AutoSyncScheduler } from "../src/core/cloud/auto-sync.js";
 import { fetchCapabilities } from "../src/core/cloud/client.js";
@@ -22,7 +27,9 @@ import { openSqlite } from "../src/core/sqlite.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { bindJournal } from "../src/core/journal.js";
 import { readWorkspaceManifest, writeRepositoryEndpoint } from "../src/core/repo-identity.js";
-import { deleteConnection, readConnection, writeConnection } from "../src/core/cloud/connection.js";
+import {
+  clearRemoved, deleteConnection, lockAutoSyncForSharedWorkspace, markRemoved, readConnection, setConsent, writeConnection,
+} from "../src/core/cloud/connection.js";
 import { credentialStoreFor } from "../src/core/cloud/credential-store.js";
 import { syncRepository } from "../src/core/cloud/sync.js";
 import { removeDir, runCliAtAsync, tempDir } from "./fixtures/characterize-support.js";
@@ -522,6 +529,91 @@ it("completes an interrupted manifest update on rerun without authenticating aga
   expect(destination.requests).toHaveLength(0);
 });
 
+// Each shared guard must refuse before making a request or changing the
+// connection. The move itself takes the exclusive guard after its reads and
+// is exercised against an in-flight push below.
+const credential = { forceFile: true };
+const guardedCalls = {
+  workspace: {
+    acquireLease: () => acquireLease(workspace.store.db, id, randomUUID(), "tester", { home }),
+    renewLease: () => renewLease(workspace.store.db, id, randomUUID(), { home }),
+    acquireClaim: () => acquireClaim(workspace.store, id, randomUUID(), "tester", { home }),
+    releaseClaim: () => releaseClaim(workspace.store, id, randomUUID(), { home }),
+    performConnect: () => performConnect(buildConnectPreview({ home, repositoryId: id, endpoint: source.origin, credential }),
+      { home, credential, enrollmentSecret: token }),
+    performDisconnect: () => performDisconnect(home, id, credential),
+    markRemoved: () => markRemoved(home, id, "owner"),
+    clearRemoved: () => clearRemoved(home, id),
+    lockAutoSyncForSharedWorkspace: () => lockAutoSyncForSharedWorkspace(home, id),
+    setConsent: () => setConsent(home, id, { backup: false }),
+    setBackupConsent: () => setBackupConsent(home, id, true),
+    restoreFromBackup: () => restoreFromBackup(workspace.store.db, home, id, randomUUID()),
+    syncRepository: sync,
+    run: () => new AutoSyncScheduler({ home }).request({ db: workspace.store.db, repositoryId: id }, "session"),
+    completeJoin: () => completeJoin({
+      endpoint: parseEndpoint(source.origin), repositoryId: id, deviceId, label: "joined", requestId: randomUUID(), code: "ABCD-EFGH",
+      expiresAt: Date.now() + 60000, requestSecret: randomUUID(),
+      capabilities: { protocol: { min: 1, max: 7 }, maxBatchSize: 10, maxOpBytes: 4096,
+        maxPullLimit: 100, defaultPullLimit: 50, maxSnapshotPageSize: 50 },
+    }, { status: "approved", token: randomUUID(), expiresAt: null }, { home, credential }),
+  },
+  hub: {
+    withdrawFleetReport: () => withdrawFleetReport({ home }),
+    writePolicy: () => patchFleetPolicy(home, { mode: "off" }, false),
+    syncFleet: () => syncFleet({ home }),
+    setHubBackupConsent: (hub: Hub) => setHubBackupConsent(home, hub.hubId(), true),
+    restoreRegistry: (hub: Hub) => restoreRegistry(hub, home, randomUUID()),
+    publishRegistry: (hub: Hub) => publishRegistry(hub, home),
+  },
+};
+const guards = Object.entries(guardedCalls).flatMap(([scope, calls]) =>
+  Object.entries(calls).map(([name, call]) => ({ scope, name, call })));
+
+it.each(guards)("exclusive move blocks $name", async ({ name, scope, call }) => {
+  const hub = Hub.openAt(home);
+  try {
+    const target = scope === "hub" ? hub.hubId() : id;
+    if (scope === "hub") connect(target);
+    if (name === "clearRemoved") markRemoved(home, target, "owner");
+    const before = readConnection(home, target);
+    using guard = connectionGuard(home, target, true);
+    const result = Promise.resolve().then(() => call(hub));
+    if (["markRemoved", "clearRemoved", "lockAutoSyncForSharedWorkspace"].includes(name)) {
+      await expect(result).resolves.toBe(false);
+    } else if (name === "run") {
+      await expect(result).resolves.toEqual({ status: "skipped", reason: "cancelled" });
+    } else {
+      await expect(result).rejects.toMatchObject({ code: "conflict", message: expect.stringContaining("in use") });
+    }
+    expect(source.requests).toEqual([]);
+    expect(destination.requests).toEqual([]);
+    expect(readConnection(home, target)).toEqual(before);
+  } finally {
+    hub.close();
+  }
+});
+
+it("covers every connection guard caller", async () => {
+  const { default: ts } = await import("typescript");
+  const root = join(import.meta.dirname, "../src/core/cloud");
+  const callers: string[] = [];
+  for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+    if (!file.endsWith(".ts")) continue;
+    const text = readFileSync(join(root, file), "utf8");
+    if (!text.includes("connectionGuard")) continue;
+    const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    function visit(node: import("typescript").Node) {
+      if (ts.isCallExpression(node) && node.expression.getText() === "connectionGuard") {
+        const owner = ts.findAncestor(node, ts.isFunctionLike);
+        callers.push(owner?.name?.getText() ?? file);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(tree);
+  }
+  expect(callers.sort()).toEqual([...guards.map(g => g.name), "moveConnection"].sort());
+});
+
 it.each([
   ["push", "POST", "/ops"],
   ["heartbeat", "POST", "/renew"],
@@ -628,7 +720,6 @@ it("carries a pending device report withdrawal to the copied registry", async ()
   connect(hubId);
   const pending = (origin: string) => join(home, "updates", "withdraw-" +
     createHash("sha256").update(JSON.stringify([hubId, deviceId, origin])).digest("hex"));
-  const { withdrawFleetReport } = await import("../src/core/cloud/fleet.js");
   const result = await withdrawFleetReport({ home, fetchImpl: async () => { throw Error("offline"); } });
   expect(result.pending).toBe(true);
   expect(existsSync(pending(source.origin))).toBe(true);
