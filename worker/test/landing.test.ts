@@ -3,9 +3,8 @@
  * repository and every query, no database read, every name written by the page's own
  * script as text, and a CSP that admits only that script and that stylesheet.
  */
-import { SELF, env } from "cloudflare:test";
+import { env, fetchService, worker } from "./harness.js";
 import { describe, expect, it } from "vitest";
-import worker from "../src/index.js";
 import { LANDING_PAGE_BODY, LOCAL_APP_ORIGIN } from "../src/landing.js";
 import { ORIGIN, REPO, call, jsonOf, seedRepo } from "./helpers.js";
 
@@ -47,7 +46,7 @@ function render(href: string, rawSearch?: string): { title: string; sub: string;
 
 describe("GET /join/{repoId}", () => {
   it("serves the page with a strict CSP that pins its one script and one stylesheet", async () => {
-    const response = await SELF.fetch(`${PAGE}?n=ai-inbox&p=AII&by=VP&as=marko`);
+    const response = await fetchService(`${PAGE}?n=ai-inbox&p=AII&by=VP&as=marko`);
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
     const csp = response.headers.get("content-security-policy")!;
@@ -78,8 +77,8 @@ describe("GET /join/{repoId}", () => {
 
   it("never reflects the query: a hostile name gets the same bytes, and the script writes it as text", async () => {
     const hostile = `${PAGE}?n=${encodeURIComponent("<script>alert(1)</script>")}&by=${encodeURIComponent('"><img src=x onerror=alert(2)>')}`;
-    const plain = await (await SELF.fetch(PAGE)).text();
-    const attacked = await (await SELF.fetch(hostile)).text();
+    const plain = await (await fetchService(PAGE)).text();
+    const attacked = await (await fetchService(hostile)).text();
     expect(attacked).toBe(plain);
     expect(attacked).not.toContain("alert(");
     expect(attacked).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
@@ -105,13 +104,13 @@ describe("GET /join/{repoId}", () => {
   });
 
   it("checks the id's shape and nothing else", async () => {
-    expect((await SELF.fetch(`${ORIGIN}/join/not-a-uuid`)).status).toBe(404);
-    expect((await SELF.fetch(`${ORIGIN}/join/${REPO.toUpperCase()}`)).status).toBe(200);
-    expect((await SELF.fetch(PAGE, { method: "POST" })).status).toBe(400);
+    expect((await fetchService(`${ORIGIN}/join/not-a-uuid`)).status).toBe(404);
+    expect((await fetchService(`${ORIGIN}/join/${REPO.toUpperCase()}`)).status).toBe(200);
+    expect((await fetchService(PAGE, { method: "POST" })).status).toBe(400);
     // A repository that exists and one that does not get the same page.
     await seedRepo();
-    const known = await (await SELF.fetch(PAGE)).text();
-    const unknown = await (await SELF.fetch(`${ORIGIN}/join/99999999-9999-4999-8999-999999999999`)).text();
+    const known = await (await fetchService(PAGE)).text();
+    const unknown = await (await fetchService(`${ORIGIN}/join/99999999-9999-4999-8999-999999999999`)).text();
     expect(known).toBe(unknown);
   });
 });

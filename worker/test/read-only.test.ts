@@ -1,10 +1,9 @@
-import { env } from "cloudflare:test";
+import { env, worker } from "./harness.js";
 import { expect, it } from "vitest";
 import { blobKey } from "../src/blob-key.js";
 import { scheduledCatchUp } from "../src/catch-up.js";
 import { encodeCursor } from "../src/cursor.js";
 import { advanceFold } from "../src/fold-store.js";
-import worker from "../src/index.js";
 import { LAZY_FOLD_BEHIND } from "../src/limits.js";
 import { DEVICE, ORIGIN, OTHER_REPO, REPO, call, coreEnv, expectError, hexDigest, jsonOf, seedRepo } from "./helpers.js";
 import { generateLog, insertOps } from "./log-generator.js";

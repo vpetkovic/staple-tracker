@@ -7,10 +7,9 @@
  * at (`fold-work.ts`), and what a request folds when its budget is spent. Each fails when the bound
  * it pins is taken away.
  */
-import { env as bindings } from "cloudflare:test";
+import { env as bindings, meterReads, worker } from "./harness.js";
 import { coreEnv as env } from "./helpers.js";
 import { beforeEach, describe, expect, it } from "vitest";
-import worker from "../src/index.js";
 import { encodeCursor } from "../src/cursor.js";
 import { catchUpFolds } from "../src/catch-up.js";
 import { type FoldBudget, advanceFold, foldProgress } from "../src/fold-store.js";
@@ -67,7 +66,7 @@ function metered(db: D1Database, meter: Meter): D1Database {
     });
   return new Proxy(db, {
     get(target, property) {
-      if (property === "prepare") return (sql: string) => wrap(target.prepare(sql), sql);
+      if (property === "prepare") return (sql: string) => wrap(target.prepare(meterReads(sql, meter.rowsRead)), sql);
       if (property === "batch") {
         return async (statements: D1PreparedStatement[]) => {
           meter.statements += statements.length;
@@ -299,6 +298,7 @@ describe("an entity edited in thousands of steps", () => {
     const m = meter();
     await advanceFold({ ...env, DB: metered(env.DB, m) }, REPO, 1, 401, { budget: { remaining: 500 } });
     const read = [...m.rowsRead].filter(([sql]) => sql.includes("k.value")).reduce((sum, [, n]) => sum + n, 0);
+    expect(read).toBeGreaterThan(0);
     expect(read).toBeLessThan(50);
   }, 120_000);
 });
@@ -379,6 +379,7 @@ describe("a restore turn", () => {
       if (response.json.done) break;
     }
     expect(counted.length).toBeGreaterThanOrEqual(3);
+    expect(Math.max(...counted)).toBeGreaterThan(0);
     // No turn counts more than a turn's rows, however much the restore has staged.
     for (const rows of counted) expect(rows).toBeLessThanOrEqual(3 * 200 + 10);
   }, 120_000);

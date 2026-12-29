@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env } from "./harness.js";
 import { expect, it, vi } from "vitest";
 import { deleteRepositoryBlobs, putBlob } from "../src/blobs.js";
 import { BlobHashMismatchError, type BlobStore } from "../src/ports.js";

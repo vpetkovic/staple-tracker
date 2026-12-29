@@ -3,7 +3,7 @@
  * log the free plan's limits bind on. `test/cloud-fold-parity.test.ts` holds the fake to the
  * same observations.
  */
-import { env } from "cloudflare:test";
+import { env } from "./harness.js";
 import { expect, it } from "vitest";
 import { REPO, call, jsonOf, seedRepo } from "./helpers.js";
 import { FOLD_PARITY_OBSERVED, FOLD_PARITY_OPS, observeFoldParity } from "./fold-parity-fixture.js";

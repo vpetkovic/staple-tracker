@@ -1,15 +1,14 @@
 /**
  * The five findings of the cross-vendor audit of the members code, each reproduced first.
  *
- * Two of them are races between requests, which `SELF.fetch` cannot interleave on its own.
+ * Two of them are races between requests, which `fetchService` cannot interleave on its own.
  * Those are driven through the Worker's own `fetch` with its D1 binding wrapped so that one
  * statement's read stalls while another complete request runs, which is exactly the
  * interleaving the audit describes. Nothing else about the request is faked.
  */
-import { SELF, env as bindings } from "cloudflare:test";
+import { env as bindings, fetchService, worker } from "./harness.js";
 import { coreEnv as env } from "./helpers.js";
 import { beforeEach, describe, expect, it } from "vitest";
-import worker from "../src/index.js";
 import { sha256, type Session } from "../src/auth.js";
 import { assertOwnerForRecovery } from "../src/members.js";
 
@@ -48,7 +47,7 @@ function connectRequest(deviceId: string, token = `enroll_${REPO}`): Request {
 }
 
 async function connect(deviceId: string): Promise<string> {
-  const response = await SELF.fetch(connectRequest(deviceId));
+  const response = await fetchService(connectRequest(deviceId));
   expect(response.status).toBe(200);
   return (await jsonOf(response)).token as string;
 }

@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env } from "./harness.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { foldLog } from "../src/fold.js";
 import { FLOW_FOLDED, FLOW_OPS, FLOW_TICKET } from "./flow-fixture.js";

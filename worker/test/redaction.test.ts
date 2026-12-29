@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env, worker } from "./harness.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEVICE, REPO, call, envelope, jsonOf, pushOps, seedRepo } from "./helpers.js";
 
@@ -155,20 +155,18 @@ describe("secret redaction in logs", () => {
     // Break D1 underneath the route so the Worker takes its unexpected-error path.
     const brokenEnv = {
       ...env,
-      DB: {
-        prepare() {
+      DB: new Proxy(env.DB, {
+        get() {
           throw new Error(`D1_ERROR: near "SELECT": token_sha256 = X'${"ab".repeat(32)}'`);
         },
-      },
+      }),
     };
 
-    const response = await (
-      await import("../src/index.js")
-    ).default.fetch(
+    const response = await worker.fetch(
       new Request(`https://sync.test/v1/repos/${REPO}/ops`, {
         headers: { Authorization: `Bearer ${token}`, "Staple-Protocol": "1" },
       }),
-      brokenEnv as any,
+      brokenEnv,
     );
 
     expect(response.status).toBe(503);

@@ -1,16 +1,14 @@
 /**
- * Test fixtures. Every helper drives the Worker through `SELF.fetch`, i.e. the real
+ * Test fixtures. Every helper drives the Worker through `fetchService`, i.e. the real
  * `fetch` handler with the real router and the real middleware order — not an
  * internal function. A test that bypassed the router would prove nothing about the
  * checks the router performs.
  */
-import { SELF, env } from "cloudflare:test";
+import { env, fetchService } from "./harness.js";
 import { expect } from "vitest";
-import { r2Blobs } from "../src/adapters/r2-blobs.js";
 import { SyncError } from "../src/errors.js";
 
-/** Direct calls into the core need a BlobStore. Worker entry tests use the raw bindings. */
-export const coreEnv = { ...env, BLOBS: r2Blobs(env.BLOBS) };
+export { coreEnv } from "./harness.js";
 
 export const REPO = "11111111-1111-4111-8111-111111111111";
 export const OTHER_REPO = "22222222-2222-4222-8222-222222222222";
@@ -119,7 +117,7 @@ export async function call(path: string, options: CallOptions = {}): Promise<Res
   // only way to exercise a lying Content-Length or a malformed protocol header.
   Object.assign(headers, options.headers);
 
-  return SELF.fetch(`${ORIGIN}${path}`, { method: options.method ?? "GET", headers, body });
+  return fetchService(`${ORIGIN}${path}`, { method: options.method ?? "GET", headers, body });
 }
 
 export async function pushOps(

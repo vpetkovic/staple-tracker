@@ -1,7 +1,6 @@
-import { env } from "cloudflare:test";
+import { env, worker } from "./harness.js";
 import { expect, it, vi } from "vitest";
 import type { Env } from "../src/env.js";
-import worker from "../src/index.js";
 import * as limits from "../src/limits.js";
 import { serve } from "../src/service.js";
 import { ORIGIN, REPO, call, coreEnv, expectError, seedRepo } from "./helpers.js";
