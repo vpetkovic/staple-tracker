@@ -12,6 +12,13 @@ import { IntegrationOperations } from "../src/core/integrations/operations.js";
 import { changeActivation, disablePlugin } from "../src/core/plugins/activation.js";
 import { installPlugin, removePlugin } from "../src/core/plugins/install.js";
 import { PluginProviderConnections, type PluginProviderConnection } from "../src/core/plugins/provider-connections.js";
+import { moveHome } from "../src/config/move.js";
+import { openWorkspace } from "../src/core/open.js";
+import { updatePlugin } from "../src/core/plugins/update.js";
+import { rollbackPlugin } from "../src/core/plugins/rollback.js";
+import { PLUGIN_MAPPING_SETTING } from "../src/core/plugins/provider-mapping.js";
+import { Fleet } from "./fixtures/sync-machines.js";
+import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer } from "../src/ui/server.js";
 import { runCliAsync, startMcpClient } from "./fixtures/contract-support.js";
@@ -365,4 +372,72 @@ it("starts lazily across HTTP requests and shuts down with the server", async ()
     expect(starts()).toHaveLength(before + 1);
   } finally { ui.close(); }
   await vi.waitFor(() => expect(calls().at(-1)).toMatch(/ shutdown$/));
+});
+
+it("preserves two connections, a synced mapping and a cached link through update and rollback", async () => {
+  const repositoryId = randomUUID();
+  const fleet = new Fleet(new FakeSyncServer({ repositoryId }), repositoryId);
+  try {
+    const source = fleet.machine("source");
+    const peer = fleet.machine("peer");
+    const remote = new IntegrationOperations(source.store, { home, gh: async () => "" });
+    const first = await configure();
+    const second = await configure({ team: "other" });
+    const before = new PluginProviderConnections(home).list().connections;
+    expect(before).toHaveLength(2);
+    await map(first.id, "one", remote);
+    const mapping = source.store.getSetting(PLUGIN_MAPPING_SETTING);
+    expect(mapping).toContain(providerId);
+    await source.sync();
+    await peer.sync();
+    expect(peer.store.getSetting(PLUGIN_MAPPING_SETTING)).toBe(mapping);
+    const task = source.store.createIssue({ title: "Linked card" });
+    await command("link", { ref: task.id, connectionId: first.id, url: "https://cards.example/one/42", confirmed: true }, remote);
+    const cached = source.store.externalLinks().list(task.id)[0]!.resource;
+    expect(cached).toMatchObject({ title: "Card 42", body: "Card details" });
+    async function verify(version: string) {
+      expect(new PluginProviderConnections(home).list().connections).toEqual(before);
+      expect(await command("connections")).toMatchObject({ pluginProviders: [{ pluginVersion: version, available: true }] });
+      expect(await command("mapping", {}, remote)).toMatchObject({ targets: [{ connectionId: first.id, containerId: "one" }] });
+      expect(source.store.getSetting(PLUGIN_MAPPING_SETTING)).toBe(mapping);
+      expect(source.store.externalLinks().list(task.id)[0]!.resource).toEqual(cached);
+      for (const connectionId of [first.id, second.id])
+        expect(await command("containers", { connectionId }, remote)).toMatchObject({ items: [{ id: "one" }] });
+      await source.sync();
+      await peer.sync();
+      expect(peer.store.getSetting(PLUGIN_MAPPING_SETTING)).toBe(mapping);
+      expect(new PluginProviderConnections(peer.home).list().connections).toEqual([]);
+    }
+    writeFileSync(join(src, "staple-plugin.json"), JSON.stringify({ ...manifest, version: "2.0.0" }));
+    expect((await updatePlugin(id, { home, confirm })).status).toBe("updated");
+    await verify("2.0.0");
+    await command("remove", { connectionId: second.id });
+    expect(new PluginProviderConnections(home).list().connections).toEqual([first]);
+    expect((await rollbackPlugin(id, { home, confirm })).status).toBe("restored");
+    await verify("1.0.0");
+  } finally { fleet.close(); }
+});
+
+it("opens connections and reads mapped containers from a relocated home without the old plugin tree", async () => {
+  const saved = await configure();
+  await map(saved.id);
+  await disposeProviderPool(home);
+  const root = mkdtempSync(join(tmpdir(), "plugin-move-"));
+  const to = join(root, "moved");
+  try {
+    moveHome({ from: home, to, locatorPath: join(root, "locator.json") });
+    rmSync(join(home, "plugins"), { recursive: true });
+    vi.stubEnv("STAPLE_HOME", to);
+    const moved = openWorkspace(join(to, "workspaces", "first.db"));
+    try {
+      const service = new IntegrationOperations(moved.store, { home: to, gh: async () => "" });
+      expect(new PluginProviderConnections(to).resolve(saved.id)).toEqual(saved);
+      expect(await command("mapping", {}, service)).toMatchObject({ targets: [{ connectionId: saved.id }] });
+      expect(await command("containers", { connectionId: saved.id }, service)).toMatchObject({ items: [{ id: "one" }] });
+      expect((await updatePlugin(id, { home: to, confirm })).status).toBe("unchanged");
+    } finally { moved.store.db.close(); }
+  } finally {
+    await disposeProviderPool(to);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
