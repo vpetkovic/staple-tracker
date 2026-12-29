@@ -733,7 +733,7 @@ it.each(["-wal","-shm","-journal"])("refuses a standalone file with a %s sidecar
 
 const noLinks = `fs.linkSync = () => { throw Object.assign(new Error("unsupported"), { code: "EPERM" }); };`;
 
-it.each(["EPERM","ENOTSUP","EOPNOTSUPP","ENOSYS","EINVAL","EXDEV"])("publishes an exclusive verified copy without links on %s", code => {
+it.each(["EPERM","ENOTSUP","EOPNOTSUPP","ENOSYS","EINVAL","EXDEV"])("publishes without links on %s", code => {
   const result = run(fsHook(noLinks.replace("EPERM", code) + `
     fs.chmodSync = fs.linkSync;
     const sync = fs.fsyncSync;
@@ -747,15 +747,35 @@ it.each(["EPERM","ENOTSUP","EOPNOTSUPP","ENOSYS","EINVAL","EXDEV"])("publishes a
   restore();
 });
 
-it("removes the exclusive copy on a file sync failure", () => {
+it("frees the reserved name when publishing without links fails", () => {
   const result = run(fsHook(noLinks + `
-    const sync = fs.fsyncSync;
-    fs.fsyncSync = fd => {
-      if (fs.existsSync(${JSON.stringify(backup)})) throw new Error("copy sync failed");
-      sync(fd);
+    const rename = fs.renameSync;
+    fs.renameSync = (src, dest) => {
+      if (dest === ${JSON.stringify(backup)}) throw new Error("rename failed");
+      rename(src, dest);
     };`), "backup", "export", backup);
-  expect(result.stderr).toContain("copy sync failed");
+  expect(result.stderr).toContain("rename failed");
   expect(existsSync(backup)).toBe(false);
+});
+
+// Killed at the last call that touches the chosen name, whichever way the bytes get there.
+it("never leaves half a backup under its name when killed without links", () => {
+  const result = run(fsHook(noLinks + `
+    const name = ${JSON.stringify(backup)};
+    const copy = fs.copyFileSync, rename = fs.renameSync;
+    fs.copyFileSync = (src, dest, ...rest) => {
+      if (dest !== name) return copy(src, dest, ...rest);
+      fs.writeFileSync(dest, fs.readFileSync(src).subarray(0, 100_000));
+      process.kill(process.pid, "SIGKILL");
+    };
+    fs.renameSync = (src, dest) => {
+      if (dest === name) process.kill(process.pid, "SIGKILL");
+      rename(src, dest);
+    };`), "backup", "export", backup);
+  expect(result.signal).toBe("SIGKILL");
+  expect(statSync(backup).size).toBe(0);
+  expect(cli("restore", backup).stderr).toMatch(/not a Staple workspace/);
+  expect(cli("export", backup).stderr).toMatch(/already exists/);
 });
 
 it.each([false, true])("never clobbers a concurrent winner without force, fallback=%s", unsupported => {
@@ -1030,18 +1050,6 @@ it.skipIf(process.platform === "win32").each(["before registration", "before pub
       expect(hub.findBySlug("copy")).toMatchObject({path:dest, repositoryId:readWorkspaceManifest(dest)!.repositoryId});
     } finally { hub.close(); }
   }, 30_000);
-
-it("rejects corruption in a fallback copy before reporting success", () => {
-  const result = run(fsHook(noLinks + `
-    const copy = fs.copyFileSync;
-    fs.copyFileSync = (...args) => {
-      copy(...args);
-      if (args[1] === ${JSON.stringify(backup)}) fs.appendFileSync(args[1],"wrong");
-    };`), "backup", "export", backup);
-  expect(result.status).toBe(4);
-  expect(result.stderr).toMatch(/verification/);
-  expect(existsSync(backup)).toBe(false);
-});
 
 it("does not delete a published workspace if removing the staging directory fails", () => {
   save();

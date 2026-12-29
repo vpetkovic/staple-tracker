@@ -21,10 +21,9 @@ another name or add `--force` to replace it. Even with `--force`, choose a
 regular file outside the Staple home, `.staple/` and `.tasks/`. Staple protects
 registered databases, refuses symbolic links and checks for SQLite sidecars.
 
-Staple checks a private copy before publishing it. On drives without hard links,
-creating a new file requires an exclusive copy. Wait for the success message
-before removing the drive. If interrupted, discard any incomplete export and
-export again.
+Staple checks a private copy before giving it the name you chose. If an export is
+interrupted, no half-written backup is left under that name. On a drive without
+hard links, an empty file can remain: delete it and export again.
 
 **Keep the file private.** Anyone who can read it can read the whole workspace
 database, including comments, documents, plans, voided tickets and attachment

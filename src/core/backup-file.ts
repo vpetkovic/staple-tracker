@@ -1,7 +1,5 @@
-import { createHash } from "node:crypto";
 import {
-  chmodSync, closeSync, constants, copyFileSync, fsyncSync, linkSync, openSync, readSync,
-  renameSync, rmSync, statSync,
+  chmodSync, closeSync, fsyncSync, linkSync, openSync, renameSync, rmSync, statSync,
 } from "node:fs";
 import { dirname } from "node:path";
 import { syncDirectory } from "../config/atomic.js";
@@ -25,35 +23,20 @@ function flush(path: string) {
   finally { closeSync(fd); }
 }
 
-function digest(path: string) {
-  const hash = createHash("sha256");
-  const bytes = Buffer.allocUnsafe(256 * 1024);
-  const fd = openSync(path, "r");
-  try {
-    for (;;) {
-      const n = readSync(fd, bytes);
-      if (!n) return hash.digest("hex");
-      hash.update(bytes.subarray(0, n));
-    }
-  } finally { closeSync(fd); }
-}
-
 function publishExclusive(temp: string, file: string): void {
   try { linkSync(temp, file); return; }
   catch (error) {
     if (!unsupported.includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
   }
-  // Some removable disks cannot link. COPYFILE_EXCL creates exclusively and
-  // removes a partial copy on I/O failure. Compare with the verified original
-  // before announcing success, and only clean up a file we actually created.
-  copyFileSync(temp, file, constants.COPYFILE_EXCL);
-  const created = statSync(file, { bigint: true });
-  try {
-    flush(file);
-    if (digest(file) !== digest(temp)) throw new Error(`Copy verification failed for ${file}`);
-  } catch (error) {
+  // Some removable disks cannot link. Reserve the name with an empty file, so nobody else's file
+  // is replaced, then rename over it. A kill between the two leaves a file with nothing in it,
+  // never half a backup under the name of a whole one.
+  closeSync(openSync(file, "wx", 0o600));
+  const reserved = statSync(file, { bigint: true });
+  try { renameSync(temp, file); }
+  catch (error) {
     const current = statSync(file, { bigint: true, throwIfNoEntry: false });
-    if (current?.ino === created.ino && current.dev === created.dev) rmSync(file);
+    if (current?.ino === reserved.ino && current.dev === reserved.dev && current.size === 0n) rmSync(file);
     throw error;
   }
 }
