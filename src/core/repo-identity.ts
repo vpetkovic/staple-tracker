@@ -53,6 +53,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { isInsideCheckout } from "./checkout.js";
+import { pairKeyOf } from "./coordination/overlap-key.js";
 import { tx } from "./db.js";
 import { hostFingerprint } from "./host-id.js";
 import { parseEndpoint } from "./cloud/endpoint.js";
@@ -477,6 +478,31 @@ export interface ForkResult {
   readonly manifestPath: string;
 }
 
+/** Drop positions and permissions that only made sense in the old log. Called inside a transaction. */
+export function clearRepositoryLog(db: DatabaseSync, nextId: string): void {
+  const oldId = readStoredRepositoryId(db);
+  if (oldId && oldId !== nextId) {
+    // Rewrite live links to ourselves. Foreign peers and historical events keep their identities.
+    for (const table of ["milestone_refs", "milestone_streams", "milestone_checkpoint_links"]) {
+      db.prepare(`UPDATE ${table} SET repository_id=? WHERE repository_id=?`).run(nextId, oldId);
+    }
+    db.prepare("UPDATE source_verdicts SET source_repository_id=? WHERE source_repository_id=?").run(nextId, oldId);
+    db.prepare("UPDATE foreign_relations SET other_repository_id=? WHERE other_repository_id=?").run(nextId, oldId);
+    // The key contains both ends, so even a decision about a foreign peer changes key.
+    const update = db.prepare("UPDATE overlap_decisions SET pair_key=?, other_repository_id=? WHERE pair_key=?");
+    for (const row of db.prepare("SELECT * FROM overlap_decisions").all()) {
+      const peer = row.other_repository_id === oldId ? nextId : String(row.other_repository_id);
+      const key = pairKeyOf(nextId, String(row.issue_id), peer, String(row.other_issue_id), JSON.parse(String(row.files_json)));
+      update.run(key, peer, String(row.pair_key));
+    }
+  }
+  // A reader was authorized for the original membership only. Never seed its feed into the fork.
+  db.exec("DELETE FROM meta WHERE key GLOB 'setting:incoming.*' OR key GLOB 'local:incoming.*'");
+  for (const table of ["sync_state", "sync_outbox", "sync_applied", "sync_leases", "sync_devices"]) {
+    db.exec(`DELETE FROM ${table}`);
+  }
+}
+
 /**
  * Mint a new identity for this workspace — the operation behind
  * `staple cloud fork-id`.
@@ -524,11 +550,7 @@ export function forkRepositoryId(db: DatabaseSync, workspaceDir: string): ForkRe
   // One transaction with the manifest written last: a refused or failed row changes neither, and
   // a manifest that cannot be written rolls the rows back.
   tx(db, () => {
-    // A reader was authorized for the original membership only. Never seed its feed into the fork.
-    db.exec("DELETE FROM meta WHERE key GLOB 'setting:incoming.*' OR key GLOB 'local:incoming.*'");
-    for (const table of ["sync_state", "sync_outbox", "sync_applied", "sync_leases", "sync_devices"]) {
-      db.exec(`DELETE FROM ${table}`);
-    }
+    clearRepositoryLog(db, repositoryId);
     writeStoredRepositoryId(db, repositoryId);
     writeFileSync(
       path,

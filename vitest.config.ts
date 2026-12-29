@@ -21,6 +21,7 @@
  */
 import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
+import { localWorkers, thisMachine } from "./test/setup/pool-size.js";
 import { BalancedShardSequencer } from "./test/setup/shard-sequencer.js";
 
 export default defineConfig({
@@ -93,7 +94,7 @@ export default defineConfig({
     hookTimeout: 20_000,
 
     /**
-     * On CI, cap the worker count.
+     * Cap the worker count.
      *
      * Vitest sizes its pool from the core count, but the cost of a file here is not
      * CPU — it is the fleet of `staple` subprocesses a file spawns. Workers multiply
@@ -102,15 +103,20 @@ export default defineConfig({
      * false negative, and it moves: capping the timeout above fixed one test and the
      * next-most-marginal one failed in its place.
      *
-     * Local runs are untouched — a developer machine has the headroom, and halving
-     * the pool there would cost minutes for no benefit.
+     * Local runs share the machine with whatever else is on it, so they are sized from the
+     * cores and memory free when they start: see `test/setup/pool-size.ts`.
      *
      * CI splits the suite into parallel shards (below), each on its own runner, so the
      * cap holds per shard and the time comes back from the shards instead.
      */
-    ...(process.env.CI
-      ? { maxWorkers: Number(process.env.STAPLE_TEST_WORKERS || 4), minWorkers: 1 }
-      : {}),
+    maxWorkers: Number(process.env.STAPLE_TEST_WORKERS) || (process.env.CI ? 4 : localWorkers(thisMachine())),
+    minWorkers: 1,
+
+    /**
+     * A worker that leaks fails its own file with a heap error at 2 GB instead of growing
+     * until the kernel kills something. The heaviest files measured peak under 700 MB.
+     */
+    poolOptions: { forks: { execArgv: ["--max-old-space-size=2048"] } },
 
     /**
      * CI runs the suite as four `--shard=i/4` jobs. Vitest's own split gives each shard
