@@ -8,6 +8,8 @@ import { StapleError } from "../types.js";
 import { fieldKeySchema, hostSchema, labelSchema, validateConfig, type ConfigField, type ConfigValues } from "./config-schema.js";
 import { pluginIdSchema, providerIdSchema } from "./ids.js";
 import { PLUGIN_LIMITS as limits } from "./limits.js";
+import { pluginPaths } from "./paths.js";
+import { withLocalLockSync } from "./snapshot.js";
 import { parsePluginJson } from "./manifest.js";
 
 const id = z.string().min(1).max(limits.id).refine(value => value.trim() === value);
@@ -35,7 +37,7 @@ type ConnectionInput = Omit<PluginProviderConnection, "id" | "format" | "config"
 
 export class PluginProviderConnections {
   readonly directory: string;
-  constructor(home = stapleHome()) {
+  constructor(private readonly home = stapleHome()) {
     this.directory = join(home, "plugins", "connections");
   }
 
@@ -83,19 +85,24 @@ export class PluginProviderConnections {
     } catch {
       throw new StapleError("validation", "Check the plugin connection settings. Supply a credential environment variable name only.");
     }
-    const file = saved.id + ".json";
-    if (this.list().problems.some(p => p.file === "connections" || p.file === file))
-      throw new StapleError("validation", "Repair the unreadable plugin connection or update Staple before saving it.");
-    const data = JSON.stringify(saved) + "\n";
-    if (Buffer.byteLength(data) > limits.messageBytes)
-      throw new StapleError("validation", "Reduce the size of the plugin connection settings.");
-    writeFileAtomic(join(this.directory, file), data, { mode: 0o600, dirMode: 0o700 });
-    return saved;
+    return withLocalLockSync(pluginPaths(this.home), saved.pluginId, () => {
+      const file = saved.id + ".json";
+      if (this.list().problems.some(p => p.file === "connections" || p.file === file))
+        throw new StapleError("validation", "Repair the unreadable plugin connection or update Staple before saving it.");
+      const data = JSON.stringify(saved) + "\n";
+      if (Buffer.byteLength(data) > limits.messageBytes)
+        throw new StapleError("validation", "Reduce the size of the plugin connection settings.");
+      writeFileAtomic(join(this.directory, file), data, { mode: 0o600, dirMode: 0o700 });
+      return saved;
+    });
   }
 
   remove(id: string): void {
     const held = this.resolve(id);
     if (!held) throw new StapleError("not_found", "Plugin connection was not found on this machine.");
-    unlinkSync(join(this.directory, held.id + ".json"));
+    withLocalLockSync(pluginPaths(this.home), held.pluginId, () => {
+      if (!this.resolve(id)) throw new StapleError("not_found", "Plugin connection was not found on this machine.");
+      unlinkSync(join(this.directory, held.id + ".json"));
+    });
   }
 }

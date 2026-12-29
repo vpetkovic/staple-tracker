@@ -83,7 +83,7 @@ Guide: [Install and first workspace](getting-started.md).
 | `staple mcp` | Start the MCP server on stdio. Your agent's client runs it ([Connect your agent](connect-your-agent.md)). |
 | `staple config` | This machine's settings and where each came from. |
 | `staple config set <key> <value>` | Set `browser`, `port`, `setupComplete`, `humanName`, `attentionNotifications` (an open web page notifies when a decision enters Needs you, off by default), `startupWorkspace` (`last`, `all` or `workspace:<slug>`; which workspace a fresh all-workspaces page opens on; `last` by default), `navigation` (the order of the web UI's pages, such as `tree,plan,milestones,graph/autopilot,queue,flows`; empty for the default), `openScope` (`all` or `workspace`; what `staple open` serves when no flag says; `all` by default), `tailnetUrl` (the web UI address other devices reach, for Open in Staple on an agent's card; no token, query or fragment; empty by default) or `openDestination` (`ask`, `local` or `tailnet`; which address that card opens without asking once `tailnetUrl` is set; `ask` by default). |
-| `staple config home <path> --move --yes` | Move the staple home, verify it, then switch to it. |
+| `staple config home <path> --move --yes` | Copy and verify the Staple home before switching to it. Plugin approvals and rollback snapshots follow databases moved with the home. A manual database copy needs fresh approval. |
 | `staple settings` | This workspace's settings. `settings get <key>` and `settings set <key> <value>` read and write one. `--person` records the write as yours (it needs `humanName`); a [Labs experiment](configuration.md#labs-experiments) (`labs.<id>`) is refused without it. |
 | `staple labs [--ws <slug>] [--json]` | Every [Labs experiment](configuration.md#labs-experiments) on this computer and in this workspace: on, off or paused, where that came from (`default`, `workspace`, `config`, or `env` for `STAPLE_LABS`), who changed it last, and the `STAPLE_LABS` entries this staple ignores. Agents read it; it changes nothing. |
 | `staple labs on\|off\|reset <id> [--ws <slug>] --person` | Turn an experiment on or off, or back to its default, as a person. A workspace experiment syncs to every device and member and is recorded under your `humanName`; a computer experiment stays in this computer's `config.json` and takes no `--ws`. Refused without `--person` (a computer experiment also accepts a person at an interactive terminal). Use `staple labs on unifiedWorkflow --person` for [the web workflow](unified-workflow.md) on this computer or `staple labs on coordination --ws app --person` for [coordination](milestones.md#reference-work-across-workspaces) in the app workspace. |
@@ -903,6 +903,19 @@ Only the milestone owner checks the goal and accepts `--gate-owner` and
 `--goal-cap`. Other workspaces use scope `milestone-ref`. A cross-workspace
 hold returns `wait` (`waiting_on_others`). An absent workspace is `not_here`.
 
+## Update or diagnose a plugin
+
+Run `staple plugins update <id>` to review the new version. The preview
+names the events that stay off and shows how to approve them for each
+workspace. `staple plugins rollback <id>` restores the prior program,
+approvals, configuration, connections and local state. It leaves delivery
+progress and existing comments, documents and external effects in place.
+
+`staple plugins doctor [id]` checks installed files, permissions and locks
+without starting a plugin. It shows the process and host holding a subscription
+lock and flags stale locks separately. Add `--probe` to run a handshake for
+enabled scopes.
+
 ## Run a plugin command
 
 See [Use a plugin](plugins.md) for installation, grants, configuration,
@@ -963,9 +976,22 @@ Choose one of the first two commands. The first watches every enabled
 subscription. The second limits delivery to one plugin and prints one JSON
 object per line. Both report identifiers and delivery progress without ticket
 titles or bodies. A second watcher reports the process and host to stop.
+If another process holds a subscription lock, the watcher reports its PID
+and host once. Other subscriptions continue. The watcher takes over when
+the holder exits or releases the lock. `subscriptions` distinguishes held
+and stale locks. Its JSON includes `lock.pid`, `lock.host` and `lock.stale`
+when a lock exists.
 
 A new subscription starts at the end of the log when the watcher first sees
-it enabled. Each subscription receives [public events](plugin-reference.md#event-catalog-1)
+it enabled. If a plugin adds a subscription or an event name, the watcher
+lists what still needs approval once and shows the exact command to review it,
+such as `staple plugins enable acme.tools --ws demo`. You can also find it in
+`subscriptions` under `unapproved` and `command` in JSON. A newly approved
+event starts at the end of the log when the watcher sees the approval.
+Earlier events stay skipped unless you explicitly replay them. Events that
+were already approved keep their place.
+
+Each subscription receives [public events](plugin-reference.md#event-catalog-1)
 from this device in order. Plugin actions, remote changes, ideas and
 planning horizons are excluded. A local conflict decision carries `resolvesConflict: true`.
 A slow subscription can fall behind while others continue.
@@ -994,6 +1020,9 @@ one pending delivery. Reset discards the backlog and resumes at the current
 head. Replay starts at the requested sequence, inclusive, for the named
 subscription. Stop the other watcher before replaying. A reset after a
 restore or a replay can deliver an event twice.
+
+The watcher checks the database file every second. Moving or replacing it
+stops the watcher. Check the workspace before restarting.
 
 If the device changes, including its first connection, or the log no longer
 matches a saved position, check the workspace and the subscription status

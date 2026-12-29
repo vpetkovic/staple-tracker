@@ -5,7 +5,7 @@ import { runningBuild } from "../../package/version.js";
 import { StapleError } from "../types.js";
 import { checkCompatibility } from "./compatibility.js";
 import { redactStream, type pluginEnvironment } from "./environment.js";
-import { hashPluginTree, inspectPlugin, pluginDirectory, type InstalledPlugin } from "./inventory.js";
+import { hashPluginTree, inspectPlugin, pluginDirectory, protectPluginTree, type InstalledPlugin } from "./inventory.js";
 import { PLUGIN_LIMITS as limits } from "./limits.js";
 import { pluginPaths, type PluginPaths } from "./paths.js";
 import { RpcPeer } from "./rpc.js";
@@ -109,6 +109,7 @@ function start(plugin: InstalledPlugin, init: Omit<RpcParams<"initialize">, "hos
   const cannotStart = new StapleError("unavailable", prefix + "cannot start the executable. Check staple plugins info " + id + ".");
   let child: ChildProcessWithoutNullStreams;
   try {
+    protectPluginTree(cwd);
     child = spawn(executable, args, {
       cwd, env: environment.env, shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: "pipe",
     });
@@ -116,6 +117,12 @@ function start(plugin: InstalledPlugin, init: Omit<RpcParams<"initialize">, "hos
   watch(child);
   child.unref();
   for (const stream of child.stdio) (stream as { unref?: () => void }).unref?.();
+  // Idle sessions must not keep the host alive. Once closing, keep both the
+  // process and its pipes referenced until "close", including after "exit".
+  function reap() {
+    child.ref();
+    for (const stream of child.stdio) (stream as { ref?: () => void }).ref?.();
+  }
   const log = diagnostics(paths, id, environment.secrets);
   child.stderr.on("data", log).on("error", () => {}).once("end", () => log());
 
@@ -123,6 +130,7 @@ function start(plugin: InstalledPlugin, init: Omit<RpcParams<"initialize">, "hos
   let exited = false;
   const peer = new RpcPeer(id, child.stdout, child.stdin, () => {
     if (!stopping) {
+      reap();
       onCrash();
       if (!exited) killTree(child);
     }
@@ -131,6 +139,7 @@ function start(plugin: InstalledPlugin, init: Omit<RpcParams<"initialize">, "hos
     child.on("error", () => peer.close(cannotStart));
     child.once("exit", () => {
       exited = true;
+      reap();
       // A descendant can inherit a pipe and keep "close" from ever arriving.
       if (process.platform !== "win32") killTree(child);
       unwatch(child);
@@ -150,7 +159,7 @@ function start(plugin: InstalledPlugin, init: Omit<RpcParams<"initialize">, "hos
   function stop(force = false) {
     if (stopping || exited) return closed;
     stopping = true;
-    child.ref();
+    reap();
     if (force || !initialized) {
       peer.close();
       killTree(child);

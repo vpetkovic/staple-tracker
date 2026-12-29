@@ -45,3 +45,12 @@ it("only publishes catalog fields, never previews, bodies or unrecognized rows",
     { ...row("checkout"), payload: "{" }]) expect(projectEvents(input, lookup)).toEqual([]);
   expect(projectEvents(row("checkout"), { ...lookup, issue: () => ({ ...lookup.issue("one")!, kind: "idea" }) })).toEqual([]);
 });
+
+it("keeps creation and completion events when a title exceeds the text limit", () => {
+  const prefix = "a".repeat(4095);
+  const created = row("issue_created", { status: "later", title: prefix + "🚀!" });
+  expect(projectEvents(created, lookup)).toMatchObject([{ name: "task.created", title: prefix }]);
+  const finished = row("status_changed", { from: "later", to: "closed" });
+  expect(projectEvents(finished, { ...lookup, issue: () => ({ ...lookup.issue("one")!, title: prefix + "bc" }) }))
+    .toMatchObject([{ name: "task.statusChanged", title: prefix + "b" }, { name: "task.completed", title: prefix + "b" }]);
+});

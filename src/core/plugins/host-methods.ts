@@ -5,7 +5,7 @@ import { StapleError, type Issue } from "../types.js";
 import type { Capability } from "./compatibility.js";
 import { invocationGuard, type Authority } from "./grants.js";
 import { pluginDocumentKey, pluginIdSchema } from "./ids.js";
-import { PLUGIN_LIMITS } from "./limits.js";
+import { PLUGIN_LIMITS, pluginTitle } from "./limits.js";
 import { requestSchemas, resultSchemas, type RpcParams, type RpcResult } from "./protocol.js";
 import type { HostHandlers } from "./rpc.js";
 import { putPluginState, readPluginState } from "./state.js";
@@ -60,7 +60,7 @@ export function createHostHandlers(context: HostContext): Required<HostHandlers>
   function summary({ id, identifier, kind, title, status }: Issue) {
     const category = store.categoryOf(status);
     if (!category) throw new StapleError("validation", "Check the ticket status.");
-    return { id, identifier, kind, title, status, category };
+    return { id, identifier, kind, title: pluginTitle(title), status, category };
   }
 
   const handlers: Required<HostHandlers> = {

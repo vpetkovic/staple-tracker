@@ -1,7 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { closeSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
+import { hostFingerprint } from "./host-id.js";
 import { StapleError } from "./types.js";
+
+type Holder = { pid: number; host: string };
+type Owner = Holder & { hostId?: string; token?: string };
+const held = new Set<string>();
 
 export async function waitForFileLock(path: string, timeoutMs = 5000): Promise<{ release(): void }> {
   const deadline = performance.now() + timeoutMs;
@@ -31,11 +38,14 @@ export async function waitForFileLock(path: string, timeoutMs = 5000): Promise<{
  * process reads a live owner. A takeover lock whose own writer is gone is removed; a file
  * that vanishes between two reads (a release, a takeover) is read again, never a crash.
  */
-export function acquireFileLock(path: string): { release: () => void } | { heldBy: { pid: number; host: string } } {
-  const mine = { pid: process.pid, host: hostname() };
-  const owned = { release: () => {
-    if (lockOwner(path)?.pid === process.pid && lockOwner(path)?.host === mine.host) rmSync(path, { force: true });
-  } };
+export function acquireFileLock(path: string): { release: () => void } | { heldBy: Holder } {
+  const mine = { pid: process.pid, host: hostname(), hostId: hostFingerprint(), token: randomUUID() };
+  function owned() {
+    held.add(mine.token);
+    return { release() {
+      if (held.delete(mine.token) && lockOwner(path)?.token === mine.token) rmSync(path, { force: true });
+    } };
+  }
   for (let attempt = 0; attempt < 20; attempt++) {
     try {
       const fd = openSync(path, "wx", 0o600);
@@ -44,7 +54,7 @@ export function acquireFileLock(path: string): { release: () => void } | { heldB
       } finally {
         closeSync(fd);
       }
-      return owned;
+      return owned();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
@@ -53,30 +63,58 @@ export function acquireFileLock(path: string): { release: () => void } | { heldB
     if (verdict !== "stale") return { heldBy: verdict };
     const taken = takeOver(path, mine);
     if (taken === "retry") continue;
-    if (taken === "mine") return owned;
+    if (taken === "mine") return owned();
     return { heldBy: taken };
   }
-  return { heldBy: lockOwner(path) ?? { pid: 0, host: "unknown" } };
+  const { pid, host } = lockOwner(path) ?? { pid: 0, host: "unknown" };
+  return { heldBy: { pid, host } };
 }
 
-/** The lock's state: its live owner, `stale`, or `gone` (removed since the caller looked). */
-function judge(path: string): { pid: number; host: string } | "stale" | "gone" {
-  const owner = lockOwner(path);
-  if (owner !== null) return owner.host !== hostname() || pidAlive(owner.pid) ? owner : "stale";
-  // No owner yet: being written this instant (held), or left unwritten by a process that died
-  // between creating and writing it (stale, after a few seconds).
-  let mtimeMs: number;
+let ticks: number | undefined;
+function processStart(pid: number): number | undefined {
   try {
-    mtimeMs = statSync(path).mtimeMs;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "gone";
-    throw error;
+    if (process.platform === "linux") {
+      // Field 2 (the command) can itself contain spaces and closing parentheses.
+      const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
+      const start = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]); // field 22
+      const boot = Number(/^btime (\d+)$/m.exec(readFileSync("/proc/stat", "utf8"))?.[1]);
+      ticks ??= Number(execFileSync("/usr/bin/getconf", ["CLK_TCK"], { encoding: "utf8", timeout: 1000, stdio: "pipe" }));
+      if (ticks > 0 && boot > 0 && start >= 0) return (boot + start / ticks) * 1000;
+    }
+    if (process.platform === "darwin") {
+      const start = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
+        encoding: "utf8", timeout: 1000, stdio: "pipe", env: { LC_ALL: "C" },
+      });
+      return Date.parse(start.trim());
+    }
+  } catch { /* Without a reliable start time a live pid must keep its lock. */ }
+}
+
+/** Read-only diagnosis. Never acquires, replaces or removes a lock. */
+export function inspectFileLock(path: string): (Holder & { stale: boolean }) | undefined {
+  const owner = lockOwner(path);
+  const file = statSync(path, { throwIfNoEntry: false });
+  if (!file) return;
+  if (!owner) {
+    // A creator can be between open and write. Give it time to finish.
+    return { pid: 0, host: "unknown", stale: Date.now() - file.mtimeMs >= 10_000 };
   }
-  return Date.now() - mtimeMs < 10_000 ? { pid: 0, host: "unknown" } : "stale";
+  const { pid, host, hostId, token } = owner;
+  const local = hostId ? hostId === hostFingerprint() : host === hostname();
+  if (!local) return { pid, host, stale: false };
+  if (pid === process.pid) return { pid, host, stale: !token || !held.has(token) };
+  const stale = !pidAlive(pid) || (processStart(pid) ?? -Infinity) > file.mtimeMs;
+  return { pid, host, stale };
+}
+
+function judge(path: string): Holder | "stale" | "gone" {
+  const lock = inspectFileLock(path);
+  if (!lock) return "gone";
+  return lock.stale ? "stale" : { pid: lock.pid, host: lock.host };
 }
 
 /** Replace a stale lock with `mine`, under the takeover lock: `mine`, the live owner, or `retry`. */
-function takeOver(path: string, mine: { pid: number; host: string }): "mine" | "retry" | { pid: number; host: string } {
+function takeOver(path: string, mine: Owner): "mine" | "retry" | Holder {
   const guard = `${path}.takeover`;
   try {
     const fd = openSync(guard, "wx", 0o600);
@@ -88,18 +126,7 @@ function takeOver(path: string, mine: { pid: number; host: string }): "mine" | "
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     // Another process is taking over. One whose writer is gone left it behind: clear it.
-    const holder = lockOwner(guard);
-    const abandoned =
-      holder !== null
-        ? holder.host === hostname() && !pidAlive(holder.pid)
-        : (() => {
-            try {
-              return Date.now() - statSync(guard).mtimeMs >= 10_000;
-            } catch {
-              return false;
-            }
-          })();
-    if (abandoned) rmSync(guard, { force: true });
+    if (judge(guard) === "stale") rmSync(guard, { force: true });
     sleepSync(20);
     return "retry";
   }
@@ -112,7 +139,8 @@ function takeOver(path: string, mine: { pid: number; host: string }): "mine" | "
     writeFileSync(tmp, JSON.stringify(mine), { mode: 0o600, flag: "wx" });
     renameSync(tmp, path);
     const now = lockOwner(path);
-    return now !== null && now.pid === mine.pid && now.host === mine.host ? "mine" : now ?? "retry";
+    if (!now) return "retry";
+    return now.token === mine.token ? "mine" : { pid: now.pid, host: now.host };
   } finally {
     rmSync(guard, { force: true });
   }
@@ -122,10 +150,10 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function lockOwner(path: string): { pid: number; host: string } | null {
+function lockOwner(path: string): Owner | null {
   try {
-    const owner = JSON.parse(readFileSync(path, "utf8")) as { pid: number; host: string };
-    return typeof owner.pid === "number" && typeof owner.host === "string" ? owner : null;
+    const owner = JSON.parse(readFileSync(path, "utf8")) as Owner;
+    return Number.isSafeInteger(owner.pid) && owner.pid > 0 && typeof owner.host === "string" ? owner : null;
   } catch {
     return null;
   }

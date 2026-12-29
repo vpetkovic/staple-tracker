@@ -224,7 +224,7 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
   "milestone.ts": { commands: ["milestone"] },
   "plan.ts": { commands: ["plan", "idea", "horizon"] },
   "plugins-update.ts": { commands: ["plugins"], not: ["unchanged", "restored", "updated", "node", "github"] },
-  "plugins-watch.ts": { commands: ["plugins"], not: ["started", "stopped", "active", "inactive", "replay", "delivered", "failed", "paused"] },
+  "plugins-watch.ts": { commands: ["plugins"], not: ["held", "unapproved", "started", "stopped", "active", "inactive", "replay", "delivered", "failed", "paused"] },
   "plugins.ts": { commands: ["plugins"], not: ["declined", "unchanged", "installed", "removed"] },
   "queue.ts": { commands: ["queue"] },
   "run.ts": { commands: ["run"], not: ["take", "wait"] },

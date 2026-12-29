@@ -1,12 +1,14 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, statSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { moveHome } from "../src/config/move.js";
+import { acquireFileLock } from "../src/core/file-lock.js";
+import { diagnosePlugins } from "../src/core/plugins/diagnosis.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { activationStatus, changeActivation } from "../src/core/plugins/activation.js";
 import { installPlugin } from "../src/core/plugins/install.js";
-import { hashPluginTree, inspectPlugin } from "../src/core/plugins/inventory.js";
+import { hashPluginTree, inspectPlugin, removePluginTree } from "../src/core/plugins/inventory.js";
 import { pluginPaths } from "../src/core/plugins/paths.js";
 import { diskTree, runCliAt } from "./fixtures/characterize-support.js";
 
@@ -44,7 +46,7 @@ beforeEach(async () => {
   await changeActivation(id, { home, store: ws.store, action: "enable", grantRequested: true, confirm });
   ws.store.db.close();
 });
-afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); removePluginTree(dir); });
 
 it("compares versions, contributions, defaults and grants, then reports rollback limits and retained data", () => {
   manifest({ version: "1.1.0", contributes: { commands: [{ ...base.contributes.commands[0], name: "notes" }] },
@@ -105,11 +107,13 @@ it("reports missing credential names, stale activation and changed bytes without
   const file = join(paths.workspaces, readdirSync(paths.workspaces)[0]!, id + ".json");
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), digest: "a".repeat(64) }));
   expect(report()).toMatch(/digest/i);
+  chmodSync(join(artifact, "main.mjs"), 0o600);
   writeFileSync(join(artifact, "main.mjs"), "changed");
   expect(report()).toMatch(/changed/i);
   expect(existsSync(marker)).toBe(false);
 });
 it("keeps unsupported plugins visibly incompatible across list, info, activation and doctor without breaking startup", () => {
+  chmodSync(join(artifact, "staple-plugin.json"), 0o600);
   writeFileSync(join(artifact, "staple-plugin.json"), JSON.stringify({ ...base, api: { min: "3.0" } }));
   const file = join(paths.installed, id + ".json");
   const record = JSON.parse(readFileSync(file, "utf8"));
@@ -135,6 +139,8 @@ it("moves the verified plugin tree and keeps the locator on a failed verificatio
   symlinkSync(join(artifact, "main.mjs"), join(paths.root, "bad-link"));
   expect(() => moveHome({ from: home, to: join(dir, "bad"), locatorPath: locator })).toThrow(/plugin/i);
   expect(readFileSync(locator, "utf8")).toBe(old);
+  expect(existsSync(join(dir, "bad"))).toBe(false);
+  expect(statSync(artifact).mode & 0o777).toBe(0o500);
 });
 
 it.each([
@@ -142,6 +148,7 @@ it.each([
   ["future.event", { contributes: { events: [{ name: "notify", description: "Notify.", events: ["future.event"] }] } }],
   ["panels", { contributes: { ...base.contributes, panels: [] } }],
 ])("names the unsupported contract member %s", (name, extra) => {
+  chmodSync(join(artifact, "staple-plugin.json"), 0o600);
   writeFileSync(join(artifact, "staple-plugin.json"), JSON.stringify({ ...base, ...extra }));
   const plugin = inspectPlugin(id, home, "manifest");
   expect(plugin).toMatchObject({ incompatible: true, problem: expect.stringContaining(name) });
@@ -191,4 +198,54 @@ it("explains a candidate handshake failure with a redacted reason and log locati
   expect(failed.stderr).toContain("Cannot open index");
   expect(failed.stderr).toContain(join(paths.logs, id + ".log"));
   expect(failed.stderr).not.toMatch(/example-only|plugins doctor/);
+});
+
+it("names the unapproved events and the enable command in the update preview", () => {
+  const notify = base.contributes.events[0];
+  manifest({ version: "2.0.0", contributes: { ...base.contributes, events: [
+    { ...notify, events: ["task.completed", "task.created"] }, { ...notify, name: "extra" },
+  ] } });
+  const preview = cli("plugins", "update", id).stderr;
+  expect(preview).toContain("notify stays off for task.created");
+  expect(preview).not.toContain("notify stays off for task.completed");
+  expect(preview).toContain("extra stays off for task.completed");
+  expect(preview).toContain("staple plugins enable acme.tools --ws demo");
+});
+
+it("indents plugin text and its continuations in both consent previews", () => {
+  manifest({ version: "2.0.0", name: "界".repeat(72),
+    capabilities: [{ name: "task.read", reason: "Word ".repeat(60) + "Trusted" }] });
+  const preview = cli("plugins", "update", id).stderr;
+  expect(preview).toMatch(/^  界/m);
+  expect(preview).toMatch(/^    界/m);
+  expect(preview).toMatch(/^    Word/m);
+  expect(cli("plugins", "update", id, "--yes").status).toBe(0);
+  expect(cli("plugins", "rollback", id).stderr).toMatch(/^  Restore demo with grants: task.read/m);
+});
+
+it("gives the exact read-only modes for a writable artifact", () => {
+  const main = join(artifact, "main.mjs");
+  chmodSync(main, 0o600);
+  chmodSync(artifact, 0o700);
+  const problems = () => diagnosePlugins(home).checks.filter(c => c.id === "plugin-permissions");
+  expect(problems().map(c => c.fix?.command)).toEqual(["chmod 500 " + artifact, "chmod 400 " + main]);
+  chmodSync(main, 0o400);
+  chmodSync(artifact, 0o500);
+  expect(problems()).toEqual([]);
+});
+
+it("distinguishes a held subscription lock from a stale lock with the same pid", () => {
+  const path = join(paths.locks, "cursor-" + readdirSync(paths.workspaces)[0] + "." + id + ".notify.lock");
+  const lock = acquireFileLock(path);
+  if ("heldBy" in lock) throw Error("unexpected lock");
+  const owner = readFileSync(path);
+  const report = () => diagnosePlugins(home).checks.map(c => c.detail).join("\n");
+  try {
+    expect(report()).toContain("notify");
+    expect(report()).toContain("PID " + process.pid + " on " + hostname());
+    expect(report()).not.toContain("Stale");
+  } finally { lock.release(); }
+  writeFileSync(path, owner, { mode: 0o600 });
+  expect(report()).toMatch(/Stale.*notify/);
+  expect(readFileSync(path)).toEqual(owner);
 });

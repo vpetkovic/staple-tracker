@@ -593,6 +593,10 @@ Linking outside the scope is refused with `outside_scope` and names the reposito
 fields (`allWorkspaces`, `containerKind`, `targetKey`, `containerKey`). Configure is machine-local;
 mapping and link/context writes sync with the workspace.
 
+An agent can read, map, search and link through a plugin provider that a person connected. Connecting
+or editing one stays with a person, in **Settings → Integrations** or with `staple integrations
+configure`, because its fields name environment variables that the plugin's program will read.
+
 ## Add a provider or API transport
 
 Implement `IntegrationAdapter` in `src/core/integrations/contracts.ts` and register its factory at

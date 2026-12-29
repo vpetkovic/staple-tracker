@@ -77,6 +77,7 @@ export function pluginDoctor(pluginId: string, store?: WorkspaceStore) {
     "plugin-permissions": "Check plugin file permissions.",
     "plugin-leftover": "Unexpected plugin files were found.",
     "plugin-staging": "An abandoned staging directory was found.",
+    "plugin-lock-held": "A subscription lock is held.",
     "plugin-lock": "A plugin lock is stale or unreadable.",
     "plugin-provider": "A connection has no available provider.",
     "plugin-connection": "A saved connection needs attention.",

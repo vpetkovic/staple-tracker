@@ -78,3 +78,11 @@ it("lets a new connection learn its tenant from the first health check", () => {
   expect(resultSchemas["provider.health"].safeParse({ state: "ready" }).success).toBe(false);
   expect(resultSchemas["provider.health"].parse({ state: "ready", scopeId: "team" })).toEqual({ state: "ready", scopeId: "team" });
 });
+
+it("refuses number overflow inside arbitrary JSON without losing method correlation", () => {
+  const output = '{"jsonrpc":"2.0","id":1,"result":{"output":[{"n":1e999}]}}';
+  const state = '{"jsonrpc":"2.0","id":1,"method":"state.put","params":{"invocationId":"a","baseRevision":0,"value":[1e999]}}';
+  expect(() => decodeLine(output, "command.run")).toThrow(StapleError);
+  expect(() => decodeLine(state)).toThrow(StapleError);
+  expect(() => decodeLine('{"jsonrpc":"2.0","id":1,"result":{}}', "command.run")).toThrow(StapleError);
+});

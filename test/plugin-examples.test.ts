@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import type { Context, Handlers, PluginError } from "../examples/plugins/sdk/ind
 import type { Capability } from "../src/core/plugins/compatibility.js";
 import type { PluginErrorCode, PluginMethod, RpcParams } from "../src/core/plugins/protocol.js";
 import { ensureDeviceId } from "../src/core/cloud/device.js";
+import { removePluginTree } from "../src/core/plugins/inventory.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
@@ -61,7 +62,7 @@ beforeAll(() => {
 
 afterAll(() => {
   vi.unstubAllEnvs();
-  rmSync(root, { recursive: true, force: true });
+  removePluginTree(root);
 });
 
 it("keeps the optional SDK types aligned with protocol 1.0", () => {
@@ -209,6 +210,7 @@ it.each(["directory", "release"])("runs all examples from a %s against the packe
     return fleet.connect(name, machine, ensureDeviceId(machine.home));
   }
   const a = connect("a"), b = connect("b");
+  onTestFinished(() => { for (const { home } of [a, b]) removePluginTree(home); });
   await a.sync();
   await b.sync();
   const { home } = a;

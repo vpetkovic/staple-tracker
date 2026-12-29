@@ -9,7 +9,7 @@ const reply = (id: number, output: string) => JSON.stringify({ jsonrpc: "2.0", i
 function setup(block = false) {
   const input = new PassThrough();
   const sent: string[] = [];
-  const output = new Writable({ highWaterMark: 1, write(data, _, cb) { sent.push(data.toString()); if (!block) cb(); } });
+  const output = new Writable({ highWaterMark: block ? 1 : undefined, write(data, _, cb) { sent.push(data.toString()); if (!block) cb(); } });
   const closed = vi.fn();
   const peer = new RpcPeer("demo.tools", input, output, closed);
   return { peer, input, sent, closed };
@@ -94,4 +94,43 @@ it("tells the plugin which kind of refusal it met, and why when it can correct t
   ]);
   peer.close();
   await expect(call).rejects.toThrow();
+});
+
+it("rate limits excess parallel host calls and accepts retries on the same invocation", async () => {
+  const { input, peer, sent, closed } = setup();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const read = vi.fn(async () => {
+    await gate;
+    return { id: "id", identifier: "DEMO-1", title: "Task", status: "todo", category: "ready" as const,
+      kind: "task", description: null };
+  });
+  const commandResult = peer.request("command.run", command, { handlers: { "task.read": read } }).catch(e => e);
+  const request = (id: number) => JSON.stringify({ jsonrpc: "2.0", id, method: "task.read",
+    params: { invocationId: command.invocationId, ref: "DEMO-1" } }) + "\n";
+  input.write(Array.from({ length: 50 }, (_, i) => request(i)).join(""));
+  expect(read).toHaveBeenCalledTimes(32);
+  release();
+  expect(closed).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(sent).toHaveLength(51));
+  const responses = sent.slice(1).map(line => JSON.parse(line));
+  for (let id = 0; id < 50; id++) {
+    expect(responses.find(r => r.id === id)).toMatchObject(id < 32
+      ? { result: { title: "Task" } } : { error: { data: { code: "rate_limited" } } });
+  }
+  input.write(request(32));
+  await vi.waitFor(() => expect(sent).toHaveLength(52));
+  expect(JSON.parse(sent.at(-1)!)).toMatchObject({ id: 32, result: { title: "Task" } });
+  input.write(reply(1, "finished"));
+  expect(await commandResult).toEqual({ output: "finished" });
+});
+
+it("ignores unknown ids before validating the reply body", async () => {
+  const { input, peer, closed } = setup();
+  const pending = peer.request("command.run", command);
+  input.write('{"jsonrpc":"2.0","id":999,"result":{"not":"a result"}}\n' +
+    '{"jsonrpc":"2.0","id":998,"error":{}}\n' + reply(1, "ok"));
+  expect(await pending).toEqual({ output: "ok" });
+  expect(peer.lateReplies).toBe(2);
+  expect(closed).not.toHaveBeenCalled();
 });

@@ -4,7 +4,7 @@ import type { Capability } from "./compatibility.js";
 import { redactStream } from "./environment.js";
 import { PLUGIN_LIMITS as limits } from "./limits.js";
 import {
-  decodeLine, encodeLine, HOST_METHODS, pluginErrorCodes, pluginText, resultSchemas,
+  decodeLine, encodeLine, HOST_METHODS, pluginErrorCodes, pluginText,
   type PluginErrorCode, type PluginMethod, type RpcParams, type RpcResult,
 } from "./protocol.js";
 
@@ -135,17 +135,18 @@ export class RpcPeer {
         this.used += data.copy(this.line, this.used, at, end);
         at = end;
         if (newline < 0) return;
-        const message = decodeLine(this.line.subarray(0, this.used));
+        const message = decodeLine(this.line.subarray(0, this.used), id =>
+          typeof id === "number" ? this.pending.get(id)?.method : undefined);
         this.used = 0;
+        if (!message) { this.lateReplies++; continue; }
         if ("method" in message) {
           const method = HOST_METHODS.find(m => m === message.method);
-          if (!method || !("id" in message) || this.inbound.has(message.id) || this.inbound.size >= maxPending)
+          if (!method || !("id" in message) || this.inbound.has(message.id))
             throw new Error();
           void this.handle(message.id, method, message.params as RpcParams<Capability>);
           continue;
         }
-        const call = typeof message.id === "number" && this.pending.get(message.id);
-        if (!call) { this.lateReplies++; continue; }
+        const call = this.pending.get(message.id as number)!;
         if ("error" in message) {
           const { code, retryAfterSeconds } = message.error.data;
           const redact = redactStream(this.secrets);
@@ -153,21 +154,22 @@ export class RpcPeer {
           call.finish(new StapleError(pluginErrorCodes[code], pluginText(this.id, reason), {
             pluginCode: code, ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
           }));
-        } else {
-          const result = resultSchemas[call.method].parse(message.result);
-          call.finish(undefined, result);
-        }
+        } else call.finish(undefined, message.result);
       }
     } catch { this.close(this.error("invalid protocol output", "protocol_unsupported")); }
   }
 
   private async handle(id: string | number, method: Capability, params: RpcParams<Capability>) {
-    this.inbound.add(id);
     const call = [...this.pending.values()].find(p => p.invocationId === params.invocationId);
     const handler = call?.handlers?.[method];
     const fail = (code: PluginErrorCode, message: string = code) => encodeLine({
       jsonrpc: "2.0", id, error: { code: -32000, message: message.slice(0, limits.description), data: { code } },
     });
+    if (this.inbound.size >= maxPending) {
+      if (!this.send(Buffer.from(fail("rate_limited")))) this.close();
+      return;
+    }
+    this.inbound.add(id);
     try {
       let line: string;
       if (!handler || !call) line = fail("method_not_available");

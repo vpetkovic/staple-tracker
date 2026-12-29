@@ -15,15 +15,49 @@ import { runPluginAction } from "./plugins-run.js";
 import { PLUGIN_LIMITS } from "../core/plugins/limits.js";
 
 /** Every string from a package, source or record crosses this boundary before display. */
-export function displayPluginText(value: string): string {
-  const escaped = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => {
+function escapeControls(value: string): string {
+  return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => {
     const point = c.codePointAt(0)!;
     return "\\u" + (point > 0xffff ? "{" + point.toString(16) + "}" : point.toString(16).padStart(4, "0"));
   });
+}
+
+export function displayPluginText(value: string): string {
+  const escaped = escapeControls(value);
   return escaped.length <= PLUGIN_LIMITS.description ? escaped : escaped.slice(0, PLUGIN_LIMITS.description - 1).replace(/[\ud800-\udbff]$/, "") + "…";
 }
 const show = displayPluginText;
 const json = (data: unknown) => JSON.stringify(data, (_, value) => typeof value === "string" ? show(value) : value);
+
+/** Wrap the whole composed line, including labels and punctuation. Leave
+ * a spare cell to avoid terminal auto-wrap. Count non-ASCII conservatively
+ * as two cells, including wide ideographs and emoji. JSON stays unwrapped. */
+export function pluginTextLine(text: string, columns = process.stderr.columns || process.stdout.columns || 80): string {
+  const limit = Math.max(2, columns - 5);
+  const lines: string[] = [];
+  const cells = (glyph: string) => glyph <= "~" ? 1 : 2;
+  let line = "", width = 0;
+  for (const word of escapeControls(text).match(/[^ ]+| +/g) ?? []) {
+    const length = Array.from(word).reduce((total, glyph) => total + cells(glyph), 0);
+    if (width && width + length > limit && word[0] !== " ") {
+      lines.push(line.trimEnd());
+      line = "";
+      width = 0;
+    }
+    for (const glyph of word) {
+      const size = cells(glyph);
+      if (width + size > limit) {
+        lines.push(line);
+        line = "";
+        width = 0;
+      }
+      line += glyph;
+      width += size;
+    }
+  }
+  lines.push(line);
+  return "  " + lines.join("\n    ");
+}
 
 function summary(plugin: PluginInfo): string {
   if ("problem" in plugin) return show(plugin.id) + "  " + show(plugin.problem);
@@ -77,7 +111,7 @@ function details(plugin: InstalledPlugin, record?: Activation): string {
   const entry = manifest.entrypoint;
   lines.push("Content SHA-256: " + show(digest),
     "Runs: " + (entry.type === "node" ? "node " + show(entry.path) : [entry.command, ...entry.args].map(json).join(" ")));
-  return lines.join("\n");
+  return lines.map(line => line ? pluginTextLine(line) : "").join("\n");
 }
 
 const trust = "A plugin is a program that runs as you, with your access to files and network. Staple limits what it can ask Staple for. It does not sandbox it.";
@@ -117,20 +151,20 @@ function access(record: Activation, before: boolean): string {
 /** What the plugin will find in its environment, by name. */
 function credentials({ plugin, record }: ActivationPreview): string[] {
   const names = environmentNames(plugin.manifest.config ?? [], record.config);
-  return names.length ? ["Will read from your environment: " + names.map(show).join(", ")] : [];
+  return names.length ? [pluginTextLine("Will read from your environment: " + names.map(show).join(", ")).trimStart()] : [];
 }
 
 function changes({ plugin, record, previous }: ActivationPreview, where: string) {
-  const lines = [show(plugin.id) + " " + where];
+  const lines = [pluginTextLine(show(plugin.id) + " " + where)];
   if (previous?.scope !== "workspace" || record.scope !== "workspace") throw new StapleError("validation", usage);
   for (const [key, value] of Object.entries(record.config)) {
     const prior = previous.config[key];
-    if (value !== prior) lines.push(show(key) + ": " + (prior === undefined ? "unset" : json(prior)) + " -> " + json(value));
+    if (value !== prior) lines.push(pluginTextLine(show(key) + ": " + (prior === undefined ? "unset" : json(prior)) + " -> " + json(value)));
   }
   const added = record.grants.filter(name => !previous.grants.includes(name));
   for (const name of added) {
     const capability = plugin.manifest.capabilities.find(c => c.name === name)!;
-    lines.push("Adds " + name + ": " + show(capability.reason));
+    lines.push(pluginTextLine("Adds " + name + ": " + show(capability.reason)));
   }
   for (const name of previous.grants) if (!record.grants.includes(name)) lines.push("Removes " + name);
   if (lines.length === 1) lines.push("No changes.");
@@ -181,7 +215,7 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
     }
     if (action === "list") {
       const plugins = listPlugins();
-      console.log(values.json ? json(plugins) : plugins.map(summary).join("\n") || "No plugins installed.");
+      console.log(values.json ? json(plugins) : plugins.map(plugin => pluginTextLine(summary(plugin))).join("\n") || "No plugins installed.");
       return;
     }
     if (!target) throw new StapleError("validation", usage);
@@ -191,14 +225,14 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
       const result = action === "add" ? await installPlugin(target, { confirm: plugin =>
         ask([details(plugin), "", trust, "Nothing runs until enabled."].join("\n"), "Install this plugin?") })
         : await removePlugin(target, { purgeState, confirm: plugin =>
-          ask("Remove " + summary(plugin) + " from this computer.\n" + remains, "Remove this plugin?") });
+          ask(pluginTextLine("Remove " + summary(plugin) + " from this computer.") + "\n" + remains, "Remove this plugin?") });
       if (values.json) { console.log(json(result)); return; }
       const label = "problem" in result.plugin ? show(result.plugin.id) : summary(result.plugin);
       switch (result.status) {
         case "declined": console.log("No changes made."); break;
-        case "unchanged": console.log(label + " is already installed."); break;
-        case "installed": console.log("Installed " + label + ". Nothing runs until enabled."); break;
-        case "removed": console.log("Removed " + label + ". " + remains); break;
+        case "unchanged": console.log(pluginTextLine(label + " is already installed.")); break;
+        case "installed": console.log(pluginTextLine("Installed " + label + ". Nothing runs until enabled.")); break;
+        case "removed": console.log(pluginTextLine("Removed " + label + ". " + remains)); break;
       }
       return;
     }
@@ -211,7 +245,7 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
     if (action === "info" || (action === "grants" && !policy)) {
       const plugin = inspectPlugin(target);
       if ("problem" in plugin) {
-        console.log(values.json ? json(plugin) : summary(plugin));
+        console.log(values.json ? json(plugin) : pluginTextLine(summary(plugin)));
         process.exitCode = 2;
         return;
       }
@@ -254,7 +288,7 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
         if (suggestions.length && values.yes)
           throw new ConsentRequired("validation", "Name each environment variable this plugin may read. " +
             "To accept its suggestion, run " + retryCommand(args, ...suggestions));
-        const lines = [details(plugin, record), "", "Enable " + show(target) + " " + where + "."];
+        const lines = [details(plugin, record), "", pluginTextLine("Enable " + show(target) + " " + where + ".").trimStart()];
         let question = "Enable this plugin?";
         if (record.scope === "workspace") {
           lines.push(access(record, true), ...credentials(preview));
