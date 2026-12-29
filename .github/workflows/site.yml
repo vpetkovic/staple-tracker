@@ -8,7 +8,9 @@ name: Site
 # from changing the public docs and /demo walkthrough before a stable release. The CLI gates live in ci.yml.
 on:
   pull_request:
-    # edited: a stacked PR retargeted to a new base gets checked again.
+    # edited: a stacked PR retargeted to a new base gets checked again. A title or
+    # description edit also sends it, and changes nothing the site is built from: such a
+    # run gets its own concurrency group, so it cancels no check, and its job is skipped.
     types: [opened, synchronize, reopened, edited]
     paths:
       - "site/**"
@@ -23,6 +25,7 @@ on:
       - "design/**"
       - "*.md"
       - ".github/workflows/site.yml"
+      - ".github/workflows/site-check.yml"
   push:
     branches: [master]
     paths:
@@ -36,6 +39,7 @@ on:
       - "design/**"
       - "*.md"
       - ".github/workflows/site.yml"
+      - ".github/workflows/site-check.yml"
   release:
     types: [published]
   # Deploys master on demand, e.g. after a Pages setting or a repository variable changes.
@@ -45,67 +49,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: site-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('push-{0}', github.run_id) || 'deploy' }}
+  group: site-${{ github.event.action == 'edited' && !github.event.changes.base && format('text-edit-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('push-{0}', github.run_id) || 'deploy' }}
   # A newer push supersedes a PR check; master checks and deploys finish in order.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The build check lives in its own workflow for the sake of its name. A run it is skipped
+  # in lists "Site check"; one that builds lists "Site check / Build check". So the skip of a
+  # text edit cannot hide an earlier failed or running check of the same commit.
   check:
-    name: Build check
-    if: github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/master')
-    runs-on: ubuntu-latest
-    steps:
-      # Full history: the docs pages show the date of their last commit.
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          # No job pushes, so the GitHub token is not left in .git/config.
-          persist-credentials: false
-
-      - name: Setup Node 22
-        uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: site/package-lock.json
-
-      - name: Install application dependencies for the guided demo
-        run: npm ci
-
-      - name: Install site dependencies
-        run: npm --prefix site ci
-
-      # Throws on a broken link, anchor or Markdown link.
-      - name: Build
-        env:
-          # Which landing page / serves (blend or bento); unset means blend.
-          LANDING_VARIANT: ${{ vars.LANDING_VARIANT }}
-        run: npm --prefix site run build
-
-      - name: Install Chromium for the static walkthrough check
-        run: npx playwright-core install --with-deps chromium
-
-      - name: Check landing and guided walkthrough on static hosting
-        run: npx tsx scripts/check-site-demo.ts
-
-      - name: Build under the GitHub Pages subpath
-        working-directory: site
-        env:
-          BASE_URL: /staple-tracker/
-        run: npx docusaurus build --out-dir /tmp/staple-site-subpath
-
-      - name: Check landing and walkthrough under the Pages subpath
-        env:
-          BASE_URL: /staple-tracker/
-          SITE_DEMO_BUILD_DIR: /tmp/staple-site-subpath
-        run: npx tsx scripts/check-site-demo.ts
-
-      # Checks site/wrangler.jsonc against the build output. Uploads nothing and
-      # needs no credentials.
-      - name: Validate the Worker config
-        working-directory: site
-        run: npx wrangler deploy --dry-run
+    name: Site check
+    if: (github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base)) || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/master')
+    uses: ./.github/workflows/site-check.yml
 
   pages-build:
     name: Build for GitHub Pages
