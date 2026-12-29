@@ -11,12 +11,12 @@ identify content and prove nothing about the publisher. Review the source,
 executable and requested access before enabling a plugin.
 
 See [Use a plugin](plugins.md) to install one or [Build a plugin](plugin-authoring.md)
-to start from the template. The [TypeScript helper](../examples/plugins/sdk/index.ts)
+to start from the template. The [TypeScript helper](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/sdk/index.ts)
 is optional. The wire format below works in any language.
 
 Start with this `staple-plugin.json` at the package root and a prebuilt
 `main.mjs` beside it. The command accepts a task reference and reads its title.
-The [complete session](../examples/plugins/protocol/session.jsonl) shows the
+The [complete session](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/protocol/session.jsonl) shows the
 eight lines exchanged by both processes, in order.
 
 ```json
@@ -43,7 +43,7 @@ eight lines exchanged by both processes, in order.
 
 ## Packages and compatibility
 
-The [manifest schema](../examples/plugins/protocol/manifest.schema.json)
+The [manifest schema](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/protocol/manifest.schema.json)
 describes required fields. All JSON is UTF-8. Use unique object keys, no
 `__proto__` and no undeclared fields. On manifest rejection the validation
 detail contains `problems`, an array of `{path, code, message}`. Paths start
@@ -84,7 +84,7 @@ at `$` and use dot-separated keys and zero-based indices.
 ## Contributions
 
 Supply at least one nonempty array in `contributes`. See the
-[manifest examples](../examples/plugins/protocol/fixtures/manifest.json)
+[manifest examples](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/protocol/fixtures/manifest.json)
 for a package offering all three types.
 
 | Array | Entry |
@@ -101,14 +101,16 @@ top-level `config` list. Providers use separate machine connections.
 
 ## Fields and values
 
-Use the same [flat field list](../examples/plugins/protocol/config.schema.json)
+Use the same [flat field list](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/protocol/config.schema.json)
 for configuration and command inputs. Each entry has a unique `key`, `label`
 and `type`. A key begins with an ASCII letter and continues with ASCII letters,
 digits, underscores or hyphens. Object prototype names and `prototype` are
 reserved. Optional properties are `description`, `placeholder`, `required`
 (default false) and `default` (a valid value of the declared type). Submit a
 JSON object keyed by field name. Missing fields take defaults first, then
-required fields must be present. Other missing values stay absent. Unknown
+required fields must be present. A default for a credential variable is a
+suggestion. It applies only after a person sees it, when enabling the plugin or in
+the connection form, and never through an update or another change. Other missing values stay absent. Unknown
 keys, nested values, references and implicit scalar conversions are refused.
 
 | Type | Additional constraints |
@@ -142,8 +144,8 @@ diagnostics. No batches. Requests contain `jsonrpc: "2.0"`, `id` (a nonempty
 string or safe integer), `method` and `params`. Echo the ID in a response
 with either `result` or `error`. Use a null ID only for errors without a
 known request. The caller correlates the response with the pending method.
-See the [message schema](../examples/plugins/protocol/messages.schema.json)
-and [wire examples](../examples/plugins/protocol/fixtures/messages.json).
+See the [message schema](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/protocol/messages.schema.json)
+and [wire examples](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/protocol/fixtures/messages.json).
 
 Exit promptly on stdin EOF, even during a request. Shut down any children
 you started. A host killed abruptly may have no chance to send `shutdown`.
@@ -229,7 +231,7 @@ current revision to replace. On a revision conflict, reread before retrying.
 
 ## Event catalog 1
 
-Each [event](../examples/plugins/protocol/events.schema.json) carries
+Each [event](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/protocol/events.schema.json) carries
 `version: 1`, `name`, `key`, `issueId`, `identifier`, `title`, `status`,
 `category`, nullable `actor`, UTC `createdAt` and boolean `resolvesConflict`.
 Statuses are workspace IDs. Categories are `unstarted`, `ready`, `active`,
@@ -294,7 +296,7 @@ control characters. The [Staple error](errors.md) mappings are as follows.
 
 Text limits use UTF-16 code units. Byte limits use UTF-8. JSON Schemas describe
 structure. Also apply the semantic rules above, including uniqueness, source,
-range, host and credential checks. The [preflight cases](../examples/plugins/protocol/fixtures/preflight.json)
+range, host and credential checks. The [preflight cases](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/protocol/fixtures/preflight.json)
 assume a GitHub source, Linux, Node 22.5.0 and API 1.0. Each fixture has
 `name`, `input` and a boolean `expect`. A string in the preflight file is raw
 JSON to parse.

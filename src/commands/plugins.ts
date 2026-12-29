@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { confirm, isInteractive } from "../onboarding/prompts.js";
-import { changeActivation, type Activation, type ActivationPreview } from "../core/plugins/activation.js";
+import { changeActivation, environmentNames, type Activation, type ActivationPreview } from "../core/plugins/activation.js";
 import type { ConfigValues } from "../core/plugins/config-schema.js";
 import { parsePluginJson } from "../core/plugins/manifest.js";
 import type { WorkspaceStore } from "../core/store.js";
@@ -112,6 +112,12 @@ function configInput(file: string | undefined): ConfigValues | undefined {
 function access(record: Activation, before: boolean): string {
   if (record.scope !== "workspace") return "";
   return (before ? "Will grant: " : "Granted access: ") + (record.grants.join(", ") || "none");
+}
+
+/** What the plugin will find in its environment, by name. */
+function credentials({ plugin, record }: ActivationPreview): string[] {
+  const names = environmentNames(plugin.manifest.config ?? [], record.config);
+  return names.length ? ["Will read from your environment: " + names.map(show).join(", ")] : [];
 }
 
 function changes({ plugin, record, previous }: ActivationPreview, where: string) {
@@ -244,16 +250,20 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
         if (requests && values.yes && !policy)
           throw new ConsentRequired("validation", "Choose --grant <name> for each grant, --grant-requested or --no-grants. " +
             "To grant the requested access, run " + retryCommand(args, "--grant-requested"));
+        const suggestions = preview.suggested.flatMap(key => ["--set", key + "=" + record.config[key]]);
+        if (suggestions.length && values.yes)
+          throw new ConsentRequired("validation", "Name each environment variable this plugin may read. " +
+            "To accept its suggestion, run " + retryCommand(args, ...suggestions));
         const lines = [details(plugin, record), "", "Enable " + show(target) + " " + where + "."];
         let question = "Enable this plugin?";
         if (record.scope === "workspace") {
-          lines.push(access(record, true));
+          lines.push(access(record, true), ...credentials(preview));
           if (requests) question = !record.grants.length ? "Enable this plugin without granting access?"
             : values.grant ? "Enable this plugin and grant " + record.grants.join(", ") + "?"
             : "Enable this plugin and grant the access above?";
         }
         lines.push("", trust);
-        return ask(lines.join("\n"), question, ...(requests && proposeRequested ? ["--grant-requested"] : []));
+        return ask(lines.join("\n"), question, ...(requests && proposeRequested ? ["--grant-requested"] : []), ...suggestions);
       },
     });
     const status = !changed ? "declined" : action === "enable" ? "enabled" : action === "grants" ? "grants updated" : "configured";

@@ -45,7 +45,7 @@ staple plugins run example.release-notes draft '{}' --ws demo
 ```
 
 Look for a draft with up to 20 titles or the line `- Nothing finished yet`.
-In [plugin.mjs](../examples/plugins/template/plugin.mjs), the handler calls
+In [plugin.mjs](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/template/plugin.mjs), the handler calls
 `task.list` with `categories: ["done"]`. Without that filter the host returns
 open tasks. The handler returns an object with an `output` field.
 
@@ -63,7 +63,7 @@ staple plugins run example.release-notes draft '{}' --ws demo
 ## Make it yours
 
 Choose a permanent `publisher.name` ID before distributing your plugin.
-Edit [staple-plugin.json](../examples/plugins/template/staple-plugin.json).
+Edit [staple-plugin.json](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/template/staple-plugin.json).
 Use `manifestVersion: 1`, a semantic release version and `api.min` of
 `"1.0"`. The host and plugin agree on a protocol version at startup. Set
 a higher minimum only when the plugin requires newer features.
@@ -73,11 +73,11 @@ each host method and its reason in `capabilities`. A declaration requests
 access. The user decides which methods to grant. Read commands cannot write.
 Await calls inside the handler and pass its abort signal to network requests.
 
-The [optional TypeScript helper](../examples/plugins/sdk/index.ts) reads
+The [optional TypeScript helper](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/sdk/index.ts) reads
 lines, handles startup and shutdown, and ties host calls to the current
 invocation. Copy it into your own build or use any language that can
 speak the [stdio protocol](plugin-reference.md). The
-[example session](../examples/plugins/protocol/session.jsonl) shows both
+[example session](https://github.com/vpetkovic/staple-tracker/blob/master/examples/plugins/protocol/session.jsonl) shows both
 sides without a helper.
 
 ## Ask for configuration
@@ -85,7 +85,9 @@ sides without a helper.
 Use a flat list of fields for command `input`, workspace `config` or a
 provider's connection `config`. Give each field a key, label and type.
 Choose `string`, `number`, `boolean`, `enum` or `envVar`. Supply defaults
-or mark required fields. For a credential, ask for a variable name.
+or mark required fields. For a credential, ask for a variable name. A default
+there is only a suggestion: your plugin gets the variable once a person names or
+confirms it, and an update never adds one by itself.
 
 ```json
 { "key": "token", "label": "Webhook token variable", "type": "envVar", "required": true }

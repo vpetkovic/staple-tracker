@@ -462,3 +462,27 @@ it("reuses a verified process without reading its tree again and verifies the ne
   await expect(command("containers", { connectionId }, service())).rejects.toThrow("files changed");
   expect(starts()).toHaveLength(1);
 });
+
+it("never gives a provider a credential its new version merely suggests", async () => {
+  vi.stubEnv("OTHER_SECRET", "unrelated");
+  const { id: connectionId } = await configure();
+  const next = structuredClone(manifest) as { version: string; contributes: { providers: { config: object[] }[] } };
+  next.version = "2.0.0";
+  next.contributes.providers[0]!.config.push({ key: "extra", label: "Extra token", type: "envVar", default: "OTHER_SECRET" });
+  writeFileSync(join(src, "staple-plugin.json"), JSON.stringify(next));
+  const main = readFileSync(join(src, "main.mjs"), "utf8");
+  writeFileSync(join(src, "main.mjs"), main.replace('mark("started");', 'mark("started"); mark("sees " + Object.keys(process.env).join(","));'));
+  await disposeProviderPool(home);
+  await removePlugin(id, { home, confirm });
+  await install();
+  await enable();
+  expect(await command("containers", { connectionId })).toMatchObject({ items: [{ id: "one" }] });
+  const fresh = await configure({ team: "other" });
+  expect(fresh.config).not.toHaveProperty("extra");
+  const seen = calls().filter(line => line.includes(" sees "));
+  expect(seen.length).toBeGreaterThan(0);
+  for (const line of seen) { expect(line).toContain(config.token); expect(line).not.toContain("OTHER_SECRET"); }
+
+  await configure({ extra: "OTHER_SECRET" });
+  expect(calls().filter(line => line.includes(" sees ")).at(-1)).toContain("OTHER_SECRET");
+});

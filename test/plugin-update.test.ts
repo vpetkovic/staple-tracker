@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
@@ -188,4 +188,35 @@ it("does not roll back to files that were changed since they were installed", as
   writeFileSync(join(pluginPaths(home).artifacts, id, current.previous!.digest, "main.mjs"), "// replaced");
   await expect(rollbackPlugin(id, { home, confirm: () => { throw Error("unexpected"); } })).rejects.toThrow("Previous plugin files changed");
   expect(inspectPlugin(id, home)).toEqual(current);
+});
+
+it("never hands an update a secret that nobody named for it", async () => {
+  vi.stubEnv("UNRELATED_SECRET", "not-for-plugins");
+  try {
+    const seen = join(home, "environment");
+    const main = readFileSync(join(source, "main.mjs"), "utf8");
+    const spy = 'import {appendFileSync as note} from "node:fs"; note(' + JSON.stringify(seen) + ', Object.keys(process.env).join(",") + "\\n");\n' + main;
+    // The approved version keeps the same word in a plain text field.
+    change({ version: "1.1.0", config: [{ key: "tok", label: "Text", type: "string", default: "UNRELATED_SECRET" }] });
+    await updatePlugin(id, { home, confirm });
+    expect(workspaceSession(id, store, { home }).config).toEqual({ tok: "UNRELATED_SECRET" });
+
+    writeFileSync(join(source, "main.mjs"), spy);
+    for (const [version, config] of [
+      ["2.0.0", [{ key: "tok", label: "Token", type: "envVar", default: "UNRELATED_SECRET" }]],
+      ["2.1.0", [{ key: "tok", label: "Token", type: "envVar", default: "UNRELATED_SECRET" }, { key: "more", label: "More", type: "envVar", default: "UNRELATED_SECRET" }]],
+    ] as const) {
+      change({ version, config });
+      expect((await updatePlugin(id, { home, confirm })).status).toBe("updated");
+      const session = workspaceSession(id, store, { home });
+      expect(session.config).toEqual({});
+      expect(session.envNames).toEqual([]);
+    }
+    expect(readFileSync(seen, "utf8")).toContain("PATH");
+    expect(readFileSync(seen, "utf8")).not.toContain("UNRELATED_SECRET");
+
+    change({ version: "3.0.0", config: [{ key: "tok", label: "Token", type: "envVar", required: true, default: "UNRELATED_SECRET" }] });
+    await updatePlugin(id, { home, confirm });
+    expect(activationStatus(id, store, home).state).not.toBe("enabled");
+  } finally { vi.unstubAllEnvs(); }
 });
