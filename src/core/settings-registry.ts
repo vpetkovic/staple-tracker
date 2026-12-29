@@ -46,6 +46,7 @@
 import { FOLLOW_UP_PICKUPS, FOLLOW_UP_RUN_CAP_MAX, FOLLOW_UP_RUN_POLICIES } from "./follow-ups.js";
 import { StapleError, VOCABULARY_ID_PATTERN, DEFAULT_ISSUE_KIND } from "./types.js";
 import { kindAppearanceMapProblem, type KindAppearanceMap } from "./kind-appearance.js";
+import { PLUGIN_MAPPING_SETTING, pluginMappingProblem } from "./plugins/provider-mapping.js";
 import { mappingProblem } from "./integrations/mapping-format.js";
 import { DEFAULT_DISCOVERY_PATHS, discoveryPathsProblem } from "./plan-discovery-paths.js";
 import { COST_MODEL_KEYS, DEFAULT_COST_MODEL, costModelPartProblem, type CostModelPart } from "./analytics/cost-model.js";
@@ -378,6 +379,12 @@ const definitions: SettingDefinition[] = [
     schema: { type: "string", validate: mappingProblem, patternHint: "a JSON list of mapped repositories, teams, projects, spaces, lists or boards" },
     default: "", version: 1, sensitivity: "normal",
     ui: { label: "Mapped sources", description: "The GitHub repositories, Linear teams or projects, Azure DevOps projects, ClickUp spaces or lists, monday.com boards and Jira projects this workspace searches and links. Shared with the workspace; each machine reads them through its own connections.", control: "text", order: 5 },
+  },
+  {
+    key: PLUGIN_MAPPING_SETTING, category: "integrations", scope: "workspace",
+    schema: { type: "string", validate: pluginMappingProblem, quiet: true, patternHint: "a JSON list of mapped plugin containers" },
+    default: "[]", version: 1, sensitivity: "normal",
+    ui: { label: "Mapped plugin sources", description: "Plugin container names and links sync with this workspace. Connections and credentials stay on this computer.", control: "text", order: 6 },
   },
   {
     key: "kinds.default",
