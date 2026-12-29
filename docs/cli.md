@@ -921,6 +921,15 @@ mode at a time. Add `--json` for machine-readable results.
 | `staple run hook bind --provider claude` | Bind the session to a live run. Supply `--run` to choose a run. |
 | `staple run hook unbind --run <run-id>` | Remove a run’s bindings without stopping it. |
 
+## Local workspace backups
+
+[Back up a workspace to a file](workspace-backup.md) offline. Both commands are for people only.
+
+| Command | What it does |
+|---|---|
+| `staple backup export <file> [--force]` | Save the workspace and local attachment bytes to one private SQLite file. Use `--force` to replace an existing file outside Staple’s home and workspace data folders. |
+| `staple backup restore <file> [--into <dir>] [--yes]` | Preview and exit 2. Add `--yes` to save a safety copy and replace a disconnected workspace, or use `--into` for a folder without a workspace database. Readers can stay open. Local sync state resets. |
+
 ## Cloud sync
 
 Guide: [Cloud sync](cloud-sync.md). Off until you connect.
