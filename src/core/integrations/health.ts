@@ -1,5 +1,6 @@
 import { StapleError } from "../types.js";
 import type { ConnectionHealth, ConnectionHealthSnapshot, ConnectionState } from "./contracts.js";
+import type { PluginProviderConnection } from "../plugins/provider-connections.js";
 import type { ProviderConnection } from "./connections.js";
 
 /** Server-owned polling cadence. One GitHub probe is `gh --version` plus one GET /user. */
@@ -9,7 +10,7 @@ export const HEALTH_FORCE_FLOOR_MS = 5_000;
 
 /** Codes a live read can fail with that describe the connection rather than the resource read. */
 const CONNECTION_FAILURES = new Set(["auth", "forbidden", "offline", "rate_limited"]);
-const CONNECTION_REASONS = new Set(["missing_cli", "unsupported_version", "account_mismatch"]);
+const CONNECTION_REASONS = new Set(["missing_cli", "unsupported_version", "account_mismatch", "plugin_unavailable"]);
 
 export function isConnectionFailure(error: unknown): error is StapleError {
   return error instanceof StapleError
@@ -32,7 +33,12 @@ export function healthFromError(error: StapleError): Exclude<ConnectionHealth, {
   };
 }
 
-function action(connection: ProviderConnection, state: ConnectionState, health: ConnectionHealth): string | null {
+function action(connection: ProviderConnection | PluginProviderConnection, state: ConnectionState, health: ConnectionHealth): string | null {
+  if ("pluginId" in connection) {
+    if (state === "ready") return null;
+    if (state === "rate_limited") return "Wait for the provider rate limit to reset, then check again.";
+    return "Run staple plugins info " + connection.pluginId + ".";
+  }
   const login = "identity" in health ? health.identity?.login : undefined;
   if (connection.providerId === "github") {
     const host = connection.host;
@@ -103,12 +109,12 @@ function action(connection: ProviderConnection, state: ConnectionState, health: 
   }
 }
 
-export function snapshot(connection: ProviderConnection, health: ConnectionHealth, checkedAt: Date): ConnectionHealthSnapshot {
+export function snapshot(connection: ProviderConnection | PluginProviderConnection, health: ConnectionHealth, checkedAt: Date, command?: string): ConnectionHealthSnapshot {
   return {
     connectionId: connection.id,
     state: health.state,
     message: health.state === "ready" ? null : health.message,
-    action: action(connection, health.state, health),
+    action: command ?? action(connection, health.state, health),
     identity: health.identity ?? null,
     checkedAt: checkedAt.toISOString(),
     retryAfterSeconds: health.state === "rate_limited" ? health.retryAfterSeconds ?? null : null,

@@ -89,18 +89,18 @@ async function httpEnvelope(init?: RequestInit): Promise<{ status: number; body:
 }
 
 /** The setting as each surface answers it, read fresh — no caching between doors. */
-async function readEverywhere(): Promise<Record<"cli" | "mcp" | "http" | "ui", SettingView>> {
-  const fromCli = await cli("settings", "get", KEY, "--ws", WS, "--json");
+async function readEverywhere(key = KEY): Promise<Record<"cli" | "mcp" | "http" | "ui", SettingView>> {
+  const fromCli = await cli("settings", "get", key, "--ws", WS, "--json");
   expect(fromCli.status, fromCli.stderr).toBe(0);
-  const fromMcp = toolPayload(await mcp.call("get_setting", { key: KEY, ws: WS })) as SettingView;
+  const fromMcp = toolPayload(await mcp.call("get_setting", { key, ws: WS })) as SettingView;
   const served = await httpEnvelope();
   expect(served.status).toBe(200);
   return {
     cli: JSON.parse(fromCli.stdout) as SettingView,
     mcp: fromMcp,
-    http: served.body.values[KEY] as SettingView,
+    http: served.body.values[key] as SettingView,
     // The UI never restates a definition: its accessor runs over the served envelope.
-    ui: settingValueIn(served.body, KEY) as SettingView,
+    ui: settingValueIn(served.body, key) as SettingView,
   };
 }
 
@@ -174,6 +174,7 @@ describe("the queue policy is the same object on every surface", () => {
     expect(listed.stdout.trim().split("\n")).toEqual([
       "integrations.repositories =   (default)",
       "integrations.mapping =   (default)",
+      "integrations.pluginMapping = []  (default)",
       "kinds.default = task  (default)",
       // R5a's glyph map is structured, so the line prints it as JSON.
       "kinds.appearance = {}  (default)",
@@ -269,4 +270,12 @@ it("reserves follow-up overrides for a person and exposes their decision to agen
   expect(settingValueIn(written.body, key)).toEqual(view);
   expect(toolPayload(await mcp.call("get_setting", { key, ws: WS }))).toEqual(view);
   expect(JSON.parse((await cli("settings", "get", key, "--ws", WS, "--json")).stdout)).toEqual(view);
+});
+
+it("returns the same plugin mapping with unfamiliar entries on all four surfaces", async () => {
+  const key = "integrations.pluginMapping";
+  const value = '[{ "future": true },null]';
+  const written = await cli("settings", "set", key, value, "--ws", WS, "--json");
+  expect(written.status, written.stderr).toBe(0);
+  expectAllEqual(await readEverywhere(key), { key, scope: "workspace", value, source: "workspace", version: 1 });
 });

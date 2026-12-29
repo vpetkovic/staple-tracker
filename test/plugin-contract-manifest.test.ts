@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { StapleError } from "../src/core/types.js";
 import { pluginIdSchema, providerId, providerIdSchema, pluginDocumentKey } from "../src/core/plugins/ids.js";
-import { parseConfigSchema, validateConfig } from "../src/core/plugins/config-schema.js";
+import { describeProblems, fieldProblems, parseConfigSchema, validateConfig } from "../src/core/plugins/config-schema.js";
 import { parseManifest } from "../src/core/plugins/manifest.js";
 import { checkCompatibility } from "../src/core/plugins/compatibility.js";
 
@@ -132,4 +132,20 @@ it("refuses text that could redraw or reorder a consent prompt, and keeps ordina
     expect(() => parse({ capabilities: [{ name: "task.read", reason: bad }] }), JSON.stringify(bad)).toThrow();
   }
   for (const good of ["Büro Tools", "工具", "👩‍💻 Tools"]) expect(parse({ name: good }).name).toBe(good);
+});
+it("names each wrong field in a sentence and never repeats what was typed", () => {
+  const fields = parseConfigSchema([
+    { key: "token", type: "envVar", label: "Token", required: true }, { key: "limit", type: "number", label: "Limit", integer: true, min: 1, max: 50 },
+    { key: "site", type: "string", label: "Site", format: "host" }, { key: "mode", type: "enum", label: "Mode", options: [{ value: "a", label: "A" }, { value: "b", label: "B" }] },
+    { key: "ref", type: "string", label: "Ticket", required: true }, { key: "on", type: "boolean", label: "On", default: true },
+  ]);
+  const typed = { token: "hunter2 secret", limit: 99, site: "https://x/y", mode: "c", on: "yes", extra: 1, ["bad key"]: 2 };
+  const problems = fieldProblems(fields, typed);
+  expect(Object.fromEntries(problems.map(p => [p.field, p.message]))).toEqual({
+    extra: "is not one of the fields.", token: "must be the name of an environment variable, not the secret itself.",
+    limit: "must be a whole number from 1 to 50.", site: "must be a host name, like example.com.", mode: "must be one of a, b.",
+    ref: "is required.", on: "must be true or false.",
+  });
+  expect(describeProblems(problems)).not.toMatch(/hunter2|https:\/\/x|99|bad key/);
+  expect(fieldProblems(fields, { token: "MY_TOKEN", ref: "DEMO-1" })).toEqual([]);
 });

@@ -97,6 +97,9 @@ staple statuses add needs_qa --category review --after in_review
 staple kinds add milestone --label Milestone      # turns milestones on
 ```
 
+`staple settings get integrations.pluginMapping` shows the shared list of plugin
+containers. Built-in providers keep their own list in `integrations.mapping`.
+
 What each setting does is in [Configuration](configuration.md). A command that belongs to
 a Labs experiment that is off is refused with `feature_off` (exit 22), naming the
 `staple labs on` command a person runs ([Errors and exit codes](errors.md)).

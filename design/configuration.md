@@ -62,6 +62,7 @@ These are every registered setting today (`SETTING_DEFINITIONS`):
 | `machine.navigation` | global | empty, or page ids with one `/` between the two groups; an unknown id is kept | empty (the default order) | `staple config set navigation <value>`, or Settings → Navigation ([web-ui.md](web-ui.md#the-order-of-the-pages)) |
 | `machine.openScope` | global | `all`, `workspace` | `all` | `staple config set openScope <value>` (hidden in Settings: it decides what the next `staple open` serves) |
 | `integrations.mapping` | workspace | a JSON list of mapped repositories, teams, projects, spaces, lists or boards | empty | `staple integrations map`, or Settings → Integrations |
+| `integrations.pluginMapping` | workspace | a JSON list of plugin containers, up to 64 including unreadable entries | `[]` | plugin mapping edits preserve entries this build cannot read |
 | `integrations.repositories` | workspace | the older comma-separated mapping, read when `integrations.mapping` is empty | empty | nothing new writes it |
 | `kinds.default` | workspace | a configured kind id | `task` | `staple settings set kinds.default <kind>` |
 | `kinds.appearance` | workspace | a map of kind id to glyph (below) | `{}` | the web Settings → Task types; a map cannot be typed at `settings set` or sent through `set_setting` |
