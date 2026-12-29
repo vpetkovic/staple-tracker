@@ -30,7 +30,7 @@ export interface AtomicWriteOptions {
 }
 
 /** fsync a directory so a rename survives a crash. Not supported everywhere; best effort. */
-function syncDirectory(dir: string): void {
+export function syncDirectory(dir: string): void {
   let fd: number | undefined;
   try {
     fd = openSync(dir, "r");

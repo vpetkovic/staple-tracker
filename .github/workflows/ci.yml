@@ -18,14 +18,45 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# The jobs below run in parallel and none waits on another, except the last one,
-# which only collects their results. A run takes as long as its slowest job.
+# The jobs below run in parallel and none waits on another, except on the short lookup
+# before them and the last one, which only collects their results. A run takes as long as
+# its slowest job.
 jobs:
+  # A pull request merged while up to date puts on master the very files its last green run
+  # tested. That run left an artifact named after their git tree (in `gates`), so master's
+  # test jobs are skipped when one exists. `build` still runs on every master commit.
+  tested:
+    name: Look for a green run of the same files
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      already: ${{ steps.lookup.outputs.already }}
+    steps:
+      # Only a run of this repository's own branches counts: a fork's run executes the fork's
+      # copy of this file. Anything that goes wrong here means "not tested".
+      - name: Look up the tree
+        id: lookup
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ github.event.head_commit.tree_id }}
+        run: |
+          found="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-tree-$TREE" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id) | .workflow_run.id] | first // empty')" || found=""
+          if [ -n "$TREE" ] && [ -n "$found" ]; then
+            echo "Tree $TREE passed in run $found."
+            echo "already=true" >> "$GITHUB_OUTPUT"
+          fi
+
   # Pure Node / CLI / store / cloud / plan tests (exact complement of the `browser` lane,
   # partitioned dynamically in test/setup/shard-sequencer.ts). These shards never install
   # Chromium and never build the Vite UI bundle or packaged payload, so tests start seconds
   # after checkout.
   unit:
+    needs: tested
+    if: needs.tested.outputs.already != 'true'
     name: Unit tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     strategy:
@@ -57,6 +88,8 @@ jobs:
   # and suites calling testPackageDir()). Only this lane installs Chromium headless shell and
   # builds the UI/views/package payload in globalSetup.
   browser:
+    needs: tested
+    if: needs.tested.outputs.already != 'true'
     name: Browser & package tests (shard ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     strategy:
@@ -102,6 +135,8 @@ jobs:
         run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm test -- --shard=${{ matrix.shard }}/3
 
   windows:
+    needs: tested
+    if: needs.tested.outputs.already != 'true'
     name: Windows launcher restart and runtime pruning
     runs-on: windows-latest
     steps:
@@ -122,6 +157,8 @@ jobs:
   # worker/ is a separate package on its own vitest. Its sources import from the
   # root src/, so the root dependencies are installed too.
   worker:
+    needs: tested
+    if: needs.tested.outputs.already != 'true'
     name: Worker tests
     runs-on: ubuntu-latest
     steps:
@@ -183,11 +220,11 @@ jobs:
   # The check name everything used to run under, kept so it still means "all of CI
   # passed". It runs even when a job above failed or was cancelled (always()), and
   # fails unless every one of them succeeded; a skipped job would otherwise read as
-  # a pass.
+  # a pass. The one skip it accepts is the test jobs of files that already passed.
   gates:
     name: Gates + clean-machine drill
     runs-on: ubuntu-latest
-    needs: [unit, browser, worker, build, windows]
+    needs: [tested, unit, browser, worker, build, windows]
     if: always()
     steps:
       - name: Every job passed
@@ -195,4 +232,30 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+          echo "$RESULTS" | jq -e '
+            (.tested.outputs.already == "true") as $reused
+            | .tested.result == "success" and .build.result == "success"
+              and all(.unit, .browser, .worker, .windows; .result == "success" or ($reused and .result == "skipped"))
+          ' > /dev/null
+
+      # The files this run tested: for a pull request, its merge into the base branch.
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Name the tested tree
+        id: tree
+        if: github.event_name == 'pull_request'
+        run: |
+          git rev-parse 'HEAD^{tree}' | tee tested-tree.txt
+          echo "id=$(cat tested-tree.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Record it for master
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-tree-${{ steps.tree.outputs.id }}
+          path: tested-tree.txt
+          retention-days: 14
