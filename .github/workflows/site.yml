@@ -8,7 +8,9 @@ name: Site
 # from changing the public docs and /demo walkthrough before a stable release. The CLI gates live in ci.yml.
 on:
   pull_request:
-    # edited: a stacked PR retargeted to a new base gets checked again.
+    # edited: a stacked PR retargeted to a new base gets checked again. A title or
+    # description edit also sends it, and changes nothing the site is built from: such a
+    # run gets its own concurrency group, so it cancels no check, and its job is skipped.
     types: [opened, synchronize, reopened, edited]
     paths:
       - "site/**"
@@ -45,14 +47,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: site-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('push-{0}', github.run_id) || 'deploy' }}
+  group: site-${{ github.event.action == 'edited' && !github.event.changes.base && format('text-edit-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('push-{0}', github.run_id) || 'deploy' }}
   # A newer push supersedes a PR check; master checks and deploys finish in order.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
-    name: Build check
-    if: github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/master')
+    # A skipped job is still listed on the pull request. Under the same name it would hide
+    # an earlier failed or running check of this commit.
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'Text edit, nothing to build' || 'Build check' }}
+    if: (github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base)) || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/master')
     runs-on: ubuntu-latest
     steps:
       # Full history: the docs pages show the date of their last commit.
