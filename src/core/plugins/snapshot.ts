@@ -6,6 +6,7 @@ import { writeFileAtomic } from "../../config/atomic.js";
 import { acquireFileLock, waitForFileLock } from "../file-lock.js";
 import { StapleError } from "../types.js";
 import { pluginDirectory, protectPluginTree, readPluginRecord, writePluginRecord, type PluginRecord } from "./inventory.js";
+import { pluginIdSchema } from "./ids.js";
 import { PLUGIN_LIMITS } from "./limits.js";
 import { parsePluginJson } from "./manifest.js";
 import type { PluginPaths } from "./paths.js";
@@ -151,4 +152,48 @@ export function switchPlugin(paths: PluginPaths, before: PluginRecord, next: Plu
     onStep?.("committed");
   } finally { recover(paths, id); }
   return saved;
+}
+
+// The snapshot filename authenticates the complete saved text, including
+// workspace keys. A home move must change both references to a renamed file.
+export function* movedSnapshots(paths: PluginPaths, keyFor: (key: string) => string) {
+  if (!pluginDirectory(paths, paths.snapshots)) return;
+  for (const id of readdirSync(paths.snapshots)) {
+    const folder = join(paths.snapshots, id);
+    if (!pluginIdSchema.safeParse(id).success || !pluginDirectory(paths, folder)) continue;
+    const names = new Map<string, string>();
+    for (const version of readdirSync(folder)) {
+      const root = join(folder, version);
+      if (!digest.safeParse(version).success || !pluginDirectory(paths, root)) continue;
+      for (const file of readdirSync(root)) {
+        if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
+        const path = join(root, file);
+        const name = file.slice(0, -5);
+        const original = read(path, Number.MAX_SAFE_INTEGER);
+        if (hash(original) !== name) throw invalid();
+        const data = snapshot.safeParse(parsePluginJson(original));
+        if (!data.success) continue; // Retain unknown formats byte for byte.
+        if (data.data.id !== id || data.data.digest !== version) throw invalid();
+        let changed = false;
+        for (const entry of data.data.files) {
+          const key = keyFor(entry.key);
+          if (key !== entry.key) { entry.key = key; changed = true; }
+        }
+        if (!changed) continue;
+        const text = JSON.stringify(data.data) + "\n";
+        const next = hash(text);
+        names.set(name, next);
+        yield { path, name: next + ".json", text };
+      }
+    }
+    if (!names.size) continue;
+    for (const [dir, name, field] of [[paths.installed, id + ".json", "snapshot"], [folder, "pending.json", "backup"]] as const) {
+      const path = join(dir, name);
+      if (!lstatSync(path, { throwIfNoEntry: false })) continue;
+      const raw = read(path);
+      const record = parsePluginJson(raw) as Record<string, string>;
+      const next = names.get(record[field] ?? "");
+      if (next) yield { path, name, text: JSON.stringify({ ...record, [field]: next }) + (raw.endsWith("\n") ? "\n" : "") };
+    }
+  }
 }

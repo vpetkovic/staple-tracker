@@ -18,9 +18,10 @@
  *    repair, which A7 owns; rewriting paths here would collide with it. The
  *    move reports the count so the user is not left to discover it.
  */
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { verifyPluginHomeMove } from "../install/plugin-home-move.js";
+import { removePluginTree } from "../core/plugins/inventory.js";
 import { openSqlite } from "../core/sqlite.js";
 import { StapleError } from "../core/types.js";
 import { assertUsableHome, bootstrapLocatorPath, writeBootstrapLocator } from "./locator.js";
@@ -182,7 +183,8 @@ export function moveHome(options: { from: string; to: string; locatorPath?: stri
   } catch (error) {
     // Nothing has pointed at the new home yet — the locator is still the old
     // one — so removing a destination we created leaves no trace of the attempt.
-    if (createdDestination) rmSync(to, { recursive: true, force: true });
+    if (createdDestination) removePluginTree(to);
+    else for (const name of inventory) removePluginTree(join(to, name));
     throw error;
   }
 
