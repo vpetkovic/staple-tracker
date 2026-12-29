@@ -13,11 +13,14 @@ and run it locally without a Staple account.
 
 ## Make your first draft
 
-From the [examples folder](https://github.com/vpetkovic/staple-tracker/tree/master/examples/plugins),
-copy just `template` and `sdk` into an empty folder as siblings. Start in
-that folder. No package install is needed.
+You need two folders from the
+[examples](https://github.com/vpetkovic/staple-tracker/tree/master/examples/plugins),
+`template` and `sdk`, side by side. In an empty folder, fetch the repository
+once and copy them out. No package install is needed.
 
 ```sh
+git clone --depth 1 https://github.com/vpetkovic/staple-tracker source
+cp -r source/examples/plugins/template source/examples/plugins/sdk .
 cd template
 node ../sdk/build.mjs
 node --test
