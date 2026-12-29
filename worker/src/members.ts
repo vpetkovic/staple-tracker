@@ -28,6 +28,7 @@ import { SyncError, json } from "./errors.js";
 import { assertJoinRateLimit, readJson } from "./http.js";
 import { capabilities } from "./limits.js";
 import { log, tokenFingerprint } from "./log.js";
+import type { SqlStatement } from "./ports.js";
 
 /** How long a join request lives, and how long an approved one stays collectable. */
 export const JOIN_REQUEST_TTL_MS = 10 * 60 * 1000;
@@ -540,7 +541,7 @@ export async function approveJoinRequest(
   }
 
   const now = Date.now();
-  const statements: D1PreparedStatement[] = [];
+  const statements: SqlStatement[] = [];
   if (isNew) {
     statements.push(
       env.DB.prepare(

@@ -3,6 +3,8 @@
  * binding resolved at runtime and `PLAN` is a plain string.
  */
 
+import type { SqlDatabase } from "./ports.js";
+
 export type Plan = "free" | "paid";
 
 /**
@@ -19,7 +21,7 @@ export interface RateLimiter {
 }
 
 export interface Env {
-  DB: D1Database;
+  DB: SqlDatabase;
 
   /**
    * Selects the advertised batch ceiling. `free` (the default) advertises 25

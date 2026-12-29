@@ -108,6 +108,7 @@ import {
   revisionSlot,
 } from "./fold-revisions.js";
 import { countEscapes, parseWork, runWork, serveWork, writeWork } from "./fold-work.js";
+import type { SqlStatement } from "./ports.js";
 import {
   FOLD_STEP_BYTES,
   FOLD_STEP_OPS,
@@ -345,7 +346,7 @@ async function foldRun(
   const sizes = new Map<string, { size: number; escapes: number }>();
   const aliases: Array<{ doc: string; rev: number; key: string }> = [];
   if (base.seq > 0 && (limits !== null || slots.size > 0)) {
-    const statements: D1PreparedStatement[] = [];
+    const statements: SqlStatement[] = [];
     if (limits !== null) {
       statements.push(
         env.DB.prepare(
@@ -432,7 +433,7 @@ async function foldRun(
     for (const doc of runsFrom.keys()) placer.absorbRuns(doc, Number.NEGATIVE_INFINITY, RUNS_READ, []);
     for (const request of candidates.values()) placer.absorbCandidates(request, CANDIDATES_READ, []);
   } else {
-    const statements: D1PreparedStatement[] = [
+    const statements: SqlStatement[] = [
       env.DB.prepare(
         `SELECT ${VERSION_COLUMNS}
            FROM json_each(?4) k
@@ -552,7 +553,7 @@ function runsStatement(
   at: number,
   requests: ReadonlyArray<readonly [string, number]>,
   limit: number,
-): D1PreparedStatement {
+): SqlStatement {
   return env.DB.prepare(
     `WITH req AS (SELECT key AS i, json_extract(value, '$[0]') AS doc, json_extract(value, '$[1]') AS start FROM json_each(?4)),
           held AS (SELECT DISTINCT req.i, v.rev
@@ -596,7 +597,7 @@ function candidatesStatement(
   at: number,
   requests: readonly CandidateRequest[],
   limit: number,
-): D1PreparedStatement {
+): SqlStatement {
   return env.DB.prepare(
     `WITH req AS (SELECT key AS i, json_extract(value, '$[0]') AS doc, json_extract(value, '$[1]') AS floor,
                          json_extract(value, '$[2]') AS body, json_extract(value, '$[3]') AS author,
@@ -821,8 +822,8 @@ function writeVersions(
   fold: ReadonlyMap<string, FoldedEntity>,
   changed: ReadonlyMap<string, number>,
   keyOf: (body: unknown) => string | null = bodyKey,
-): D1PreparedStatement[] {
-  const statements: D1PreparedStatement[] = [];
+): SqlStatement[] {
+  const statements: SqlStatement[] = [];
   let packed: string[] = [];
   let bytes = 0;
   const flush = () => {
