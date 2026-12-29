@@ -556,6 +556,19 @@ jobs:
           docker buildx build --platform linux/amd64,linux/arm64 --push \
             --build-arg VERSION="$VERSION" --build-arg REVISION="$REVISION" \
             -t "$image:$VERSION" -t "$image:$DIST_TAG" -f worker/Dockerfile .
+      # GitHub can create a new package as private, and only its owner can change that, by hand.
+      # A warning, not a failure: the image is published and a rerun would not make it public.
+      - name: Check that anyone can pull the image
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          package="${GITHUB_REPOSITORY_OWNER,,}/staple-sync-server"
+          token=$(curl -fsS "https://ghcr.io/token?scope=repository:$package:pull" | jq -r '.token // empty') || true
+          status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json' "https://ghcr.io/v2/$package/manifests/$VERSION") || true
+          if [ "$status" != 200 ]; then
+            echo "::warning title=The sync server image is not public::Pulling $package:$VERSION without an account answered HTTP $status. Open the staple-sync-server package settings on GitHub, choose Change visibility, then Public."
+          fi
 
   publish:
     name: Publish to npm with provenance (${{ needs.plan.outputs.dist_tag }})
