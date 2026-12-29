@@ -1,0 +1,72 @@
+import { randomUUID } from "node:crypto";
+import type { WorkspaceStore } from "../store.js";
+import { StapleError } from "../types.js";
+import { activationCheck, activationStatus, environmentNames } from "./activation.js";
+import { validateConfig } from "./config-schema.js";
+import { pluginEnvironment } from "./environment.js";
+import type { PublicEvent } from "./events.js";
+import type { Invocation } from "./grants.js";
+import { createHostHandlers } from "./host-methods.js";
+import { inspectPlugin } from "./inventory.js";
+import type { PluginPool, PluginSession } from "./pool.js";
+import { workspaceKey } from "./workspace-key.js";
+
+function consent(id: string, store?: WorkspaceStore, home?: string) {
+  const status = activationStatus(id, store, home);
+  if (!status.activation)
+    throw new StapleError("forbidden", "Plugin " + id + " is " + status.state + ". " + (status.reason ? status.reason + " " : "") + "Run " + status.command + ".");
+  const plugin = inspectPlugin(id, home);
+  if ("problem" in plugin) throw new StapleError("validation", plugin.problem);
+  const record = status.activation;
+  const isActive = activationCheck(record, store, home);
+  if (plugin.active.digest !== record.digest || !isActive())
+    throw new StapleError("forbidden", "Consent changed. Run staple plugins info " + id + ".");
+  return { manifest: plugin.manifest, record, isActive };
+}
+
+/** For provider requests only. Rejects absent or stale approval and missing
+ * connection credential variables. Pass names from validated local connections. */
+export function machineSession(id: string, options: { home?: string; envNames?: readonly string[] } = {}): PluginSession {
+  const { record, isActive } = consent(id, undefined, options.home);
+  const envNames = options.envNames ?? [];
+  pluginEnvironment(id, envNames);
+  return { id, digest: record.digest, scope: { type: "machine" }, envNames, config: {}, grants: [], isActive };
+}
+
+/** Resolves local consent without starting a process. Rejects the wrong scope,
+ * stale code, invalid config and unavailable credentials. Only declared commands
+ * and subscriptions can obtain handlers, each bound to a fresh invocation. */
+export function workspaceSession(id: string, store: WorkspaceStore, options: { home?: string } = {}) {
+  const { home } = options;
+  const { record, manifest, isActive } = consent(id, store, home);
+  if (record.scope !== "workspace") throw new StapleError("forbidden", "Run staple plugins enable " + id + " --ws " + store.slug + ".");
+  const { grants, config } = record;
+  const session: PluginSession = {
+    id, digest: record.digest, config, grants, isActive, envNames: environmentNames(manifest.config ?? [], config),
+    scope: { type: "workspace", slug: store.slug, prefix: store.prefix, key: workspaceKey(store, home) },
+  };
+  const handlers = (invocation: Invocation) => createHostHandlers({ id, home, store, grants, invocation, isActive, scope: "workspace" });
+  return {
+    ...session, manifest,
+    async runCommand(pool: PluginPool, name: string, input: unknown, options: { caller?: string; signal?: AbortSignal } = {}) {
+      const command = manifest.contributes.commands?.find(c => c.name === name);
+      if (!command) throw new StapleError("validation", "Choose a declared command. Run staple plugins info " + id + ".");
+      let values;
+      try { values = validateConfig(command.input, input); }
+      catch { throw new StapleError("validation", "Check command input. Run staple plugins info " + id + "."); }
+      const invocationId = randomUUID();
+      return pool.request(session, "command.run", { invocationId, name, input: values }, {
+        signal: options.signal, handlers: handlers({ type: "command", invocationId, access: command.access, caller: options.caller }),
+      });
+    },
+    async deliverEvent(pool: PluginPool, name: string, event: PublicEvent, signal?: AbortSignal) {
+      const subscription = manifest.contributes.events?.find(e => e.name === name);
+      if (!subscription?.events.includes(event.name))
+        throw new StapleError("validation", "Check the event subscription. Run staple plugins info " + id + ".");
+      const invocationId = randomUUID();
+      return pool.request(session, "event.deliver", { invocationId, name, event }, {
+        signal, handlers: handlers({ type: "event", invocationId, deliveryKey: event.key, subscription: name }),
+      });
+    },
+  };
+}
