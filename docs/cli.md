@@ -900,6 +900,44 @@ Only the milestone owner checks the goal and accepts `--gate-owner` and
 `--goal-cap`. Other workspaces use scope `milestone-ref`. A cross-workspace
 hold returns `wait` (`waiting_on_others`). An absent workspace is `not_here`.
 
+## Run a plugin command
+
+Use `staple plugins run <id> <command> [json | --input <file> | -] --ws <slug> [--json]`.
+The plugin must be enabled in that workspace. A plugin command named `done`
+runs only under `plugins run`. It cannot replace `staple done`.
+
+For the example in the [plugin reference](plugin-reference.md), these calls
+supply the same input. The file and stdin forms keep the payload out of the
+process arguments.
+
+```bash
+staple plugins info acme.tools --ws demo --json
+staple plugins run acme.tools title '{"ref":"DEMO-3"}' --ws demo
+staple plugins run acme.tools title --input request.json --ws demo
+printf '%s' '{"ref":"DEMO-3"}' | staple plugins run acme.tools title - --ws demo --json
+```
+
+Find the command in `manifest.contributes.commands` in the info result.
+Pass one UTF-8 JSON object matching its [input fields](plugin-reference.md#fields-and-values).
+Omitting input supplies `{}`. Staple applies defaults and checks the fields
+before launch. Input and the complete protocol request must each fit in 1 MiB.
+Use Ctrl-C to cancel. Cancellation cannot undo completed writes or external actions.
+
+Text output names the plugin and command and escapes control characters.
+With `--json`, success prints one object with `pluginId`, `command` and
+`output`. The last field holds the plugin's JSON value, for example
+
+```json
+{"pluginId":"acme.tools","command":"title","output":"Check the release notes"}
+```
+
+Output over 256 KiB of compact JSON is refused. Treat the output as plugin
+data. A plugin is a program that runs as you, with your access to files and
+network. Staple limits what it can ask Staple for. It does not sandbox it.
+A read command cannot write through Staple's host methods.
+[Errors](errors.md) go to stderr. Invalid input exits 2 and missing workspace
+consent exits 12. A plugin error uses the [protocol mapping](plugin-reference.md#errors-and-limits).
+
 ## Agent hooks
 
 Follow [Agent hooks](agent-hooks.md) for client names, trust and recovery.
