@@ -49,7 +49,7 @@ export function readUsageAccountsWithMappings(db: DatabaseSync, window?: { from:
   const sources = proxySourcesStatus(home);
   const budget = readBudget(home);
   const saved = db.prepare(`SELECT provider_id AS providerId, account_id AS accountId, cost_account_id AS costAccountId,
-    billing_mode AS billingMode, label, updated_at AS updatedAt FROM analytics_account_mappings ORDER BY updated_at`)
+    billing_mode AS billingMode, label, updated_at AS updatedAt FROM analytics_account_mappings ORDER BY updated_at, discovered_key`)
     .all() as unknown as (AccountMapping & { updatedAt: string })[];
   const known = new Map(budget.accounts.map(a => [discoveredKey(a.provider, a.accountRef), a]));
   function add(provider: string | null, accountRef: string) {
@@ -70,23 +70,36 @@ export function readUsageAccountsWithMappings(db: DatabaseSync, window?: { from:
   const groups = new Map<string, UsageAccount>();
   const byIdentity = new Map<string, UsageAccount>();
   const { accounts } = withAccountDisplay({ ...budget, accounts: [...known.values()] }, sources);
-  for (const { provider: providerId, accountRef, display } of accounts) {
-    const family = display?.family;
-    const duplicateOf = family && PROXY_FAMILIES[family].provider === providerId ? display.duplicateOf : null;
-    const accountId = duplicateOf ?? accountRef;
+  const byKey = new Map(accounts.map(a => [discoveredKey(a.provider, a.accountRef), a]));
+  const rootOf = (row: (typeof accounts)[number]) => {
+    const seen = new Set<string>();
+    let at = row;
+    while (true) {
+      const atKey = discoveredKey(at.provider, at.accountRef);
+      if (seen.has(atKey)) break;
+      seen.add(atKey);
+      const family = at.display?.family;
+      const dup = family && PROXY_FAMILIES[family].provider === at.provider ? at.display?.duplicateOf : null;
+      if (!dup) break;
+      const next = byKey.get(discoveredKey(at.provider, dup));
+      if (!next || seen.has(discoveredKey(next.provider, next.accountRef))) break;
+      at = next;
+    }
+    return at;
+  };
+  for (const row of accounts) {
+    const root = rootOf(row);
+    const providerId = root.provider;
+    const accountId = root.accountRef;
     const key = discoveredKey(providerId, accountId);
     let group = groups.get(key);
     if (!group) {
-      group = { providerId, accountId, discoveredKey: key, aliases: [], display: null,
-        costAccountId: null, billingMode: "unclassified", label: accountId, updatedAt: null };
+      group = { providerId, accountId, discoveredKey: key, aliases: [], display: root.display ?? null,
+        costAccountId: null, billingMode: "unclassified", label: root.display?.label ?? accountId, updatedAt: null };
       groups.set(key, group);
     }
-    if (duplicateOf) group.aliases.push(accountRef);
-    else {
-      group.display = display ?? null;
-      group.label = display?.label ?? accountRef;
-    }
-    byIdentity.set(discoveredKey(providerId, accountRef), group);
+    if (row.accountRef !== accountId && !group.aliases.includes(row.accountRef)) group.aliases.push(row.accountRef);
+    byIdentity.set(discoveredKey(row.provider, row.accountRef), group);
   }
   // If previously separate accounts become duplicates, the latest edit governs both.
   for (const row of saved) {

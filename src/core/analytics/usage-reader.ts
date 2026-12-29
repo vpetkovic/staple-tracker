@@ -107,8 +107,11 @@ export function readAnalyticsUsage(
     held.push(row);
     snapshots.set(sessionKey(row), held);
   }
-  const outside = hubDb.prepare(`SELECT 1 FROM usage_requests WHERE session_ref=? AND harness=?
-    AND (observed_at < ? OR observed_at >= ?) LIMIT 1`);
+  const outside = hubDb.prepare(`SELECT 1 FROM (
+      SELECT observed_at FROM usage_requests WHERE session_ref=? AND harness=?
+      UNION ALL
+      SELECT observed_at FROM usage_session_costs WHERE session_ref=? AND harness=?
+    ) WHERE observed_at < ? OR observed_at >= ? LIMIT 1`);
   function exclude(rows: UsageSessionCost[]) {
     coverage.lifetimeExcludedSessions++;
     coverage.lifetimeExcludedCount += rows.length;
@@ -131,8 +134,8 @@ export function readAnalyticsUsage(
       const priority = Math.max(...candidates.map(s => sourcePriority[s.source]));
       lifetime = candidates.filter(s => sourcePriority[s.source] === priority);
       if (attempts.some(a => a.startedAt < from || a.startedAt >= until || !inMonth(a.startedAt)) ||
-          !inMonth(rows.at(-1)!.observedAt) || lifetime.some(s => !inMonth(s.observedAt)) ||
-          outside.get(first.sessionRef, first.harness, from, until)) {
+          !inMonth(rows.at(-1)!.observedAt) || candidates.some(s => !inMonth(s.observedAt)) ||
+          outside.get(first.sessionRef, first.harness, first.sessionRef, first.harness, from, until)) {
         exclude(candidates);
         lifetime = [];
       }

@@ -194,3 +194,32 @@ it("groups sign-ins explicitly mapped to one cost account without claiming eithe
     costAccountId: "shared", discoveredKey: null, capturedRequests: 2, pricedRequests: 2, costs: [{ amount: 4 }],
   }]);
 });
+
+it("excludes multi-source lifetime snapshots that span outside the window or billing month", () => {
+  const prevMonth = "2026-11-30T20:00:00.000Z";
+  const inDec = "2026-12-02T12:00:00.000Z";
+  // Earlier claude_transcript snapshot in Nov + higher-priority ACP snapshot in Dec with no Nov usage_requests row.
+  hub.db.prepare(`INSERT INTO usage_session_costs VALUES ('claude_code','cross','claude_transcript','USD',?,4,'api_equivalent')`).run(prevMonth);
+  hub.db.prepare(`INSERT INTO usage_session_costs VALUES ('claude_code','cross','acp','USD',?,10,'reported')`).run(inDec);
+  hub.db.prepare(`INSERT INTO usage_requests(request_key,harness,session_ref,observed_at,source,total_tokens,model)
+    VALUES ('cross-req','claude_code','cross',?,'acp',100,'example')`).run(inDec);
+
+  const decOnly = readAnalyticsUsage(hub.db, window);
+  expect(decOnly.totals.costs).toEqual([]);
+  expect(decOnly.coverage.lifetimeExcludedSessions).toBe(1);
+
+  const novDec = readAnalyticsUsage(hub.db, { from: "2026-11-01", to: "2026-12-31", tz: "America/New_York" });
+  expect(novDec.totals.costs).toEqual([]);
+  expect(novDec.coverage.lifetimeExcludedSessions).toBe(1);
+});
+
+it("inherits workspaceSlug from an unbound attempt when a request already carries provider/account identity", () => {
+  hub.db.prepare(`INSERT INTO attempt_presence(workspace,attempt_id,provider,account_ref,session_refs,started_at)
+    VALUES ('my-repo','unbound-1',NULL,NULL,?,?)`).run(JSON.stringify(["unbound-sess"]), start);
+  request("unbound-sess", start, { account: "team", price: 3 });
+  upsertAccountMapping(hub.db, { ...identity, billingMode: "pay_as_you_go", costAccountId: "api", label: "Team API" });
+  const result = readAnalyticsUsage(hub.db, window);
+  expect(result.groups).toMatchObject([{
+    costAccountId: "api", workspaceSlug: "my-repo", costs: [{ amount: 3 }],
+  }]);
+});

@@ -272,3 +272,34 @@ it("maps duplicate sign-ins to one local subscription and keeps provider identit
     expect(hub.db.prepare("SELECT provider_id FROM analytics_account_mappings").all()).toEqual([{ provider_id: "other" }]);
   } finally { hub.close(); }
 });
+
+it("resolves duplicateOf chains transitively and ignores cycles and dangling targets", () => {
+  const source = saveProxySource(home, { label: "NAS", url: "http://100.64.0.1:8317", managementKey: "test-key" });
+  mkdirSync(join(home, "telemetry"), { recursive: true });
+  const a = account("cliproxy-nas-claude-aaaaaaaa", "Claude A", "claude");
+  const b = { ...account("cliproxy-nas-claude-bbbbbbbb", "Claude B", "claude"), duplicateOf: a.accountRef };
+  const c = { ...account("cliproxy-nas-claude-cccccccc", "Claude C", "claude"), duplicateOf: b.accountRef };
+  const dangling = { ...account("cliproxy-nas-claude-dddddddd", "Claude D", "claude"), duplicateOf: "cliproxy-nas-claude-deadbeef" };
+  const selfLoop = { ...account("cliproxy-nas-claude-eeeeeeee", "Claude E", "claude"), duplicateOf: "cliproxy-nas-claude-eeeeeeee" };
+  writeFileSync(proxyStatePath(home), JSON.stringify({ version: 1, sources: { [source.id]: {
+    url: source.url, lastCheckedAt: null, lastSuccessAt: null, error: null, accounts: [a, b, c, dangling, selfLoop],
+  } } }));
+  const hub = Hub.openAt(home);
+  try {
+    setBudgetCapture(home, true);
+    upsertAccountMapping(hub.db, { providerId: "anthropic", accountId: a.accountRef, billingMode: "subscription", costAccountId: "plan-a", label: "Plan A" });
+    const rows = readUsageAccountsWithMappings(hub.db);
+    expect(rows).toHaveLength(3);
+    expect(rows.find(r => r.accountId === a.accountRef)).toMatchObject({
+      label: "Plan A", billingMode: "subscription", costAccountId: "plan-a", aliases: [b.accountRef, c.accountRef],
+    });
+    expect(rows.find(r => r.accountId === dangling.accountRef)).toMatchObject({ label: "Claude D", aliases: [] });
+    expect(rows.find(r => r.accountId === selfLoop.accountRef)).toMatchObject({ label: "Claude E", aliases: [] });
+    for (const ref of [b.accountRef, c.accountRef]) {
+      hub.db.prepare(`INSERT INTO usage_requests(request_key,harness,session_ref,observed_at,source,provider_id,account_id,total_tokens)
+        VALUES (?,'claude_code','s','2026-12-07T12:00:00.000Z','host','anthropic',?,50)`).run(ref, ref);
+    }
+    const usage = readAnalyticsUsage(hub.db, { from: "2026-12-07", to: "2026-12-07", tz: "UTC" });
+    expect(usage.groups).toMatchObject([{ costAccountId: "plan-a", billingMode: "subscription", capturedRequests: 2, tokens: 100 }]);
+  } finally { hub.close(); }
+});

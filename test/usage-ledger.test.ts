@@ -426,6 +426,7 @@ it("accepts optional v2 host attribution and preserves it across legacy replays"
   ingestHostUsage(home, () => JSON.stringify({ ...event, observedAt: stamp(2) }));
   ingestHostUsage(home, () => JSON.stringify({ ...event, schemaVersion: 2, requestId: "other" }));
   expect(readUsageLedger(home).requests).toMatchObject([{ accountId: null }, binding]);
+  expect(() => ingestHostUsage(home, () => JSON.stringify({ ...event, schemaVersion: 1, ...binding }))).toThrow(/schemaVersion|providerId|accountId/);
   expect(() => ingestHostUsage(home, () => JSON.stringify({ ...event, schemaVersion: 2, accountId: "private@example.com" }))).toThrow(/schemaVersion/);
 });
 

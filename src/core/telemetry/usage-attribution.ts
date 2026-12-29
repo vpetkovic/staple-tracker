@@ -34,12 +34,15 @@ export function attributeRequest<T extends UsageAttribution & { observedAt: stri
   const active = bindings.filter(b => b.startedAt <= row.observedAt && (!b.endedAt || row.observedAt <= b.endedAt));
   const first = active[0];
   if (!first) return row;
-  const compatible = active.every(b =>
-    (!row.providerId || row.providerId === b.providerId) && (!row.accountId || row.accountId === b.accountId) &&
-    (!row.workspaceSlug || row.workspaceSlug === b.workspaceSlug));
-  if (!compatible) return row;
-  const providerId = active.every(b => b.providerId === first.providerId) ? first.providerId : null;
-  const accountId = active.every(b => b.providerId === first.providerId && b.accountId === first.accountId) ? first.accountId : null;
+  const conflicts = active.some(b =>
+    (row.providerId && b.providerId && row.providerId !== b.providerId) ||
+    (row.accountId && b.accountId && row.accountId !== b.accountId) ||
+    (row.workspaceSlug && b.workspaceSlug && row.workspaceSlug !== b.workspaceSlug));
+  if (conflicts) return row;
+  const accountCompatible = active.every(b =>
+    (!row.providerId || row.providerId === b.providerId) && (!row.accountId || row.accountId === b.accountId));
+  const providerId = accountCompatible && active.every(b => b.providerId === first.providerId) ? first.providerId : null;
+  const accountId = accountCompatible && active.every(b => b.providerId === first.providerId && b.accountId === first.accountId) ? first.accountId : null;
   const workspaceSlug = active.every(b => b.workspaceSlug === first.workspaceSlug) ? first.workspaceSlug : null;
   return { ...row, providerId: row.providerId ?? providerId, accountId: row.accountId ?? accountId, workspaceSlug: row.workspaceSlug ?? workspaceSlug };
 }
