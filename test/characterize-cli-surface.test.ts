@@ -261,7 +261,7 @@ describe("command inventory", () => {
     // 39 with `calibrate`, the calibration cohorts read. 40 with `forecast`. 41 with
     // `run`, autopilot runs. 42 with `labs`, the person's experiments. 44 with `skill`,
     // the bundled agent skill.
-    expect(COMMAND_NAMES).toHaveLength(47);
+    expect(COMMAND_NAMES).toHaveLength(48);
   });
 
   it.each(COMMANDS.map((c) => c.name))(
