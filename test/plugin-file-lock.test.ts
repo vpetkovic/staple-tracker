@@ -1,7 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { acquireFileLock, inspectFileLock } from "../src/core/file-lock.js";
 import { hostFingerprint } from "../src/core/host-id.js";
@@ -47,16 +49,26 @@ it("recognizes the same machine after a hostname change without stealing another
   }
 });
 
-it.runIf(["linux", "darwin"].includes(process.platform))("sees a new process at an old pid while preserving live legacy locks", () => {
-  const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"]);
+it.runIf(["linux", "darwin"].includes(process.platform))("tells a process that reused a pid from the live owner, whatever the clock says", async () => {
+  const module = pathToFileURL("src/core/file-lock.ts").href;
+  const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import { acquireFileLock } from ${JSON.stringify(module)}; acquireFileLock(${JSON.stringify(path)}); console.log("held"); setInterval(() => {}, 1000);`],
+  { stdio: ["ignore", "pipe", "inherit"] });
   try {
-    const contents = JSON.stringify({ pid: child.pid, host: hostname() });
-    writeFileSync(path, contents);
-    expect(acquireFileLock(path)).toHaveProperty("heldBy");
+    await once(child.stdout, "data");
+    const held = { pid: child.pid, host: hostname() };
+    const contents = JSON.parse(readFileSync(path, "utf8"));
+    // The clock moved a day forward since the lock was written.
     const old = new Date(Date.now() - 86400000);
     utimesSync(path, old, old);
-    expect(inspectFileLock(path)).toEqual({ pid: child.pid, host: hostname(), stale: true });
-    expect(readFileSync(path, "utf8")).toBe(contents);
+    expect(acquireFileLock(path)).toEqual({ heldBy: held });
+    // A lock from an older Staple names no start. A live pid keeps it.
+    writeFileSync(path, JSON.stringify({ ...contents, start: undefined }));
+    expect(acquireFileLock(path)).toEqual({ heldBy: held });
+    const reused = JSON.stringify({ ...contents, start: "earlier" });
+    writeFileSync(path, reused);
+    expect(inspectFileLock(path)).toEqual({ ...held, stale: true });
+    expect(readFileSync(path, "utf8")).toBe(reused);
     take().release();
   } finally { child.kill(); }
 });
