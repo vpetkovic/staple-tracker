@@ -10,7 +10,7 @@ export const HEALTH_FORCE_FLOOR_MS = 5_000;
 
 /** Codes a live read can fail with that describe the connection rather than the resource read. */
 const CONNECTION_FAILURES = new Set(["auth", "forbidden", "offline", "rate_limited"]);
-const CONNECTION_REASONS = new Set(["missing_cli", "unsupported_version", "account_mismatch"]);
+const CONNECTION_REASONS = new Set(["missing_cli", "unsupported_version", "account_mismatch", "plugin_unavailable"]);
 
 export function isConnectionFailure(error: unknown): error is StapleError {
   return error instanceof StapleError

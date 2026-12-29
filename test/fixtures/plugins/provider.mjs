@@ -46,8 +46,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (p.text === "crash") process.exit(1);
       if (p.text === "slow") break;
       if (p.text === "limit") { fail("rate_limited", credential); break; }
-      send({ items: [item(ref(p.text === "outside" ? "other" : p.containerId, p.cursor ?? "first"))],
-        nextCursor: p.text === "big" ? "x".repeat(4096) : p.cursor ? null : "second" });
+      send({ items: [item(ref(p.text === "outside" ? "other" : p.containerId, p.text === "big" && p.cursor ? "next" : p.cursor ?? "first"))],
+        nextCursor: p.cursor ? null : p.text === "big" ? "x".repeat(4096) : "second" });
       break;
     case "provider.resolve": {
       const [, list, key] = p.locator.url ? new URL(p.locator.url).pathname.split("/") : [];

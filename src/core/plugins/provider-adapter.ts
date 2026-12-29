@@ -89,24 +89,28 @@ export class PluginProviders {
 
   list() {
     const { connections, problems } = this.connections.list();
-    const pluginProviders = [];
+    const pluginProviders = new Map<string, ProviderContribution & Availability & {
+      id: string; pluginId: string; pluginName: string; pluginVersion: string;
+    }>();
     try {
       for (const plugin of listPlugins(this.home, "manifest")) {
         if ("problem" in plugin) {
           problems.push({ file: plugin.id + ".json", message: plugin.problem });
           continue;
         }
+        if (!plugin.manifest.contributes.providers?.length) continue;
         const status = availability(plugin.id, this.home);
-        for (const p of plugin.manifest.contributes.providers ?? []) {
-          pluginProviders.push({ ...p, id: providerId(plugin.id, p.name), pluginId: plugin.id,
+        for (const p of plugin.manifest.contributes.providers) {
+          const id = providerId(plugin.id, p.name);
+          pluginProviders.set(id, { ...p, id, pluginId: plugin.id,
             pluginName: plugin.manifest.name, pluginVersion: plugin.manifest.version, ...status });
         }
       }
     } catch {
       problems.push({ file: "installed", message: "Check the plugin directory. Run staple plugins list." });
     }
-    const pluginConnections = connections.map(c => ({ ...c, ...this.status(c) }));
-    return { pluginProviders, pluginConnections, pluginProblems: problems };
+    const pluginConnections = connections.map(c => ({ ...c, ...this.status(c, pluginProviders.get(c.providerId)) }));
+    return { pluginProviders: [...pluginProviders.values()], pluginConnections, pluginProblems: problems };
   }
 
   // A synced mapping names a tenant, never a machine-local credential. Prefer
@@ -118,9 +122,11 @@ export class PluginProviders {
     return connections.map(c => ({ c, rank: rank(c) })).sort((a, b) => a.rank - b.rank).map(entry => entry.c);
   }
 
-  status(c: PluginProviderConnection): Availability {
+  status(c: PluginProviderConnection, listed?: ProviderContribution & Availability): Availability {
+    if (listed && !listed.available)
+      return { available: false, code: "unavailable", reason: listed.reason, command: listed.command };
     try {
-      const { provider } = this.lookup(c.providerId);
+      const provider = listed ?? this.lookup(c.providerId).provider;
       const { host, names } = settings(provider, c.config);
       if (host !== c.host) throw new StapleError("validation", "The configured provider host changed.");
       pluginEnvironment(c.pluginId, names);
@@ -203,9 +209,10 @@ export class PluginProviders {
       try {
         result = await pool(this.home).request(session, method, input, { signal: options?.signal });
       } catch (error) {
-        if (error instanceof StapleError && error.code === "unavailable" && !error.message.includes("staple plugins")) {
+        if (error instanceof StapleError && error.code === "unavailable" && !options?.signal?.aborted) {
           const action = "staple plugins info " + pluginId;
-          throw new StapleError(error.code, error.message + " Run " + action + ".", { ...error.detail, action });
+          const message = error.message.includes(action) ? error.message : error.message + " Run " + action + ".";
+          throw new StapleError(error.code, message, { ...error.detail, action, reason: "plugin_unavailable" });
         }
         throw error;
       }

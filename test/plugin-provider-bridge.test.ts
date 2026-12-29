@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +13,7 @@ import { changeActivation, disablePlugin } from "../src/core/plugins/activation.
 import { installPlugin, removePlugin } from "../src/core/plugins/install.js";
 import { PluginProviderConnections, type PluginProviderConnection } from "../src/core/plugins/provider-connections.js";
 import { initWorkspace } from "../src/core/workspace.js";
+import { startUiServer } from "../src/ui/server.js";
 import { runCliAsync, startMcpClient } from "./fixtures/contract-support.js";
 
 const id = "example.cards";
@@ -229,6 +232,7 @@ it("prefers a built-in on a shared host and keeps its search results through plu
   expect(await command("search", { text: "limit" })).toMatchObject({ remote: [{ item }], failures: [{ connectionId, state: "rate_limited", retryAfterSeconds: 17 }] });
   expect(await command("health", { connectionId })).toMatchObject({ health: [{ state: "rate_limited", retryAfterSeconds: 17 }] });
   expect(await command("search", { text: "crash" })).toMatchObject({ remote: [{ item }], failures: [{ connectionId, state: "unavailable" }] });
+  expect(await command("health", { connectionId })).toMatchObject({ health: [{ state: "unavailable", action: expect.stringContaining("staple plugins") }] });
   await expect(command("containers", { connectionId })).rejects.toThrow("staple plugins");
   expect(await command("unmap", { targetKey: "github.com/1" })).toMatchObject({ targets: [{ providerId }] });
 });
@@ -293,6 +297,9 @@ it("bounds the combined search cursor while retaining results and usable continu
   const page = await command("search", { text: "big" }) as { nextCursor: string };
   expect(page.nextCursor.length).toBeLessThanOrEqual(8192);
   expect(page).toMatchObject({ remote: [{}, {}], failures: [{ connectionId, targetKeys: [skipped.key] }] });
+  expect(await command("search", { text: "big", cursor: page.nextCursor })).toMatchObject({
+    remote: [{ item: { key: "next" } }], failures: [], nextCursor: null,
+  });
 });
 
 it("uses manifest-only listings and avoids launching on incompatible or cached-only reads", async () => {
@@ -330,4 +337,32 @@ it("respects declared support without calling unavailable plugin methods", async
   expect(await command("search")).toMatchObject({ remote: [], failures: [{ connectionId }] });
   await expect(command("resolve", { connectionId, key: "42", containerId: "one" })).rejects.toMatchObject({ code: "protocol_unsupported" });
   expect(calls()).toEqual(before);
+});
+
+it("starts lazily across HTTP requests and shuts down with the server", async () => {
+  const { id: connectionId } = await configure();
+  await map(connectionId);
+  await disposeProviderPool(home);
+  const before = starts().length;
+  const ui = startUiServer({ port: 0, hub: false, db: a.dbPath });
+  try {
+    await once(ui.server, "listening");
+    const origin = "http://127.0.0.1:" + (ui.server.address() as AddressInfo).port;
+    const read = async (action: string) => {
+      const response = await fetch(origin + "/api/integrations/read", { method: "POST",
+        headers: { origin, "x-staple-token": ui.token, "content-type": "application/json" },
+        body: JSON.stringify({ action }) });
+      expect(response.status).toBe(200);
+      const result = await response.json();
+      expect(JSON.stringify(result).includes(secret)).toBe(false);
+      return result;
+    };
+    expect(await read("connections")).toMatchObject({ pluginConnections: [{ id: connectionId, available: true }] });
+    expect(await read("mapping")).toMatchObject({ targets: [{ connectionId }] });
+    expect(starts()).toHaveLength(before);
+    expect(await read("health")).toMatchObject({ health: [{ state: "ready" }] });
+    expect(await read("search")).toMatchObject({ remote: [{ item: { key: "first" } }] });
+    expect(starts()).toHaveLength(before + 1);
+  } finally { ui.close(); }
+  await vi.waitFor(() => expect(calls().at(-1)).toMatch(/ shutdown$/));
 });
