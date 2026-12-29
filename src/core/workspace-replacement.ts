@@ -71,7 +71,7 @@ function replaceContents(db: DatabaseSync): void {
  * behind the same lock from the safety copy through verification and commit.
  */
 export function replaceWorkspaceContents(
-  path: string, prepared: string, saveCurrent: (db: DatabaseSync) => void,
+  path: string, prepared: string, saveCurrent: (db: DatabaseSync) => void, beforeCommit: () => void,
 ): void {
   const db = openSqlite(path);
   try {
@@ -83,6 +83,7 @@ export function replaceWorkspaceContents(
     db.exec("BEGIN IMMEDIATE");
     saveCurrent(db);
     replaceContents(db);
+    beforeCommit();
     db.exec("COMMIT");
   } finally {
     // Closing a connection rolls back an unfinished transaction, including DDL.

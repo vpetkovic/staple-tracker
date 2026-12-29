@@ -493,7 +493,7 @@ export function clearRepositoryLog(db: DatabaseSync, nextId: string): void {
     for (const row of db.prepare("SELECT * FROM overlap_decisions").all()) {
       const peer = row.other_repository_id === oldId ? nextId : String(row.other_repository_id);
       const key = pairKeyOf(nextId, String(row.issue_id), peer, String(row.other_issue_id), JSON.parse(String(row.files_json)));
-      update.run(key, peer, row.pair_key);
+      update.run(key, peer, String(row.pair_key));
     }
   }
   // A reader was authorized for the original membership only. Never seed its feed into the fork.

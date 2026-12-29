@@ -1,4 +1,5 @@
-import { validateEnvelope } from "../worker/src/envelope.js";
+import { createHash } from "node:crypto";
+import { serialize } from "node:v8";
 import { toWireEnvelope } from "../src/core/cloud/wire.js";
 import { pairKeyOf } from "../src/core/coordination/overlap.js";
 import { spawn, spawnSync } from "node:child_process";
@@ -177,7 +178,7 @@ it.each(["corrupt", "hub", "future"])("refuses %s input without touching the des
   }
   const current = readFileSync(path), original = readFileSync(backup);
   const result = cli("restore", backup, "--yes");
-  expect(result.status).not.toBe(0);
+  expect(result.status).toBe(4);
   expect(result.stderr).toMatch(kind === "future" ? /newer version of staple/ : /SQLite|workspace database/);
   expect(readFileSync(path).equals(current)).toBe(true);
   expect(readFileSync(backup).equals(original)).toBe(true);
@@ -464,7 +465,7 @@ it("on a fresh computer keeps the free prefix and creates no home until confirma
 
 // Intercept SQLite at the public driver boundary in a real CLI child. Leave the
 // production path alone, including all of its filesystem and transaction handling.
-function onSql(pattern: RegExp, action: string, before = false) {
+function onSql(pattern: RegExp, action: string, before = false, capture?: string) {
   return `
     import { DatabaseSync, StatementSync } from 'node:sqlite';
     import fs from 'node:fs';
@@ -482,7 +483,10 @@ function onSql(pattern: RegExp, action: string, before = false) {
       proto[name] = function(...args) {
         const sql = (name === "exec" ? args[0] : this.sourceSQL).trim();
         const db = paths.get(this) ?? this;
-        if (/^ATTACH/i.test(sql)) attached = true;
+        if (/^ATTACH/i.test(sql)) {
+          attached = true;
+          if (${!!capture}) fs.copyFileSync(args[0], ${JSON.stringify(capture ?? "")});
+        }
         const hit = attached && ${pattern}.test(sql);
         if (hit && ${before}) { ${action} }
         const result = original.apply(this, args);
@@ -492,29 +496,6 @@ function onSql(pattern: RegExp, action: string, before = false) {
     }
   `;
 }
-
-it.each([
-  ["attach", /^ATTACH/i], ["lock", /^BEGIN IMMEDIATE/i], ["snapshot", /^VACUUM INTO/i],
-  ["drop", /^DROP TABLE/i], ["insert", /^INSERT INTO main\./i],
-  ["verify", /^PRAGMA main\.quick_check/i], ["commit", /^COMMIT$/i],
-] as const)("survives a kill after %s with a complete workspace ordinary commands can read and write", (phase, pattern) => {
-  save();
-  const db = new DatabaseSync(path);
-  db.exec("UPDATE issues SET title='Old' WHERE title='Plant herbs'; PRAGMA user_version=77");
-  db.close();
-  const killed = run(onSql(pattern, 'process.kill(process.pid, "SIGKILL");'), "backup", "restore", backup, "--yes");
-  expect(killed.signal ?? killed.status, killed.stderr).toBe(process.platform === "win32" ? 1 : "SIGKILL");
-  const result = run("", "ls");
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toContain(phase === "commit" ? "Plant herbs" : "Old");
-  expect(run("", "new", "After interruption").status).toBe(0);
-  const check = new DatabaseSync(path);
-  expect(check.prepare("PRAGMA user_version").get()?.user_version).toBe(phase === "commit" ? 0 : 77);
-  expect(check.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
-  check.close();
-  restore();
-  expect(readdirSync(dirname(path), { recursive: true }).filter(name => /\.backup-/.test(name))).toEqual([]);
-});
 
 it("keeps the writer lock through the safety snapshot and the last row until commit", () => {
   save();
@@ -629,7 +610,10 @@ it("keeps a higher backup sequence only for its own repository", () => {
   }
 });
 
-it("seeds above lost operation numbers with a surviving manifest and passes the push validator", () => {
+it("seeds above lost operation numbers with a surviving manifest and passes the push validator", async () => {
+  // The service has its own TS project and platform types.
+  const modulePath = "../worker/src/envelope.ts";
+  const {validateEnvelope}: {validateEnvelope: (op: unknown, i: number, session: {repoId: string; deviceId: string}, protocol: number) => {clientSeq: number}} = await import(modulePath);
   save();
   const dir = join(root, "checkout");
   mkdirSync(join(dir, ".staple"), { recursive: true });
@@ -784,4 +768,283 @@ it.each([false, true])("never clobbers a concurrent winner without force, fallba
     };`), "backup", "export", backup);
   expect(result.status).toBe(4);
   expect(readFileSync(backup, "utf8")).toBe("won");
+});
+
+it("names the damaged workspace and recovers its address after moving the database aside", () => {
+  save();
+  writeFileSync(path, "damaged");
+  const dir = dirname(dirname(path));
+  const result = cli("restore", backup, "--yes");
+  expect(result.status).toBe(4);
+  expect(result.stderr).toContain(`workspace at ${path} is damaged`);
+  expect(result.stderr).toMatch(/move.*aside.*staple backup restore.*--into.*--yes/is);
+  expect(readFileSync(path, "utf8")).toBe("damaged");
+  rmSync(path);
+  for (const suffix of ["-wal","-shm","-journal"]) writeFileSync(path + suffix, "left over");
+  restore("--into", dir);
+  for (const suffix of ["-wal","-shm","-journal"]) expect(existsSync(path + suffix)).toBe(false);
+  const restored = openWorkspace(path).store;
+  expect(restored.getIssue(ticket).title).toBe("Plant herbs");
+  expect(readStoredRepositoryId(restored.db)).toBe(id);
+  restored.db.close();
+  const hub = Hub.openReadOnly();
+  expect(hub.get("garden")).toMatchObject({path, prefix: "GAR", repositoryId: id});
+  hub.close();
+});
+
+it("ignores a broken unrelated manifest but checks its registered id and the target manifest", () => {
+  save();
+  const other = initWorkspace({dir: join(root, "other")});
+  const manifest = join(dirname(other.dbPath), "repository.json");
+  other.store.db.close();
+  const copy = join(root, "copy");
+  mkdirSync(join(copy, ".staple"), {recursive:true});
+  copyFileSync(manifest, join(copy, ".staple", "repository.json"));
+  writeFileSync(manifest, "{");
+  restore();
+  expect(cli("restore", backup, "--into", copy, "--yes").stderr).toMatch(/share a repository identity/);
+  path = other.dbPath;
+  const failed = cli("restore", backup, "--yes");
+  expect(failed.status).toBe(4);
+  expect(failed.stderr).toContain(manifest);
+});
+
+it("leaves no shared memory on refusal with a lone WAL", () => {
+  save();
+  const { store } = openWorkspace(path);
+  store.createIssue({title:"In the log"});
+  const main = readFileSync(path), wal = readFileSync(path + "-wal");
+  store.db.close();
+  writeFileSync(path, main);
+  writeFileSync(path + "-wal", wal);
+  writeFileSync(join(dirname(path), "repository.json"), "{");
+  const result = cli("restore", backup, "--yes");
+  expect(result.status).not.toBe(0);
+  expect(existsSync(path + "-shm")).toBe(false);
+  expect(readFileSync(path + "-wal").equals(wal)).toBe(true);
+});
+
+it.each(["identity", "connection", "position", "backup"] as const)("rechecks %s under the writer lock before taking a snapshot", kind => {
+  save();
+  const db = new DatabaseSync(path);
+  db.exec("UPDATE issues SET title='keep' WHERE title='Plant herbs'");
+  db.close();
+  const manifest = join(dirname(path), "repository.json");
+  const connection = join(home, "cloud", id + ".json");
+  mkdirSync(dirname(connection), { recursive: true });
+  const changes = {
+    identity: `fs.writeFileSync(${JSON.stringify(manifest)}, ${JSON.stringify(readFileSync(manifest, "utf8").replace(id, "3b758bf3-d7a4-436a-956a-6d33e47f3a88"))});`,
+    connection: `fs.writeFileSync(${JSON.stringify(connection)}, JSON.stringify({
+      schemaVersion: 1, repositoryId: "${id}", endpoint: "https://example.org", deviceId: "test", credentialMechanism: "file",
+      label: "test", connectedAt: new Date().toISOString(), auto: true, protocol: 5 }));`,
+    position: 'db.exec("UPDATE main.sync_state SET client_seq_high_water=300");',
+    backup: `fs.appendFileSync(${JSON.stringify(backup)}, "changed");`,
+  };
+  const result = run(onSql(/^BEGIN IMMEDIATE/i,changes[kind]), "backup", "restore", backup, "--yes");
+  expect(result.status, result.stderr).toBe(4);
+  expect(result.stderr).toMatch(/changed|connected/);
+  expect(existsSync(join(dirname(path), "snapshots"))).toBe(false);
+  const check = new DatabaseSync(path);
+  expect(check.prepare("SELECT identifier FROM issues WHERE title='keep'").get()?.identifier).toBe(ticket);
+  check.close();
+});
+
+it.each([true, false])("rolls back files, directories and registration after failed publication, existing folder=%s", existing => {
+  save();
+  const dir = join(root, "parent", "copy");
+  const folder = join(dir, ".staple");
+  if (existing) {
+    mkdirSync(folder, {recursive:true});
+    writeFileSync(join(folder, "staple.db-wal"), "precious");
+    writeFileSync(join(folder, ".gitignore"), "custom");
+  }
+  const result = run(fsHook('fs.linkSync = () => {throw new Error("no space");};'), "backup", "restore", backup, "--into", dir, "--yes");
+  expect(result.stderr).toContain("no space");
+  expect(result.status).toBe(4);
+  if (existing) {
+    expect(readdirSync(folder).sort()).toEqual([".gitignore","staple.db-wal"]);
+    expect(readFileSync(join(folder, ".gitignore"), "utf8")).toBe("custom");
+    expect(readFileSync(join(folder, "staple.db-wal"), "utf8")).toBe("precious");
+  } else expect(existsSync(dirname(dir))).toBe(false);
+  const hub = Hub.openReadOnly();
+  expect(hub.findBySlug("copy")).toBeUndefined();
+  hub.close();
+});
+
+// Compare every column of every row, including blobs and sqlite_sequence.
+// An integrity check alone would accept a consistent but partially copied database.
+function allTables(file: string) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    expect(db.prepare("PRAGMA integrity_check").all()).toEqual([{integrity_check:"ok"}]);
+    const tables: Record<string, string[]> = {};
+    for (const {name} of db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all()) {
+      const table = String(name);
+      const rows = db.prepare('SELECT * FROM "' + table.replaceAll('"','""') + '"');
+      rows.setReadBigInts(true);
+      tables[table] = rows.all().map(row => table === "meta" ? JSON.stringify(row) : createHash("sha256").update(serialize(row)).digest("hex")).sort();
+    }
+    return {tables, version: db.prepare("PRAGMA user_version").get()};
+  } finally { db.close(); }
+}
+
+function ordinaryCommands(identifier: string, title: string) {
+  for (const args of [["ls"], ["show", identifier]]) {
+    const result = run("", ...args);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(title);
+  }
+  const created = run("", "new", "After interruption");
+  expect(created.status, created.stderr).toBe(0);
+  expect(run("", "ls").stdout).toContain("After interruption");
+}
+
+const kill = 'process.kill(process.pid, "SIGKILL");';
+
+// SQLite's VACUUM is synchronous. Observe actual bytes from a second thread
+// so the signal interrupts the write itself, before the statement returns.
+const interruptSnapshot = `
+  const { Worker } = process.getBuiltinModule("node:worker_threads");
+  const ready = new Int32Array(new SharedArrayBuffer(4));
+  new Worker(\`
+    const {workerData: {file, ready}} = require("node:worker_threads");
+    const {statSync} = require("node:fs");
+    Atomics.store(ready, 0, 1);
+    Atomics.notify(ready, 0);
+    for (;;) {
+      const size = statSync(file, {throwIfNoEntry:false})?.size;
+      if (size > 8 * 1024 * 1024) { process.kill(process.pid, "SIGKILL"); break; }
+    }
+  \`, {eval:true,workerData:{file:args[0],ready}});
+  Atomics.wait(ready, 0, 0, 5000);
+`;
+
+const timedKill = `
+  const {Worker} = process.getBuiltinModule("node:worker_threads");
+  const ready = new Int32Array(new SharedArrayBuffer(4));
+  new Worker(\`
+    const {workerData: ready} = require("node:worker_threads");
+    Atomics.store(ready, 0, 1);
+    Atomics.notify(ready, 0);
+    setTimeout(() => process.kill(process.pid, "SIGKILL"), Math.random()*25);
+  \`, {eval:true,workerData:ready});
+  Atomics.wait(ready, 0, 0, 5000);
+`;
+
+const phases = [
+  ["before lock", /^ATTACH/i, kill, false],
+  ["locked before snapshot", /^BEGIN IMMEDIATE/i, kill, false],
+  ["mid snapshot", /^VACUUM INTO/i, interruptSnapshot, true],
+  ["after snapshot", /^VACUUM INTO/i, kill, false],
+  ["after drops", /^CREATE TABLE/i, kill, true],
+  ["mid row copy", /^INSERT INTO main\./i, `
+    const total = db.prepare("SELECT count(*) n FROM replacement.sqlite_schema WHERE type='table'").get().n;
+    if ((globalThis.copied = (globalThis.copied || 0) + 1) === Math.floor(total/2)) ${kill}
+  `, false],
+  ["before commit", /^COMMIT$/i, kill, true],
+  ["after commit", /^COMMIT$/i, kill, false],
+  ["cleanup", /^COMMIT$/i, "", false],
+  ...[1,2,3].map(n => [`random ${n}`, /^BEGIN IMMEDIATE/i, timedKill, false] as const),
+] as const;
+
+it.skipIf(process.platform === "win32").each(phases)("SIGKILL at %s leaves exactly one full workspace", (phase, pattern, action, before) => {
+  const {store} = openWorkspace(path);
+  store.putDocument(ticket, "garden", "Basil");
+  store.attachFile(ticket, {filename:"seeds",bytes:Buffer.from([0,1,255]),author:"gardener"});
+  store.db.close();
+  save();
+  const old = openWorkspace(path).store;
+  old.putDocument(ticket, "garden", "Changed");
+  old.createIssue({title:"Later"});
+  old.db.exec("UPDATE issues SET title='Old' WHERE title='Plant herbs'; PRAGMA user_version=77");
+  if (phase === "mid snapshot") old.db.exec("CREATE TABLE large(data BLOB); INSERT INTO large VALUES(zeroblob(16777216))");
+  old.db.close();
+  // Settle the normal on-open plan upgrade stamp before recording the old workspace.
+  expect(run("", "ls").status).toBe(0);
+  const previous = allTables(path);
+  const prepared = join(root, "prepared");
+  let hook = onSql(pattern, action, before, prepared);
+  if (phase === "cleanup") hook += `
+    import {syncBuiltinESMExports} from 'node:module';
+    const remove = fs.rmSync;
+    fs.rmSync = (dir, ...args) => {
+      if (dir.startsWith(${JSON.stringify(join(dirname(path), ".backup-"))})) ${kill}
+      return remove(dir,...args);
+    };
+    syncBuiltinESMExports();`;
+  const killed = run(hook, "backup", "restore", backup, "--yes");
+  expect(killed.signal, killed.stderr).toBe("SIGKILL");
+  // Ordinary read first. In particular, no writable recovery open or checkpoint.
+  const listing = run("", "ls");
+  expect(listing.status, listing.stderr).toBe(0);
+  const fresh = phase.startsWith("random") ? listing.stdout.includes("Plant herbs") : ["after commit","cleanup"].includes(phase);
+  expect(allTables(path)).toEqual(fresh ? allTables(prepared) : previous);
+  ordinaryCommands(ticket, fresh ? "Plant herbs" : "Old");
+  if (phase === "mid snapshot") {
+    const folder = join(dirname(path), "snapshots");
+    const partial = join(folder, readdirSync(folder)[0]!, "workspace.db");
+    expect(statSync(partial).size).toBeGreaterThan(8 * 1024 * 1024);
+    expect(statSync(partial).size).toBeLessThan(16 * 1024 * 1024);
+  }
+  restore();
+  expect(readdirSync(dirname(path), {recursive:true}).filter(name => /\.backup-/.test(String(name)))).toEqual([]);
+}, 30_000);
+
+it.skipIf(process.platform === "win32").each(["before registration", "before publication", "after publication"])(
+  "SIGKILL --into %s leaves a retryable folder or a full workspace", phase => {
+    save();
+    const dir = join(root, "copy");
+    const dest = join(dir, ".staple", "staple.db");
+    const prepared = join(root, "prepared");
+    const hook = phase === "before registration"
+      ? onSql(/^INSERT INTO workspaces/i, kill, true).replace("let attached = false", "let attached = true")
+      : fsHook(`
+          const link = fs.linkSync;
+          fs.linkSync = (src, target) => {
+            fs.copyFileSync(src, ${JSON.stringify(prepared)});
+            if (${phase === "before publication"}) ${kill}
+            link(src,target);
+            ${kill}
+          };`);
+    const killed = run(hook, "backup", "restore", backup, "--into", dir, "--yes");
+    expect(killed.signal, killed.stderr).toBe("SIGKILL");
+    if (phase !== "after publication") {
+      expect(existsSync(dest)).toBe(false);
+      restore("--into", dir);
+    }
+    path = dest;
+    const list = run("", "ls");
+    expect(list.status, list.stderr).toBe(0);
+    if (phase === "after publication") expect(allTables(path)).toEqual(allTables(prepared));
+    ordinaryCommands(ticket.replace("GAR-", "COP-"), "Plant herbs");
+    const hub = Hub.openReadOnly();
+    try {
+      expect(hub.findBySlug("copy")).toMatchObject({path:dest, repositoryId:readWorkspaceManifest(dest)!.repositoryId});
+    } finally { hub.close(); }
+  }, 30_000);
+
+it("rejects corruption in a fallback copy before reporting success", () => {
+  const result = run(fsHook(noLinks + `
+    const copy = fs.copyFileSync;
+    fs.copyFileSync = (...args) => {
+      copy(...args);
+      if (args[1] === ${JSON.stringify(backup)}) fs.appendFileSync(args[1],"wrong");
+    };`), "backup", "export", backup);
+  expect(result.status).toBe(4);
+  expect(result.stderr).toMatch(/verification/);
+  expect(existsSync(backup)).toBe(false);
+});
+
+it("does not delete a published workspace if removing the staging directory fails", () => {
+  save();
+  const dir = join(root, "copy");
+  const dest = join(dir, ".staple", "staple.db");
+  const result = run(fsHook(`
+    const rm = fs.rmSync;
+    fs.rmSync = (name, ...args) => {
+      if (name.includes(".backup-") && fs.existsSync(${JSON.stringify(dest)})) throw new Error("busy");
+      return rm(name,...args);
+    };`), "backup", "restore", backup, "--into", dir, "--yes");
+  expect(result.status, result.stderr).toBe(0);
+  expect(existsSync(dest)).toBe(true);
 });

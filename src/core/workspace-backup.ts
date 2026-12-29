@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
   constants, copyFileSync, existsSync, lstatSync, mkdirSync,
-  mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
+  mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { privateMode, publish } from "./backup-file.js";
-import { writeAgentsGuide } from "./agents-template.js";
+import { createGuideFile, writeAgentsGuide } from "./agents-template.js";
 import { readConnection } from "./cloud/connection.js";
 import { tx } from "./db.js";
 import { hostFingerprint } from "./host-id.js";
@@ -29,7 +29,7 @@ import { WorkspaceStore } from "./store.js";
 import { assertInTestSandbox } from "./test-sandbox.js";
 import { StapleError } from "./types.js";
 import { findWorkspaceDb, slugify } from "./workspace.js";
-import { writeWorkspaceGitignore } from "./workspace-gitignore.js";
+import { WORKSPACE_GITIGNORE_BODY, WORKSPACE_GITIGNORE_FILENAME } from "./workspace-gitignore.js";
 import { replaceWorkspaceContents } from "./workspace-replacement.js";
 import { assertSafeWorkspaceTarget } from "./workspace-target.js";
 
@@ -92,14 +92,14 @@ function selected({ db, ws }: Selection): string {
 function inspect(db: DatabaseSync, path: string): Contents {
   const check = db.prepare("PRAGMA quick_check").all();
   if (check.length !== 1 || check[0]?.quick_check !== "ok") {
-    throw new StapleError("validation", `SQLite quick_check failed for ${path}. Choose an intact backup.`);
+    throw new StapleError("validation", `SQLite quick_check failed for ${path}.`);
   }
   const schema = workspaceSchemaState(db);
   assertNotNewer(schema, WORKSPACE_TARGET, path);
   const table = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
   if (schema.detection === "empty" || table("workspaces") ||
       !["meta", "document_revisions", "comments", "events", "relations"].every(table)) {
-    throw new StapleError("validation", `${path} is not a Staple workspace database. Choose a workspace backup.`);
+    throw new StapleError("validation", `${path} is not a Staple workspace database.`);
   }
   const meta = db.prepare("SELECT value FROM meta WHERE key=?");
   const slug = meta.get("slug")?.value, prefix = meta.get("prefix")?.value;
@@ -185,7 +185,12 @@ function staged<T>(parent: string, action: (temp: string) => T): T {
     writeFileSync(join(dir, ".owner"), "staple workspace backup", { flag: "wx" });
     return action(join(dir, "workspace.db"));
   }
-  finally { rmSync(dir, { recursive: true, force: true }); }
+  finally {
+    // Publication or COMMIT may already have succeeded. A locked temp file
+    // must never turn cleanup into a rollback of that completed workspace.
+    try { rmSync(dir, { recursive: true, force: true }); }
+    catch { /* A later run can reap the marked directory. */ }
+  }
 }
 
 // SQLite skips CHECK constraints on a file opened read-only. Verify our own
@@ -241,10 +246,11 @@ function registry(): Registration[] {
 function newAddress(dir: string, source: Contents, rows: Registration[], manifestId?: string): Address {
   assertSafeWorkspaceTarget(dir);
   const layout = describeLayout(dir);
-  if (layout.currentPresent || layout.legacyPresent || lstatSync(dirname(layout.currentPath), { throwIfNoEntry: false })?.isSymbolicLink()) {
+  if (lstatSync(layout.currentPath, { throwIfNoEntry: false }) || layout.legacyPresent || lstatSync(dirname(layout.currentPath), { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new StapleError("conflict", `${dir} already has a workspace or a linked workspace folder. Choose another directory.`);
   }
-  singleFile(layout.currentPath);
+  const missing = rows.find(row => row.path && normalizePath(row.path) === normalizePath(layout.currentPath));
+  if (missing) return { slug: missing.slug, prefix: missing.prefix };
   const placeholder = manifestId && rows.find(row => !row.path && row.repository_id === manifestId);
   if (placeholder) return { slug: placeholder.slug, prefix: placeholder.prefix };
   const slug = slugify(basename(dir));
@@ -299,7 +305,7 @@ function addressCopy(db: DatabaseSync, source: Contents, dest: Address): void {
 }
 
 function prepareReplacement(
-  temp: string, path: string, address: Address, repositoryId: string, source: Contents, current: Contents | null, adopting: boolean,
+  temp: string, { path, address, repositoryId, source, current, adopting }: RestorePlan,
 ): void {
   const db = openSqlite(temp);
   try {
@@ -349,96 +355,212 @@ function prepareReplacement(
   }
 }
 
-function saveCurrent(db: DatabaseSync, path: string, current: Contents, safety: string): void {
-  const locked = inspect(db, path);
-  requireOffline(locked.repositoryId);
-  if (locked.repositoryId !== current.repositoryId || locked.highWater !== current.highWater ||
-      locked.slug !== current.slug || locked.prefix !== current.prefix || locked.schema !== current.schema) {
-    throw new StapleError("conflict", "The workspace changed during restore. Preview it again.");
-  }
-  mkdirSync(dirname(safety), { recursive: true, mode: 0o700 });
-  // VACUUM cannot run inside a transaction. This second connection sees
-  // exactly the last commit because main already holds the writer lock.
-  const reader = openSqlite(path, { readOnly: true });
-  try { snapshot(reader, safety, current.schema); }
-  finally { reader.close(); }
-}
-
-export function restoreWorkspace(file: string, options: Selection & { into?: string; yes?: boolean }) {
-  const dir = options.into ? resolve(options.into) : null;
-  const path = dir ? currentDbPathFor(dir) : selected(options);
-  assertInTestSandbox(path);
-  protectWorkspace(path, file);
-  singleFile(file);
-  const original = statSync(file, { bigint: true });
-  const source = peek(file, db => inspect(db, file));
-  const readTarget = options.yes ? readPeek : peek;
-  const current = dir ? null : readTarget(path, db => inspect(db, path));
-  const manifestId = readWorkspaceManifest(path)?.repositoryId;
-  requireOffline(manifestId, current?.repositoryId, source.repositoryId);
-  const rows = registry();
-  const address = current ? { slug: current.slug, prefix: current.prefix } : newAddress(dir!, source, rows, manifestId);
-  // A checkout owns its tracked manifest. Never inherit the backup's identity in a
-  // second workspace, even on a machine where that repository is disconnected.
-  const repositoryId = manifestId ?? current?.repositoryId ?? randomUUID();
-  const entries = rows.filter(row => row.path && existsSync(row.path)).map(row => ({
-    path: normalizePath(row.path), repositoryId: readWorkspaceManifest(row.path)?.repositoryId ?? row.repository_id ?? null,
-  }));
+function checkIdentity(rows: Registration[], path: string, repositoryId: string): void {
+  const entries = rows.filter(row => row.path && existsSync(row.path)).map(row => {
+    // An unrelated checkout can have a broken manifest. Its registration
+    // still counts. The destination manifest itself is read strictly.
+    let id = row.repository_id ?? null;
+    try { id = readWorkspaceManifest(row.path)?.repositoryId ?? id; }
+    catch { /* Keep the registered id. */ }
+    return { path: normalizePath(row.path), repositoryId: id };
+  });
   const collision = findRepositoryIdCollisions([...entries, { path, repositoryId }]).find(c => c.repositoryId === repositoryId);
   if (collision) {
     throw new StapleError("conflict", `Two workspaces would share a repository identity: ${collision.paths.join(", ")}. Choose another destination.`);
   }
+}
+
+function readCurrent(path: string, file: string, confirmed: boolean): Contents {
+  // A live WAL and shared-memory pair can be read consistently through SQLite
+  // during writes. For a lone WAL, rebuild the missing index on a private copy.
+  const read = confirmed && existsSync(path + "-shm") ? readPeek : peek;
+  try { return read(path, db => inspect(db, path)); }
+  catch (error) {
+    if (error instanceof StapleError && error.code !== "validation") throw error;
+    const code = (error as {errcode?: number}).errcode;
+    if (!(error instanceof StapleError) && code !== 11 && code !== 26 && code !== 1) throw error;
+    const quote = (name: string) => "'" + name.replaceAll("'", "'\\''") + "'";
+    throw new StapleError("conflict", `The workspace at ${path} is damaged. Stop writers and move the database and any -wal, -shm and -journal files aside together. ` +
+      `Keep them for recovery. Then run staple backup restore ${quote(file)} --into ${quote(dirname(dirname(path)))} --yes.`);
+  }
+}
+
+interface RestoreOptions extends Selection { into?: string; yes?: boolean }
+
+function planRestore(file: string, options: RestoreOptions) {
+  const dir = options.into ? resolve(options.into) : null;
+  const path = dir ? normalizePath(currentDbPathFor(dir)) : selected(options);
+  assertInTestSandbox(path);
+  protectWorkspace(path, file);
+  singleFile(file);
+  const original = statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!original) throw new StapleError("not_found", `No backup file at ${file}.`);
+  const source = peek(file, db => inspect(db, file));
+  const current = dir ? null : readCurrent(path, file, !!options.yes);
+  const manifestId = readWorkspaceManifest(path)?.repositoryId;
+  const rows = registry();
+  const prior = rows.find(row => row.path && normalizePath(row.path) === path)?.repository_id;
+  const stored = current?.repositoryId ?? prior;
+  if (manifestId && stored && manifestId !== stored) {
+    throw new StapleError("conflict", `The repository manifest and the registered workspace at ${path} disagree. Check the destination first.`);
+  }
+  requireOffline(manifestId, stored, source.repositoryId);
+  const address = current ? { slug: current.slug, prefix: current.prefix } : newAddress(dir!, source, rows, manifestId);
+  const repositoryId = manifestId ?? stored ?? randomUUID();
+  checkIdentity(rows, path, repositoryId);
   const safety = current ? snapshotPathFor(path, current.schema, new Date()) : null;
-  const adopting = !current && !!manifestId;
-  const report = { adopting, file, modified: original.mtime.toISOString(), source, path, current, address, safety, preview: !options.yes };
-  if (options.yes) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  staged(options.yes ? dirname(path) : tmpdir(), temp => {
-    copyFileSync(file, temp, constants.COPYFILE_FICLONE);
-    privateMode(temp);
-    const copied = verifyPrivateCopy(temp, file);
-    const after = statSync(file, { bigint: true });
-    if (original.ino !== after.ino || original.mtimeNs !== after.mtimeNs) {
-      throw new StapleError("conflict", "The backup changed during restore. Preview it again.");
-    }
-    requireOffline(copied.repositoryId);
-    if (!options.yes) return;
-    prepareReplacement(temp, path, address, repositoryId, copied, current, adopting);
-    function install() {
-      requireOffline(repositoryId, copied.repositoryId);
-      const identityDir = workspaceIdentityDir(path);
-      if (!manifestId) {
-        mkdirSync(identityDir, { recursive: true, mode: 0o700 });
-        writeFileSync(repositoryManifestPath(identityDir), renderRepositoryManifest({
-          repositoryId, format: REPOSITORY_MANIFEST_FORMAT,
-        }), { flag: "wx" });
-      } else if (readWorkspaceManifest(path)?.repositoryId !== repositoryId) {
-        throw new StapleError("conflict", "The repository identity changed. Preview the restore again.");
-      }
-      if (!current) publish(temp, path, false);
-    }
-    if (current && safety) {
-      replaceWorkspaceContents(path, temp, db => {
-        saveCurrent(db, path, current, safety);
-        install();
-      });
-    } else {
-      const hub = Hub.open();
-      try {
-        tx(hub.db, () => {
-          const other = hub.findByRepositoryId(repositoryId);
-          if (other?.path && existsSync(other.path)) {
-            throw new StapleError("conflict", `Repository ${repositoryId} already has a workspace at ${other.path}.`);
-          }
-          const existing = hub.findBySlug(address.slug);
-          if (existing?.path) throw new StapleError("conflict", `The hub already has a workspace called ${address.slug}.`);
-          hub.register({ ...address, path, kind: "repo" });
-          hub.recordRepositoryId(address.slug, repositoryId);
-          writeAgentsGuide(dirname(path), address);
-          writeWorkspaceGitignore(dirname(path));
-          install();
-        });
-      } finally { hub.close(); }
-    }
+  const adopting = !current && !!(manifestId ?? stored);
+  return { file, original, source, current, path, address, manifestId, repositoryId, safety, adopting };
+}
+
+type RestorePlan = ReturnType<typeof planRestore>;
+
+function recheck(plan: RestorePlan): void {
+  const {file, original, path, manifestId, repositoryId, source} = plan;
+  singleFile(file);
+  const after = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!after || original.dev !== after.dev || original.ino !== after.ino || original.size !== after.size ||
+      original.ctimeNs !== after.ctimeNs || original.mtimeNs !== after.mtimeNs) {
+    throw new StapleError("conflict", "The backup changed during restore. Preview it again.");
+  }
+  if (readWorkspaceManifest(path)?.repositoryId !== manifestId) {
+    throw new StapleError("conflict", "The repository identity changed. Preview the restore again.");
+  }
+  requireOffline(repositoryId, source.repositoryId);
+}
+
+function saveCurrent(db: DatabaseSync, plan: RestorePlan): boolean {
+  const {path, current, safety} = plan;
+  recheck(plan);
+  const locked = inspect(db, path);
+  if (!current || !safety || locked.repositoryId !== current.repositoryId || locked.highWater !== current.highWater ||
+      locked.slug !== current.slug || locked.prefix !== current.prefix || locked.schema !== current.schema) {
+    throw new StapleError("conflict", "The workspace changed during restore. Preview it again.");
+  }
+  checkIdentity(registry(), path, plan.repositoryId);
+  mkdirSync(dirname(safety), { recursive: true, mode: 0o700 });
+  // VACUUM cannot run inside a transaction. This second connection sees
+  // exactly the last commit because main already holds the writer lock.
+  const reader = openSqlite(path, { readOnly: true });
+  try { return snapshot(reader, safety, current.schema).restricted; }
+  finally { reader.close(); }
+}
+
+function installManifest(plan: RestorePlan, created: string[]) {
+  if (plan.manifestId) return;
+  const dir = workspaceIdentityDir(plan.path);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const manifest = repositoryManifestPath(dir);
+  writeFileSync(manifest, renderRepositoryManifest({
+    repositoryId: plan.repositoryId, format: REPOSITORY_MANIFEST_FORMAT,
+  }), { flag: "wx" });
+  created.push(manifest);
+}
+
+function installExisting(plan: RestorePlan, temp: string, created: string[]): boolean {
+  let restricted = true;
+  replaceWorkspaceContents(plan.path, temp, db => {
+    restricted = saveCurrent(db, plan);
+  }, () => {
+    recheck(plan);
+    installManifest(plan, created);
   });
-  return report;
+  return restricted;
+}
+
+function installNew(plan: RestorePlan, temp: string, created: string[]): boolean {
+  const {path, address, repositoryId} = plan;
+  const dir = dirname(path);
+  const hub = Hub.open();
+  const moved = new Map<string, string>();
+  try {
+    // Make the hub row durable before the file becomes visible. A kill between
+    // the two leaves a missing-file registration, which --into can take over.
+    // After publication even a caller using --ws can open the complete result.
+    const undoRegistration = tx(hub.db, () => {
+      recheck(plan);
+      const existing = hub.findBySlug(address.slug);
+      if (existing?.path && (normalizePath(existing.path) !== path ||
+          (existing.repositoryId && existing.repositoryId !== repositoryId))) {
+        throw new StapleError("conflict", `The hub already has a workspace called ${address.slug}.`);
+      }
+      const other = hub.findByRepositoryId(repositoryId);
+      if (other?.path && existsSync(other.path)) {
+        throw new StapleError("conflict", `Repository ${repositoryId} already has a workspace at ${other.path}.`);
+      }
+      const optOut = hub.db.prepare("SELECT * FROM registry_optouts WHERE repository_id=?").get(repositoryId);
+      hub.register({ ...address, path, kind: "repo" });
+      hub.recordRepositoryId(address.slug, repositoryId);
+      const guide = writeAgentsGuide(dir, address);
+      if (guide.written) created.push(guide.path);
+      const ignore = join(dir, WORKSPACE_GITIGNORE_FILENAME);
+      if (createGuideFile(ignore, WORKSPACE_GITIGNORE_BODY)) created.push(ignore);
+      recheck(plan);
+      installManifest(plan, created);
+      // A lost database can leave a journal that belongs to its former file.
+      // Move these aside only after registration is locked and before publishing.
+      if (lstatSync(path, { throwIfNoEntry: false })) throw new StapleError("conflict", `${path} already exists.`);
+      for (const suffix of sidecars) {
+        const old = path + suffix;
+        if (!lstatSync(old, { throwIfNoEntry: false })) continue;
+        const saved = temp + suffix;
+        renameSync(old, saved);
+        moved.set(old, saved);
+      }
+      return () => tx(hub.db, () => {
+        const row = hub.findBySlug(address.slug);
+        if (existsSync(path) || row?.path !== path || row.repositoryId !== repositoryId) return;
+        if (existing) {
+          hub.db.prepare("UPDATE workspaces SET path=?, last_seen_at=?, repository_id=? WHERE slug=?")
+            .run(existing.path, existing.lastSeenAt, existing.repositoryId, address.slug);
+        } else hub.db.prepare("DELETE FROM workspaces WHERE slug=?").run(address.slug);
+        if (optOut) hub.db.prepare("INSERT OR IGNORE INTO registry_optouts(repository_id,slug,reason,created_at) VALUES(?,?,?,?)")
+          .run(repositoryId, String(optOut.slug), String(optOut.reason), String(optOut.created_at));
+      });
+    });
+    try {
+      recheck({ ...plan, manifestId: repositoryId });
+      singleFile(path);
+      return publish(temp, path, false);
+    } catch (error) {
+      undoRegistration();
+      throw error;
+    }
+  } catch (error) {
+    if (!existsSync(path)) for (const [old, saved] of moved) renameSync(saved, old);
+    throw error;
+  } finally { hub.close(); }
+}
+
+function removeEmptyParents(dir: string, first: string) {
+  for (;;) {
+    try { rmdirSync(dir); }
+    catch { return; } // Never remove a file or directory a concurrent creator owns.
+    if (dir === first || dirname(dir) === dir) return;
+    dir = dirname(dir);
+  }
+}
+
+export function restoreWorkspace(file: string, options: RestoreOptions) {
+  const plan = planRestore(file, options);
+  const { original, repositoryId, manifestId, ...details } = plan;
+  const parent = options.yes ? dirname(plan.path) : tmpdir();
+  const first = options.yes ? mkdirSync(parent, { recursive: true, mode: 0o700 }) : undefined;
+  const created: string[] = [];
+  try {
+    const restricted = staged(parent, temp => {
+      copyFileSync(file, temp, constants.COPYFILE_FICLONE);
+      privateMode(temp);
+      verifyPrivateCopy(temp, file);
+      recheck(plan);
+      if (!options.yes) return true;
+      prepareReplacement(temp, plan);
+      return plan.current ? installExisting(plan, temp, created) : installNew(plan, temp, created);
+    });
+    return { ...details, restricted, preview: !options.yes, modified: original.mtime.toISOString() };
+  } catch (error) {
+    for (const name of created.reverse()) rmSync(name, { force: true });
+    if (first) removeEmptyParents(parent, first);
+    throw error;
+  }
 }

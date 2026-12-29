@@ -38,8 +38,9 @@ export function runBackupCommand(args: string[]): void {
     const { source, current, address, safety, preview } = result;
     const reset = "Staple resets local sync history, pending operations, conflicts, leases, devices and incoming feed data. " +
       "The next connection starts fresh.";
-    const next = preview ? "Nothing changed. Close the UI and other Staple processes, then repeat with --yes to restore."
-      : "Restart the Staple UI if it was running.";
+    const next = preview ? "Nothing changed. Repeat with --yes to restore."
+      : "Refresh open views to see the restored workspace." +
+        (result.restricted ? "" : " File permissions could not be verified. The saved file may be readable by others.");
     if (preview) process.exitCode = 2;
     if (values.json) console.log(JSON.stringify({ ...result, reset, next }));
     else {
@@ -56,11 +57,14 @@ export function runBackupCommand(args: string[]): void {
       console.log(next);
     }
   } catch (error) {
-    if (error instanceof StapleError) throw error;
+    if (error instanceof StapleError) {
+      if (error.code === "validation") throw new StapleError("conflict", error.message);
+      throw error;
+    }
     const detail = error instanceof Error ? error.message : String(error);
     if ([5, 6].includes((error as { errcode?: number }).errcode ?? 0)) {
-      throw new StapleError("conflict", "Workspace busy. Close the UI, agents and other Staple processes, then try again.");
+      throw new StapleError("conflict", "Workspace busy. Wait for the other writer to finish and try again.");
     }
-    throw new StapleError("validation", `Could not ${verb} the SQLite workspace backup ${file}: ${detail}.`);
+    throw new StapleError("conflict", `Could not ${verb} the SQLite workspace backup ${file}: ${detail}.`);
   }
 }
