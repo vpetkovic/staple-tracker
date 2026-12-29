@@ -86,12 +86,15 @@ function position(path: string, repositoryId: string) {
     const applied = db.prepare(`SELECT max(seq) AS seq,
       max(CASE WHEN instr(op_id, ':') > 0 THEN CAST(substr(op_id, instr(op_id, ':') + 1) AS INTEGER) END) AS cutoff
       FROM sync_applied`).get()!;
+    // A reload replaces the applied ledger but keeps acknowledgements, even
+    // for operations a restore discarded. The snapshot supersedes those rows.
+    const cutoff = Number(applied.cutoff);
     const recent = db.prepare(`SELECT op_id AS opId, seq FROM (
         SELECT op_id, seq FROM sync_applied WHERE instr(op_id, ':') = 0
-        UNION ALL SELECT op_id, acknowledged_seq FROM sync_outbox WHERE acknowledged_seq IS NOT NULL
-      ) ORDER BY seq DESC LIMIT 1`).get() as { opId: string; seq: number } | undefined;
+        UNION ALL SELECT op_id, acknowledged_seq FROM sync_outbox WHERE acknowledged_seq > ?
+      ) ORDER BY seq DESC LIMIT 1`).get(cutoff) as { opId: string; seq: number } | undefined;
     return {
-      epoch: state.epoch, head: Math.max(state.headSeq, Number(applied.seq), Number(applied.cutoff), recent?.seq ?? 0),
+      epoch: state.epoch, head: Math.max(state.headSeq, Number(applied.seq), cutoff, recent?.seq ?? 0),
       cursor: state.cursor ?? state.bootstrap?.tail ?? null, recent,
     };
   } finally {
@@ -186,59 +189,84 @@ function checkPosition(page: z.infer<typeof logPage>, epoch: number, head: numbe
   }
 }
 
+// Cursors are opaque and exclusive. Follow only the service's own pages.
+// Gaps are legal, even between the final operation and the high-water mark.
+async function* operations(service: Service, call: RepoCall, first: z.infer<typeof logPage>) {
+  let page = first;
+  let through = 0;
+  for (;;) {
+    for (const op of page.ops) {
+      if (op.seq <= through) throw invalidService(service.endpoint);
+      through = op.seq;
+      yield op;
+    }
+    if (!page.hasMore) return;
+    page = await pull(service, call, page.nextCursor, Math.min(500, service.capabilities.maxPullLimit));
+    if (page.epoch !== first.epoch || page.serverHighWatermark !== first.serverHighWatermark) {
+      throw new StapleError("conflict", "The history changed during the check. Freeze both services and try again.");
+    }
+  }
+}
+
+async function sourceHistory(target: Target, call: RepoCall, home: string) {
+  try {
+    const old = await discover(parseEndpoint(target.connection.endpoint), !target.path, home);
+    const first = await pull(old, call);
+    let last: (typeof first.ops)[number] | undefined;
+    for await (const op of operations(old, call, first)) last = op;
+    return { epoch: first.epoch, head: first.serverHighWatermark, last };
+  } catch (error) {
+    throw new StapleError(error instanceof StapleError ? error.code : "offline",
+      "Could not read the old service. This device has no operation ID to check the copy against. " +
+      "Keep the old service readable until every device has moved. Otherwise, disconnect and join again on the new service.");
+  }
+}
+
 async function verify(target: Target, service: Service, home: string, positions: ReturnType<typeof position>[]) {
   const { connection, id } = target;
   const token = credentialStoreFor(home, connection.credentialMechanism).read(id);
   if (!token) throw new StapleError("auth", "This device's credential is missing. Check staple doctor before moving.");
   const call = { repositoryId: id, deviceId: connection.deviceId, token };
-  let page = await pull(service, call);
-  const epoch = page.epoch;
+  const page = await pull(service, call);
   let head = Math.max(0, ...positions.map(p => p.head));
   for (const p of positions) checkPosition(page, p.epoch, head);
-  // The hub holds no sync_state. Neither does a newly connected workspace know its
-  // epoch until first sync. In both cases require a live read of the frozen source.
-  if (!positions.some(p => p.epoch)) {
-    const old = await discover(parseEndpoint(connection.endpoint), !target.path, home);
-    const source = await pull(old, call);
-    head = Math.max(head, source.serverHighWatermark);
+  const expected = positions.flatMap(p => p.recent ? [p.recent] : []);
+  // A hub registry and a device that has only read a snapshot have no local
+  // operation ID. The epoch and length alone cannot identify their history.
+  if (!expected.length) {
+    const source = await sourceHistory(target, call, home);
+    head = Math.max(head, source.head);
     checkPosition(page, source.epoch, head);
+    if (source.last) expected.push(source.last);
+    else if (page.ops.length) {
+      throw new StapleError("conflict", "The histories diverged. Only the old service has an empty log. Check the copy.");
+    }
   }
   for (const cursor of new Set(positions.map(p => p.cursor))) {
-    if (cursor) checkPosition(await pull(service, call, cursor), epoch, head);
+    if (cursor) checkPosition(await pull(service, call, cursor), page.epoch, head);
   }
+  if (!expected.length) return "Both operation logs are empty.";
 
-  // Cursors are opaque and exclusive. The saved one usually starts *after*
-  // the operation we want. Follow only server-issued cursors, without applying
-  // the pages or advancing the device. Sequence gaps are legal.
-  const expected = positions.flatMap(p => p.recent ? [p.recent] : []);
-  if (!expected.length) return "No local operation ID was recorded to compare. Checked the history and its length.";
   const last = Math.max(...expected.map(op => op.seq));
-  const first = page.ops[0]?.seq ?? Infinity;
-  let through = 0, matched = 0;
-  for (;;) {
-    for (const op of page.ops) {
-      if (op.seq <= through) throw invalidService(service.endpoint);
-      through = op.seq;
-      for (const known of expected) {
-        if (known.seq !== op.seq) continue;
-        if (known.opId !== op.opId) {
-          throw new StapleError("conflict", "The two histories diverged at sequence " + op.seq +
-            ". Freeze the old service and check the copy before trying again.");
-        }
-        matched++;
+  let matched = 0;
+  for await (const op of operations(service, call, page)) {
+    for (const known of expected) {
+      if (known.seq !== op.seq) continue;
+      if (known.opId !== op.opId) {
+        throw new StapleError("conflict", "The two histories diverged at sequence " + op.seq +
+          ". Freeze the old service and check the copy before trying again.");
       }
+      matched++;
     }
-    if (!page.hasMore || through >= last) break;
-    page = await pull(service, call, page.nextCursor, Math.min(500, service.capabilities.maxPullLimit));
-    checkPosition(page, epoch, head);
+    if (op.seq >= last) break;
   }
   // Compaction can remove a prefix, never a row between retained operations.
-  const retained = expected.filter(op => op.seq >= first);
-  if (matched < retained.length) {
+  const first = page.ops[0]?.seq ?? Infinity;
+  if (!matched || matched < expected.filter(op => op.seq >= first).length) {
     throw new StapleError("conflict", "The histories diverged. A saved operation is missing from the copy. Freeze the old service and check the copy.");
   }
   return matched === expected.length ? "The recent operation IDs matched." :
-    "The service did not return every saved operation. Its log may have been compacted, so those IDs could not be checked.";
+    "The retained operation IDs matched. Earlier operations may have been compacted.";
 }
 
 /** The connection is authoritative. If interrupted after its rename, repeating the
@@ -275,7 +303,7 @@ export async function moveConnection(options: MoveOptions) {
   const service = same ? null : await discover(destination, !!options.hub, home);
   if (service) {
     lines.push("Freeze the old service before copying and keep it frozen until every device has moved. Stop older versions of Staple first.");
-    lines.push("When no local history is recorded, the check also reads the old service.");
+    lines.push("If this device has no saved operation ID, the check also reads the old service.");
     if (path) lines.push("Copied leases keep their fencing tokens. Renewals on the old service after the copy do not carry over. Renew on the new service.");
     lines.push(service.readOnly ? "The new service is read-only. Writes will wait until it reopens." :
       "If the new service is read-only, writes will wait until it reopens.");
