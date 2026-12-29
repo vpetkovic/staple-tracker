@@ -1,0 +1,79 @@
+[
+  {
+    "name": "completion",
+    "input": {
+      "version": 1,
+      "name": "task.completed",
+      "key": "local:abc:task.completed",
+      "issueId": "one",
+      "identifier": "DEMO-1",
+      "title": "Prepare notes",
+      "status": "shipped",
+      "category": "done",
+      "actor": "pat",
+      "createdAt": "2026-01-01T12:00:00Z",
+      "resolvesConflict": false,
+      "from": "review",
+      "fromCategory": "review"
+    },
+    "expect": true
+  },
+  {
+    "name": "not a transition into done",
+    "input": {
+      "version": 1,
+      "name": "task.completed",
+      "key": "local:abc:task.completed",
+      "issueId": "one",
+      "identifier": "DEMO-1",
+      "title": "Prepare notes",
+      "status": "shipped",
+      "category": "done",
+      "actor": "pat",
+      "createdAt": "2026-01-01T12:00:00Z",
+      "resolvesConflict": false,
+      "from": "review",
+      "fromCategory": "done"
+    },
+    "expect": false
+  },
+  {
+    "name": "wrong catalog",
+    "input": {
+      "version": 2,
+      "name": "task.completed",
+      "key": "local:abc:task.completed",
+      "issueId": "one",
+      "identifier": "DEMO-1",
+      "title": "Prepare notes",
+      "status": "shipped",
+      "category": "done",
+      "actor": "pat",
+      "createdAt": "2026-01-01T12:00:00Z",
+      "resolvesConflict": false,
+      "from": "review",
+      "fromCategory": "review"
+    },
+    "expect": false
+  },
+  {
+    "name": "no raw body",
+    "input": {
+      "version": 1,
+      "name": "task.completed",
+      "key": "local:abc:task.completed",
+      "issueId": "one",
+      "identifier": "DEMO-1",
+      "title": "Prepare notes",
+      "status": "shipped",
+      "category": "done",
+      "actor": "pat",
+      "createdAt": "2026-01-01T12:00:00Z",
+      "resolvesConflict": false,
+      "from": "review",
+      "fromCategory": "review",
+      "body": "extra"
+    },
+    "expect": false
+  }
+]

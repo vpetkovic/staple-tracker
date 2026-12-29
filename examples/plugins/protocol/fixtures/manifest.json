@@ -1,0 +1,362 @@
+[
+  {
+    "name": "workspace command",
+    "input": {
+      "manifestVersion": 1,
+      "id": "acme.tools",
+      "name": "Tools",
+      "version": "1.0.0",
+      "description": "Read task titles.",
+      "license": "MIT",
+      "api": {
+        "min": "1.0"
+      },
+      "runtime": {
+        "type": "node",
+        "minVersion": "22.5.0"
+      },
+      "entrypoint": {
+        "type": "node",
+        "path": "main.mjs"
+      },
+      "capabilities": [
+        {
+          "name": "task.read",
+          "reason": "Read the title of the requested task."
+        }
+      ],
+      "contributes": {
+        "commands": [
+          {
+            "name": "title",
+            "title": "Show title",
+            "description": "Read a task title.",
+            "access": "read",
+            "input": [
+              {
+                "type": "string",
+                "key": "ref",
+                "label": "Task",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "all three contributions",
+    "input": {
+      "manifestVersion": 1,
+      "id": "acme.tools",
+      "name": "Tools",
+      "version": "1.0.0",
+      "description": "Read task titles.",
+      "license": "MIT",
+      "api": {
+        "min": "1.0"
+      },
+      "runtime": {
+        "type": "node",
+        "minVersion": "22.5.0"
+      },
+      "entrypoint": {
+        "type": "node",
+        "path": "main.mjs"
+      },
+      "capabilities": [
+        {
+          "name": "task.read",
+          "reason": "Read the title of the requested task."
+        }
+      ],
+      "contributes": {
+        "commands": [
+          {
+            "name": "title",
+            "title": "Show title",
+            "description": "Read a task title.",
+            "access": "read",
+            "input": [
+              {
+                "type": "string",
+                "key": "ref",
+                "label": "Task",
+                "required": true
+              }
+            ]
+          }
+        ],
+        "events": [
+          {
+            "name": "notify",
+            "description": "Notify on completion.",
+            "events": [
+              "task.completed"
+            ]
+          }
+        ],
+        "providers": [
+          {
+            "name": "cards",
+            "label": "Cards",
+            "itemLabel": "Card",
+            "containerKind": "board",
+            "containerLabel": {
+              "singular": "Board",
+              "plural": "Boards"
+            },
+            "host": {
+              "field": "server"
+            },
+            "config": [
+              {
+                "key": "server",
+                "type": "string",
+                "format": "host",
+                "label": "Host",
+                "required": true
+              }
+            ],
+            "supports": {
+              "search": true,
+              "resolve": true
+            }
+          }
+        ]
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "wrong manifest version",
+    "input": {
+      "manifestVersion": 2,
+      "id": "acme.tools",
+      "name": "Tools",
+      "version": "1.0.0",
+      "description": "Read task titles.",
+      "license": "MIT",
+      "api": {
+        "min": "1.0"
+      },
+      "runtime": {
+        "type": "node",
+        "minVersion": "22.5.0"
+      },
+      "entrypoint": {
+        "type": "node",
+        "path": "main.mjs"
+      },
+      "capabilities": [
+        {
+          "name": "task.read",
+          "reason": "Read the title of the requested task."
+        }
+      ],
+      "contributes": {
+        "commands": [
+          {
+            "name": "title",
+            "title": "Show title",
+            "description": "Read a task title.",
+            "access": "read",
+            "input": [
+              {
+                "type": "string",
+                "key": "ref",
+                "label": "Task",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "expect": false
+  },
+  {
+    "name": "extra runtime key",
+    "input": {
+      "manifestVersion": 1,
+      "id": "acme.tools",
+      "name": "Tools",
+      "version": "1.0.0",
+      "description": "Read task titles.",
+      "license": "MIT",
+      "api": {
+        "min": "1.0"
+      },
+      "runtime": {
+        "type": "node",
+        "minVersion": "22.5.0",
+        "shell": true
+      },
+      "entrypoint": {
+        "type": "node",
+        "path": "main.mjs"
+      },
+      "capabilities": [
+        {
+          "name": "task.read",
+          "reason": "Read the title of the requested task."
+        }
+      ],
+      "contributes": {
+        "commands": [
+          {
+            "name": "title",
+            "title": "Show title",
+            "description": "Read a task title.",
+            "access": "read",
+            "input": [
+              {
+                "type": "string",
+                "key": "ref",
+                "label": "Task",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "expect": false
+  },
+  {
+    "name": "unregistered capability",
+    "input": {
+      "manifestVersion": 1,
+      "id": "acme.tools",
+      "name": "Tools",
+      "version": "1.0.0",
+      "description": "Read task titles.",
+      "license": "MIT",
+      "api": {
+        "min": "1.0"
+      },
+      "runtime": {
+        "type": "node",
+        "minVersion": "22.5.0"
+      },
+      "entrypoint": {
+        "type": "node",
+        "path": "main.mjs"
+      },
+      "capabilities": [
+        {
+          "name": "claim",
+          "reason": "Claim work."
+        }
+      ],
+      "contributes": {
+        "commands": [
+          {
+            "name": "title",
+            "title": "Show title",
+            "description": "Read a task title.",
+            "access": "read",
+            "input": [
+              {
+                "type": "string",
+                "key": "ref",
+                "label": "Task",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "expect": false
+  },
+  {
+    "name": "unknown event",
+    "input": {
+      "manifestVersion": 1,
+      "id": "acme.tools",
+      "name": "Tools",
+      "version": "1.0.0",
+      "description": "Read task titles.",
+      "license": "MIT",
+      "api": {
+        "min": "1.0"
+      },
+      "runtime": {
+        "type": "node",
+        "minVersion": "22.5.0"
+      },
+      "entrypoint": {
+        "type": "node",
+        "path": "main.mjs"
+      },
+      "capabilities": [
+        {
+          "name": "task.read",
+          "reason": "Read the title of the requested task."
+        }
+      ],
+      "contributes": {
+        "events": [
+          {
+            "name": "notify",
+            "description": "Notify on completion.",
+            "events": [
+              "task.deleted"
+            ]
+          }
+        ]
+      }
+    },
+    "expect": false
+  },
+  {
+    "name": "invalid id",
+    "input": {
+      "manifestVersion": 1,
+      "id": "acme..tools",
+      "name": "Tools",
+      "version": "1.0.0",
+      "description": "Read task titles.",
+      "license": "MIT",
+      "api": {
+        "min": "1.0"
+      },
+      "runtime": {
+        "type": "node",
+        "minVersion": "22.5.0"
+      },
+      "entrypoint": {
+        "type": "node",
+        "path": "main.mjs"
+      },
+      "capabilities": [
+        {
+          "name": "task.read",
+          "reason": "Read the title of the requested task."
+        }
+      ],
+      "contributes": {
+        "commands": [
+          {
+            "name": "title",
+            "title": "Show title",
+            "description": "Read a task title.",
+            "access": "read",
+            "input": [
+              {
+                "type": "string",
+                "key": "ref",
+                "label": "Task",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "expect": false
+  }
+]

@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"version":"1.0","host":{"name":"Staple","version":"1.0.0"},"scope":{"type":"workspace","slug":"demo","prefix":"DEMO"},"config":{},"grants":["task.read"]}}
+{"jsonrpc":"2.0","id":1,"result":{"version":"1.0"}}
+{"jsonrpc":"2.0","id":2,"method":"command.run","params":{"invocationId":"run01","name":"title","input":{"ref":"DEMO-1"}}}
+{"jsonrpc":"2.0","id":"a","method":"task.read","params":{"invocationId":"run01","ref":"DEMO-1"}}
+{"jsonrpc":"2.0","id":"a","result":{"id":"one","identifier":"DEMO-1","title":"Prepare notes","kind":"task","status":"shipped","category":"done","description":null}}
+{"jsonrpc":"2.0","id":2,"result":{"output":{"title":"Prepare notes"}}}
+{"jsonrpc":"2.0","id":3,"method":"shutdown","params":{}}
+{"jsonrpc":"2.0","id":3,"result":null}
