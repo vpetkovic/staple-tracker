@@ -1,13 +1,13 @@
 import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { installPlugin, removePlugin } from "../src/core/plugins/install.js";
-import { listPlugins, inspectPlugin, hashPluginTree } from "../src/core/plugins/inventory.js";
+import { listPlugins, inspectPlugin, hashPluginTree, removePluginTree } from "../src/core/plugins/inventory.js";
 import { pluginPaths } from "../src/core/plugins/paths.js";
 
 let dir: string, home: string, src: string, marker: string;
@@ -26,7 +26,7 @@ beforeEach(() => {
   marker = join(dir, "marker");
   src = fixture("demo.tools");
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => removePluginTree(dir));
 
 it("copies private regular files offline, verifies content and never runs installed code", async () => {
   for (const skip of [".git", "node_modules"]) {
@@ -45,13 +45,16 @@ it("copies private regular files offline, verifies content and never runs instal
   const artifact = join(paths.artifacts, plugin.id, plugin.active.digest);
   expect(readdirSync(artifact).sort()).toEqual(["main.mjs", "staple-plugin.json"]);
   expect(hashPluginTree(artifact)).toBe(plugin.active.digest);
-  for (const path of [paths.root, paths.installed, paths.locks, artifact]) expect(statSync(path).mode & 0o777).toBe(0o700);
-  for (const path of [join(paths.installed, plugin.id + ".json"), join(artifact, "main.mjs")]) expect(statSync(path).mode & 0o777).toBe(0o600);
+  for (const path of [paths.root, paths.installed, paths.locks]) expect(statSync(path).mode & 0o777).toBe(0o700);
+  expect(statSync(join(paths.installed, plugin.id + ".json")).mode & 0o777).toBe(0o600);
+  expect(statSync(artifact).mode & 0o777).toBe(0o500);
+  expect(statSync(join(artifact, "main.mjs")).mode & 0o777).toBe(0o400);
   expect((await installPlugin(src, options)).status).toBe("unchanged");
   writeFileSync(join(src, "main.mjs"), "different");
   await expect(installPlugin(src, options)).rejects.toThrow("staple plugins update demo.tools");
   expect(listPlugins(home, "verify")).toEqual([plugin]);
   expect(existsSync(marker)).toBe(false);
+  chmodSync(join(artifact, "main.mjs"), 0o600);
   writeFileSync(join(artifact, "main.mjs"), "tampered");
   expect(inspectPlugin(plugin.id, home)).toHaveProperty("problem");
   await expect(installPlugin(src, options)).rejects.toThrow();
@@ -145,7 +148,7 @@ function worker(source: string, kill = "") {
     'console.log(result.status);',
   ].join("\n"), home, source, kill];
 }
-it.each(["staged", "hashed", "published", "pointer-written", "installed"])("recovers after SIGKILL at %s with the previous inventory intact", async step => {
+it.each(["staged", "hashed", "renamed", "published", "pointer-written", "installed"])("recovers after SIGKILL at %s with the previous inventory intact", async step => {
   const options = { home, confirm: yes };
   await installPlugin(fixture("demo.kept"), options);
   const kept = inspectPlugin("demo.kept", home);
@@ -184,8 +187,11 @@ it.each(["damaged", "unreadable", "newer"])("previews and removes %s plugins and
   const { plugin } = await installPlugin(src, options);
   mkdirSync(paths.machine, { recursive: true });
   writeFileSync(join(paths.machine, id + ".json"), "{}");
-  if (kind === "damaged") writeFileSync(join(paths.artifacts, id, plugin.active.digest, "main.mjs"), "changed");
-  else writeFileSync(join(paths.installed, id + ".json"), kind === "newer" ? '{"format":3}' : "{");
+  if (kind === "damaged") {
+    const main = join(paths.artifacts, id, plugin.active.digest, "main.mjs");
+    chmodSync(main, 0o600);
+    writeFileSync(main, "changed");
+  } else writeFileSync(join(paths.installed, id + ".json"), kind === "newer" ? '{"format":3}' : "{");
   await expect(installPlugin(src, options)).rejects.toThrow("staple plugins remove demo.tools");
   const preview = await removePlugin(id, { home, confirm: () => false });
   expect(preview).toMatchObject({ status: "declined", plugin: { id, problem: expect.any(String) } });
@@ -210,15 +216,66 @@ it("sweeps only unreferenced trees and preserves active, previous, and unreadabl
   const keep = [tree(id, prev), tree("demo.unknown", extra), tree(id, plugin.active.digest)];
   const remove = [tree(id, extra), tree("demo.removed", extra)];
   for (const path of [...keep, ...remove]) mkdirSync(path, { recursive: true });
+  const previous = join(tree(id, prev), "main.mjs");
+  writeFileSync(previous, "retained", { mode: 0o600 });
   await installPlugin(src, options);
   for (const path of keep) expect(existsSync(path)).toBe(true);
+  expect(statSync(previous).mode & 0o777).toBe(0o400);
   for (const path of remove) expect(existsSync(path)).toBe(false);
 });
 it("lists by manifest only and marks the verification mode", async () => {
   const { plugin } = await installPlugin(src, { home, confirm: yes });
   expect(inspectPlugin(plugin.id, home)).toMatchObject({ verification: "verified" });
-  rmSync(join(pluginPaths(home).artifacts, plugin.id, plugin.active.digest, "main.mjs"));
+  const folder = join(pluginPaths(home).artifacts, plugin.id, plugin.active.digest);
+  chmodSync(folder, 0o700);
+  rmSync(join(folder, "main.mjs"));
   expect(listPlugins(home)).toMatchObject([{ id: plugin.id, verification: "manifest" }]);
   expect(inspectPlugin(plugin.id, home, "manifest")).toMatchObject({ verification: "manifest" });
   expect(inspectPlugin(plugin.id, home)).toMatchObject({ problem: expect.stringContaining("staple plugins remove demo.tools") });
+});
+
+it("protects nested files before publishing and repairs lost protection on digest reuse", async () => {
+  const paths = pluginPaths(home);
+  mkdirSync(join(src, "lib"));
+  writeFileSync(join(src, "lib", "helper.py"), "answer = 42");
+  const artifact = join(paths.artifacts, "demo.tools", hashPluginTree(src));
+  const lib = join(artifact, "lib");
+  const helper = join(lib, "helper.py");
+  function check() {
+    expect(statSync(artifact).mode & 0o777).toBe(0o500);
+    expect(statSync(lib).mode & 0o777).toBe(0o500);
+    expect(statSync(helper).mode & 0o777).toBe(0o400);
+  }
+  await installPlugin(src, { home, confirm: yes, onStep(step) {
+    if (step === "published") {
+      expect(listPlugins(home)).toEqual([]);
+      check();
+    }
+  } });
+  chmodSync(lib, 0o700);
+  chmodSync(helper, 0o600);
+  expect((await installPlugin(src, { home, confirm: yes })).status).toBe("unchanged");
+  check();
+  await removePlugin("demo.tools", { home, confirm: yes });
+  expect(existsSync(artifact)).toBe(false);
+});
+
+it("cleans read-only staging and orphan trees without following a link", async () => {
+  const paths = pluginPaths(home);
+  const stage = join(paths.staging, "install-Ab0001");
+  const orphan = join(paths.artifacts, "demo.orphan", "f".repeat(64));
+  const other = join(dir, "kept");
+  mkdirSync(other, { mode: 0o700 });
+  writeFileSync(join(other, "marker"), "kept");
+  for (const folder of [stage, orphan]) {
+    mkdirSync(folder, { recursive: true });
+    symlinkSync(other, join(folder, "link"));
+    writeFileSync(join(folder, "file"), "", { mode: 0o400 });
+    chmodSync(folder, 0o500);
+  }
+  await installPlugin(src, { home, confirm: yes });
+  expect(existsSync(stage)).toBe(false);
+  expect(existsSync(orphan)).toBe(false);
+  expect(statSync(other).mode & 0o777).toBe(0o700);
+  expect(readFileSync(join(other, "marker"), "utf8")).toBe("kept");
 });

@@ -8,7 +8,8 @@ import { checkCompatibility } from "./compatibility.js";
 import { downloadPlugin, type PluginNetwork } from "./github.js";
 import { pluginIdSchema } from "./ids.js";
 import {
-  contentDigest, hashPluginTree, inspectPlugin, pluginDirectory, readPluginTree, readTreeManifest, sweepArtifacts, writePluginRecord,
+  contentDigest, hashPluginTree, inspectPlugin, pluginDirectory, protectPluginTree, readPluginTree, readTreeManifest,
+  removePluginTree, sweepArtifacts, writePluginRecord,
   type InstalledPlugin, type PluginInfo, type PluginRecord,
 } from "./inventory.js";
 import { pluginPaths, type PluginPaths } from "./paths.js";
@@ -20,7 +21,7 @@ interface Consent<T> {
 }
 interface InstallOptions extends Consent<InstalledPlugin> {
   network?: PluginNetwork;
-  onStep?(step: "staged" | "hashed" | "published" | "pointer-written" | "installed"): void;
+  onStep?(step: "staged" | "hashed" | "renamed" | "published" | "pointer-written" | "installed"): void;
 }
 
 export async function withInventoryLock<T>(paths: PluginPaths, action: () => Promise<T>): Promise<T> {
@@ -31,7 +32,7 @@ export async function withInventoryLock<T>(paths: PluginPaths, action: () => Pro
     // either a partial staging tree or the atomic writer's private temp file.
     if (pluginDirectory(paths, paths.staging)) {
       for (const name of readdirSync(paths.staging)) {
-        if (/^install-[A-Za-z0-9]{6}$/.test(name)) rmSync(join(paths.staging, name), { recursive: true, force: true });
+        if (/^install-[A-Za-z0-9]{6}$/.test(name)) removePluginTree(join(paths.staging, name));
       }
     }
     if (pluginDirectory(paths, paths.installed)) {
@@ -81,7 +82,10 @@ export async function installPlugin(input: string, options: InstallOptions) {
       if (pluginDirectory(paths, paths.installed) && lstatSync(join(paths.installed, id + ".json"), { throwIfNoEntry: false })) {
         const held = inspectPlugin(id, options.home);
         if ("problem" in held) throw new StapleError("conflict", held.problem);
-        if (held.active.digest === digest) return { status: "unchanged" as const, plugin: held };
+        if (held.active.digest === digest) {
+          protectPluginTree(join(paths.artifacts, id, digest));
+          return { status: "unchanged" as const, plugin: held };
+        }
         throw new StapleError("conflict", id + " is installed with different content. Run staple plugins update " + id + ".");
       }
       const plugin: InstalledPlugin = { ...record, manifest, verification: "verified" };
@@ -92,12 +96,16 @@ export async function installPlugin(input: string, options: InstallOptions) {
       const exists = pluginDirectory(paths, target);
       if (hashPluginTree(exists ? target : stage) !== digest)
         throw new StapleError("conflict", "Plugin files changed. Check the artifact and retry.");
-      if (!exists) renameSync(stage, target);
+      if (!exists) {
+        renameSync(stage, target);
+        options.onStep?.("renamed");
+      }
+      protectPluginTree(target);
       options.onStep?.("published");
       writePluginRecord(paths, record, () => options.onStep?.("pointer-written"));
       options.onStep?.("installed");
       return { status: "installed" as const, plugin };
-    } finally { rmSync(stage, { force: true, recursive: true }); }
+    } finally { removePluginTree(stage); }
   });
 }
 

@@ -1,8 +1,9 @@
 /** An offline backup carries the workspace's data. What a person approved for a plugin stays with the workspace they approved it for. */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { removePluginTree } from "../src/core/plugins/inventory.js";
 import { activationStatus, changeActivation } from "../src/core/plugins/activation.js";
 import { installPlugin } from "../src/core/plugins/install.js";
 import { workspaceSession } from "../src/core/plugins/session.js";
@@ -37,7 +38,7 @@ beforeEach(async () => {
   } finally { store.db.close(); }
   exportWorkspace(backup, { db: path });
 });
-afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); removePluginTree(root); });
 
 it("starts a workspace restored under a new identity with no approval, grant or plugin data", async () => {
   const { path: restored } = restoreWorkspace(backup, { into: join(root, "orchard"), yes: true });

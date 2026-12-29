@@ -73,6 +73,11 @@ at `$` and use dot-separated keys and zero-based indices.
   Local directories may instead use `{"type":"command","command":"python","args":["main.py"]}`.
   Keep the runtime declaration. Supply an executable and separate arguments.
   Shell command strings and Windows batch scripts are unsupported.
+* The working directory is the installed copy. Treat it as read-only. Use
+  plugin state or a temporary directory for writes. Staple sets
+  `PYTHONDONTWRITEBYTECODE=1` to prevent Python imports from creating caches.
+  File permissions help prevent accidental changes, but cannot contain code
+  running as your user. Windows only enforces the read-only file attribute.
 * Installation alone runs no plugin. Installation, updates, enablement and new
   grants require deliberate CLI approval. Executables, credentials configuration,
   approvals, cursors and state stay on the machine.

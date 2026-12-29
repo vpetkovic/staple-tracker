@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,7 +9,7 @@ import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { installPlugin, withInventoryLock } from "../src/core/plugins/install.js";
-import { hashPluginTree } from "../src/core/plugins/inventory.js";
+import { hashPluginTree, removePluginTree } from "../src/core/plugins/inventory.js";
 import { pluginPaths } from "../src/core/plugins/paths.js";
 import { PluginPool, type PluginSession } from "../src/core/plugins/pool.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
@@ -54,7 +54,7 @@ afterEach(async () => {
       migrateWorkspace(db);
       expect(new WorkspaceStore(db, "demo", "DEMO").createIssue({ title: "Still usable" }).title).toBe("Still usable");
     } finally { db.close(); }
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { removePluginTree(home); }
 });
 
 it("shares a first launch and negotiates before work, then shuts down cleanly", async () => {
@@ -70,13 +70,14 @@ it("shares a first launch and negotiates before work, then shuts down cleanly", 
   await expect(run()).rejects.toThrow(/disposed/);
 });
 it("passes literal argv to an explicit local executable without shell expansion", async () => {
-  rmSync(pluginPaths(home).root, { recursive: true });
+  removePluginTree(pluginPaths(home).root);
   const args = ["literal $HOME", "*", "; echo surprise"];
   await install({ type: "command", command: process.execPath, args: ["main.mjs", ...args] });
   expect((await run()).output).toMatchObject({ args });
 });
 it("verifies the consented artifact on launch and never hashes for reuse", async () => {
   const first = await pid();
+  chmodSync(join(artifact, "main.mjs"), 0o600);
   writeFileSync(join(artifact, "main.mjs"), "throw Error()");
   expect(await pid()).toBe(first);
   session.config = { trace, changed: true };
@@ -86,7 +87,7 @@ it("verifies the consented artifact on launch and never hashes for reuse", async
 it("rejects a stale consent digest and unavailable executable before work", async () => {
   session.digest = "b".repeat(64);
   await expect(run()).rejects.toThrow(/acme.tools.*enable/);
-  rmSync(pluginPaths(home).root, { recursive: true });
+  removePluginTree(pluginPaths(home).root);
   await install({ type: "command", command: join(home, "missing"), args: [] });
   await expect(run()).rejects.toThrow(/acme.tools.*executable/);
   expect(entries()).toHaveLength(0);
@@ -294,6 +295,7 @@ it("stops an abandoned startup immediately and unregisters the host hooks", asyn
   expect(entries().map(e => e.method)).toEqual(["initialize"]);
 });
 it("rechecks compatibility when a different host opens an installed tree", async () => {
+  chmodSync(join(artifact, "staple-plugin.json"), 0o600);
   writeFileSync(join(artifact, "staple-plugin.json"), JSON.stringify({ ...manifest, api: { min: "2.0" } }));
   const digest = hashPluginTree(artifact);
   const paths = pluginPaths(home);
@@ -340,4 +342,32 @@ it("opens one trial after five minutes and clears the crash count on success", a
     await run();
     expect(entries().filter(e => e.method === "initialize")).toHaveLength(4);
   } finally { clock.mockRestore(); }
+});
+
+it("restores read-only modes when launching a previously writable artifact", async () => {
+  chmodSync(artifact, 0o700);
+  chmodSync(join(artifact, "main.mjs"), 0o600);
+  await run();
+  expect(statSync(artifact).mode & 0o777).toBe(0o500);
+  expect(statSync(join(artifact, "main.mjs")).mode & 0o777).toBe(0o400);
+});
+
+it.skipIf(spawnSync("python3", ["--version"]).status !== 0)("imports a Python helper across launches without writing bytecode", async () => {
+  removePluginTree(pluginPaths(home).root);
+  writeFileSync(join(src, "helper.py"), "answer = 42");
+  writeFileSync(join(src, "main.py"), `import helper, json, sys
+for line in sys.stdin:
+    call = json.loads(line)
+    method = call["method"]
+    result = {"version": "1.0"} if method == "initialize" else None if method == "shutdown" else {"output": helper.answer}
+    print(json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": result}), flush=True)
+    if method == "shutdown": break
+`);
+  await install({ type: "command", command: "python3", args: ["main.py"] });
+  for (let n = 0; n < 2; n++) {
+    session.config = { n };
+    expect((await run()).output).toBe(42);
+    expect(existsSync(join(artifact, "__pycache__"))).toBe(false);
+    expect(hashPluginTree(artifact)).toBe(session.digest);
+  }
 });

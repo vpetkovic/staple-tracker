@@ -5,7 +5,7 @@ import { runningBuild } from "../../package/version.js";
 import { StapleError } from "../types.js";
 import { checkCompatibility } from "./compatibility.js";
 import { redactStream, type pluginEnvironment } from "./environment.js";
-import { inspectPlugin, pluginDirectory } from "./inventory.js";
+import { inspectPlugin, pluginDirectory, protectPluginTree } from "./inventory.js";
 import { PLUGIN_LIMITS as limits } from "./limits.js";
 import { pluginPaths, type PluginPaths } from "./paths.js";
 import { RpcPeer } from "./rpc.js";
@@ -90,6 +90,7 @@ export function launchPlugin(id: string, digest: string, init: Omit<RpcParams<"i
   const cannotStart = new StapleError("unavailable", prefix + "cannot start the executable. Check staple plugins info " + id + ".");
   let child: ChildProcessWithoutNullStreams;
   try {
+    protectPluginTree(cwd);
     child = spawn(executable, args, {
       cwd, env: environment.env, shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: "pipe",
     });

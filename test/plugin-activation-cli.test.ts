@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { removePluginTree } from "../src/core/plugins/inventory.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { installPlugin } from "../src/core/plugins/install.js";
 import { bareEnv } from "./fixtures/characterize-support.js";
@@ -40,7 +41,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  rmSync(dir, { recursive: true, force: true });
+  removePluginTree(dir);
 });
 it("previews configuration and requested grants, requiring an explicit policy with --yes", () => {
   const args = ["enable", id, ...ws, "--set", "credential=EXAMPLE_TOKEN", "--set", "limit=2"];

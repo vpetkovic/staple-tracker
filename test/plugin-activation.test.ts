@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { removePluginTree } from "../src/core/plugins/inventory.js";
 import { applyToDatabase } from "../src/core/cloud/apply.js";
 import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
@@ -53,7 +54,7 @@ afterEach(async () => {
   await pool?.dispose();
   store.db.close();
   vi.unstubAllEnvs();
-  rmSync(home, { recursive: true, force: true });
+  removePluginTree(home);
 });
 it("does not grant authority to hostile synced settings or repository files", () => {
   const fake = { id, enabled: true, grants: ["comment.add"], config: {} };
@@ -97,7 +98,9 @@ it("rejects stale consent after the prompt, including disable and artifact tampe
   } })).rejects.toMatchObject({ code: "conflict" });
   expect(existsSync(file)).toBe(false);
   await expect(changeActivation(id, { home, store, action: "enable", noGrants: true, confirm: ({ plugin }) => {
-    writeFileSync(join(pluginPaths(home).artifacts, id, plugin.active.digest, "main.mjs"), "changed");
+    const file = join(pluginPaths(home).artifacts, id, plugin.active.digest, "main.mjs");
+    chmodSync(file, 0o600);
+    writeFileSync(file, "changed");
     return true;
   } })).rejects.toThrow();
   expect(existsSync(file)).toBe(false);
