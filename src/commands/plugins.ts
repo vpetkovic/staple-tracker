@@ -126,7 +126,7 @@ function changes({ plugin, record, previous }: ActivationPreview, where: string)
   for (const name of previous.grants) if (!record.grants.includes(name)) lines.push("Removes " + name);
   if (lines.length === 1) lines.push("No changes.");
   lines.push(access(record, true));
-  if (added.length) lines.push(trust);
+  if (added.length) lines.push("", trust);
   return lines.join("\n");
 }
 
@@ -168,7 +168,7 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
       const remains = purgeState ? "Cached links and connections stay. Local state, cursors and snapshots are deleted."
         : "Cached links, local state and connections stay.";
       const result = action === "add" ? await installPlugin(target, { confirm: plugin =>
-        ask([details(plugin), trust, "Nothing runs until enabled."].join("\n"), "Install this plugin?") })
+        ask([details(plugin), "", trust, "Nothing runs until enabled."].join("\n"), "Install this plugin?") })
         : await removePlugin(target, { purgeState, confirm: plugin =>
           ask("Remove " + summary(plugin) + " from this computer.\n" + remains, "Remove this plugin?") });
       if (values.json) { console.log(json(result)); return; }
@@ -237,7 +237,7 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
             : values.grant ? "Enable this plugin and grant " + record.grants.join(", ") + "?"
             : "Enable this plugin and grant the access above?";
         }
-        lines.push(trust);
+        lines.push("", trust);
         return ask(lines.join("\n"), question, ...(requests && proposeRequested ? ["--grant-requested"] : []));
       },
     });
