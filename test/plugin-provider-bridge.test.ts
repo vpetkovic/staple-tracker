@@ -265,7 +265,7 @@ it.each(["overflow", "long"])("rejects an oversized provider page or cursor (%s)
   await expect(command("containers", { connectionId, cursor })).rejects.toMatchObject({ code: "protocol_unsupported" });
 });
 
-it("uses repeated CLI fields, shuts down and accepts the same provider through MCP", async () => {
+it("uses repeated CLI fields, shuts down, and lets an agent use but not make a plugin connection over MCP", async () => {
   const env = { STAPLE_HOME: home, STAPLE_DB: a.dbPath, [config.token]: secret };
   const result = await runCliAsync(["integrations", "configure", "--provider", providerId, "--set", "team=team",
     "--set", "token=" + config.token, "--set", "active=true", "--set", "limit=3", "--db", a.dbPath, "--json"], env);
@@ -275,8 +275,12 @@ it("uses repeated CLI fields, shuts down and accepts the same provider through M
   const saved = JSON.parse(result.stdout);
   const mcp = await startMcpClient({ home, cwd: home, env });
   try {
-    const configured = await mcp.call("configure_integration", { action: "configure", providerId, config });
-    expect(configured.structuredContent).toMatchObject({ result: { id: saved.id } });
+    const before = calls().length;
+    const configured = await mcp.call("configure_integration", { action: "configure", providerId, config: { ...config, token: "HOME" } });
+    expect(configured).toMatchObject({ isError: true });
+    expect(JSON.stringify(configured)).toContain("A person connects a plugin provider");
+    expect(calls()).toHaveLength(before);
+    expect(new PluginProviderConnections(home).list().connections.map(c => c.id)).toEqual([saved.id]);
     const mapped = await mcp.call("integration_write", { action: "map", providerId, connectionId: saved.id, containerId: "one", actor: "alex" });
     expect(mapped.structuredContent).toMatchObject({ result: { targets: [{ providerId }] } });
     const read = await mcp.call("integration_read", { action: "search", providerId });
