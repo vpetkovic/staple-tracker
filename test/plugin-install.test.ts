@@ -1,0 +1,166 @@
+import { execFile, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { installPlugin, removePlugin } from "../src/core/plugins/install.js";
+import { listPlugins, inspectPlugin, hashPluginTree } from "../src/core/plugins/inventory.js";
+import { pluginPaths } from "../src/core/plugins/paths.js";
+
+let dir: string, home: string, src: string, marker: string;
+const base = JSON.parse(readFileSync("examples/plugins/protocol/fixtures/manifest.json", "utf8"))[0].input;
+const yes = () => true;
+function fixture(id: string) {
+  const folder = join(dir, id);
+  mkdirSync(folder);
+  writeFileSync(join(folder, "staple-plugin.json"), JSON.stringify({ ...base, id }));
+  writeFileSync(join(folder, "main.mjs"), 'import {writeFileSync} from "node:fs"; writeFileSync(' + JSON.stringify(marker) + ', "ran");');
+  return folder;
+}
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "install-"));
+  home = join(dir, "home");
+  marker = join(dir, "marker");
+  src = fixture("demo.tools");
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+it("copies private regular files offline, verifies content and never runs installed code", async () => {
+  for (const skip of [".git", "node_modules"]) {
+    mkdirSync(join(src, skip));
+    writeFileSync(join(src, skip, "omit"), "ignored");
+  }
+  const options = { home, confirm: yes, network: { fetcher: async () => { throw Error("unexpected"); } } };
+  expect((await installPlugin(src, { ...options, confirm: () => false })).status).toBe("declined");
+  expect(listPlugins(home)).toEqual([]);
+  const result = await installPlugin(src, options);
+  expect(result.status).toBe("installed");
+  const paths = pluginPaths(home);
+  const plugin = inspectPlugin("demo.tools", home);
+  expect(plugin).toMatchObject({ id: "demo.tools", manifest: { ...base, id: "demo.tools" } });
+  if ("problem" in plugin) throw Error(plugin.problem);
+  const artifact = join(paths.artifacts, plugin.id, plugin.active.digest);
+  expect(readdirSync(artifact).sort()).toEqual(["main.mjs", "staple-plugin.json"]);
+  expect(hashPluginTree(artifact)).toBe(plugin.active.digest);
+  for (const path of [paths.root, paths.installed, paths.locks, artifact]) expect(statSync(path).mode & 0o777).toBe(0o700);
+  for (const path of [join(paths.installed, plugin.id + ".json"), join(artifact, "main.mjs")]) expect(statSync(path).mode & 0o777).toBe(0o600);
+  expect((await installPlugin(src, options)).status).toBe("unchanged");
+  writeFileSync(join(src, "main.mjs"), "different");
+  await expect(installPlugin(src, options)).rejects.toThrow("staple plugins update demo.tools");
+  expect(listPlugins(home)).toEqual([plugin]);
+  expect(existsSync(marker)).toBe(false);
+  writeFileSync(join(artifact, "main.mjs"), "tampered");
+  expect(inspectPlugin(plugin.id, home)).toHaveProperty("problem");
+  await expect(installPlugin(src, options)).rejects.toThrow();
+});
+it("refuses escaping links, oversize sources, missing entrypoints and incompatible manifests before consent", async () => {
+  let asked = false;
+  const options = { home, confirm: () => { asked = true; return true; } };
+  const extra = join(src, "extra");
+  symlinkSync(dir, extra);
+  await expect(installPlugin(src, options)).rejects.toThrow();
+  rmSync(extra);
+  writeFileSync(extra, "");
+  truncateSync(extra, 50 * 1024 * 1024 + 1);
+  await expect(installPlugin(src, options)).rejects.toMatchObject({ code: "payload_too_large" });
+  rmSync(extra);
+  rmSync(join(src, "main.mjs"));
+  await expect(installPlugin(src, options)).rejects.toThrow(/entrypoint/i);
+  writeFileSync(join(src, "main.mjs"), "ok");
+  writeFileSync(join(src, "staple-plugin.json"), JSON.stringify({ ...base, api: { min: "2.0" } }));
+  await expect(installPlugin(src, options)).rejects.toThrow(/API/);
+  expect(asked).toBe(false);
+  expect(listPlugins(home)).toEqual([]);
+});
+it("isolates bad or newer pointers and never follows storage symlinks", async () => {
+  const paths = pluginPaths(home);
+  await installPlugin(src, { home, confirm: yes });
+  writeFileSync(join(paths.installed, "demo.bad.json"), "{");
+  writeFileSync(join(paths.installed, "demo.new.json"), '{"format":2}');
+  symlinkSync(join(paths.installed, "demo.tools.json"), join(paths.installed, "demo.link.json"));
+  expect(listPlugins(home)).toMatchObject([{ id: "demo.bad", problem: expect.any(String) }, { id: "demo.link", problem: expect.any(String) },
+    { id: "demo.new", problem: expect.stringMatching(/newer/i) }, { id: "demo.tools", manifest: { id: "demo.tools" } }]);
+  const other = join(dir, "other");
+  mkdirSync(other);
+  symlinkSync(dir, join(other, "plugins"));
+  await expect(installPlugin(src, { home: other, confirm: yes })).rejects.toThrow();
+  expect(existsSync(join(dir, "locks"))).toBe(false);
+});
+it("removes consent before the pointer, retains open artifacts and connections, purges only named state", async () => {
+  const paths = pluginPaths(home);
+  const options = { home, confirm: yes };
+  await installPlugin(src, options);
+  const id = "demo.tools";
+  const file = id + ".json";
+  const workspace = join(paths.workspaces, "repo-1");
+  const state = join(paths.state, "repo-1");
+  for (const folder of [workspace, paths.machine, state, paths.connections, join(paths.cursors, "repo-1", id)]) {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, file), "{}");
+  }
+  writeFileSync(join(state, "demo.other.json"), "{}");
+  const artifacts = join(paths.artifacts, id);
+  const open = join(artifacts, readdirSync(artifacts)[0]!, "main.mjs");
+  await removePlugin(id, { ...options, confirm: () => false });
+  expect(listPlugins(home)).toHaveLength(1);
+  await removePlugin(id, options);
+  expect(listPlugins(home)).toEqual([]);
+  for (const folder of [workspace, paths.machine]) expect(existsSync(join(folder, file))).toBe(false);
+  for (const path of [open, join(state, file), join(paths.connections, file)]) expect(existsSync(path)).toBe(true);
+  await installPlugin(src, options);
+  await removePlugin(id, { ...options, purgeState: true });
+  expect(existsSync(join(state, file))).toBe(false);
+  expect(existsSync(join(paths.cursors, "repo-1", id))).toBe(false);
+  expect(existsSync(join(state, "demo.other.json"))).toBe(true);
+  expect(existsSync(join(paths.connections, file))).toBe(true);
+});
+it("pins archive and content digests independently for an exact GitHub commit", async () => {
+  function member(path: string, bytes: Buffer) {
+    const h = Buffer.alloc(512);
+    h.write("project/" + path);
+    h.write(bytes.length.toString(8).padStart(11, "0"), 124);
+    h.fill(" ", 148, 156);
+    h.write("0", 156);
+    h.write(h.reduce((sum, b) => sum + b, 0).toString(8).padStart(6, "0") + "\0 ", 148);
+    return Buffer.concat([h, bytes, Buffer.alloc((512 - bytes.length % 512) % 512)]);
+  }
+  const tgz = gzipSync(Buffer.concat([...readdirSync(src).map(name => member(name, readFileSync(join(src, name)))), Buffer.alloc(1024)]));
+  const commit = "a".repeat(40);
+  await installPlugin("github:team/tools@" + commit, { home, confirm: yes, network: { fetcher: async () => new Response(tgz) } });
+  const plugin = inspectPlugin("demo.tools", home);
+  expect(plugin).toMatchObject({ active: { source: { commit, archiveSha256: createHash("sha256").update(tgz).digest("hex") }, digest: hashPluginTree(src) } });
+  expect(existsSync(marker)).toBe(false);
+});
+
+function worker(source: string, kill = "") {
+  return ["--import", "tsx", "--input-type=module", "-e", [
+    'import { installPlugin } from "./src/core/plugins/install.ts";',
+    'const [home, source, kill] = process.argv.slice(1);',
+    'const result = await installPlugin(source, { home, confirm: () => true, onStep: step => {',
+    'if (step === kill) process.kill(process.pid, "SIGKILL"); } });',
+    'console.log(result.status);',
+  ].join("\n"), home, source, kill];
+}
+it.each(["staged", "hashed", "published", "pointer-written", "installed"])("recovers after SIGKILL at %s with the previous inventory intact", async step => {
+  const options = { home, confirm: yes };
+  await installPlugin(fixture("demo.kept"), options);
+  const kept = inspectPlugin("demo.kept", home);
+  const child = spawnSync(process.execPath, worker(src, step), { encoding: "utf8", timeout: 15000 });
+  expect(child.signal, child.stderr).toBe("SIGKILL");
+  expect(child.error).toBeUndefined();
+  expect(listPlugins(home).map(r => r.id)).toEqual(step === "installed" ? ["demo.kept", "demo.tools"] : ["demo.kept"]);
+  expect(inspectPlugin("demo.kept", home)).toEqual(kept);
+  await installPlugin(src, options);
+  expect(listPlugins(home).map(r => r.id)).toEqual(["demo.kept", "demo.tools"]);
+  expect(readdirSync(pluginPaths(home).staging)).toEqual([]);
+  expect(readdirSync(pluginPaths(home).installed).sort()).toEqual(["demo.kept.json", "demo.tools.json"]);
+});
+it("serializes competing processes installing the same and unrelated plugins", async () => {
+  const other = fixture("demo.other");
+  const replies = await Promise.all([src, other, src, other].map(path => promisify(execFile)(process.execPath, worker(path))));
+  expect(replies.map(r => r.stdout.trim()).sort()).toEqual(["installed", "installed", "unchanged", "unchanged"]);
+  expect(listPlugins(home).map(p => p.id)).toEqual(["demo.other", "demo.tools"]);
+});
