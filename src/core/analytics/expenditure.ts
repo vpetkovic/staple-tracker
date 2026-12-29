@@ -65,11 +65,13 @@ function owns(entry: AiSpendEntry, group: UsageGroup) {
 
 /** Resolve one bill, then allocate it. The invoice covers the entry's linked accounts together. */
 function resolveMonth(entry: AiSpendEntry, month: string, fraction: number, groups: UsageGroup[], billing: UsageGroup[],
-  currency: string, scope: Scope, assumed: boolean, days: ReadonlySet<string>) {
+  currency: string, scope: Scope, assumed: boolean, days: ReadonlySet<string>, captureEnabled: boolean) {
   const kind = kindOf(entry);
   const sub = kind === "subscription";
   let captured = prices(groups, currency, scope);
   const whole = billing === groups ? captured : prices(billing, currency, scope);
+  const selectedComplete = captureEnabled && !groups.some(g => g.pricedRequests < g.capturedRequests) && (groups.length === 0 || captured.complete);
+  const monthComplete = captureEnabled && !billing.some(g => g.pricedRequests < g.capturedRequests) && (billing.length === 0 || whole.complete);
   const invoice = entry.invoices?.find(i => i.month === month)?.amount ?? null;
   const automatic = entry.costSource === "automatic";
   const fallback = monthlyCostOf(entry);
@@ -89,10 +91,10 @@ function resolveMonth(entry: AiSpendEntry, month: string, fraction: number, grou
       cash = invoice * captured.total / whole.total;
       allocationMethod = "daily_spend";
     }
-  } else if (automatic && (whole.complete || fallback === 0)) {
+  } else if (automatic && (fallback === 0 || (monthComplete && selectedComplete))) {
     provenance = [...captured.provenance];
     localOnly = true;
-    unknown = !whole.complete || groups.some(g => g.pricedRequests < g.capturedRequests);
+    unknown = fallback > 0 ? !(monthComplete && selectedComplete) : !selectedComplete;
     cash = captured.total;
     allocationMethod = "captured";
   }
@@ -156,7 +158,7 @@ export function resolveExpenditure(model: CostModel, days: readonly string[], us
       const linked = groups.filter(g => owns(entry, g));
       const full = billing?.length ? billing.filter(g => owns(entry, g)) : linked;
       const result = resolveMonth(entry, month, fraction, linked, full, currency, scope,
-        !!profile.assumed?.includes(`entries.${entry.id}.monthlyAmount`), selectedDays);
+        !!profile.assumed?.includes(`entries.${entry.id}.monthlyAmount`), selectedDays, coverage?.captureEnabled ?? false);
       const { line, cash } = result;
       entries.push(line);
       aiSpendHub += cash;

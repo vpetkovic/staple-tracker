@@ -58,9 +58,11 @@ export function AccountLinks({ cost, accounts, entries }: {
     setSaving(true);
     setError(undefined);
     try {
-      // Submit the model edit from this render before yielding to another edit.
-      // If the local save fails, selecting this bill again reuses the synced id.
-      if (edit) cost.apply(edit);
+      // Wait for the cost-model save to succeed before linking locally so a refused edit never leaves an orphaned mapping.
+      if (edit) {
+        const ok = await cost.apply(edit);
+        if (ok === false) return;
+      }
       await saveBillingAccount({ ...account, billingMode: mode, costAccountId });
     } catch (error) {
       setError(error instanceof Error ? error.message : "Could not save the local account.");

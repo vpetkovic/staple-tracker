@@ -7,7 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { StapleError } from "../types.js";
 import type { AgentTypeRule } from "./agent-type.js";
 import type { AnalyticsReport, AnalyticsWorkspaceRef, Caveat, CostModelResponse, FlowFigureResponse, FlowsReport, RoiResponse, RoiTicketsResponse, WrappedReport, WrappedYearsResponse } from "./contract.js";
-import { COST_MODEL_PARTS, activeProfile, directingTime, resolveRoles, roi, type CostModel } from "./cost-model.js";
+import { COST_MODEL_PARTS, activeProfile, directingTime, monthlyCostOf, resolveRoles, roi, type CostModel } from "./cost-model.js";
 import type { AgentType } from "./agent-type.js";
 import { readFlowRows } from "./flow-rows.js";
 import { flowFigure } from "./flow-figures.js";
@@ -136,7 +136,7 @@ function roiFromRows(
   const billingMonths = new Set<string>();
   for (const entry of profile.entries) {
     for (const invoice of entry.invoices ?? []) billingMonths.add(invoice.month);
-    if (entry.costSource === "automatic") {
+    if (entry.costSource === "automatic" && monthlyCostOf(entry) > 0) {
       billingMonths.add(resolved.period.from.slice(0, 7));
       billingMonths.add(resolved.period.to.slice(0, 7));
     }

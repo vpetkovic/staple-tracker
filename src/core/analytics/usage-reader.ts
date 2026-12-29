@@ -74,8 +74,8 @@ export function readAnalyticsUsage(
   const zone = Zone.of(window.tz);
   const from = new Date(window.from.length === 10 ? zone.startOf(window.from) : window.from).toISOString();
   const until = new Date(window.to.length === 10 ? zone.startOf(nextDate(window.to)) : window.to).toISOString();
-  const start = window.from.slice(0, 7);
-  const end = window.to.slice(0, 7);
+  const start = zone.dateOf(from).slice(0, 7);
+  const end = window.to.length === 10 ? window.to.slice(0, 7) : zone.dateOf(new Date(Date.parse(until) - 1).toISOString()).slice(0, 7);
   const scanFrom = options.billingMonths?.has(start) ? new Date(zone.startOf(start + "-01")).toISOString() : from;
   const scanUntil = options.billingMonths?.has(end)
     ? new Date(zone.startOf(nextDate(end + "-" + monthLength(end)))).toISOString() : until;

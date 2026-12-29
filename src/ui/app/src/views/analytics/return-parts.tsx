@@ -27,8 +27,8 @@ export interface CostApi {
   /** The server's latest answer: provenance and where the model is saved. */
   response: CostModelResponse;
   save: SaveStatus;
-  /** Save one edit (null is "nothing to change"), or a raw write such as a reset or a move. */
-  apply: (change: CostEdit | CostModelWrite | null) => void;
+  /** Save one edit (null is "nothing to change"), or a raw write such as a reset or a move. Resolves false if refused/failed. */
+  apply: (change: CostEdit | CostModelWrite | null) => Promise<boolean> | void;
   /** The server's sentence for a refused edit of `field`, if the latest save was refused there. */
   problem: (field: string) => string | undefined;
   /** The workspaces the model could be saved with. */

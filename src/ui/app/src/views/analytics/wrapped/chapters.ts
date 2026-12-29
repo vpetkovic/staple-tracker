@@ -498,6 +498,7 @@ function returns(report: WrappedReport, hide: Hiding): Draft | null {
       planned: planned?.multiple ?? null,
       money: hide.money ? [] : [amount("Spent", spend, "other"), amount("Worth, by time worked", measured.worth, "accent"), ...(planned ? [amount("Worth, by effort planned", planned.worth, "accent")] : [])],
     },
+    local: Boolean(localOnly),
     note: noteOf(ownTime ? "The spend counts your own time beside the AI bill." : null, prorated ? "Spend is this workspace’s allocated share." : null,
       localOnly ? "This computer only for automatic charges." : null, invoice ? "Includes reconciled invoices." : null, limits(report, "default_cost_model", "no_ai_spend")),
   };

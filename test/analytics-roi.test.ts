@@ -348,4 +348,28 @@ describe("billing evidence from a local hub", () => {
     save({ solo: { ...PROFILE, entries: [{ ...base, id: "old", from: "2026-08", to: "2026-08", monthlyAmount: 50 }] } });
     expect(read().planned).toMatchObject({ spendStatus: "confirmed", aiCost: 0 });
   });
+  it("keeps idle automatic API months confirmed at zero when capture is on, and unknown when capture is off", () => {
+    save({ solo: { ...PROFILE, entries: [api, { ...base, id: "sub", accountIds: ["seat"], monthlyAmount: 200 }] } });
+    expect(read().measured).toMatchObject({ aiCost: 200, spendStatus: "confirmed" });
+    setBudgetCapture(home, false);
+    expect(read().measured).toMatchObject({ aiCost: 200, spendStatus: "unknown" });
+  });
+  it("falls back to manual amount on boundary lifetime snapshots and isolates partial windows from out-of-window unpriced usage", () => {
+    // Positive fallback: unpriced request inside Sep 1-10 + lifetime snapshot on Sep 22 must fall back to prorated manual $20.
+    request("bill", null, "alpha", "05");
+    ledger.db.prepare("INSERT INTO usage_session_costs VALUES ('codex',?,'acp','USD','2026-09-22T12:00:00.000Z',25,'reported')").run(String(serial));
+    save({ solo: { ...PROFILE, entries: [{ ...api, monthlyAmount: 60 }] } });
+    const withFallback = read(scopeOf(alpha, beta), "10");
+    expect(withFallback.expenditure.entries[0]).toMatchObject({ cashCost: 20, provenance: ["manual"], allocationMethod: "calendar_days" });
+    expect(withFallback.measured).toMatchObject({ aiCost: 20, spendStatus: "confirmed" });
+
+    // Zero fallback: fully priced USD request inside Sep 1-10 must not be tainted by an unpriced request on Sep 25.
+    ledger.db.exec("DELETE FROM usage_requests; DELETE FROM usage_session_costs");
+    request("bill", 10, "alpha", "05");
+    request("bill", null, "alpha", "25");
+    save({ solo: { ...PROFILE, entries: [api] } });
+    const partialZero = read(scopeOf(alpha, beta), "10");
+    expect(partialZero.expenditure.entries[0]).toMatchObject({ cashCost: 10, localOnly: true, provenance: ["reported"], allocationMethod: "captured" });
+    expect(partialZero.measured).toMatchObject({ aiCost: 10, spendStatus: "confirmed" });
+  });
 });
