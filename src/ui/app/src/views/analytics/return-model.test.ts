@@ -45,6 +45,10 @@ function answer(patch: Partial<RoiResponse> = {}): RoiResponse {
     scope: { kind: "workspace", workspaces: [{ slug: "staple", prefix: "STA", available: true }] },
     definitions: { attemptCapHours: 12, fteHoursPerWeek: 40, fteHoursPerDay: 8, sprintGapDays: 5, sprintMinDone: 10, importWindowSeconds: 120 },
     model: MODEL,
+    expenditure: { entries: [], subscriptions: [], subscriptionFees: 109.33, apiCost: 0, cashCost: 109.33,
+      apiEquivalentValue: null, leverage: null, differenceAgainstList: null, localOnly: false, partial: false,
+      coverage: { captureEnabled: false, capturedRequests: 0, pricedRequests: 0, unclassifiedRequests: 0,
+        unlinkedRequests: 0, unmatchedSessions: 0, foreignCurrencies: [], lifetimeExcludedSessions: 0 } },
     measured: lens("measured", {
       valueHours: 50,
       value: 4950,

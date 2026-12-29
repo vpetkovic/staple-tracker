@@ -7,12 +7,14 @@ import type { DatabaseSync } from "node:sqlite";
 import { StapleError } from "../types.js";
 import type { AgentTypeRule } from "./agent-type.js";
 import type { AnalyticsReport, AnalyticsWorkspaceRef, Caveat, CostModelResponse, FlowFigureResponse, FlowsReport, RoiResponse, RoiTicketsResponse, WrappedReport, WrappedYearsResponse } from "./contract.js";
-import { COST_MODEL_PARTS, activeProfile, aiSpendFor, directingTime, resolveRoles, roi, type CostModel } from "./cost-model.js";
+import { COST_MODEL_PARTS, activeProfile, directingTime, resolveRoles, roi, type CostModel } from "./cost-model.js";
 import type { AgentType } from "./agent-type.js";
 import { readFlowRows } from "./flow-rows.js";
 import { flowFigure } from "./flow-figures.js";
 import { flowsReport, type FlowsQuery } from "./flows.js";
 import { analyticsReport, resolvePeriod, roleTallies, round2, type AnalyticsQuery } from "./metrics.js";
+import { resolveExpenditure } from "./expenditure.js";
+import { readAnalyticsUsage } from "./usage-reader.js";
 import { readHubLocalUsage } from "./local-usage.js";
 import { wrappedPeriod, wrappedReport, wrappedYears, type WrappedQuery, type WrappedYearsQuery } from "./wrapped.js";
 import { readWorkspaceRows, type WorkspaceRows } from "./rows.js";
@@ -75,7 +77,7 @@ export function readWrapped(input: {
   const info = { kind: scope.kind, workspaces: scope.refs };
   const localUsage = scope.kind === "hub" && hubDb ? readHubLocalUsage(hubDb, { from, to, tz: zone.name }) : null;
   const rules = model?.model.roleMapping.rules ?? query.rules;
-  const roi = model ? roiFromRows({ model, query: { now: query.now, tz: zone.name, from, to } }, scopeRows, hubRows) : undefined;
+  const roi = model ? roiFromRows({ model, hubDb, query: { now: query.now, tz: zone.name, from, to } }, scopeRows, hubRows) : undefined;
   return wrappedReport(scopeRows, info, { ...query, rules }, { hubRows, hubRefs: hub.refs, localUsage, roi });
 }
 
@@ -92,6 +94,7 @@ export function readRoi(input: {
   readonly hub: AnalyticsScope;
   readonly query: Omit<AnalyticsQuery, "rules">;
   readonly model: CostModelResponse;
+  readonly hubDb?: DatabaseSync | null;
 }): RoiResponse {
   const { scopeRows, hubRows } = scopedRows(input.scope, input.hub);
   const rules = input.model.model.roleMapping.rules;
@@ -110,10 +113,10 @@ export function readRoi(input: {
 
 /** Price either report without computing the standard report a second time for Wrapped. */
 function roiFromRows(
-  input: { readonly model: CostModelResponse; readonly query: AnalyticsQuery },
+  input: { readonly model: CostModelResponse; readonly query: AnalyticsQuery; readonly hubDb?: DatabaseSync | null },
   scopeRows: readonly WorkspaceRows[],
   hubRows: readonly WorkspaceRows[],
-): Pick<RoiResponse, "model" | "measured" | "planned" | "basis" | "fallbacks" | "caveats"> {
+): Pick<RoiResponse, "model" | "measured" | "planned" | "basis" | "expenditure" | "fallbacks" | "caveats"> {
   const costModel = input.model.model as CostModel;
   const rules = costModel.roleMapping.rules;
   const resolved = resolvePeriod(scopeRows, input.query);
@@ -130,7 +133,15 @@ function roiFromRows(
   const share = includeUnallocated ? 1 : hub.agentHours > 0 ? scoped.agentHours / hub.agentHours : hubTickets > 0 ? doneOf(scoped) / hubTickets : 0;
   const days = resolved.window.days;
   const profile = activeProfile(costModel);
-  const aiEntries = profile.entries.map((entry) => ({ entry, cost: aiSpendFor([entry], days) }));
+  const billingMonths = new Set<string>();
+  for (const entry of profile.entries) {
+    for (const invoice of entry.invoices ?? []) billingMonths.add(invoice.month);
+    if (entry.costSource === "automatic") {
+      billingMonths.add(resolved.period.from.slice(0, 7));
+      billingMonths.add(resolved.period.to.slice(0, 7));
+    }
+  }
+  const usage = input.hubDb ? readAnalyticsUsage(input.hubDb, resolved.period, { billingMonths }) : undefined;
   /**
    * Which roles worked here, and the share of each one's own spend this scope carries: the
    * role's agent-hours here over its agent-hours on the hub, or its finished tickets when it
@@ -156,16 +167,24 @@ function roiFromRows(
     const onHub = hubWork.get(id) ?? work;
     roleShares.set(id, includeUnallocated ? 1 : onHub.hours > 0 ? work.hours / onHub.hours : onHub.tickets > 0 ? work.tickets / onHub.tickets : 0);
   }
-  const aiSpendHub = aiEntries.reduce((sum, line) => sum + line.cost, 0);
   const teamWork = { hours: hub.agentHours, tickets: hubTickets };
-  const unallocatedAiSpendHub = aiEntries.reduce((sum, { entry, cost }) => {
-    const work = entry.roleId && roles.has(entry.roleId) ? hubWork.get(entry.roleId) : teamWork;
-    return work && (work.hours > 0 || work.tickets > 0) ? sum : sum + cost;
-  }, 0);
+  const { aiEntries, spendStatus, expenditure, aiSpendHub, unallocatedAiSpendHub } = resolveExpenditure(costModel, days, usage, {
+    hub: includeUnallocated,
+    workspaces: new Set(hubRows.map(w => w.slug)),
+    selected: new Set(scopeRows.map(w => w.slug)),
+    fallback(entry) {
+      const role = entry.roleId && roles.has(entry.roleId) ? entry.roleId : null;
+      const work = role ? hubWork.get(role) : teamWork;
+      const method = work?.hours ? "agent_hours" : work?.tickets ? "tickets" : "unallocated";
+      return { method, share: includeUnallocated ? 1 : role ? roleShares.get(role) ?? 0 : share,
+        unallocated: method === "unallocated" ? 1 : 0 };
+    },
+  });
   const hoursPerActiveDay = profile.director.hoursPerActiveDay;
   const time = directingTime(profile.director, days, hub.activeDates);
+  const allocatedSpend = { status: spendStatus, cashCost: expenditure.cashCost };
   const lens = (name: "measured" | "planned") =>
-    roi({ lens: name, byRole: scoped[name], aiEntries, roleShares, includeUnallocated, sharedShare: share, directorHours: time.directorHoursHub * share, model: costModel });
+    roi({ lens: name, byRole: scoped[name], aiEntries, allocatedSpend, roleShares, includeUnallocated, sharedShare: share, directorHours: time.directorHoursHub * share, model: costModel });
   const { fallbacks } = roles;
   const caveats: Caveat[] = [];
   const defaults = COST_MODEL_PARTS.filter((part) => input.model.source[part] === "default").length;
@@ -178,6 +197,7 @@ function roiFromRows(
   return {
     model: input.model,
     measured,
+    expenditure,
     planned: lens("planned"),
     basis: {
       aiSpendHub,

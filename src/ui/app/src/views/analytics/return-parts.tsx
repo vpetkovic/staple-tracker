@@ -227,3 +227,12 @@ export function ChipField({ label, placeholder, values, onAdd, onRemove, problem
     </div>
   );
 }
+
+/** Reconciliation needs cents even when the headline rounds to whole units. */
+export function billingMoney(value: number, sign: string) {
+  return (value < 0 ? "−" : "") + sign + Math.abs(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+export function Evidence({ children }: { children: ReactNode }) {
+  return <span className="inline-flex rounded-full border bg-card px-2 py-0.5 text-caption font-medium text-text-secondary">{children}</span>;
+}

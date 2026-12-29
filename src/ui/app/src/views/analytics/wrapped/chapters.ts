@@ -482,7 +482,7 @@ export function returnRange({ measured, planned }: NonNullable<WrappedReport["re
 
 function returns(report: WrappedReport, hide: Hiding): Draft | null {
   if (!report.returns) return null;
-  const { measured, planned, spend, currency, ownTime, prorated } = report.returns;
+  const { measured, planned, spend, currency, ownTime, prorated, localOnly, invoice } = report.returns;
   const amount = (label: string, value: number, tone: Tone): Part => ({ label, value, text: amountOf(value, currency), tone });
   return {
     id: "return",
@@ -498,7 +498,8 @@ function returns(report: WrappedReport, hide: Hiding): Draft | null {
       planned: planned?.multiple ?? null,
       money: hide.money ? [] : [amount("Spent", spend, "other"), amount("Worth, by time worked", measured.worth, "accent"), ...(planned ? [amount("Worth, by effort planned", planned.worth, "accent")] : [])],
     },
-    note: noteOf(ownTime ? "The spend counts your own time beside the AI bill." : null, prorated ? "Spend is shared between workspaces by agent hours." : null, limits(report, "default_cost_model", "no_ai_spend")),
+    note: noteOf(ownTime ? "The spend counts your own time beside the AI bill." : null, prorated ? "Spend is this workspace’s allocated share." : null,
+      localOnly ? "This computer only for automatic charges." : null, invoice ? "Includes reconciled invoices." : null, limits(report, "default_cost_model", "no_ai_spend")),
   };
 }
 

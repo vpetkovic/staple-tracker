@@ -36,6 +36,7 @@
  * `costModelPartProblem` is the registry's validator for these settings, so the store refuses
  * a malformed value on write and the read boundary refuses one on read, by the same sentence.
  */
+import type { BillingTerms } from "./contract.js";
 import { AGENT_TYPES, isAgentType, type AgentType, type AgentTypeRule } from "./agent-type.js";
 
 export const SCENARIO_MODES = ["solo", "company"] as const;
@@ -89,7 +90,7 @@ export interface ScenarioValue {
   readonly savedAt: string | null;
 }
 
-export interface AiSpendEntry {
+export interface AiSpendEntry extends BillingTerms {
   readonly id: string;
   readonly label: string;
   /** The price of one, per month. */
@@ -299,7 +300,7 @@ function byRoleProblem(value: unknown, where: string, valid: (entry: unknown) =>
 function entryProblem(entry: unknown, index: number, seen: Set<string>): string | null {
   const where = `spend entry ${index + 1}`;
   if (!isObject(entry)) return `${where} must be an object {id, label, monthlyAmount, from, to, kind}`;
-  const entryExtra = unknownField(entry, ["id", "label", "monthlyAmount", "from", "to", "kind", "quantity", "roleId"], where);
+  const entryExtra = unknownField(entry, ["id", "label", "monthlyAmount", "from", "to", "kind", "quantity", "roleId", "costSource", "accountIds", "allocation", "invoices"], where);
   if (entryExtra) return entryExtra;
   if (typeof entry.id !== "string" || !ROLE_ID.test(entry.id)) return `${where}'s id must be lowercase letters, digits and dashes`;
   if (seen.has(entry.id)) return `spend entry id "${entry.id}" appears twice`;
@@ -311,6 +312,26 @@ function entryProblem(entry: unknown, index: number, seen: Set<string>): string 
   if (typeof entry.to === "string" && entry.to < entry.from) return `${where} ends (${entry.to}) before it starts (${entry.from})`;
   if (entry.kind !== undefined && !(SPEND_KINDS as readonly unknown[]).includes(entry.kind)) return `${where}'s kind must be one of ${SPEND_KINDS.join(", ")}`;
   if (entry.roleId !== undefined && entry.roleId !== null && (typeof entry.roleId !== "string" || !ROLE_ID.test(entry.roleId))) return `${where}'s roleId must name a role id, or be null for spend the team shares`;
+  if (entry.accountIds !== undefined && (!Array.isArray(entry.accountIds) || entry.accountIds.length > 100 ||
+      !entry.accountIds.every(id => typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id)) ||
+      new Set(entry.accountIds).size !== entry.accountIds.length)) return `${where} needs at most 100 unique accountIds`;
+  if (entry.costSource !== undefined && entry.costSource !== "manual" && entry.costSource !== "automatic") return `${where} needs manual or automatic costSource`;
+  if (entry.costSource === "automatic" && (entry.kind !== "api" || !Array.isArray(entry.accountIds) || !entry.accountIds.length)) {
+    return `${where} needs a linked API account for automatic charges`;
+  }
+  if (entry.allocation !== undefined && entry.allocation !== "agent_hours" && entry.allocation !== "usage") return `${where} needs agent_hours or usage allocation`;
+  if (entry.invoices !== undefined) {
+    if (entry.kind !== "api" || !Array.isArray(entry.invoices) || entry.invoices.length > 240) return `${where} can have up to 240 API invoices`;
+    const months = new Set<string>();
+    for (const invoice of entry.invoices) {
+      if (!isObject(invoice) || unknownField(invoice, ["month", "amount"], where) || !isAmount(invoice.amount, MAX_MONTHLY) ||
+          typeof invoice.month !== "string" || !MONTH.test(invoice.month) || invoice.month < entry.from ||
+          (typeof entry.to === "string" && invoice.month > entry.to) || months.has(invoice.month)) {
+        return `${where} needs unique invoice months (YYYY-MM) within its dates and amounts from 0 to ${MAX_MONTHLY}`;
+      }
+      months.add(invoice.month);
+    }
+  }
   // null is a read's "no quantity" echoed back: the same as leaving it out.
   if (entry.quantity !== undefined && entry.quantity !== null) {
     if (entry.kind === "api") return `${where} is an API bill, which has no quantity`;
@@ -345,11 +366,20 @@ function profileProblem(value: unknown, mode: ScenarioMode): string | null {
   const rates = byRoleProblem(value.rates, "rates", (rate) => isAmount(rate, MAX_RATE), `a number from 0 to ${MAX_RATE}`);
   if (rates) return rates;
   if (!Array.isArray(value.entries) || value.entries.length > MAX_SPEND_ENTRIES) return `entries must be a list of at most ${MAX_SPEND_ENTRIES}`;
-  if (value.spendConfirmedFree && value.entries.length > 0) return "spendConfirmedFree requires an empty list of entries";
+  const owners = new Map<string, AiSpendEntry[]>();
   const seen = new Set<string>();
   for (const [index, entry] of value.entries.entries()) {
     const problem = entryProblem(entry, index, seen);
     if (problem) return problem;
+    if (value.spendConfirmedFree && entry.to === null) return "spendConfirmedFree requires an empty list of ongoing entries";
+    for (const id of entry.accountIds ?? []) {
+      const prior = owners.get(id) ?? [];
+      if (prior.some(other => (!other.to || entry.from <= other.to) && (!entry.to || other.from <= entry.to))) {
+        return `spend entries overlap for account "${id}"`;
+      }
+      prior.push(entry);
+      owners.set(id, prior);
+    }
   }
   return savedAtProblem(value);
 }
@@ -380,9 +410,9 @@ export const kindOf = (entry: AiSpendEntry): SpendKind => entry.kind ?? "subscri
 /** What one month of an entry costs: a subscription's price times how many are bought; an API bill as entered. */
 export const monthlyCostOf = (entry: AiSpendEntry): number => (kindOf(entry) === "subscription" ? entry.monthlyAmount * (entry.quantity ?? 1) : entry.monthlyAmount);
 
-const inForce = (entry: AiSpendEntry, month: string): boolean => month >= entry.from && (entry.to === null || month <= entry.to);
+export const inForce = (entry: AiSpendEntry, month: string): boolean => month >= entry.from && (entry.to === null || month <= entry.to);
 
-function monthLength(month: string): number {
+export function monthLength(month: string): number {
   const [year, number] = month.split("-").map(Number) as [number, number];
   return new Date(Date.UTC(year, number, 0)).getUTCDate();
 }
@@ -455,7 +485,7 @@ export interface RoleValue {
   readonly present: boolean;
   /** Always 1 on the hub. Workspaces carry their share of this role's hours or, without hours, tickets. */
   readonly share: number;
-  /** The sum of the spend entries assigned to this role, times `share`. Nothing is split between roles. */
+  /** Allocated cost of this role’s entries. Direct charges can differ from the role’s activity share. */
   readonly aiCost: number;
   readonly aiEntries: readonly AiEntryCost[];
 }
@@ -552,7 +582,8 @@ export function roi(input: {
   readonly lens: "measured" | "planned";
   /** Hours by role id. A role id the list does not hold is priced at the first role (see `resolveRoles`). */
   readonly byRole: ReadonlyMap<string, RoleTally>;
-  /** Every spend entry of the profile in use with its cost over the period, before any share. */
+  /** When provided, these costs are already allocated. Reuse the same sum in both lenses. */
+  readonly allocatedSpend?: { readonly status: RoiResult["spendStatus"]; readonly cashCost: number };
   readonly aiEntries: ReadonlyArray<{ readonly entry: AiSpendEntry; readonly cost: number }>;
   /** The roles present in the scope, by (resolved) role id, each with the share of its own entries the scope carries. */
   readonly roleShares: ReadonlyMap<string, number>;
@@ -587,8 +618,9 @@ export function roi(input: {
   const sharedAiEntries: AiEntryCost[] = [];
   const shareOf = (id: string): number => input.roleShares.get(id) ?? (input.includeUnallocated ? 1 : 0);
   for (const { entry, cost } of input.aiEntries) {
-    if (typeof entry.roleId === "string" && roles.has(entry.roleId)) hold(entry.roleId).aiEntries.push(entryCost(entry, cost * shareOf(entry.roleId)));
-    else sharedAiEntries.push(entryCost(entry, cost * input.sharedShare));
+    const roleId = entry.roleId && roles.has(entry.roleId) ? entry.roleId : null;
+    const lines = roleId ? hold(roleId).aiEntries : sharedAiEntries;
+    lines.push(entryCost(entry, input.allocatedSpend ? cost : cost * (roleId ? shareOf(roleId) : input.sharedShare)));
   }
   const sum = (lines: readonly AiEntryCost[]): number => lines.reduce((total, line) => total + line.cost, 0);
   const byRole: RoleValue[] = [...merged.values()]
@@ -610,11 +642,13 @@ export function roi(input: {
   const valueHours = byRole.reduce((total, role) => total + role.hours, 0);
   const value = byRole.reduce((total, role) => total + role.value, 0);
   const sharedAiCost = sum(sharedAiEntries);
-  const aiCost = byRole.reduce((total, role) => total + role.aiCost, 0) + sharedAiCost;
+  const aiCost = input.allocatedSpend?.cashCost ?? (byRole.reduce((total, role) => total + role.aiCost, 0) + sharedAiCost);
   const completed = byRole.reduce((total, role) => total + role.tickets, 0);
   const profile = activeProfile(input.model);
   const paid = input.aiEntries.filter(({ cost }) => cost > 0);
   const assumed = paid.some(({ entry }) => profile.assumed?.includes(`entries.${entry.id}.monthlyAmount`));
+  const spendStatus = input.allocatedSpend?.status ?? (assumed ? "assumed" : paid.length > 0 || profile.spendConfirmedFree ? "confirmed" : "unknown");
+  const known = spendStatus !== "unknown";
   const rate = profile.director.hourlyRate;
   const directorCost = input.directorHours * rate;
   const totalCost = aiCost + directorCost;
@@ -629,13 +663,13 @@ export function roi(input: {
     director: { hours: input.directorHours, hourlyRate: rate, cost: directorCost },
     totalCost,
     net: value - totalCost,
-    spendStatus: assumed ? "assumed" : paid.length > 0 || profile.spendConfirmedFree ? "confirmed" : "unknown",
-    roiPercent: totalCost > 0 ? (value - totalCost) / totalCost * 100 : null,
-    costPerItem: completed > 0 ? totalCost / completed : null,
-    aiCostPerItem: completed > 0 ? aiCost / completed : null,
-    returnOnTotalCost: totalCost > 0 ? value / totalCost : null,
-    returnOnAiSpend: aiCost > 0 ? value / aiCost : null,
-    breakEvenRate: valueHours > 0 ? totalCost / valueHours : null,
+    spendStatus,
+    roiPercent: known && totalCost > 0 ? (value - totalCost) / totalCost * 100 : null,
+    costPerItem: known && completed > 0 ? totalCost / completed : null,
+    aiCostPerItem: known && completed > 0 ? aiCost / completed : null,
+    returnOnTotalCost: known && totalCost > 0 ? value / totalCost : null,
+    returnOnAiSpend: known && aiCost > 0 ? value / aiCost : null,
+    breakEvenRate: known && valueHours > 0 ? totalCost / valueHours : null,
     outputMultiplier: input.directorHours > 0 ? valueHours / input.directorHours : null,
   };
 }
