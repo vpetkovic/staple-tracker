@@ -1,3 +1,6 @@
+import { validateEnvelope } from "../worker/src/envelope.js";
+import { toWireEnvelope } from "../src/core/cloud/wire.js";
+import { pairKeyOf } from "../src/core/coordination/overlap.js";
 import { spawn, spawnSync } from "node:child_process";
 import {
   copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
@@ -8,9 +11,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { assertOwnHost, readOriginHost, readStoredRepositoryId, readWorkspaceManifest } from "../src/core/repo-identity.js";
+import { forkRepositoryId, assertOwnHost, readOriginHost, readStoredRepositoryId, readWorkspaceManifest } from "../src/core/repo-identity.js";
 import { seedModeOf, seedOwed, seedRepository } from "../src/core/cloud/seed.js";
-import { bindJournal } from "../src/core/journal.js";
+import { bindJournal, deriveOpId } from "../src/core/journal.js";
 import { Hub } from "../src/core/hub.js";
 import { WORKSPACE_SCHEMA_VERSION, workspaceSchemaState } from "../src/core/schema.js";
 import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
@@ -561,5 +564,133 @@ it("copies generated columns, rowids, without-rowid keys, autoincrement, views, 
     expect(check.prepare("INSERT INTO counter DEFAULT VALUES").run().lastInsertRowid).toBe(101);
     expect(check.prepare("PRAGMA application_id").get()?.application_id).toBe(473);
     expect(check.prepare("PRAGMA user_version").get()?.user_version).toBe(72);
+  } finally { check.close(); }
+});
+
+const references = [
+  "foreign_relations.other_repository_id", "milestone_checkpoint_links.repository_id", "milestone_refs.repository_id",
+  "milestone_streams.repository_id", "overlap_decisions.other_repository_id", "source_verdicts.source_repository_id",
+];
+
+it.each(["fork", "restore"])("%s rewrites every local repository reference and keeps foreign references", mode => {
+  const db = new DatabaseSync(path);
+  const columns = db.prepare(`SELECT t.name || '.' || c.name AS col FROM pragma_table_list t, pragma_table_info(t.name) c
+    WHERE t.schema='main' AND c.name GLOB '*repository_id' ORDER BY col`).all();
+  expect(columns.map(c => c.col)).toEqual([...references, "sync_state.repository_id"]);
+  const issue = String(db.prepare("SELECT id FROM issues WHERE identifier=?").get(ticket)!.id);
+  for (const repo of [id, "elsewhere"]) {
+    db.exec(`
+      INSERT INTO milestone_refs VALUES('${issue}','${repo}','peer','REF',NULL,1,'a','now',NULL);
+      INSERT INTO milestone_streams VALUES('${issue}','${repo}','s','workspace','${repo}',NULL,NULL,1,NULL);
+      INSERT INTO milestone_checkpoint_links VALUES('${issue}','c',1,'check','${repo}','peer','REF','a','now');
+      INSERT INTO foreign_relations VALUES('${repo}','${issue}','${repo}','peer','REF','blocks',NULL,'a','now');
+      INSERT INTO source_verdicts(id,consumer_issue_id,source_repository_id,source_issue_id,source_identifier,kind,actor,at)
+        VALUES('${repo}','${issue}','${repo}','peer','REF','verify','a','now');
+    `);
+    db.prepare("INSERT INTO overlap_decisions VALUES (?,?,?,'peer','REF','[\"x\"]','defer','a','now',NULL)")
+      .run(pairKeyOf(id, issue, repo, "peer", ["x"]), issue, repo);
+  }
+  if (mode === "fork") forkRepositoryId(db, dirname(path));
+  db.close();
+  if (mode === "restore") {
+    save();
+    restore("--into", join(root, "copy"));
+    path = join(root, "copy", ".staple", "staple.db");
+  }
+  const check = new DatabaseSync(path);
+  try {
+    const next = readStoredRepositoryId(check)!;
+    expect(next).not.toBe(id);
+    for (const ref of references) {
+      const [table, column] = ref.split(".");
+      expect(check.prepare(`SELECT ${column} repo FROM ${table}`).all().map(r => r.repo).sort(), table)
+        .toEqual([next, "elsewhere"].sort());
+    }
+    for (const row of check.prepare("SELECT pair_key, other_repository_id FROM overlap_decisions").all()) {
+      expect(row.pair_key).toBe(pairKeyOf(next, issue, String(row.other_repository_id), "peer", ["x"]));
+    }
+  } finally { check.close(); }
+});
+
+it("keeps a higher backup sequence only for its own repository", () => {
+  const db = new DatabaseSync(path);
+  db.exec("UPDATE sync_state SET client_seq_high_water=900");
+  db.close();
+  save();
+  const current = new DatabaseSync(path);
+  current.exec("UPDATE sync_state SET client_seq_high_water=12");
+  current.close();
+  restore();
+  restore("--into", join(root, "copy"));
+  for (const [file, expected] of [[path, 900], [join(root, "copy", ".staple", "staple.db"), 0]] as const) {
+    const restored = new DatabaseSync(file);
+    expect(restored.prepare("SELECT client_seq_high_water n FROM sync_state").get()?.n).toBe(expected);
+    restored.close();
+  }
+});
+
+it("seeds above lost operation numbers with a surviving manifest and passes the push validator", () => {
+  save();
+  const dir = join(root, "checkout");
+  mkdirSync(join(dir, ".staple"), { recursive: true });
+  copyFileSync(join(dirname(path), "repository.json"), join(dir, ".staple", "repository.json"));
+  rmSync(path);
+  const before = Date.now();
+  const output = restore("--into", dir);
+  const db = new DatabaseSync(join(dir, ".staple", "staple.db"));
+  try {
+    const journal = bindJournal(db, "survivor");
+    seedRepository(db, journal, { repositoryId: id, maxOpBytes: 512 * 1024,
+      survey: { epoch: 2, cutoffSeq: 0, tailCursor: "0", entities: [], pages: 1 } });
+    const pending = journal.pending();
+    expect(pending.length).toBeGreaterThan(0);
+    let last = before * 1000;
+    for (const op of pending) {
+      expect(op.clientSeq).toBeGreaterThan(last);
+      expect(Number.isSafeInteger(op.clientSeq)).toBe(true);
+      expect(op.opId).toBe(deriveOpId(id, 2, "survivor", op.clientSeq));
+      const wire = JSON.parse(JSON.stringify(toWireEnvelope(op)));
+      expect(validateEnvelope(wire, 0, { repoId: id, deviceId: "survivor" }, op.protocol).clientSeq).toBe(op.clientSeq);
+      last = op.clientSeq;
+    }
+    expect(output).toMatch(/existing repository identity/);
+  } finally { db.close(); }
+});
+
+it("discards machine-local metadata and repository.prefix even for the same prefix", () => {
+  const db = new DatabaseSync(path);
+  const keys = ["setting:repository.prefix", "identifier_moves_pending", "attempts_seeded_here", "service_orphan_end_reasons",
+    "withheld_event:a:1", "withheld_status:a", "blob_miss:a", "conflict_entries:a", "conflict_status_owner:a", "conflict_companions:a"];
+  for (const key of keys) db.prepare("INSERT OR REPLACE INTO meta VALUES(?, '[]')").run(key);
+  db.close();
+  save();
+  restore();
+  const restored = new DatabaseSync(path);
+  try {
+    for (const key of keys) expect(restored.prepare("SELECT 1 FROM meta WHERE key=?").get(key), key).toBeUndefined();
+  } finally { restored.close(); }
+});
+
+it("moves ideas and kept ticket numbers around occupied numbers and settles aliases locally", () => {
+  const { store } = openWorkspace(path);
+  const idea = store.plan().capture({ title: "More herbs", plan: READY_PLAN }, "gardener");
+  const taken = store.createIssue({ title: "Earlier prefix" });
+  store.db.prepare("UPDATE issues SET identifier='" + ticket.replace("GAR-", "OTH-") + "', plan_idea_number='I-OTH-1' WHERE id=?").run(taken.id);
+  store.db.prepare("UPDATE issues SET plan_ticket_number='GAR-7', plan_idea_number=identifier WHERE id=?").run(idea.id);
+  store.db.close();
+  save();
+  const other = initWorkspace({dir: join(root, "other")});
+  path = other.dbPath;
+  other.store.db.close();
+  restore();
+  const check = new DatabaseSync(path);
+  try {
+    expect(check.prepare("SELECT identifier, plan_ticket_number, plan_idea_number FROM issues WHERE id=?").get(idea.id))
+      .toEqual({ identifier: "I-OTH-2", plan_ticket_number: "OTH-7", plan_idea_number: "I-OTH-2" });
+    expect(check.prepare("SELECT identifier FROM issues WHERE title='Plant herbs'").get()?.identifier).toBe("OTH-8");
+    expect(check.prepare("SELECT value FROM meta WHERE key='next_issue_number'").get()?.value).toBe("9");
+    expect(check.prepare("SELECT value FROM meta WHERE key='next_idea_number'").get()?.value).toBe("3");
+    expect(check.prepare("SELECT value FROM meta WHERE key='identifier_moves_pending'").get()).toBeUndefined();
+    expect(check.prepare("SELECT value FROM meta WHERE key='identifier_alias:" + ticket + "'").get()?.value).toContain("OTH-8");
   } finally { check.close(); }
 });

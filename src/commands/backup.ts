@@ -48,7 +48,8 @@ export function runBackupCommand(args: string[]): void {
       if (current && safety) {
         console.log(`${preview ? "Will replace" : "Replaced"} ${counts(current)}. Local changes absent from the backup will only remain in the safety snapshot.`);
         console.log(preview ? `Safety snapshot folder: ${dirname(safety)}` : `Safety snapshot: ${safety}`);
-      } else console.log("A new workspace with its own repository identity. No existing data to replace.");
+      } else if (result.adopting) console.log("Using the existing repository identity. No database to replace.");
+      else console.log("A new workspace with its own repository identity. No existing data to replace.");
       if (source.prefix !== address.prefix) console.log(`Ticket and idea prefixes change from ${source.prefix} to ${address.prefix}.`);
       console.log(reset);
       console.log(next);

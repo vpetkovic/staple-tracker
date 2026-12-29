@@ -259,25 +259,41 @@ function newAddress(dir: string, source: Contents, rows: Registration[], manifes
   return { slug, prefix: taken.includes(source.prefix) ? firstFreePrefix(slug, taken) : source.prefix };
 }
 
-// Keep the destination's hub address. Move only the prefix, preserving number suffixes,
-// UUIDs, and aliases for references in existing documents. Draft identifiers stay as-is.
+// Reserve all free suffixes before assigning collisions, including numbers kept
+// by a promoted idea. One mapping per spelling keeps both copies in step.
 function addressCopy(db: DatabaseSync, source: Contents, dest: Address): void {
   if (source.prefix !== dest.prefix) {
-    const move = (value: string) => {
-      if (value.startsWith(`I-${source.prefix}-`)) return value.replace(`I-${source.prefix}-`, `I-${dest.prefix}-`);
-      return value.startsWith(source.prefix + "-") ? value.replace(source.prefix + "-", dest.prefix + "-") : value;
-    };
-    // The destination hub never knew the source's numbers. Keep aliases locally but
-    // don't queue moves against an unrelated workspace or grow the pending JSON per row.
-    db.prepare("DELETE FROM meta WHERE key='identifier_moves_pending'").run();
-    const rows = db.prepare("SELECT id, identifier, plan_idea_number, plan_ticket_number FROM issues").all();
+    const rows = db.prepare("SELECT id, identifier, plan_idea_number, plan_ticket_number FROM issues ORDER BY created_at,id").all();
+    const numbers = new Set(rows.flatMap(row => [row.identifier, row.plan_idea_number, row.plan_ticket_number])
+      .filter((value): value is string => typeof value === "string"));
+    const moves = new Map<string, string>();
+    for (const [kind, counter] of [["", "next_issue_number"], ["I-", "next_idea_number"]] as const) {
+      const from = kind + source.prefix + "-", to = kind + dest.prefix + "-";
+      let highest = 0;
+      const collisions: string[] = [];
+      for (const value of numbers) {
+        const prefix = value.startsWith(from) ? from : to;
+        if (!value.startsWith(prefix)) continue;
+        const suffix = value.slice(prefix.length);
+        highest = Math.max(highest, Number(/^\d+/.exec(suffix)?.[0] ?? 0));
+        if (prefix === from) {
+          if (numbers.has(to + suffix)) collisions.push(value);
+          else moves.set(value, to + suffix);
+        }
+      }
+      for (const value of collisions) moves.set(value, to + ++highest);
+      db.prepare(`INSERT INTO meta VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value
+        WHERE CAST(meta.value AS INTEGER) < CAST(excluded.value AS INTEGER)`).run(counter, String(highest + 1));
+    }
+    // Keep aliases for documents, but the destination hub never knew the old numbers.
+    const move = (value: string | null) => value === null ? null : moves.get(value) ?? value;
     const kept = db.prepare("UPDATE issues SET plan_idea_number=?, plan_ticket_number=? WHERE id=?");
     for (const row of rows) {
       const id = String(row.id);
-      if (moveIdentifier(db, id, move(String(row.identifier)))) settleIdentifierMoves(db, 1);
+      const target = moves.get(String(row.identifier));
+      if (target && moveIdentifier(db, id, target)) settleIdentifierMoves(db, 1);
       if (row.plan_idea_number || row.plan_ticket_number) {
-        kept.run(row.plan_idea_number ? move(String(row.plan_idea_number)) : null,
-          row.plan_ticket_number ? move(String(row.plan_ticket_number)) : null, id);
+        kept.run(move(row.plan_idea_number as string | null), move(row.plan_ticket_number as string | null), id);
       }
     }
   }
@@ -287,7 +303,7 @@ function addressCopy(db: DatabaseSync, source: Contents, dest: Address): void {
 }
 
 function prepareReplacement(
-  temp: string, path: string, address: Address, repositoryId: string, source: Contents, current: Contents | null,
+  temp: string, path: string, address: Address, repositoryId: string, source: Contents, current: Contents | null, adopting: boolean,
 ): void {
   const db = openSqlite(temp);
   try {
@@ -298,8 +314,14 @@ function prepareReplacement(
       // operations (outbox), deduplication (applied), server leases, devices and incoming
       // feed permissions. A restore can rewind even the SAME id, so drop the seed marker,
       // pending releases, surveys and other sync_* metadata too. The next seed is a join.
-      clearRepositoryLog(db);
-      db.exec("DELETE FROM meta WHERE key GLOB 'sync_*' OR key='setting:repository.prefix'");
+      clearRepositoryLog(db, repositoryId);
+      // Machine-local meta also includes conflict details, withheld changes, blob
+      // retry counts, attempt ownership and service capabilities, pending hub moves
+      // and the service's prefix. Keep schema, workspace settings and revisions,
+      // counters, identifier aliases and holders, plan, queue, inbox and run history.
+      db.exec(`DELETE FROM meta WHERE key GLOB 'sync_*' OR key GLOB 'conflict_*'
+        OR key GLOB 'withheld_*' OR key GLOB 'blob_miss:*'
+        OR key IN ('setting:repository.prefix','service_orphan_end_reasons','attempts_seeded_here','identifier_moves_pending')`);
       // Join rebuilds versions and field provenance from content. Unlike a fork, a restore
       // can predate a deletion or resolution. Neither stale tombstones nor old conflicts
       // should suppress restored rows or let someone replay a choice against a new log.
@@ -310,7 +332,11 @@ function prepareReplacement(
       // The device id lives in the home and survives disconnect. For a reused repository
       // id, rewinding even past compacted operations would reissue their deterministic
       // op ids and the service would silently discard new work as duplicates.
-      const floor = Math.max(source.repositoryId === repositoryId ? source.highWater : 0,
+      // With only a manifest left, even the newest known position can be stale.
+      // Reserve a microsecond timestamp for that identity only. SQLite INTEGER,
+      // JS safe integers and the push validator all carry it exactly. The journal
+      // orders numerically and compaction never lowers this singleton counter.
+      const floor = Math.max(adopting ? Date.now() * 1000 : 0, source.repositoryId === repositoryId ? source.highWater : 0,
         current?.repositoryId === repositoryId ? current.highWater : 0);
       db.prepare("UPDATE sync_state SET client_seq_high_water=? WHERE id=1").run(floor);
       if (!isCheckoutBacked(path)) writeOriginHost(db, hostFingerprint());
@@ -367,7 +393,8 @@ export function restoreWorkspace(file: string, options: Selection & { into?: str
     throw new StapleError("conflict", `Two workspaces would share a repository identity: ${collision.paths.join(", ")}. Choose another destination.`);
   }
   const safety = current ? snapshotPathFor(path, current.schema, new Date()) : null;
-  const report = { file, modified: original.mtime.toISOString(), source, path, current, address, safety, preview: !options.yes };
+  const adopting = !current && !!manifestId;
+  const report = { adopting, file, modified: original.mtime.toISOString(), source, path, current, address, safety, preview: !options.yes };
   if (options.yes) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   staged(options.yes ? dirname(path) : tmpdir(), temp => {
     copyFileSync(file, temp, constants.COPYFILE_FICLONE);
@@ -379,7 +406,7 @@ export function restoreWorkspace(file: string, options: Selection & { into?: str
     }
     requireOffline(copied.repositoryId);
     if (!options.yes) return;
-    prepareReplacement(temp, path, address, repositoryId, copied, current);
+    prepareReplacement(temp, path, address, repositoryId, copied, current, adopting);
     function install() {
       requireOffline(repositoryId, copied.repositoryId);
       const identityDir = workspaceIdentityDir(path);
