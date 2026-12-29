@@ -771,3 +771,19 @@ describe("the /api/budget/proxies routes", () => {
     expect(hub.calls).toEqual([]);
   });
 });
+
+it("keeps account mappings machine-local, checks auth and validates writes", async () => {
+  const path = "/api/analytics/account-mappings";
+  const identity = { providerId: "openai", accountId: "seat" };
+  const body = { ...identity, costAccountId: "shared", billingMode: "pay_as_you_go", label: "Work" };
+  expect((await fetch(origin + path, { method: "POST", body: JSON.stringify(body) })).status).toBe(401);
+  expect((await api(path, { origin: "https://foreign.example", body })).status).toBe(403);
+  expect((await fetch(origin + path, { headers: { "x-staple-token": ui.token, "x-forwarded-for": "192.0.2.1" } })).status).toBe(403);
+  expect((await api(path, { body: { ...body, billingMode: "wrong" } })).status).toBe(409);
+  const before = (await api(path)).body.accounts;
+  expect(before).not.toContainEqual(expect.objectContaining(identity));
+  expect((await api(path, { body })).status).toBe(200);
+  expect((await api(path)).body.accounts).toContainEqual(expect.objectContaining(body));
+  expect((await api(path, { body: { ...identity, delete: true } })).body.accounts).toEqual(before);
+  expect(hub.calls).toHaveLength(0);
+});

@@ -443,6 +443,7 @@ describe("KNOWN: logical errors this surface cannot project", () => {
        * `test/analytics-http.test.ts` pins it against the core read.
        */
       "/api/analytics",
+      "/api/analytics/account-mappings",
       // The cost model (GET reads, POST writes to its home) and the ROI reads; `test/analytics-http.test.ts`.
       "/api/analytics/cost-model",
       "/api/analytics/flows",

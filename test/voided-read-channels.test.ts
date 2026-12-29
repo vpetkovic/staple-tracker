@@ -384,6 +384,7 @@ const ROUTES_ELSEWHERE: Record<string, readonly string[]> = {
   "one run or source, by its id": ["/api/run", "/api/sources/change", "/api/sources/detect", "/api/source-repositories"],
   "the vocabulary, the settings and the experiments": ["/api/settings", "/api/labs", "/api/analytics/cost-model", "/api/members-cache", "/api/retractable"],
   "this machine: its accounts, hooks, connections and versions": [
+    "/api/analytics/account-mappings",
     ...["/api/health", "/api/hooks", "/api/integrations", "/api/budget", "/api/budget/bindings", "/api/budget/collection", "/api/budget/polling", "/api/budget/proxies"],
     ...["/api/update", "/api/update/progress", "/api/update/skills", "/api/update/skills/diff", "/api/update/fleet"],
   ],

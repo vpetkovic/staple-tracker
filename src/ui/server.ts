@@ -103,6 +103,7 @@ import {
 import { HOOK_PROVIDERS } from "../core/run-hook-providers.js";
 import { readAcpUsage } from "../core/telemetry/acp-usage.js";
 import { readBudget } from "../core/telemetry/read-budget.js";
+import { deleteAccountMapping, readUsageAccountsWithMappings, upsertAccountMapping } from "../core/telemetry/account-mappings.js";
 import { readUsage } from "../core/telemetry/read-usage.js";
 import { forgetBudgetSamples } from "../core/telemetry/budget-forget.js";
 import { SurfaceAutoSync, type SurfaceAutoSyncOptions } from "../core/cloud/auto-triggers.js";
@@ -655,6 +656,7 @@ const BUDGET_PROXY_WRITES = new Set(["/api/budget/proxies/save", "/api/budget/pr
  * write still refuses a foreign Origin.
  */
 const BUDGET_REFRESH_ROUTE = "/api/budget/collection/refresh";
+const ACCOUNT_MAPPINGS_ROUTE = "/api/analytics/account-mappings";
 
 /** A binding home out of a request body: `source` spelled as at the CLI, and its directory. */
 function bindingHomeOf(body: Record<string, unknown>, what: string): BindingHome {
@@ -3308,7 +3310,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname === BUDGET_REFRESH_ROUTE ||
           url.pathname === "/api/budget/forget"
             ? ["POST"]
-            : url.pathname === "/api/settings" || url.pathname === "/api/analytics/cost-model" || url.pathname === "/api/labs"
+            : url.pathname === "/api/settings" || url.pathname === "/api/analytics/cost-model" || url.pathname === ACCOUNT_MAPPINGS_ROUTE || url.pathname === "/api/labs"
               ? ["GET", "POST"]
               : ["GET"];
         const allow = expected.join(", ");
@@ -3369,6 +3371,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           !BUDGET_CONFIG_WRITES.has(url.pathname) &&
           !HOOK_WRITES.has(url.pathname) &&
           !BUDGET_PROXY_WRITES.has(url.pathname) &&
+          url.pathname !== ACCOUNT_MAPPINGS_ROUTE &&
           url.pathname !== BUDGET_REFRESH_ROUTE &&
           url.pathname !== "/api/budget/forget" &&
           // Adding, locating and finding workspaces change the list and folders, never a journalled operation.
@@ -3544,7 +3547,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         json(res, 200, { sources: proxySourcesStatus(stapleHome()) });
         return;
       }
-      if (BUDGET_CONFIG_WRITES.has(url.pathname) || BUDGET_COLLECTION_WRITES.has(url.pathname) || BUDGET_PROXY_WRITES.has(url.pathname) || url.pathname === "/api/budget/forget") {
+      if (url.pathname === ACCOUNT_MAPPINGS_ROUTE && !fromThisComputer(req)) {
+        deny(res, 403, "forbidden", "Account mappings are only available on this computer.");
+        return;
+      }
+      if ((url.pathname === ACCOUNT_MAPPINGS_ROUTE && req.method === "POST") ||
+          BUDGET_CONFIG_WRITES.has(url.pathname) || BUDGET_COLLECTION_WRITES.has(url.pathname) || BUDGET_PROXY_WRITES.has(url.pathname) || url.pathname === "/api/budget/forget") {
         /**
          * These bodies are objects. Malformed JSON, `null`, an array or a scalar is the
          * caller's mistake and answers 400 `validation` with nothing changed, rather than the
@@ -3566,6 +3574,16 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           return;
         }
         budgetBody = parsed as Record<string, unknown>;
+      }
+      if (url.pathname === "/api/analytics/account-mappings") {
+        const db = sharedHub().db;
+        if (budgetBody) {
+          const { delete: remove, ...identity } = budgetBody;
+          if (remove === true) deleteAccountMapping(db, identity);
+          else upsertAccountMapping(db, budgetBody);
+        }
+        json(res, 200, { accounts: readUsageAccountsWithMappings(db) });
+        return;
       }
       if (BUDGET_CONFIG_WRITES.has(url.pathname)) {
         const body = budgetBody!;
