@@ -21,7 +21,7 @@ const artifact = z.strictObject({ source, digest, installedAt: z.iso.datetime() 
 const recordSchema = z.strictObject({ format: z.literal(1), id: pluginIdSchema, active: artifact, previous: artifact.optional(), snapshot: digest.optional() });
 export type PluginRecord = z.infer<typeof recordSchema>;
 export type InstalledPlugin = PluginRecord & { manifest: PluginManifest; verification: "manifest" | "verified" };
-export type PluginInfo = InstalledPlugin | { id: string; problem: string; incompatible?: boolean };
+export type PluginInfo = InstalledPlugin | { id: string; problem: string; incompatible?: boolean; manifest?: PluginManifest };
 
 /** Walk from the trusted home, never through a symlink in managed storage. */
 export function pluginDirectory(paths: PluginPaths, directory: string, create = false): boolean {
@@ -161,7 +161,9 @@ export function inspectPlugin(id: string, home?: string, mode: Inspection = "ver
   const incompatible = (reason: string) => ({ id, incompatible: true, problem: "Incompatible. " + reason });
   function inspected(record: PluginRecord, manifest: PluginManifest, verification: InstalledPlugin["verification"]): PluginInfo {
     const check = checkCompatibility(manifest, { platform: process.platform, nodeVersion: process.versions.node });
-    return check.compatible ? { ...record, manifest, verification } : incompatible(check.reasons.join(" "));
+    // A validated manifest still describes unavailable providers. The problem
+    // discriminant prevents this metadata from authorizing a launch.
+    return check.compatible ? { ...record, manifest, verification } : { ...incompatible(check.reasons.join(" ")), manifest };
   }
   const recover = " Run staple plugins remove " + id + ", then add it again from a trusted source.";
   try {

@@ -78,11 +78,11 @@ export class PluginProviders {
     }>();
     try {
       for (const plugin of listPlugins(this.home, "manifest")) {
-        if ("problem" in plugin) {
+        if ("problem" in plugin && !plugin.manifest) {
           problems.push({ file: plugin.id + ".json", message: plugin.problem });
           continue;
         }
-        if (!plugin.manifest.contributes.providers?.length) continue;
+        if (!plugin.manifest?.contributes.providers?.length) continue;
         const status = availability(plugin.id, this.home);
         for (const p of plugin.manifest.contributes.providers) {
           const id = providerId(plugin.id, p.name);
@@ -124,7 +124,7 @@ export class PluginProviders {
   private lookup(key: string) {
     const id = key.split("/")[0]!;
     const plugin = inspectPlugin(id, this.home, "manifest");
-    if ("problem" in plugin) throw unavailable(id, plugin.problem, "staple plugins list");
+    if ("problem" in plugin) throw unavailable(id, plugin.problem, plugin.incompatible ? "staple plugins info " + id : "staple plugins list");
     const status = availability(id, this.home);
     if (!status.available) throw unavailable(id, status.reason, status.command);
     const provider = contribution(plugin, key);
