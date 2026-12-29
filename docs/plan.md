@@ -372,6 +372,24 @@ section, opens it for that visit and outlines it for a moment. Your remembered f
 Folding that section closes it again; folding another section leaves it open. **Collapse all**
 counts it as open, and pressing **Collapse all** or **Expand all** applies to every section.
 
+### Finish and archive a horizon
+
+A horizon you are done with can be **archived**: its ⋯ menu offers **Archive** once nothing on it
+is left open. It leaves the Horizons lens for **History**, reached from the line `History · N
+archived` at the end of the outline, and stops being a place work can be moved to. What it
+carries stays on it. Archive is held back, with the reason under it, while the horizon is in the
+queue, waits for your approval, or holds an idea that has not shipped. Restore it from History.
+If work comes back to an archived horizon it shows on the outline again until you restore or
+re-archive it.
+
+With the unified workflow on, Features › Roadmap goes further: a finished horizon leaves the
+Roadmap as soon as it ships, onto one line with **Archive all** and **View in History**. While a
+filter is on, Archive all archives the ones shown; a queued one is skipped and the line says
+`Archive 2 of 3`. **Finish horizon…** in a horizon's ⋯ shows only what is left on it, with
+**Move remaining to…**; the page says the horizon is finished only when the server does. Removing
+a horizon asks first, says how many features lose it, and offers Archive instead. A new horizon
+whose name an archived one holds offers to rename the archived one (`Q3 · Sep 2026`) or restore it.
+
 ### How a horizon reads
 
 A horizon reads the same in three places: its section in the **Horizons** lens, its drawer, and

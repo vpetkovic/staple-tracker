@@ -1,6 +1,6 @@
 /**
  * THE PAGE CONTROLS ON ONE LINE (unified workflow), the parts a string render can pin: Features'
- * bar leads with its lens and carries More for a phone, the quick-filter strip draws what leads it
+ * bar leads with its lens and ends with More and + New, the quick-filter strip draws what leads it
  * before the chips, Milestones' toolbar puts Open | Shipped where its counts were, and Collapse all
  * on Features' line keeps its name when it is only an icon. The lines themselves are measured in a
  * real browser (test/ui-page-controls.test.ts); with the experiment off the markup is pinned by
@@ -42,26 +42,26 @@ const bar = (lens: Lens, extra: Partial<Parameters<typeof PlanBar>[0]> = {}) =>
   );
 
 describe("Features' one line", () => {
-  it("leads with the lens, has no tabs of its own and no portal, and offers More for a phone", () => {
+  it("leads with the lens and the pills, and ends with the filter, More and + New", () => {
     for (const lens of ["ideas", "horizons", "timeline"] as const) {
       const html = bar(lens);
       expect(html.indexOf('aria-label="Features views"'), lens).toBeGreaterThan(html.indexOf("data-plan-bar"));
       expect(html.indexOf('aria-label="Features views"'), lens).toBeLessThan(html.indexOf("data-plan-search-toggle"));
       expect(html, lens).not.toContain("data-plan-lens=");
-      // More is drawn only under 620px of the page, and is the line's last control.
-      expect(html, lens).toMatch(/<span class="contents @min-\[620px\]\/plan:hidden"><button[^>]*aria-label="More"[^>]*data-plan-more=""/);
-      expect(html.slice(html.lastIndexOf("<button")), lens).toContain("data-plan-more");
-      // Import waits in More under 620px of the page.
-      expect(html, lens).toMatch(/<span class="contents @max-\[620px\]\/plan:hidden"><button[^>]*data-plan-import-open/);
+      // More at every width, then + New, the line's last control.
+      expect(html.indexOf("data-plan-more"), lens).toBeGreaterThan(html.indexOf("data-plan-search-toggle"));
+      expect(html.slice(html.lastIndexOf("<button")), lens).toContain("data-plan-new");
+      // Import and + Horizon live in More and + New, never on the line.
+      expect(html, lens).not.toContain("data-plan-import-open");
+      expect(html, lens).not.toContain("data-plan-add-horizon");
     }
   });
 
-  it("keeps + Horizon on the line from 900px only, and Collapse all at every width", () => {
-    const fold = (icon: boolean) => <FoldAll plan={PLAN} folded={{}} onFold={noop} filtering={false} roadmap shrink={icon ? "icon" : true} />;
-    const html = bar("horizons", { fold, horizonWrite: async () => true });
-    expect(html).toMatch(/<span class="contents @max-\[900px\]\/plan:hidden"><button[^>]*data-plan-add-horizon/);
-    expect(html).toMatch(/<button[^>]*aria-label="(Collapse|Expand) all"[^>]*data-plan-fold-all/);
-    expect(html).toMatch(/<span class="@max-\[900px\]\/plan:hidden">(Collapse|Expand) all<\/span>/);
+  it("names the Show only pills Needs you, Overdue and Start overdue", () => {
+    const html = bar("horizons", { focus: "notStarted" });
+    expect(html).toContain("Start overdue");
+    expect(bar("horizons", { focus: "late" })).toContain("Overdue");
+    expect(html).not.toContain(">Not started<");
   });
 
   it("draws Collapse all as an icon alone beside a phone's page name, still named", () => {

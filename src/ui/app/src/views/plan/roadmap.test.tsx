@@ -1,13 +1,17 @@
 /**
- * Features › Roadmap (the unified workflow's Horizons lens): plain epics are rows tagged "No plan",
- * every row leads with the five-bar track glyph, shipped features wait on a shelf, Not scheduled is
- * the last section and starts folded, and a horizon's counts take its plain epics in. With the
- * experiment off (`roadmap` left out) the same plan draws the Horizons lens exactly as before.
+ * Features › Roadmap (the unified workflow's Horizons lens): plain epics are rows like ideas, every
+ * row carries the five-bar track in its Stage cell (a plain epic's "no plan" said only in its
+ * accessible name), shipped features wait behind one line, Not scheduled comes after the open
+ * horizons, and a horizon's counts take its plain epics in. With the experiment off (`roadmap`
+ * left out) the same plan draws the Horizons lens exactly as before.
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { HorizonData, IdeaData, PlainEpicFeatureData, PlanData } from "@/lib/plan-types";
-import { foldAll, HorizonsBoard } from "./HorizonsLens";
+import { foldAll, HorizonsBoard, RoadmapBoard } from "./HorizonsLens";
+import type { FeaturesKit } from "./plan-board";
+import { kitOf } from "./fixtures";
+import { roadmapFoldKey, ROADMAP_NONE } from "./plan-memory";
 import { focusPlan } from "./plan-focus";
 import { featureWindow, hasFeatures, notScheduledCount, plainEpicTree, sectionHolds, withPlainEpics, workspaceSummary } from "./roadmap-model";
 import { TrackGlyph, trackBars } from "./TrackGlyph";
@@ -76,6 +80,9 @@ const text = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " "
 const board = (over: { plan?: PlanData; roadmap?: boolean; folded?: Record<string, boolean>; filtering?: boolean } = {}) =>
   renderToStaticMarkup(<HorizonsBoard plan={over.plan ?? plan()} write={async () => true} onOpen={noop} selected={null} folded={over.folded} filtering={over.filtering} onFold={noop} roadmap={over.roadmap} />);
 const features = (html: string) => [...html.matchAll(/data-plan-feature="([^"]+)"/g)].map((m) => m[1]);
+const roadmap = (over: Partial<FeaturesKit> & { plan?: PlanData } = {}) => renderToStaticMarkup(<RoadmapBoard kit={kitOf(over.plan ?? plan(), over)} />);
+/** One row's markup, from its opening tag to the next row's. */
+const rowOf = (html: string, marker: string) => html.slice(html.indexOf(marker), html.indexOf('role="row"', html.indexOf(marker) + 1) === -1 ? undefined : html.indexOf('role="row"', html.indexOf(marker) + 1));
 const sections = (html: string) => [...html.matchAll(/data-plan-column="([^"]+)"/g)].map((m) => m[1]);
 
 describe("the track glyph", () => {
@@ -129,12 +136,14 @@ describe("the roadmap model", () => {
     expect(treeHeader(counted, "feature").states).toBe("1 shipped · 1 started · 1 not started · 1 shaped");
     expect(workspaceSummary(plan(untouched))).toBe("3 started · 1 not started · 1 shaped");
     expect(sectionWords(sectionRows(plan(untouched), "now"))).toBe("4 features · 1 started · 1 not started");
-    // The Roadmap row: the No plan tag, the quiet glyph and the words.
-    const html = board({ plan: plan(untouched), roadmap: true });
-    const row = /<div[^>]*data-plan-feature="ACM-NW"[\s\S]*?data-plan-feature-standing[\s\S]*?<\/div>/.exec(html)?.[0] ?? "";
+    // The Roadmap row: no "No plan" tag (its stage's name says it), the empty ring, the words, no percent.
+    const html = roadmap({ plan: plan(untouched) });
+    const row = rowOf(html, 'data-plan-feature="ACM-NW"');
     expect(row).toContain('data-plan-feature-state="not_started"');
     expect(row).toContain('data-plan-track="not_started"');
-    expect(row).toContain("data-plan-no-plan");
+    expect(row).toContain('data-plan-ring="hollow"');
+    expect(row).not.toContain("data-plan-no-plan");
+    expect(row).toContain('aria-label="Not started, no plan"');
     expect(text(row)).toContain("Not started");
     expect(text(row)).not.toMatch(/\d+%/);
     // An epic a person moved by hand and back keeps its start day; a row not started never shows a window.
@@ -164,39 +173,46 @@ describe("the roadmap model", () => {
 });
 
 describe("Features › Roadmap", () => {
-  it("lists plain epics tagged No plan, leads every row with the track glyph and shelves shipped ones", () => {
-    const html = board({ roadmap: true, folded: { none: false } });
+  it("lists ideas and plain epics as one kind of row, with the track in Stage, and keeps shipped ones behind one line", () => {
+    const html = roadmap();
+    // Checkout's part Refunds under it; Saved carts in Not scheduled; Old onboarding shipped, behind the line.
     expect(features(html)).toEqual(["ACM-CK", "ACM-RF", "ACM-SC"]);
-    expect(html).toContain("data-plan-no-plan");
     expect(html).toContain('data-plan-track="shaped"');
-    expect(html).not.toContain("data-plan-glyph");
-    expect(text(html)).toContain("1 shipped · show");
-    expect(text(html)).toContain("36% 4 of 11");
+    expect(html).not.toContain("data-plan-no-plan");
+    expect(html).toContain('data-plan-shipped-line="section"');
+    expect(text(html)).toContain("1 shipped feature");
+    expect(text(html)).toContain("36%");
+    // One column header for the page, with its jumps.
+    expect(html.match(/data-plan-columns=""/g)).toHaveLength(1);
+    expect(text(html)).toContain("Not scheduled 1");
   });
 
-  it("puts Not scheduled last and folds it until the person unfolds it", () => {
-    const html = board({ roadmap: true });
+  it("puts Not scheduled after the open horizons, open, with View all and its count of open features", () => {
+    const html = roadmap();
     expect(sections(html)).toEqual(["h:now", "h:next", "h:"]);
-    expect(features(html)).not.toContain("ACM-SC");
-    expect(text(html)).toContain("1 feature with no horizon");
+    expect(html).toContain("data-plan-view-all-ready");
+    expect(text(html)).toContain("View all 1");
     expect(foldAll(plan(), {}, new Set(), true)).toMatchObject({ collapse: true });
-    expect(foldAll(plan(), { now: true, next: true }, new Set(), true)).toMatchObject({ collapse: false });
+    expect(foldAll(plan(), { [roadmapFoldKey("now")]: true, [roadmapFoldKey("next")]: true, [ROADMAP_NONE]: true }, new Set(), true)).toMatchObject({ collapse: false });
   });
 
-  it("counts the plain epics in the horizon's header, as features", () => {
-    expect(text(board({ roadmap: true }))).toContain("3 features (+1 parent) · 4 members · 1 shipped · 1 started · 1 shaped");
+  it("counts a horizon on its second line by phase, from the whole plan", () => {
+    // Checkout in progress, Audit log up next, Old onboarding shipped: two open beside what shipped.
+    expect(text(roadmap())).toContain("2 open · 1 shipped");
   });
 
   it("keeps a horizon's counts whole while a filter narrows its rows", () => {
-    const html = renderToStaticMarkup(<PlanLens lens="horizons" plan={plan()} focus="all" text="refunds" onClear={noop} write={async () => true} onOpen={noop} selected={null} roadmap />);
+    const whole = plan();
+    const html = renderToStaticMarkup(<PlanLens lens="horizons" plan={whole} focus="all" text="refunds" onClear={noop} write={async () => true} onOpen={noop} selected={null} roadmap kit={kitOf(whole, { filtering: true, text: "refunds" })} />);
     expect(features(html)).toEqual(["ACM-CK", "ACM-RF"]);
-    expect(text(html)).toContain("3 features (+1 parent) · 4 members · 1 shipped · 1 started · 1 shaped");
+    expect(text(html)).toContain("2 open · 1 shipped");
   });
 
-  it("shows every match while filtering, shipped ones included, with no shelf", () => {
-    const html = board({ roadmap: true, filtering: true });
+  it("shows every match while filtering, the shipped line open", () => {
+    const html = roadmap({ filtering: true, text: "" });
     expect(features(html)).toEqual(["ACM-CK", "ACM-RF", "ACM-OB", "ACM-SC"]);
-    expect(html).not.toContain("data-plan-shipped-shelf");
+    expect(html).toContain('data-plan-shipped-line="section"');
+    expect(html).toContain('aria-expanded="true" tabindex="-1" data-plan-outline-key="shipped:section"');
   });
 
   it("with the experiment off, draws the Horizons lens as before even when the plan carries features", () => {
@@ -212,7 +228,7 @@ describe("Features › Roadmap", () => {
 
 it("badges a plain epic voided on another device while it was worked on, and no other", () => {
   const voided = { at: "2026-11-05T10:00:00.000Z", by: "Ada Person", reason: "made twice", root: "ck" };
-  const html = renderToStaticMarkup(<HorizonsBoard plan={plan([feature("ck", { title: "Checkout", voided }), feature("rf", { title: "Refunds" })])} write={async () => true} onOpen={noop} selected={null} roadmap onOpenFeature={noop} />);
+  const html = roadmap({ plan: plan([feature("ck", { title: "Checkout", voided }), feature("rf", { title: "Refunds" })]) });
   expect(html.match(/data-voided-badge/g)).toHaveLength(1);
-  expect(html).toMatch(/title="Checkout"[^>]*>Checkout<\/span><span[^>]*data-voided-badge/);
+  expect(rowOf(html, 'data-plan-feature="ACM-CK"')).toContain("data-voided-badge");
 });

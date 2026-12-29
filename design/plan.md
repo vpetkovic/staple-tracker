@@ -1488,8 +1488,9 @@ is on, and pinned flag-off by `test/unified-workflow-flag.test.ts`:
   with `plan: null` and a state derived from the epic, never stored: while it is open,
   `not_started` until work under it has begun (a descendant done, underway or ever started, or the
   epic itself in an active status) and `started` after; `shipped` once done, `dropped` once cancelled. Its horizon, parent, progress and last activity
-  come from the tracker. The Roadmap tags it *No plan*; the record page's state track draws Raw, Exploring
-  and Shaped as one dashed span captioned *No plan*.
+  come from the tracker. The Roadmap draws it as any feature row, its Stage track's first three
+  bars one dashed span (*no plan* in the tooltip and accessible name); the record page's state
+  track draws Raw, Exploring and Shaped as one dashed span captioned *No plan*.
 - **Every workspace at once.** `?scope=all` answers one section per workspace, with or without a
   workspace selected, so Features on *All workspaces* is never a "pick a workspace" card.
 - **The rail's features with work moving.** `?summary=started` answers at most fifty started
@@ -1510,6 +1511,47 @@ reports H. `milestonesOf` lists the plain milestones on their own axis. Nothing 
 membership, progress and status derivation read `MILESTONE_MEMBERSHIP` as before.
 `/api/milestones` leaves horizons out, so a horizon is on Features › Roadmap only; an old
 `?view=milestones&focus=<horizon>` address is corrected to Roadmap on that horizon.
+
+#### Features › Roadmap, Not scheduled and History
+
+Features opens on the Roadmap until a lens is remembered. One row and one section header serve
+the Roadmap, Not scheduled, History and All workspaces: `PlanTree` with `track` (the opt-in
+switch; without it the outline is exactly Plan's, the drawer's and Milestones', pinned by
+`plan-leak-guard.test.tsx`) and `PlanSection`.
+
+- **The row** (`feature-row.ts`, pure). Its grid follows the Plan container: from 1040 px Feature,
+  Stage, Progress, Next, Dates and ⋯; from 740 px without Dates; below, two lines. The feature
+  cell is a ring (filled to the server's percent, blue while work is under way now, grey
+  otherwise; hollow when shaped or not started; dashed while thought; the check once shipped),
+  the title, one number (ticket, else idea), at most one cue (Needs you only when the next step
+  is the person's, then Overdue, Start overdue, Blocked, open questions) and one chip (the horizon
+  a sub-feature is carried on, Research, Part of, the milestone). Next shows one signal, the rest
+  in its tooltip and accessible name. A section is one tab stop; the arrows cross phase headings,
+  Left and Right fold, Enter opens, `m` opens the move menu (never right after `g`), `x` picks in
+  Not scheduled, `/` focuses the filter.
+- **Shipped work** never stands among live rows. A section's shipped features sit behind one
+  36 px line that does not move and opens them below it, newest first; a live parent's shipped
+  parts behind their own line. Open parts of a shipped parent are lifted out as `Part of` rows.
+- **A horizon's section**: line 1 is the name (opens it), the date (opens its editor), the bar and
+  percent, *Reopened*, the run setting when set, Queue and ⋯ (Open, Rename, Date, Agents, Add
+  features…, Finish horizon…, Move up, Move down, Archive, Remove…, each only as its offered
+  actions allow, a held-back one with its reason). Line 2 scrolls away: counts by phase from
+  `horizonCounts` (several phases; `2 open · 6 shipped`; one phase with its tasks), which open the
+  breakdown, then its risks and *Finish horizon…* once more has shipped than is open.
+- **Finished and archived horizons** leave the Roadmap for `FinishedLine`. **History**
+  (`plan-sub=history`) is `PlanSection`s with `PlanTree` rows: Finished horizons, Archived
+  horizons by quarter, Unused horizons and Shipped without a horizon, folds kept under
+  `historyFoldKey`. **Not scheduled** (`plan-sub=not-scheduled`) counts `totalOpen` on both
+  pages and never lists shipped work. Opening either pushes an entry, so Back returns to the
+  Roadmap at the same scroll position.
+- **Writes** go through `bulk-schedule` for every move, with one notice (`PlanNotice`) and Undo
+  restoring each record's previous `horizonId`; Archive all sends `horizon-archive` with the
+  `refs` it shows. On All workspaces each workspace has its own writes and move targets.
+- **Timeline** on Features adds plain epics with real dates (read only), leaves out finished and
+  archived horizons, and calls the rest *Not scheduled*.
+
+With the flag off, Plan's Horizons lens leaves archived horizons out, keeps finished ones folded
+where they are, and reaches History (archived horizons with today's idea rows) from one line.
 
 ### Returning to Plan
 

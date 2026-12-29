@@ -31,7 +31,7 @@ export function lensForDigit(event: Pick<KeyboardEvent, "key" | "metaKey" | "ctr
 export interface LensItem {
   id: string;
   label: string;
-  /** A figure after the label ("Ideas 5"), in 11px tertiary; none when null or absent. */
+  /** A figure after the label ("Ideas 5"), in 11px tertiary (secondary on the active segment); none when null or absent. */
   count?: number | null;
 }
 
@@ -86,7 +86,7 @@ export function LensControl({
             data-lens={item.id}
             className={cn(
               fill && "flex-1 justify-center",
-              "relative inline-flex h-6 items-center gap-1 rounded-[6.4px] border border-transparent px-2.5 text-label font-medium whitespace-nowrap text-text-secondary",
+              "group/lens relative inline-flex h-6 items-center gap-1 rounded-[6.4px] border border-transparent px-2.5 text-label font-medium whitespace-nowrap text-text-secondary",
               "transition-colors hover:text-foreground focus-ring",
               "data-[state=active]:border-border data-[state=active]:bg-segment-thumb data-[state=active]:text-foreground data-[state=active]:shadow-xs",
               // Drawn 24px under a finger too; its 44px is an invisible area above and below it (11px,
@@ -95,7 +95,8 @@ export function LensControl({
             )}
           >
             {item.label}
-            {item.count ? <span className="text-caption tabular-nums text-text-tertiary">{item.count}</span> : null}
+            {/* Secondary on the active segment's thumb: tertiary there falls short of 4.5:1 in dark. */}
+            {item.count ? <span className="text-caption tabular-nums text-text-tertiary group-data-[state=active]/lens:text-text-secondary">{item.count}</span> : null}
           </TabsPrimitive.Trigger>
         ))}
       </TabsPrimitive.List>

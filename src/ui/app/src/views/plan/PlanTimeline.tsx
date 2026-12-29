@@ -17,7 +17,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { viewIcon } from "@/components/nav/nav-model";
 import { EmptyState } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
-import type { HorizonData, IdeaData } from "@/lib/plan-types";
+import type { HorizonData, IdeaData, PlanData } from "@/lib/plan-types";
 import { useIsDesk } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
 import { VoidedBadge } from "@/components/voided/VoidedBadge";
@@ -45,6 +45,23 @@ interface Drag {
   moved: boolean;
 }
 
+/**
+ * What the Timeline draws: an archived horizon has left for History, and with it what it carries,
+ * so neither its line nor its days widen the range. Features (`roadmap`) also leaves out finished
+ * horizons and what shipped with no horizon, both History's as well.
+ */
+export function timelineScope(plan: PlanData, roadmap: boolean): PlanData {
+  const gone = new Set(plan.horizons.filter((horizon) => horizon.effectivelyArchived || (roadmap && horizonDone(horizon))).map((horizon) => horizon.id));
+  const shippedAlone = (state: string, horizonId: string | null) => roadmap && state === "shipped" && horizonId === null;
+  if (gone.size === 0 && !roadmap) return plan;
+  return {
+    ...plan,
+    horizons: plan.horizons.filter((horizon) => !gone.has(horizon.id)),
+    ideas: plan.ideas.filter((idea) => !(idea.carriedBy !== null && gone.has(idea.carriedBy)) && !shippedAlone(idea.state, idea.carriedBy)),
+    ...(plan.features ? { features: plan.features.filter((feature) => !(feature.horizonId !== null && gone.has(feature.horizonId)) && !shippedAlone(feature.state, feature.horizonId)) } : {}),
+  };
+}
+
 /** The lens, sized by its own container: measured, or before that the shell's guess. */
 export function PlanTimeline(props: BoardProps) {
   const desk = useIsDesk();
@@ -57,7 +74,8 @@ export function PlanTimeline(props: BoardProps) {
 }
 
 /** The lens at a container width: the wide layout from 760px, the stacked one under it. */
-export function Timeline({ plan, write, onOpen, selected, filtering = false, width }: BoardProps & { width: number }) {
+export function Timeline({ plan: whole, write, onOpen, selected, filtering = false, width, roadmap = false, onOpenFeature }: BoardProps & { width: number }) {
+  const plan = useMemo(() => timelineScope(whole, roadmap), [whole, roadmap]);
   const layout: Layout = width < PLAN_WIDTH.compact ? "stacked" : "wide";
   const stacked = layout === "stacked";
   const nameWidth = stacked ? 0 : width < PLAN_WIDTH.medium ? 220 : 300;
@@ -84,7 +102,14 @@ export function Timeline({ plan, write, onOpen, selected, filtering = false, wid
   const chartWidth = Math.ceil(days * px);
   const x = (day: number) => (day - span.from) * px;
   const today = dayIndex(plan.today);
-  const groups = useMemo(() => timelineRows(plan, folded, filtering), [plan, folded, filtering]);
+  // Features (unified workflow): no finished or archived horizon (History's), and the rest is "Not scheduled".
+  const groups = useMemo(() => {
+    const all = timelineRows(plan, folded, filtering);
+    // Finished and archived horizons are out already (`timelineScope`); the rest is "Not scheduled".
+    return roadmap ? all.map((group) => (group.horizon ? group : { ...group, title: "Not scheduled" })) : all;
+  }, [plan, folded, filtering, roadmap]);
+  // Features: the plain epics that really ran, read only, on the horizon they sit on.
+  const epicsOn = (key: string) => (roadmap ? (plan.features ?? []).filter((feature) => feature.state !== "dropped" && (feature.horizonId ?? "") === key && feature.actual.start !== null) : []);
   const months = useMemo(() => monthsIn(span), [span]);
   const shown = useMemo(() => new Set(groups.flatMap((group) => group.rows.map((row) => row.idea.id))), [groups]);
   const edges = useMemo(() => dependencyEdges(plan, shown), [plan, shown]);
@@ -243,7 +268,7 @@ export function Timeline({ plan, write, onOpen, selected, filtering = false, wid
           </div>
           {groups.map((group) => (
             <div key={group.key} data-plan-timeline-group={group.key || "none"}>
-              <GroupRow group={group} width={canvasWidth} visible={visible} />
+              <GroupRow group={group} width={canvasWidth} visible={visible} features={roadmap} />
               {group.rows.map((row) => {
                 const idea = row.idea;
                 const planned = preview?.id === idea.id ? { start: preview.start, end: preview.end } : windowOf(idea);
@@ -251,6 +276,7 @@ export function Timeline({ plan, write, onOpen, selected, filtering = false, wid
                 const waitsOn = idea.dependsOn.map((id) => ideaById.get(id)?.title).filter((title): title is string => title !== undefined);
                 const name = (
                   <NameLine
+                    features={roadmap}
                     idea={idea}
                     fold={row.folds && !filtering ? { open: !folded.has(idea.id), toggle: () => toggleFold(idea.id) } : null}
                     onOpen={() => onOpen(idea.id)}
@@ -291,10 +317,34 @@ export function Timeline({ plan, write, onOpen, selected, filtering = false, wid
                   </div>
                 );
               })}
+              {epicsOn(group.key).map((feature) => {
+                const start = Math.max(span.from, dayIndex(feature.actual.start!.slice(0, 10)));
+                const end = Math.min(span.to, feature.actual.end ? dayIndex(feature.actual.end.slice(0, 10)) : today);
+                const shipped = feature.state === "shipped";
+                return (
+                  <div key={feature.id} className={cn("group/row relative z-[2] border-b border-border/55 hover:bg-surface-hover", stacked ? "block" : "flex")} style={{ width: canvasWidth, height: ROW[layout] }} data-plan-timeline-epic={feature.identifier}>
+                    <div className={cn("sticky left-0 z-[3] flex items-center bg-card group-hover/row:bg-[image:linear-gradient(var(--surface-hover),var(--surface-hover))]", stacked ? "gap-2 pt-1 pr-3" : "shrink-0 gap-2 border-r pr-3")} style={stacked ? { width: visible, height: LABEL_LINE, paddingLeft: 12 } : { width: nameWidth, paddingLeft: 16 }}>
+                      <StateGlyph state={feature.state} percent={feature.leaves > 0 ? feature.percent : null} tone={feature.underway ? "live" : "quiet"} />
+                      <button type="button" className="focus-ring flex min-h-0 min-w-0 flex-1 items-center gap-2 rounded-sm text-left text-body hover:underline" onClick={() => onOpenFeature?.(feature)} title={`${feature.title} (read only: its dates are its work's)`} data-plan-timeline-epic-name={feature.identifier}>
+                        <span className="truncate">{feature.title}</span>
+                        <span className="shrink-0 font-mono text-caption text-text-tertiary">{feature.identifier}</span>
+                      </button>
+                    </div>
+                    <div className={cn("relative shrink-0", stacked ? "-mt-0.5" : "h-full")} style={{ width: chartWidth, height: stacked ? ROW.stacked - LABEL_LINE : undefined }}>
+                      <span
+                        aria-hidden
+                        className={cn("absolute top-1/2 h-2 -translate-y-1/2 rounded-full", shipped ? "bg-[color:var(--status-task-done)]" : "bg-[color:var(--status-task-in_progress)]/70")}
+                        style={{ left: x(start), width: Math.max(px, x(end + 1) - x(start)) }}
+                        data-plan-timeline-epic-bar=""
+                      />
+                    </div>
+                  </div>
+                );
+              })}
               {group.undated.length > 0 ? (
                 <div className="relative z-[2] border-b" style={{ width: canvasWidth }} data-plan-undated={group.key || "none"}>
                   <div className={cn("sticky left-0 flex flex-wrap items-center gap-1.5 py-[7px] text-label text-text-tertiary", stacked ? "px-3" : "px-4")} style={{ width: visible }}>
-                    <span>{countWord(group.undated.length, "idea")} without dates:</span>
+                    <span>{countWord(group.undated.length, roadmap ? "feature" : "idea")} without dates:</span>
                     {group.undated.map((idea) =>
                       offers(idea, "plan_dates") ? (
                         <button key={idea.id} type="button" className={UNDATED} onClick={() => addDates(idea)} title={`${idea.title}: add dates`} data-plan-add-dates={idea.id}>
@@ -346,8 +396,8 @@ export function Timeline({ plan, write, onOpen, selected, filtering = false, wid
 const UNDATED = "focus-ring inline-flex h-6 max-w-[260px] items-center gap-1 rounded-md border border-dashed border-border-strong bg-card px-2 text-text-secondary hover:bg-surface-hover";
 
 /** A row's name: its fold, state, title and one flag, and on a stacked row the end label at the right. */
-function NameLine({ idea, fold, onOpen, end }: { idea: IdeaData; fold: { open: boolean; toggle: () => void } | null; onOpen: () => void; end: ReactNode }) {
-  const flag = idea.late && idea.state !== "shipped" ? <Flag tone="late" /> : idea.notStarted ? <Flag tone="notStarted" /> : null;
+function NameLine({ idea, fold, onOpen, end, features = false }: { idea: IdeaData; fold: { open: boolean; toggle: () => void } | null; onOpen: () => void; end: ReactNode; /** Features: a start that has passed says so ("Start overdue"). */ features?: boolean }) {
+  const flag = idea.late && idea.state !== "shipped" ? <Flag tone="late" /> : idea.notStarted ? <Flag tone="notStarted">{features ? "Start overdue" : undefined}</Flag> : null;
   return (
     <>
       {fold ? (
@@ -361,7 +411,7 @@ function NameLine({ idea, fold, onOpen, end }: { idea: IdeaData; fold: { open: b
           {fold.open ? <ChevronDown className="size-3.5" aria-hidden /> : <ChevronRight className="size-3.5" aria-hidden />}
         </button>
       ) : null}
-      <StateGlyph state={idea.state} percent={idea.percent} />
+      <StateGlyph state={idea.state} percent={idea.percent} tone={features ? (idea.underway ? "live" : "quiet") : undefined} />
       <button type="button" className="focus-ring relative min-w-0 flex-1 truncate rounded-sm text-left text-body hover:underline" onClick={onOpen} title={idea.title} data-plan-timeline-name={idea.id}>
         {idea.title}
         <span className="sr-only">, {(STATE_WORDS[idea.state] ?? idea.state).toLowerCase()}</span>
@@ -374,31 +424,31 @@ function NameLine({ idea, fold, onOpen, end }: { idea: IdeaData; fold: { open: b
 }
 
 /** A horizon's group row: its name, date, bar, the server's percent and its flags; "No horizon" for the rest. */
-function GroupRow({ group, width, visible }: { group: TimelineGroup; width: number; visible: number }) {
+function GroupRow({ group, width, visible, features = false }: { group: TimelineGroup; width: number; visible: number; features?: boolean }) {
   const horizon = group.horizon;
   return (
     <div className="relative z-[2] flex border-b bg-surface-sunken" style={{ width, height: ROW.wide }}>
       <div className="sticky left-0 z-[3] flex items-center gap-2.5 overflow-hidden whitespace-nowrap bg-surface-sunken px-4 text-label" style={{ maxWidth: visible }}>
         <span className="text-body font-semibold text-foreground">{group.title}</span>
         {group.date ? <span className="text-text-tertiary">{dayLabel(group.date)}</span> : null}
-        {horizon ? <GroupFlags horizon={horizon} /> : null}
+        {horizon ? <GroupFlags horizon={horizon} features={features} /> : null}
       </div>
     </div>
   );
 }
 
-function GroupFlags({ horizon }: { horizon: HorizonData }) {
+function GroupFlags({ horizon, features = false }: { horizon: HorizonData; /** Features: the green progress fill, and "start overdue". */ features?: boolean }) {
   const done = horizonDone(horizon);
   const needsYou = treeHeader(horizon).needsYou;
   return (
     <>
       {horizon.percent !== null ? (
-        <SegmentedBar units={horizon.units} percent={horizon.percent} complete={horizon.complete} className="mt-0 shrink-0 [&>div:first-child]:w-[90px] [&>div:first-child]:flex-none [&>span]:text-label [&>span]:font-medium [&>span]:text-foreground" />
+        <SegmentedBar units={horizon.units} percent={horizon.percent} complete={horizon.complete} meter={features} className="mt-0 shrink-0 [&>div:first-child]:w-[90px] [&>div:first-child]:flex-none [&>span]:text-label [&>span]:font-medium [&>span]:text-foreground" />
       ) : null}
       {horizon.awaitingApproval ? <Flag tone="you" data-plan-horizon-awaiting={horizon.identifier}>Waiting for your approval</Flag> : null}
       {needsYou ? <Flag tone="you">{needsYou}</Flag> : null}
       {!done && horizon.lateCount > 0 ? <Flag tone="late">{horizon.lateCount} late</Flag> : null}
-      {!done && horizon.notStartedCount > 0 ? <Flag tone="notStarted">{horizon.notStartedCount} not started</Flag> : null}
+      {!done && horizon.notStartedCount > 0 ? <Flag tone="notStarted">{horizon.notStartedCount} {features ? "start overdue" : "not started"}</Flag> : null}
       {done ? <ShippedMark className="text-caption" /> : horizon.shippedCount > 0 ? <ShippedMark count={horizon.shippedCount} className="text-caption" /> : null}
     </>
   );

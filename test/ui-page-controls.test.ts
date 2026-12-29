@@ -352,20 +352,20 @@ describe.skipIf(reason)("with the unified workflow on, on a phone", () => {
         await page.waitForTimeout(150);
         const m = await measure(page);
         const line = oneLine(m, `Features › ${lens}`);
-        // Beside the name: Collapse all on the Roadmap, the filter, + Idea but on Ideas (its capture field is on the page), More.
-        const expected = [...(lens === "horizons" ? ["Collapse all"] : []), "Filter features", ...(lens === "ideas" ? [] : ["Capture an idea"]), "More"];
-        expect(besideName(m, `Features › ${lens}`).controls).toEqual(expected);
+        // Beside the name: the filter, + New and More, on every lens.
+        expect(besideName(m, `Features › ${lens}`).controls).toEqual(["Filter features", "New", "More"]);
         // Under it: the lens first, then the "Show only" pills, one line.
         expect(line.controls[0]).toBe("Features views");
-        expect(line.controls.slice(1).map((name) => name.replace(/\d+$/, ""))).toEqual(["Needs you", "Late", "Not started"]);
-        expect(await page.locator("[data-plan-bar] [data-plan-search-toggle], [data-plan-bar] [data-plan-more], [data-plan-bar] [data-plan-capture-open]").count()).toBe(0);
-        // More holds the rare actions, Import and, on the Roadmap, + Horizon; Show only is not in it.
+        expect(line.controls.slice(1).map((name) => name.replace(/\d+$/, ""))).toEqual(["Needs you", "Overdue", "Start overdue"]);
+        expect(await page.locator("[data-plan-bar] [data-plan-search-toggle], [data-plan-bar] [data-plan-more], [data-plan-bar] [data-plan-new]").count()).toBe(0);
+        // More holds the rare actions: Collapse all on the Roadmap, History, All not scheduled, Import; Show only is not in it.
         await page.locator("[data-plan-more]").tap();
         const menu = page.locator("[data-plan-more-menu]");
         await menu.waitFor();
         expect(await menu.locator("[data-plan-focus]").count()).toBe(0);
         expect(await menu.locator("[data-plan-more-import]").count()).toBe(1);
-        expect(await menu.locator("[data-plan-add-horizon-row]").count()).toBe(lens === "horizons" ? 1 : 0);
+        expect(await menu.locator("[data-plan-more-history]").count()).toBe(1);
+        expect(await menu.locator("[data-plan-more-fold]").count()).toBe(lens === "horizons" ? 1 : 0);
         for (const height of await menu.locator("button").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height))) expect(height).toBeGreaterThanOrEqual(44);
         await page.keyboard.press("Escape");
         await menu.waitFor({ state: "hidden" });
@@ -550,12 +550,12 @@ describe.skipIf(reason)("with the unified workflow on, on a desk", () => {
         expect(await page.locator("[data-top-bar-lens-slot] [data-lens-control]").count()).toBe(0);
         expect(await barLines(page, "[data-plan-bar]")).toBe(1);
         const bar = page.locator("[data-plan-bar]");
-        await bar.locator("[data-plan-fold-all]").waitFor();
-        await bar.locator("[data-plan-capture-open]").waitFor();
-        await bar.locator("[data-plan-import-open]").waitFor();
-        // + Horizon is on the line from 900px of the page; under it, the row at the end of the outline.
-        expect(await bar.locator("[data-plan-add-horizon]").isVisible()).toBe(width === 1440);
-        expect(await page.locator("[data-plan-more]").isVisible()).toBe(false);
+        // The filter, ⋯ and + New on the right; Collapse all, Import and + Horizon live in ⋯ and + New.
+        await bar.locator("[data-plan-more]").waitFor();
+        await bar.locator("[data-plan-new]").waitFor();
+        expect(await bar.locator("[data-plan-fold-all], [data-plan-import-open], [data-plan-add-horizon]").count()).toBe(0);
+        await bar.locator("[data-plan-new]").click();
+        await page.locator("[data-plan-new-menu] [data-plan-new-horizon-open]").waitFor();
       } finally {
         await close();
       }

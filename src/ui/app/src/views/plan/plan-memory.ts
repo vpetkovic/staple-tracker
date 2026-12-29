@@ -56,6 +56,10 @@ export function keepFolds(folded: Record<string, boolean>, changes: Record<strin
   const next = { ...folded, ...changes };
   return Object.fromEntries(sections.filter((section) => typeof next[section] === "boolean").map((section) => [section, next[section]!]));
 }
+/** Whether a viewer chose a lens here before: Features opens on the Roadmap until one has. */
+export function hasRememberedLens(workspace: string, storage = browserStorage()): boolean {
+  try { return isLens(JSON.parse(storage?.getItem(key(workspace)) ?? "null")?.lens); } catch { return false; }
+}
 export function savePlanMemory(workspace: string, memory: PlanMemory, storage = browserStorage()): void {
   try { storage?.setItem(key(workspace), JSON.stringify(memory)); } catch { /* Best effort per-viewer preference. */ }
 }
