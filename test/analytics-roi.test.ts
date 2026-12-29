@@ -162,6 +162,34 @@ describe("a role with finished tickets but no agent time", () => {
   });
 });
 
+it("reconciles hub cash with workspace allocations plus idle spend, even without any work", () => {
+  save({ solo: { ...PROFILE, entries: [
+    { id: "idle", label: "Writer", monthlyAmount: 90, roleId: "writer", from: "2026-09", to: null },
+    { id: "shared", label: "Shared", monthlyAmount: 30, from: "2026-09", to: null },
+  ] } });
+  const read = (...sources: HomeCandidate[]) => roiFor(scopeOf(...sources), "2026-09-01", "2026-09-30");
+  expect(read(alpha, beta).basis.unallocatedAiSpendHub).toBeCloseTo(120);
+  worked(alpha, "Build the importer", "2026-09-10T10:00:00.000Z");
+  const hub = read(alpha, beta);
+  expect(hub.basis.unallocatedAiSpendHub).toBeCloseTo(90);
+  for (const lens of ["measured", "planned"] as const) {
+    expect(hub[lens].byRole.find(role => role.roleId === "writer")).toMatchObject({ present: false, value: 0, aiCost: expect.closeTo(90) });
+    expect(hub[lens].aiCost).toBeCloseTo(120);
+    expect(hub[lens].totalCost).toBeCloseTo(920);
+    expect(read(alpha)[lens].aiCost + read(beta)[lens].aiCost + hub.basis.unallocatedAiSpendHub).toBeCloseTo(hub[lens].aiCost);
+  }
+});
+
+it("prorates actual hours by calendar day and only estimates uncovered months from hub activity", () => {
+  worked(alpha, "Build the importer", "2026-09-30T10:00:00.000Z");
+  worked(beta, "Build the exporter", "2026-10-01T10:00:00.000Z");
+  save({ solo: { ...PROFILE, entries: [], director: { ...PROFILE.director, monthlyHours: { "2026-09": 60, "2026-11": 0 } } } });
+  const read = (...sources: HomeCandidate[]) => roiFor(scopeOf(...sources), "2026-09-29", "2026-10-02");
+  expect(read(alpha, beta).basis.directorHoursHub).toBeCloseTo(4 + 8);
+  expect(read(alpha).measured.director.cost).toBeCloseTo(600);
+  expect(roiFor(scopeOf(alpha, beta), "2026-09-01", "2026-09-15").planned.director.hours).toBeCloseTo(30);
+});
+
 describe("no AI spend", () => {
   it("is said when the profile in use has nothing that costs anything in the period, as for a fresh company", () => {
     worked(alpha, "Build the importer", "2026-09-10T10:00:00.000Z");

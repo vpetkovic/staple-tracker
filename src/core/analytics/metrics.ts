@@ -1009,6 +1009,7 @@ export interface RoleTallies {
   readonly agentHours: number;
   /** Days of the window on which any attempt ran. */
   readonly activeDays: number;
+  readonly activeDates: ReadonlySet<string>;
 }
 
 /**
@@ -1028,7 +1029,7 @@ export function roleTallies(workspaces: readonly WorkspaceRows[], resolved: Reso
   const measuredOf = (id: string) => upsert(measured, id, () => ({ hours: 0, types: new Set<AgentType>(), tickets: 0, estimatedTickets: null }));
   const plannedOf = (id: string) => upsert(planned, id, () => ({ hours: 0, types: new Set<AgentType>(), tickets: 0, estimatedTickets: 0 }));
   let agentHours = 0;
-  const activeDays = new Set<number>();
+  const activeDates = new Set<string>();
   const done = scope.issues.filter((issue) => isWork(issue) && issue.category === "done" && within(issue.completedAt, window));
   const doneKeys = new Set(done.map((issue) => keyOf(issue.workspace, issue.id)));
   for (const attempt of scope.attempts) {
@@ -1041,7 +1042,7 @@ export function roleTallies(workspaces: readonly WorkspaceRows[], resolved: Reso
     agentHours += hours(seconds);
     const first = Math.max(0, dayIndex(window, Math.max(attempt.startMs, window.startMs)));
     const last = attempt.endMs === attempt.startMs ? first : dayIndex(window, Math.min(attempt.endMs, window.endMs) - 1);
-    for (let index = first; index <= (last < 0 ? first : last); index += 1) activeDays.add(index);
+    for (let index = first; index <= (last < 0 ? first : last); index += 1) activeDates.add(window.days[index]!);
     if (!doneKeys.has(keyOf(attempt.workspace, attempt.issueId))) otherHours.set(id, (otherHours.get(id) ?? 0) + hours(seconds));
   }
   for (const issue of done) {
@@ -1070,5 +1071,5 @@ export function roleTallies(workspaces: readonly WorkspaceRows[], resolved: Reso
     });
   }
   for (const list of tickets.values()) list.sort((a, b) => b.agentSeconds - a.agentSeconds || a.identifier.localeCompare(b.identifier));
-  return { measured, planned, tickets, otherHours, agentHours, activeDays: activeDays.size };
+  return { measured, planned, tickets, otherHours, agentHours, activeDays: activeDates.size, activeDates };
 }

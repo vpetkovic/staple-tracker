@@ -24,6 +24,10 @@ function lens(name: "measured" | "planned", patch: Partial<RoiLens>): RoiLens {
     director: { hours: 0, hourlyRate: 100, cost: 0 },
     totalCost: 0,
     net: 0,
+    spendStatus: "confirmed",
+    roiPercent: null,
+    costPerItem: null,
+    aiCostPerItem: null,
     returnOnTotalCost: null,
     returnOnAiSpend: null,
     breakEvenRate: null,
@@ -67,9 +71,10 @@ function answer(patch: Partial<RoiResponse> = {}): RoiResponse {
       totalCost: 9709.33,
       net: -2809.33,
       returnOnTotalCost: 0.71,
+      breakEvenRate: 138.7,
       outputMultiplier: 0.73,
     }),
-    basis: { aiSpendHub: 400, directorHoursHub: 288, activeDaysHub: 36, hoursPerActiveDay: 8, share: 0.333, scopeAgentHours: 50, hubAgentHours: 150 },
+    basis: { aiSpendHub: 400, unallocatedAiSpendHub: 0, actualHoursHub: 0, estimatedDaysHub: 36, directorHoursHub: 288, activeDaysHub: 36, hoursPerActiveDay: 8, share: 0.333, scopeAgentHours: 50, hubAgentHours: 150 },
     agentTypes: [],
     fallbacks: [],
     caveats: [{ code: "estimates_partial", count: 4, of: 15 }, { code: "default_cost_model", count: 5, of: 5 }],
@@ -100,9 +105,10 @@ describe("returnView", () => {
 
   it("prints the headline figures from the lenses, the cost from the measured lens, and the scope's share", () => {
     const view = returnView(answer());
+    expect(view.primary).toBe(view.planned);
     expect(view.measured).toEqual({ hours: 50, value: 4950, multiple: 0.51, net: -4759.33, leverage: 0.52, fte: 50 / (4 * 40) });
     expect(view.planned).toEqual({ hours: 70, value: 6900, multiple: 0.71, net: -2809.33, leverage: 0.73, fte: 70 / (4 * 40) });
-    expect(view).toMatchObject({ cost: 9709.33, aiSpend: 109.33, breakEvenRate: 194.19, share: 0.333, hub: false, scope: "staple", sign: "$", currency: "USD", mode: "solo" });
+    expect(view).toMatchObject({ cost: 9709.33, aiSpend: 109.33, breakEvenRate: 138.7, share: 0.333, hub: false, scope: "staple", sign: "$", currency: "USD", mode: "solo" });
     expect(view.director).toEqual({ hours: 96, rate: 100, cost: 9600, activeDays: 36, hoursPerActiveDay: 8 });
     expect(view.shared).toEqual({ cost: 62.66, lines: [{ id: "ai-plan", label: "AI subscription", kind: "subscription", perMonth: 200, quantity: 1, cost: 62.66 }] });
   });

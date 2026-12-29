@@ -95,7 +95,7 @@ export interface ReturnView {
   period: { from: string; to: string; days: number; weeks: number };
   /** The longest one agent session counts for (the server's `definitions.attemptCapHours`). */
   attemptCapHours: number;
-  /** Present roles, the server's order (most value first). */
+  /** Present roles, highest primary hiring value first. */
   roles: RoleView[];
   /** Roles in the list that did no work in scope, in the list's order. */
   absent: RoleView[];
@@ -106,6 +106,16 @@ export interface ReturnView {
   /** The scope's share of the shared AI and directing time: 1 on the hub. */
   share: number;
   aiSpend: number;
+  spendStatus: RoiLens["spendStatus"];
+  unallocated: number;
+  actualHours: number;
+  estimatedDays: number;
+  /** Completed-ticket estimates when available, otherwise the agent-time equivalent. */
+  primary: LensView;
+  aiMultiple: number | null;
+  roiPercent: number | null;
+  costPerItem: number | null;
+  aiCostPerItem: number | null;
   cost: number;
   measured: LensView;
   /** Null when no finished ticket in the period carries an estimate. */
@@ -159,6 +169,10 @@ export function returnView(roi: RoiResponse, model: CostModelValue = roi.model.m
     };
   };
   const roles = measured.byRole.filter((row) => row.present).map((row) => view(row.roleId));
+  const measuredView = lensView(measured, roi.period.days, roi.definitions.fteHoursPerWeek);
+  const plannedView = planned.valueHours > 0 ? lensView(planned, roi.period.days, roi.definitions.fteHoursPerWeek) : null;
+  const primary = plannedView ? planned : measured;
+  if (plannedView) roles.sort((a, b) => b.plannedValue - a.plannedValue);
   const presentIds = new Set(roles.map((role) => role.roleId));
   const absent = model.roles.roles.filter((role) => !presentIds.has(role.id)).map((role) => view(role.id));
   const titleOf = (id: string): string => listed.get(id)?.title ?? measured.byRole.find((row) => row.roleId === id)?.title ?? id;
@@ -183,10 +197,19 @@ export function returnView(roi: RoiResponse, model: CostModelValue = roi.model.m
     share: roi.basis.share,
     aiSpend: measured.aiCost,
     cost: measured.totalCost,
-    measured: lensView(measured, roi.period.days, roi.definitions.fteHoursPerWeek),
-    planned: planned.valueHours > 0 ? lensView(planned, roi.period.days, roi.definitions.fteHoursPerWeek) : null,
+    measured: measuredView,
+    planned: plannedView,
+    primary: plannedView ?? measuredView,
+    spendStatus: primary.spendStatus,
+    unallocated: roi.basis.unallocatedAiSpendHub,
+    actualHours: roi.basis.actualHoursHub,
+    estimatedDays: roi.basis.estimatedDaysHub,
+    aiMultiple: primary.returnOnAiSpend,
+    roiPercent: primary.roiPercent,
+    costPerItem: primary.costPerItem,
+    aiCostPerItem: primary.aiCostPerItem,
     attemptCapHours: roi.definitions.attemptCapHours,
-    breakEvenRate: measured.breakEvenRate,
+    breakEvenRate: primary.breakEvenRate,
     estimates: { covered, total: partial?.of ?? total },
     caveats,
     fallbacks: roi.fallbacks.map((fallback) => ({ missingRoleId: fallback.missingRoleId, usedTitle: titleOf(fallback.usedRoleId), type: fallback.type, rule: fallback.rule })),
@@ -290,7 +313,7 @@ export function monthWords(month: string): string {
   const [year, number] = month.split("-").map(Number);
   return new Date(Date.UTC(year ?? 2000, (number ?? 1) - 1, 1)).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
 }
-/** The months an entry covers, in words, or null when it covers every month (a new entry does). */
+/** The months an entry covers, in words, or null when it covers every month. */
 export function entryDates(entry: Pick<AiSpendEntryValue, "from" | "to">): string | null {
   if (entry.to === null && entry.from <= "2000-01") return null;
   if (entry.to === null) return `from ${monthWords(entry.from)}`;

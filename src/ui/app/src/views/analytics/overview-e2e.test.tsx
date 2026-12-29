@@ -152,13 +152,16 @@ describe("the Overview drawn from the hub's answer", () => {
 
   it("says the Return figure as the ROI route priced it, and marks default rates as assumed", () => {
     const html = text(board(hub));
-    expect(html).toContain("Return on AI spend");
+    expect(html).toContain("Return on total cost");
     expect(roi.measured.returnOnTotalCost).not.toBeNull();
     // The figure itself: both counts as the route priced them, low to high (one figure when they print the same).
     const ends = [roi.measured.returnOnTotalCost!, ...(roi.planned.valueHours > 0 ? [roi.planned.returnOnTotalCost!] : [])].sort((a, b) => a - b).map(formatMultiple);
     const figure = ends.length === 2 && ends[0] !== ends[1] ? `${ends[0]!.replace("×", "")}–${ends[1]}` : ends[0]!;
-    expect(html).toContain(`Return on AI spend ${figure}`);
-    expect(html).toContain("Default rates until you set yours");
+    expect(html).toContain(`Return on total cost ${figure}`);
+    expect(html).toContain("Includes assumed AI spend");
+    const unknown = text(board(hub, { ...roi, measured: { ...roi.measured, spendStatus: "unknown" } }));
+    expect(unknown).toContain("Confirm AI spend in Cost setup");
+    expect(unknown).not.toContain(`Return on total cost ${figure}`);
     // An ROI read that failed says so instead of loading forever.
     expect(text(board(hub, null))).toContain("Could not be worked out");
   });

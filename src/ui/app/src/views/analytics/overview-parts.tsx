@@ -48,7 +48,7 @@ import {
 
 export interface OverviewProps {
   report: AnalyticsReport | undefined;
-  /** The return on AI spend for the same query; undefined while it loads, null when it could not be read. */
+  /** The return on total cost for the same query; undefined while it loads, null when it could not be read. */
   roi: RoiResponse | null | undefined;
   /** The session's workspace slugs in order: each workspace's colour slot is its place here. */
   order: readonly string[];
@@ -140,14 +140,14 @@ export function KpiRow({ report, roi, onOpenReturn, className }: Pick<OverviewPr
         emptyText="No attempts ended in this period"
       />
       <StatTile
-        label="Return on AI spend"
+        label="Return on total cost"
         loading={loading || roi === undefined}
         value={low !== null && high !== null && formatMultiple(low) !== formatMultiple(high) ? `${formatMultiple(low).replace("×", "")}–${formatMultiple(high)}` : low !== null ? formatMultiple(low) : null}
-        sentence={low !== null ? <>Work returned for every 1 it cost, counted two ways.</> : null}
-        note={ret?.assumed ? "Default rates until you set yours" : undefined}
+        sentence={low !== null ? (planned === null ? "Agent-time equivalent per unit of total cost." : "Hiring value from estimates and agent time, divided by total cost.") : null}
+        note={roi?.measured.spendStatus === "assumed" ? "Includes assumed AI spend" : ret?.assumed ? "Default rates until you set yours" : undefined}
         onOpen={onOpenReturn}
-        openLabel="Open the return on AI spend"
-        emptyText={roi === null ? "Could not be worked out" : "Set rates and AI spend to see it"}
+        openLabel="Open the return on total cost"
+        emptyText={roi === null ? "Could not be worked out" : roi?.measured.spendStatus === "unknown" ? "Confirm AI spend in Cost setup" : "Set rates and AI spend to see it"}
       >
         {measured !== null ? <ReturnRange compact className="mt-1" low={{ value: measured, label: "measured agent time" }} high={planned !== null ? { value: planned, label: "planned effort" } : null} /> : null}
       </StatTile>

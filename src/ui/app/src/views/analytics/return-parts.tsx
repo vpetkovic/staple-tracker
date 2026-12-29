@@ -79,6 +79,30 @@ export function TextField({ value, onCommit, label, className, problem }: { valu
   );
 }
 
+/** Keep incomplete keyboard edits local until the person leaves the month field. */
+export function MonthField({ label, value, onCommit, min, max, optional = false }: { label: string; optional?: boolean; value: string | null; onCommit: (month: string | null) => void; min?: string; max?: string }) {
+  return (
+    <label className="flex min-w-0 flex-col gap-1 text-label text-muted-foreground">
+      {label}
+      <input
+        key={value}
+        type="month"
+        placeholder="YYYY-MM"
+        defaultValue={value ?? ""}
+        min={min}
+        max={max}
+        required={!optional}
+        className="focus-ring h-control-md min-h-0 min-w-0 rounded-md border bg-card px-2 text-body text-foreground"
+        onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+        onBlur={({ currentTarget: field }) => {
+          if (!field.reportValidity()) field.value = value ?? "";
+          else if (field.value !== (value ?? "")) onCommit(field.value || null);
+        }}
+      />
+    </label>
+  );
+}
+
 /** A number in a field, with its unit inside the box. Commits on Enter or on leaving the field. */
 export function AmountField({ label, value, onCommit, prefix, suffix, max = 100000, className, hideLabel = false, problem }: { label: string; value: number; onCommit: (next: number) => void; prefix?: string; suffix?: string; max?: number; className?: string; hideLabel?: boolean; problem?: string }) {
   const id = useId();

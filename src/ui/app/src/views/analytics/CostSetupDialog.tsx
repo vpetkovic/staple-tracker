@@ -12,7 +12,7 @@
  *               is shared.
  *
  * The roles listed first are the ones the work in the scope on screen was found for, each with
- * its ticket count; a role with no tickets here is folded away and costs nothing in this scope.
+ * its ticket count; an idle role stays editable and any paid seats still count on the hub.
  *
  * Each change is one save of the parts it touches (`cost-edits.ts`), and the foot says how it
  * went and where the model is kept. The figures behind follow once the server has priced it.
@@ -26,8 +26,8 @@ import type { AiSpendEntryValue, CostRole, ProfileId } from "@/lib/analytics-api
 import { useReturnFocus } from "@/lib/return-focus";
 import { cn } from "@/lib/utils";
 import { costEdits, moveHome, newId, resetProfiles } from "./cost-edits";
-import { AddButton, AmountField, AssumedTag, IconButton, Segmented, TextField, type CostApi, type SaveStatus } from "./return-parts";
-import { DEFAULT_RATE, activeProfile, catchAllRole, currencySymbol, entryDates, isAssumed, monthlyOf, scenarioWords, type ReturnView } from "./return-model";
+import { AddButton, AmountField, AssumedTag, IconButton, MonthField, Segmented, TextField, type CostApi, type SaveStatus } from "./return-parts";
+import { DEFAULT_RATE, activeProfile, catchAllRole, currencySymbol, entryDates, isAssumed, monthWords, monthlyOf, scenarioWords, type ReturnView } from "./return-model";
 
 export const SCENARIOS: readonly { id: ProfileId; label: string }[] = [
   { id: "solo", label: "Just me" },
@@ -47,7 +47,9 @@ export function CostSetupDialog({ open, onOpenChange, view, cost }: { open: bool
   const money = (value: number) => formatMoney(value, sign);
   const known = new Set(model.roles.roles.map((role) => role.id));
   const shared = profile.entries.filter((entry) => entry.roleId === null || !known.has(entry.roleId));
-  const monthly = profile.entries.reduce((sum, entry) => sum + monthlyOf(entry), 0);
+  const month = view.period.to.slice(0, 7);
+  const actual = profile.director.monthlyHours?.[month];
+  const monthly = profile.entries.filter((entry) => entry.from <= month && (!entry.to || entry.to >= month)).reduce((sum, entry) => sum + monthlyOf(entry), 0);
   const lineOf = (roleId: string) => view.all.find((role) => role.roleId === roleId);
   const found = model.roles.roles.filter((role) => lineOf(role.id)?.present);
   const missing = model.roles.roles.filter((role) => !lineOf(role.id)?.present);
@@ -74,6 +76,7 @@ export function CostSetupDialog({ open, onOpenChange, view, cost }: { open: bool
           )}
         </div>
         <SpendLines
+          month={month}
           heading={`AI that does the ${role.title} work`}
           empty={solo ? "Covered by your own plans above, unless you add one just for this role." : "No AI cost assigned to this role yet."}
           entries={profile.entries.filter((entry) => entry.roleId === role.id)}
@@ -95,7 +98,7 @@ export function CostSetupDialog({ open, onOpenChange, view, cost }: { open: bool
       hint={solo ? "What you pay for AI yourself: each plan, its price, and how many of it you have. One person's plans serve every role, so they are counted once and not divided between roles." : "Plans or bills that are not for one role, such as a company-wide subscription. Counted once, not divided between roles."}
     >
       <div className={cn("rounded-lg border p-3", !solo && "border-dashed")} data-role-setup="shared">
-        <SpendLines heading={solo ? "Your AI plans" : "Shared AI"} empty={solo ? "No plan entered yet." : "Nothing shared."} entries={shared} roleId={null} cost={cost} sign={sign} />
+        <SpendLines month={month} heading={solo ? "Your AI plans" : "Shared AI"} empty={solo ? "No plan entered yet." : "Nothing shared."} entries={shared} roleId={null} cost={cost} sign={sign} />
       </div>
     </Section>
   );
@@ -116,19 +119,19 @@ export function CostSetupDialog({ open, onOpenChange, view, cost }: { open: bool
           <summary className="focus-ring relative inline-flex min-h-6 cursor-pointer list-none items-center gap-1 rounded-md text-label font-medium text-muted-foreground select-none before:absolute before:-inset-y-1 before:inset-x-0 before:content-[''] hover:text-foreground [&::-webkit-details-marker]:hidden">
             {missing.length === 1 ? "1 role" : `${missing.length} roles`} with no tickets here: {missing.map((role) => role.title).join(", ")}
           </summary>
-          <p className="mt-1.5 text-label text-pretty text-muted-foreground">Not counted in {scope}. They stay set up for workspaces and periods where their work shows up.</p>
+          <p className="mt-1.5 text-label text-pretty text-muted-foreground">These roles add no hiring value here. Paid seats still count in hub spend.</p>
           <ul className="mt-2 flex flex-col gap-2.5 opacity-80">{missing.map(roleCard)}</ul>
         </details>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <AddButton onClick={() => cost.apply(costEdits.roleAdd(model, newId("role")))}>Recognize another role</AddButton>
         <p className="text-body">
-          <span className="text-muted-foreground">All AI spend in this profile </span>
-          <span className="font-semibold tabular-nums" data-ai-monthly>{money(monthly)} a month</span>
+          <span className="text-muted-foreground">AI spend for {monthWords(month)} </span>
+          <span className="font-semibold tabular-nums" data-ai-monthly>{monthly || profile.spendConfirmedFree ? money(monthly) : "Unknown"}</span>
         </p>
       </div>
       <p className="text-label text-pretty text-muted-foreground">
-        Which tickets belong to a role is set on the role&apos;s own page (kinds of agent work, labels, title words, agent names), where you can see what it caught. Removing a role gives its kinds of work to {model.roles.roles.find((role) => role.id === home)?.title ?? "the engineering role"}. An API bill is the figure on your provider&apos;s invoice: Staple does not record token use yet, so it cannot price API usage itself.
+        Which tickets belong to a role is set on the role&apos;s own page (kinds of agent work, labels, title words, agent names), where you can see what it caught. Removing a role gives its kinds of work to {model.roles.roles.find((role) => role.id === home)?.title ?? "the engineering role"}. Enter the monthly charge from your provider’s invoice for an API bill.
       </p>
     </Section>
   );
@@ -156,15 +159,36 @@ export function CostSetupDialog({ open, onOpenChange, view, cost }: { open: bool
         </DialogHeader>
         <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-5 py-4 max-sm:px-4" data-profile={mode}>
           <Section
-            title={words.person}
+            title={`${words.person} directing agents`}
             assumed={isAssumed(model, "director.hourlyRate") || isAssumed(model, "director.hoursPerActiveDay")}
-            hint={`${words.personHint} Agents ran on ${view.director.activeDays} days in this period, which makes ${formatEffortHours(view.director.hours)} and ${formatMoney(view.director.cost, view.sign)}.`}
+            hint={`${words.personHint} This scope includes ${formatEffortHours(view.director.hours)} of directing time worth ${formatMoney(view.director.cost, view.sign)}. Count time spent directing and reviewing. Exclude time waiting for approval.`}
           >
             <div className="grid grid-cols-2 gap-3">
               <AmountField label={words.rateLabel} prefix={sign} suffix="/h" value={profile.director.hourlyRate} onCommit={(rate) => cost.apply(costEdits.directorRate(model, rate))} problem={cost.problem("director.hourlyRate")} />
               <AmountField label="Hours a day directing agents" suffix="h" max={24} value={profile.director.hoursPerActiveDay} onCommit={(hours) => cost.apply(costEdits.directorHours(model, hours))} problem={cost.problem("director.hoursPerActiveDay")} />
             </div>
+            <label className="flex flex-wrap items-center gap-2 text-label">
+              Actual hours for {monthWords(month)}
+              <input
+                key={`${mode}-${month}-${actual}`}
+                type="number" min={0} max={744} step="any" placeholder="Optional"
+                className="focus-ring h-control-md min-h-0 w-28 rounded-md border bg-card px-2 text-body tabular-nums"
+                defaultValue={actual ?? ""}
+                onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+                onBlur={({ currentTarget: field }) => {
+                  if (!field.reportValidity()) field.value = String(actual ?? "");
+                  else if (field.value !== String(actual ?? "")) cost.apply(costEdits.monthlyHours(model, month, field.value === "" ? null : field.valueAsNumber));
+                }}
+              />
+            </label>
+            <p className="text-label text-muted-foreground">Enter the whole month’s hours across all workspaces. Partial months are prorated by day. Leave blank to use hours per active day.</p>
           </Section>
+          {profile.entries.length === 0 ? (
+            <label className="flex items-center gap-2 text-body">
+              <input type="checkbox" checked={profile.spendConfirmedFree ?? false} onChange={(event) => cost.apply(costEdits.confirmFree(model, event.target.checked))} />
+              Confirm {sign}0 / free setup{!profile.spendConfirmedFree ? " (spend is unknown until confirmed)" : ""}
+            </label>
+          ) : null}
           {solo ? [plans, team] : [team, plans]}
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t px-5 py-3 max-sm:px-4 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
@@ -270,7 +294,7 @@ function SavedWhere({ cost, className }: { cost: CostApi; className?: string }) 
 }
 
 /** The AI lines of one role (or the shared ones): a subscription is a price × how many, an API bill is a monthly amount. */
-function SpendLines({ heading, empty, entries, roleId, cost, sign, quiet = false }: { heading: string; empty: string; entries: readonly AiSpendEntryValue[]; roleId: string | null; cost: CostApi; sign: string; /** The add buttons say they are for this role only. */ quiet?: boolean }) {
+function SpendLines({ heading, empty, entries, roleId, cost, sign, month, quiet = false }: { month: string; heading: string; empty: string; entries: readonly AiSpendEntryValue[]; roleId: string | null; cost: CostApi; sign: string; /** The add buttons say they are for this role only. */ quiet?: boolean }) {
   const model = cost.model;
   return (
     <div className="flex flex-col gap-2" data-spend-lines={roleId ?? "shared"}>
@@ -279,7 +303,8 @@ function SpendLines({ heading, empty, entries, roleId, cost, sign, quiet = false
         <ul className="flex flex-col gap-2">
           {entries.map((entry) => {
             const dates = entryDates(entry);
-            const problem = cost.problem(`entries.${entry.id}.label`) ?? cost.problem(`entries.${entry.id}.monthlyAmount`) ?? cost.problem(`entries.${entry.id}.quantity`) ?? cost.problem(`entries.${entry.id}`);
+            const suggested = isAssumed(model, `entries.${entry.id}.monthlyAmount`);
+            const problem = ["from", "to", "label", "monthlyAmount", "quantity"].map((field) => cost.problem(`entries.${entry.id}.${field}`)).find(Boolean) ?? cost.problem(`entries.${entry.id}`);
             return (
               <li key={entry.id} className="flex flex-col gap-1" data-spend-line={entry.kind} data-entry={entry.id}>
                 <div className="grid grid-cols-[minmax(0,1fr)_6.5rem_4.25rem_4.75rem_1.5rem] items-center gap-2 max-sm:grid-cols-[minmax(0,1fr)_4.25rem_1.5rem]">
@@ -295,7 +320,19 @@ function SpendLines({ heading, empty, entries, roleId, cost, sign, quiet = false
                     <X aria-hidden className="size-3.5" />
                   </IconButton>
                 </div>
-                {dates ? <p className="text-label text-muted-foreground" data-entry-dates>Counted {dates}. Dates are not changed here.</p> : null}
+                <div className="grid grid-cols-2 gap-2">
+                  <MonthField label="From" value={entry.from} max={entry.to ?? undefined} onCommit={(from) => { if (from) cost.apply(costEdits.entry(model, entry.id, { from })); }} />
+                  <MonthField optional label="To (blank for ongoing)" value={entry.to} min={entry.from} onCommit={(to) => cost.apply(costEdits.entry(model, entry.id, { to }))} />
+                </div>
+                {dates ? <p className="text-label text-muted-foreground" data-entry-dates>Counted {dates}.</p> : null}
+                {suggested ? (
+                  <p className="text-label text-muted-foreground">
+                    Suggested preset. Edit the price and dates, or remove it to confirm a free setup.{" "}
+                    <button type="button" className="focus-ring font-medium text-foreground underline" onClick={() => cost.apply(costEdits.entry(model, entry.id, { monthlyAmount: entry.monthlyAmount }))}>
+                      Accept suggested price
+                    </button>
+                  </p>
+                ) : null}
                 {problem ? <p role="alert" className="text-label text-pretty text-[var(--plain-risk-fg)]" data-field-problem>{problem}</p> : null}
               </li>
             );
@@ -305,8 +342,8 @@ function SpendLines({ heading, empty, entries, roleId, cost, sign, quiet = false
         <p className="text-label text-muted-foreground italic">{empty}</p>
       )}
       <div className="flex flex-wrap gap-x-4 gap-y-1">
-        <AddButton onClick={() => cost.apply(costEdits.entryAdd(model, roleId, "subscription", newId("entry")))}>{quiet ? "Subscription for this role only" : "Subscription"}</AddButton>
-        <AddButton onClick={() => cost.apply(costEdits.entryAdd(model, roleId, "api", newId("entry")))}>{quiet ? "API bill for this role only" : "API bill"}</AddButton>
+        <AddButton onClick={() => cost.apply(costEdits.entryAdd(model, roleId, "subscription", newId("entry"), month))}>{quiet ? "Subscription for this role only" : "Subscription"}</AddButton>
+        <AddButton onClick={() => cost.apply(costEdits.entryAdd(model, roleId, "api", newId("entry"), month))}>{quiet ? "API bill for this role only" : "API bill"}</AddButton>
       </div>
     </div>
   );

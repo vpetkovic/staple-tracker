@@ -198,6 +198,18 @@ describe("AI spend over a period", () => {
   });
 });
 
+it("validates monthly directing hours and explicit free spend without requiring either", () => {
+  const profile = DEFAULT_COST_MODEL.company;
+  const check = (monthlyHours: unknown, spendConfirmedFree: unknown = true) =>
+    costModelPartProblem("company", { ...profile, director: { ...profile.director, monthlyHours }, spendConfirmedFree });
+  expect(costModelPartProblem("company", profile)).toBeNull();
+  expect(check({ "2026-09": 0, "2026-10": 744 })).toBeNull();
+  for (const invalid of [null, [], { "2026-13": 8 }, { "2026-10": -1 }, { "2026-10": 745 }, { "2026-10": "8" }]) {
+    expect(check(invalid)).toMatch(/monthlyHours/);
+  }
+  expect(check({}, "yes")).toMatch(/spendConfirmedFree/);
+});
+
 describe("the ROI", () => {
   const model: CostModel = {
     ...DEFAULT_COST_MODEL,
@@ -221,7 +233,7 @@ describe("the ROI", () => {
     return out;
   };
   /** The hub: every listed role that worked is present at share 1. */
-  const onHub = (...ids: string[]) => ({ roleShares: new Map(ids.map((id) => [id, 1])), sharedShare: 1 });
+  const onHub = (...ids: string[]) => ({ includeUnallocated: true, roleShares: new Map(ids.map((id) => [id, 1])), sharedShare: 1 });
   const line = (id: string, cost: number, over: Partial<AiSpendEntry> = {}) => ({
     entry: { id, label: id, monthlyAmount: cost, from: "2026-09", to: null, ...over } as AiSpendEntry,
     cost,
@@ -276,19 +288,24 @@ describe("the ROI", () => {
         aiEntries: [{ id: "writer-api", label: "writer-api", kind: "api", monthlyAmount: 40, quantity: null, cost: 40 }],
       },
     ]);
+    expect(result.roiPercent).toBeCloseTo(840 / 410 * 100);
+    expect(result.returnOnAiSpend).toBeCloseTo(1250 / 410);
+    expect(result.costPerItem).toBe(410 / 4);
+    expect(result.aiCostPerItem).toBe(410 / 4);
     // A line for a role no longer in the list counts as shared.
     expect(result.sharedAiEntries.map((entry) => entry.id)).toEqual(["team", "gone"]);
     expect(result).toMatchObject({ valueHours: 19, value: 1250, aiCost: 410, sharedAiCost: 70, totalCost: 410 });
   });
 
-  it("charges nothing for a role that did no work in the scope, but still shows its lines", () => {
+  it("includes idle seats in hub cash without assigning hiring value", () => {
     const result = roi({ lens: "measured", byRole: byRole({ engineering: 2 }), aiEntries: [line("writer-seat", 25, { roleId: "writer" })], ...onHub("eng"), directorHours: 0, model });
     expect(result.byRole.map((role) => [role.roleId, role.present, role.share, role.aiCost])).toEqual([
       ["eng", true, 1, 0],
-      ["writer", false, 0, 0],
+      ["writer", false, 1, 25],
     ]);
-    expect(result.byRole[1]!.aiEntries).toEqual([expect.objectContaining({ id: "writer-seat", cost: 0 })]);
-    expect(result.aiCost).toBe(0);
+    expect(result.byRole[1]!.aiEntries).toEqual([expect.objectContaining({ id: "writer-seat", cost: 25 })]);
+    expect(result.byRole[1]!.value).toBe(0);
+    expect(result).toMatchObject({ aiCost: 25, totalCost: 25, value: 140, costPerItem: null, aiCostPerItem: null });
   });
 
   it("charges each role's lines at that role's own share, and shared lines at the scope's", () => {
@@ -297,6 +314,7 @@ describe("the ROI", () => {
       byRole: byRole({ engineering: 2, documentation: 1 }),
       aiEntries: [line("eng-seat", 100, { roleId: "eng" }), line("writer-seat", 100, { roleId: "writer" }), line("team", 100)],
       roleShares: new Map([["eng", 0.25], ["writer", 1]]),
+      includeUnallocated: false,
       sharedShare: 0.5,
       directorHours: 0,
       model,
@@ -327,7 +345,7 @@ describe("the ROI", () => {
 
   it("answers null, not infinity, when there is no cost or no hours", () => {
     const result = roi({ lens: "measured", byRole: new Map(), aiEntries: [], ...onHub(), directorHours: 0, model });
-    expect(result).toMatchObject({ value: 0, totalCost: 0, sharedAiCost: 0, returnOnTotalCost: null, returnOnAiSpend: null, breakEvenRate: null });
+    expect(result).toMatchObject({ value: 0, totalCost: 0, sharedAiCost: 0, returnOnTotalCost: null, returnOnAiSpend: null, roiPercent: null, costPerItem: null, aiCostPerItem: null, breakEvenRate: null });
   });
 
   it("prices a type whose role was removed at the first role, and says so", () => {

@@ -74,18 +74,39 @@ describe("profile edits write the profile in use, whole, less the figure the per
     expect(seats.field).toBe("entries.ai-plan.quantity");
   });
 
-  it("a new entry covers every month; an API bill carries no quantity", () => {
-    const api = valid(costEdits.entryAdd(read(), "design-engineer", "api", "entry-1"));
-    expect(api.write.solo?.entries).toEqual([SOLO_ENTRY, { id: "entry-1", label: "API bill", kind: "api", monthlyAmount: 0, roleId: "design-engineer", from: "2000-01", to: null }]);
+  it("a new entry begins in the selected month and an API bill carries no quantity", () => {
+    const api = valid(costEdits.entryAdd(read(), "design-engineer", "api", "entry-1", "2026-09"));
+    expect(api.write.solo?.entries).toEqual([SOLO_ENTRY, { id: "entry-1", label: "API bill", kind: "api", monthlyAmount: 0, roleId: "design-engineer", from: "2026-09", to: null }]);
     expect(api.write.solo?.assumed).toEqual(SOLO_ASSUMED);
-    const seat = valid(costEdits.entryAdd(read(), null, "subscription", "entry-2"));
-    expect(seat.write.solo?.entries?.[1]).toEqual({ id: "entry-2", label: "Subscription", kind: "subscription", monthlyAmount: 0, quantity: 1, roleId: null, from: "2000-01", to: null });
+    const seat = valid(costEdits.entryAdd(read(), null, "subscription", "entry-2", "2026-09"));
+    expect(seat.write.solo?.entries?.[1]).toEqual({ id: "entry-2", label: "Subscription", kind: "subscription", monthlyAmount: 0, quantity: 1, roleId: null, from: "2026-09", to: null });
   });
 
   it("removing an entry drops it and its assumed price", () => {
     expect(valid(costEdits.entryRemove(read(), "ai-plan")).write).toEqual({
       solo: { director: { title: "You", hourlyRate: 100, hoursPerActiveDay: 8 }, rates: RATES, entries: [], assumed: SOLO_ASSUMED.filter((id) => id !== "entries.ai-plan.monthlyAmount") },
     });
+  });
+
+  it("edits inclusive months and clears an end month without confirming the price", () => {
+    const start = valid(costEdits.entry(read(), "ai-plan", { from: "2026-08" }));
+    expect(start.field).toBe("entries.ai-plan.from");
+    const end = valid(costEdits.entry(start.next, "ai-plan", { to: "2026-09" }));
+    expect(end.write.solo?.entries[0]).toMatchObject({ from: "2026-08", to: "2026-09" });
+    expect(end.write.solo?.assumed).toEqual(SOLO_ASSUMED);
+    expect(valid(costEdits.entry(end.next, "ai-plan", { to: null })).write.solo?.entries[0]?.to).toBeNull();
+  });
+
+  it("keeps zero actual hours distinct from a cleared override and preserves free confirmation across edits", () => {
+    const empty = costEdits.entryRemove(read(), "ai-plan").next;
+    const free = valid(costEdits.confirmFree(empty, true)).next;
+    const zero = valid(costEdits.monthlyHours(free, "2026-09", 0)).next;
+    const two = valid(costEdits.monthlyHours(zero, "2026-10", 2));
+    expect(two.write.solo).toMatchObject({ spendConfirmedFree: true, director: { monthlyHours: { "2026-09": 0, "2026-10": 2 } } });
+    const cleared = valid(costEdits.monthlyHours(two.next, "2026-09", null));
+    expect(cleared.write.solo?.director.monthlyHours).toEqual({ "2026-10": 2 });
+    const paid = valid(costEdits.entryAdd(cleared.next, null, "api", "bill", "2026-09"));
+    expect(paid.write.solo?.spendConfirmedFree).toBeFalsy();
   });
 
   it("an existing entry with dates keeps them", () => {

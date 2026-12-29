@@ -7,7 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { StapleError } from "../types.js";
 import type { AgentTypeRule } from "./agent-type.js";
 import type { AnalyticsReport, AnalyticsWorkspaceRef, Caveat, CostModelResponse, FlowFigureResponse, FlowsReport, RoiResponse, RoiTicketsResponse, WrappedReport, WrappedYearsResponse } from "./contract.js";
-import { COST_MODEL_PARTS, activeProfile, aiSpendFor, resolveRoles, roi, spendCovers, type CostModel } from "./cost-model.js";
+import { COST_MODEL_PARTS, activeProfile, aiSpendFor, directingTime, resolveRoles, roi, type CostModel } from "./cost-model.js";
 import type { AgentType } from "./agent-type.js";
 import { readFlowRows } from "./flow-rows.js";
 import { flowFigure } from "./flow-figures.js";
@@ -54,7 +54,7 @@ function scopedRows(scope: AnalyticsScope, hub: AnalyticsScope) {
   const hubRows = rowsOf(hub);
   const wanted = new Set(scope.sources.map((source) => source.slug));
   const fromHub = hubRows.filter((rows) => wanted.has(rows.slug));
-  const scopeRows = scope === hub ? hubRows : fromHub.length === wanted.size ? fromHub : rowsOf(scope);
+  const scopeRows = scope === hub || scope.kind === "hub" ? hubRows : fromHub.length === wanted.size ? fromHub : rowsOf(scope);
   return { scopeRows, hubRows };
 }
 
@@ -84,10 +84,7 @@ export function readWrapped(input: {
  * hub's costs.
  *
  * Costs belong to the person, not to a workspace: one AI bill and one director cover every
- * workspace in the hub. So the AI spend over the period and the director's hours (the hub's
- * active days × hours per active day) are found for the whole hub, and a one-workspace scope
- * carries the share of them its agent-hours are of the hub's. Every workspace's costs then add
- * up to the hub's, and `basis` echoes each input so the page can print the formula.
+ * workspace in the hub. Workspace shares plus unallocated spend reconcile to the hub.
  */
 export function readRoi(input: {
   readonly scope: AnalyticsScope;
@@ -123,12 +120,14 @@ function roiFromRows(
   const roles = resolveRoles(costModel);
   const roleOf = (type: AgentType): string => costModel.roleMapping.types[type];
   const scoped = roleTallies(scopeRows, resolved, rules, roleOf);
-  const hub = hubRows === scopeRows ? scoped : roleTallies(hubRows, resolved, rules, roleOf);
+  const includeUnallocated = hubRows === scopeRows;
+  const hub = includeUnallocated ? scoped : roleTallies(hubRows, resolved, rules, roleOf);
   // The scope's share of the shared spend and the director's time: its agent-hours over the
   // hub's, or its finished tickets over the hub's when no agent ran anywhere, so the
   // workspaces' costs still add up to the hub's.
   const doneOf = (tallies: typeof scoped): number => [...tallies.measured.values()].reduce((sum, tally) => sum + tally.tickets, 0);
-  const share = hubRows === scopeRows ? 1 : hub.agentHours > 0 ? scoped.agentHours / hub.agentHours : doneOf(hub) > 0 ? doneOf(scoped) / doneOf(hub) : 0;
+  const hubTickets = doneOf(hub);
+  const share = includeUnallocated ? 1 : hub.agentHours > 0 ? scoped.agentHours / hub.agentHours : hubTickets > 0 ? doneOf(scoped) / hubTickets : 0;
   const days = resolved.window.days;
   const profile = activeProfile(costModel);
   const aiEntries = profile.entries.map((entry) => ({ entry, cost: aiSpendFor([entry], days) }));
@@ -136,7 +135,7 @@ function roiFromRows(
    * Which roles worked here, and the share of each one's own spend this scope carries: the
    * role's agent-hours here over its agent-hours on the hub, or its finished tickets when it
    * has no hours anywhere (imported history). A role that did nothing here is absent and
-   * carries none of its spend (VP: a role the team did not hire costs nothing).
+   * carries no workspace allocation. The hub retains the full bill even for an idle role.
    */
   const byResolved = (tallies: typeof scoped): Map<string, { hours: number; tickets: number }> => {
     const out = new Map<string, { hours: number; tickets: number }>();
@@ -150,18 +149,23 @@ function roiFromRows(
     return out;
   };
   const scopeWork = byResolved(scoped);
-  const hubWork = hubRows === scopeRows ? scopeWork : byResolved(hub);
+  const hubWork = includeUnallocated ? scopeWork : byResolved(hub);
   const roleShares = new Map<string, number>();
   for (const [id, work] of scopeWork) {
     if (work.hours <= 0 && work.tickets <= 0) continue;
     const onHub = hubWork.get(id) ?? work;
-    roleShares.set(id, hubRows === scopeRows ? 1 : onHub.hours > 0 ? work.hours / onHub.hours : onHub.tickets > 0 ? work.tickets / onHub.tickets : 0);
+    roleShares.set(id, includeUnallocated ? 1 : onHub.hours > 0 ? work.hours / onHub.hours : onHub.tickets > 0 ? work.tickets / onHub.tickets : 0);
   }
-  const aiSpendHub = aiSpendFor(profile.entries, days);
+  const aiSpendHub = aiEntries.reduce((sum, line) => sum + line.cost, 0);
+  const teamWork = { hours: hub.agentHours, tickets: hubTickets };
+  const unallocatedAiSpendHub = aiEntries.reduce((sum, { entry, cost }) => {
+    const work = entry.roleId && roles.has(entry.roleId) ? hubWork.get(entry.roleId) : teamWork;
+    return work && (work.hours > 0 || work.tickets > 0) ? sum : sum + cost;
+  }, 0);
   const hoursPerActiveDay = profile.director.hoursPerActiveDay;
-  const directorHoursHub = hub.activeDays * hoursPerActiveDay;
+  const time = directingTime(profile.director, days, hub.activeDates);
   const lens = (name: "measured" | "planned") =>
-    roi({ lens: name, byRole: scoped[name], aiEntries, roleShares, sharedShare: share, directorHours: directorHoursHub * share, model: costModel });
+    roi({ lens: name, byRole: scoped[name], aiEntries, roleShares, includeUnallocated, sharedShare: share, directorHours: time.directorHoursHub * share, model: costModel });
   const { fallbacks } = roles;
   const caveats: Caveat[] = [];
   const defaults = COST_MODEL_PARTS.filter((part) => input.model.source[part] === "default").length;
@@ -169,14 +173,16 @@ function roiFromRows(
   if (fallbacks.length > 0) caveats.push({ code: "mapping_fallback", count: fallbacks.length, of: null });
   if (input.model.home.slug !== null && !input.model.home.synced) caveats.push({ code: "home_not_synced", count: 1, of: null });
   if (input.model.home.others.length > 0) caveats.push({ code: "several_homes", count: input.model.home.others.length + 1, of: null });
-  if (!spendCovers(profile.entries, days)) caveats.push({ code: "no_ai_spend", count: 1, of: null });
+  const measured = lens("measured");
+  if (measured.spendStatus === "unknown") caveats.push({ code: "no_ai_spend", count: 1, of: null });
   return {
     model: input.model,
-    measured: lens("measured"),
+    measured,
     planned: lens("planned"),
     basis: {
       aiSpendHub,
-      directorHoursHub,
+      unallocatedAiSpendHub,
+      ...time,
       activeDaysHub: hub.activeDays,
       hoursPerActiveDay,
       share,
