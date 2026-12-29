@@ -4,7 +4,7 @@ import type { Capability } from "./compatibility.js";
 import { redactStream } from "./environment.js";
 import { PLUGIN_LIMITS as limits } from "./limits.js";
 import {
-  decodeLine, encodeLine, HOST_METHODS, pluginErrorCodes, pluginText, resultSchemas,
+  decodeLine, encodeLine, HOST_METHODS, pluginErrorCodes, pluginText,
   type PluginErrorCode, type PluginMethod, type RpcParams, type RpcResult,
 } from "./protocol.js";
 
@@ -135,8 +135,10 @@ export class RpcPeer {
         this.used += data.copy(this.line, this.used, at, end);
         at = end;
         if (newline < 0) return;
-        const message = decodeLine(this.line.subarray(0, this.used));
+        const message = decodeLine(this.line.subarray(0, this.used), id =>
+          typeof id === "number" ? this.pending.get(id)?.method : undefined);
         this.used = 0;
+        if (!message) { this.lateReplies++; continue; }
         if ("method" in message) {
           const method = HOST_METHODS.find(m => m === message.method);
           if (!method || !("id" in message) || this.inbound.has(message.id))
@@ -144,8 +146,7 @@ export class RpcPeer {
           void this.handle(message.id, method, message.params as RpcParams<Capability>);
           continue;
         }
-        const call = typeof message.id === "number" && this.pending.get(message.id);
-        if (!call) { this.lateReplies++; continue; }
+        const call = this.pending.get(message.id as number)!;
         if ("error" in message) {
           const { code, retryAfterSeconds } = message.error.data;
           const redact = redactStream(this.secrets);
@@ -153,10 +154,7 @@ export class RpcPeer {
           call.finish(new StapleError(pluginErrorCodes[code], pluginText(this.id, reason), {
             pluginCode: code, ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
           }));
-        } else {
-          const result = resultSchemas[call.method].parse(message.result);
-          call.finish(undefined, result);
-        }
+        } else call.finish(undefined, message.result);
       }
     } catch { this.close(this.error("invalid protocol output", "protocol_unsupported")); }
   }

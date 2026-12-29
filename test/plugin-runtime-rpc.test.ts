@@ -124,3 +124,13 @@ it("rate limits excess parallel host calls and accepts retries on the same invoc
   input.write(reply(1, "finished"));
   expect(await commandResult).toEqual({ output: "finished" });
 });
+
+it("ignores unknown ids before validating the reply body", async () => {
+  const { input, peer, closed } = setup();
+  const pending = peer.request("command.run", command);
+  input.write('{"jsonrpc":"2.0","id":999,"result":{"not":"a result"}}\n' +
+    '{"jsonrpc":"2.0","id":998,"error":{}}\n' + reply(1, "ok"));
+  expect(await pending).toEqual({ output: "ok" });
+  expect(peer.lateReplies).toBe(2);
+  expect(closed).not.toHaveBeenCalled();
+});

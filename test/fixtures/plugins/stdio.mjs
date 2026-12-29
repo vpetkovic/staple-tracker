@@ -44,6 +44,15 @@ reader.on("line", async line => {
     request = id;
     return send({ id: "callback", method: "state.get", params: { invocationId: params.invocationId ?? "fake" } });
   }
+  if (params.name === "overflow")
+    return process.stdout.write('{"jsonrpc":"2.0","id":' + id + ',"result":{"output":[' + "1e999,".repeat(170000) + '0]}}\n');
+  if (params.name === "large-request" || params.name === "large-reply" || method === "provider.search") {
+    // Just below the wire limit, with enough invalid entries to exhaust an eager validator.
+    const items = Array(349000).fill({});
+    if (params.name === "large-request")
+      return send({ id: "nested", method: "task.list", params: { invocationId: params.invocationId, categories: items } });
+    return answer({ items, nextCursor: null });
+  }
   if (params.name === "crash") process.exit(4);
   if (params.name === "hang") return;
   if (params.name === "late") await delay(100);

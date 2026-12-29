@@ -208,6 +208,17 @@ function packedPool() {
   return pathToFileURL(join(chunks, module)).href;
 }
 
+it.each(["large-reply", "large-request", "provider.search", "overflow"])(
+  "bounds validation time and heap in a packed host receiving %s", name => {
+    const host = spawnSync(process.execPath, ["--max-old-space-size=64", "test/fixtures/plugins/limited-host.mjs",
+      packedPool(), JSON.stringify(session), name, "--db", join(home, "scratch.db")], {
+      env: { STAPLE_HOME: home, HOME: home, PATH: process.env.PATH }, timeout: 5000, encoding: "utf8",
+    });
+    expect(host.status, host.stderr).toBe(0);
+    expect(Number(host.stdout)).toBeGreaterThan(0);
+    expect(Number(host.stdout)).toBeLessThan(1000);
+  }, 8000);
+
 it.each(["crash", "noise", "crash-start"])("reports %s before a short-lived host exits", name => {
   session.config = { trace, mode: name };
   const source = `
