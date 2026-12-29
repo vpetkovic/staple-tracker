@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   chmodSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync,
-  mkdtempSync, openSync, renameSync, rmSync, statSync, writeFileSync,
+  mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -29,6 +29,7 @@ import { assertInTestSandbox } from "./test-sandbox.js";
 import { StapleError } from "./types.js";
 import { findWorkspaceDb, slugify } from "./workspace.js";
 import { writeWorkspaceGitignore } from "./workspace-gitignore.js";
+import { replaceWorkspaceContents } from "./workspace-replacement.js";
 import { assertSafeWorkspaceTarget } from "./workspace-target.js";
 
 interface Selection { db?: string; ws?: string }
@@ -144,10 +145,31 @@ function singleFile(file: string): void {
   }
 }
 
+// A kill can leave a full private copy behind. Only reap our own marked
+// directories, never a live owner, an unknown process or an unrelated file.
+function reapCopies(parent: string) {
+  for (const entry of readdirSync(parent, { withFileTypes: true })) {
+    const match = /^\.backup-([1-9]\d*)-[a-zA-Z0-9]{6}$/.exec(entry.name);
+    if (!match || !entry.isDirectory()) continue;
+    try { process.kill(Number(match[1]), 0); continue; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue; }
+    const dir = join(parent, entry.name);
+    try {
+      const allowed = [".owner", "workspace.db", ...sidecars.map(ext => "workspace.db" + ext)];
+      if (readdirSync(dir, { withFileTypes: true }).some(child => !child.isFile() || !allowed.includes(child.name))) continue;
+      if (readFileSync(join(dir, ".owner"), "utf8") === "staple workspace backup") rmSync(dir, { recursive: true });
+    } catch { /* Another process may already have removed it. */ }
+  }
+}
+
 function staged<T>(parent: string, action: (temp: string) => T): T {
   // SQLite derives permissions from the source. Keep even the unverified copy private.
-  const dir = mkdtempSync(join(parent, ".backup-"));
-  try { return action(join(dir, "workspace.db")); }
+  reapCopies(parent);
+  const dir = mkdtempSync(join(parent, ".backup-" + process.pid + "-"));
+  try {
+    writeFileSync(join(dir, ".owner"), "staple workspace backup", { flag: "wx" });
+    return action(join(dir, "workspace.db"));
+  }
   finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -305,29 +327,19 @@ function prepareReplacement(
   }
 }
 
-function replace(path: string, current: Contents, safety: string, swap: () => void): void {
-  const db = openSqlite(path);
-  try {
-    // BEGIN EXCLUSIVE alone still admits WAL readers, including the UI's long-lived
-    // handles. Leaving WAL needs sole access and checkpoints every committed frame.
-    // EXCLUSIVE locking mode then keeps the file lock across COMMIT, VACUUM (which
-    // cannot run in a transaction) and rename. A waiter on the old rollback-mode
-    // inode gets SQLite's READONLY_DBMOVED when it tries to start a write.
-    db.exec("PRAGMA busy_timeout=0; PRAGMA locking_mode=EXCLUSIVE");
-    const mode = db.prepare("PRAGMA journal_mode=DELETE").get();
-    if (mode?.journal_mode !== "delete") throw new StapleError("conflict", "Workspace busy. Close Staple and retry.");
-    db.exec("BEGIN EXCLUSIVE; COMMIT");
-    const locked = inspect(db, path);
-    requireOffline(locked.repositoryId);
-    if (locked.repositoryId !== current.repositoryId || locked.highWater !== current.highWater ||
-        locked.slug !== current.slug || locked.prefix !== current.prefix) {
-      throw new StapleError("conflict", "The workspace changed during restore. Preview it again.");
-    }
-    mkdirSync(dirname(safety), { recursive: true, mode: 0o700 });
-    snapshot(db, safety, current.schema);
-    for (const suffix of ["-wal", "-shm"]) rmSync(path + suffix, { force: true });
-    swap();
-  } finally { db.close(); }
+function saveCurrent(db: DatabaseSync, path: string, current: Contents, safety: string): void {
+  const locked = inspect(db, path);
+  requireOffline(locked.repositoryId);
+  if (locked.repositoryId !== current.repositoryId || locked.highWater !== current.highWater ||
+      locked.slug !== current.slug || locked.prefix !== current.prefix || locked.schema !== current.schema) {
+    throw new StapleError("conflict", "The workspace changed during restore. Preview it again.");
+  }
+  mkdirSync(dirname(safety), { recursive: true, mode: 0o700 });
+  // VACUUM cannot run inside a transaction. This second connection sees
+  // exactly the last commit because main already holds the writer lock.
+  const reader = openSqlite(path, { readOnly: true });
+  try { snapshot(reader, safety, current.schema); }
+  finally { reader.close(); }
 }
 
 export function restoreWorkspace(file: string, options: Selection & { into?: string; yes?: boolean }) {
@@ -379,10 +391,13 @@ export function restoreWorkspace(file: string, options: Selection & { into?: str
       } else if (readWorkspaceManifest(path)?.repositoryId !== repositoryId) {
         throw new StapleError("conflict", "The repository identity changed. Preview the restore again.");
       }
-      publish(temp, path, current !== null);
+      if (!current) publish(temp, path, false);
     }
     if (current && safety) {
-      replace(path, current, safety, install);
+      replaceWorkspaceContents(path, temp, db => {
+        saveCurrent(db, path, current, safety);
+        install();
+      });
     } else {
       const hub = Hub.open();
       try {

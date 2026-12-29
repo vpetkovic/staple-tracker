@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
   statSync, symlinkSync, writeFileSync,
 } from "node:fs";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -37,9 +38,13 @@ afterEach(() => {
 });
 
 function cli(...args: string[]) {
+  return run("", "backup", ...args);
+}
+
+function run(hook: string, ...args: string[]) {
   const offline = `import net from 'node:net';
     globalThis.fetch = net.Socket.prototype.connect = () => process.exit(97);`;
-  const argv = directCliNodeArgs(["backup", ...args, "--db", path], ["--import", "data:text/javascript," + encodeURIComponent(offline)]);
+  const argv = directCliNodeArgs([...args, "--db", path], ["--import", "data:text/javascript," + encodeURIComponent(offline + "\n" + hook)]);
   const result = spawnSync(process.execPath, argv, { cwd: root, encoding: "utf8", env: { ...process.env, STAPLE_HOME: home } });
   if (result.error) throw result.error;
   expect(result.status).not.toBe(97);
@@ -74,7 +79,7 @@ it("exports live WAL commits, documents, an idea plan and both sizes of attachme
     expect(report).toContain(backup);
     expect(report).toMatch(/2 attachments/);
     expect(report).toMatch(/private/);
-    expect(statSync(backup).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(backup).mode & 0o777).toBe(0o600);
     for (const ext of ["-wal", "-shm"]) expect(existsSync(backup + ext)).toBe(false);
     store.putDocument(issue.id, "recipe", "Changed");
   } finally { store.db.close(); }
@@ -97,14 +102,14 @@ it("requires a person and explicit replacement, and protects the workspace and i
   expect(cli("export", backup).stderr).toContain("--force");
   expect(readFileSync(backup, "utf8")).toBe("keep");
   expect(cli("export", backup, "--force").status).toBe(0);
-  expect(statSync(backup).mode & 0o777).toBe(0o600);
+  if (process.platform !== "win32") expect(statSync(backup).mode & 0o777).toBe(0o600);
   expect(cli("restore", backup, "--yes", "--agent", "bot").stderr).toMatch(/person/);
   const alias = join(root, "alias");
-  symlinkSync(path, alias);
-  for (const file of [path, alias, path + "-wal", path + "-shm", path + "-journal"]) {
+  if (process.platform !== "win32") symlinkSync(path, alias);
+  for (const file of [path, ...(existsSync(alias) ? [alias] : []), path + "-wal", path + "-shm", path + "-journal"]) {
     expect(cli("export", file, "--force").status).not.toBe(0);
   }
-  expect(cli("restore", alias, "--yes").status).not.toBe(0);
+  if (existsSync(alias)) expect(cli("restore", alias, "--yes").status).not.toBe(0);
 });
 
 it("previews without writes and produces a usable pre-restore snapshot including committed WAL data", () => {
@@ -140,15 +145,21 @@ it("previews without writes and produces a usable pre-restore snapshot including
   second.db.close();
 });
 
-it("refuses a held UI-style WAL handle and an active writer before swapping", () => {
+it("admits a long-lived WAL reader but refuses an active writer before taking a snapshot", () => {
   save();
   const { store } = openWorkspace(path);
   try {
-    for (const sql of ["SELECT * FROM issues", "BEGIN IMMEDIATE"]) {
-      store.db.exec(sql);
-      expect(cli("restore", backup, "--yes").stderr).toMatch(/busy|close/i);
-      expect(existsSync(join(dirname(path), "snapshots"))).toBe(false);
-    }
+    store.db.exec("BEGIN IMMEDIATE");
+    expect(cli("restore", backup, "--yes").stderr).toMatch(/busy/i);
+    expect(existsSync(join(dirname(path), "snapshots"))).toBe(false);
+    store.db.exec("ROLLBACK");
+    store.createIssue({ title: "Later" });
+    const query = store.db.prepare("SELECT count(*) n FROM issues");
+    const old = Number(query.get()!.n);
+    restore();
+    expect(Number(query.get()!.n)).toBe(old - 1);
+    store.createIssue({ title: "After restore" });
+    expect(Number(query.get()!.n)).toBe(old);
   } finally { store.db.close(); }
 });
 
@@ -300,14 +311,78 @@ it("reports attachment metadata whose bytes are absent from this computer and ex
   expect(report).toMatch(/run logs/);
 });
 
-it("a writer that opened the old inode without reading cannot commit after replacement", () => {
+function peer(script: string) {
+  return spawn(process.execPath, ["-e", `
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(process.argv[1]);
+    ${script}
+  `, path], { cwd: root, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+}
+
+it("a process paused before its first read writes into the restored database alongside a new writer", async () => {
   save();
-  const stale = new DatabaseSync(path);
+  const inode = statSync(path, { bigint: true }).ino;
+  const p = peer(`
+    process.send("opened");
+    process.on("message", () => {
+      db.exec("PRAGMA journal_mode=WAL");
+      const put = db.prepare("INSERT INTO meta VALUES (?, 'yes')");
+      for (let i=0; i<150; i++) put.run("late-" + i);
+      db.close();
+      process.disconnect();
+    });
+  `);
   try {
+    await once(p, "message");
     restore();
-    expect(() => stale.exec("PRAGMA journal_mode=WAL; UPDATE issues SET title='lost'")).toThrow();
-  } finally { stale.close(); }
+    const other = new DatabaseSync(path);
+    try {
+      other.exec("PRAGMA journal_mode=WAL; INSERT INTO meta VALUES ('early', 'yes')");
+      p.send("continue");
+      expect((await once(p, "exit"))[0]).toBe(0);
+      expect(statSync(path, { bigint: true }).ino).toBe(inode);
+      expect(other.prepare("SELECT count(*) n FROM meta WHERE key='early' OR key LIKE 'late-%'").get()?.n).toBe(151);
+      expect(other.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
+    } finally { other.close(); }
+  } finally { p.kill(); }
 });
+
+it("every acknowledged concurrent write survives repeated restores in the workspace or a safety snapshot", async () => {
+  save();
+  const ack = join(root, "ack");
+  const p = peer(`
+    const fs = require("node:fs");
+    db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL");
+    let n = 0;
+    const put = db.prepare("INSERT INTO meta VALUES (?, 'yes')");
+    function write() {
+      put.run("writer-" + ++n);
+      fs.appendFileSync(${JSON.stringify(ack)}, n + "\\n");
+    }
+    write();
+    process.send("writing");
+    const timer = setInterval(write, 8);
+    process.on("message", () => { clearInterval(timer); db.close(); process.disconnect(); });
+  `);
+  try {
+    await once(p, "message");
+    for (let i=0;i<6;i++) restore();
+    p.send("stop");
+    expect((await once(p, "exit"))[0]).toBe(0);
+    const snapshots = join(dirname(path), "snapshots");
+    const names = readdirSync(snapshots);
+    expect(names).toHaveLength(6);
+    const seen: number[] = [];
+    for (const file of [path, ...names.map(n => join(snapshots, n))]) {
+      const db = new DatabaseSync(file);
+      expect(db.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
+      for (const { key } of db.prepare("SELECT key FROM meta WHERE key LIKE 'writer-%'").all()) seen.push(Number(String(key).slice(7)));
+      db.close();
+    }
+    expect(seen.length).toBeGreaterThan(6);
+    expect(seen.sort((a,b) => a-b)).toEqual(readFileSync(ack, "utf8").trim().split("\n").map(Number));
+  } finally { p.kill(); }
+}, 45_000);
 
 it("preview of a crashed workspace with a lone WAL leaves the folder untouched", () => {
   save();
@@ -382,4 +457,109 @@ it("on a fresh computer keeps the free prefix and creates no home until confirma
   expect(readStoredRepositoryId(copy.db)).toBe(dest.repositoryId);
   assertOwnHost(copy.db);
   copy.db.close();
+});
+
+// Intercept SQLite at the public driver boundary in a real CLI child. Leave the
+// production path alone, including all of its filesystem and transaction handling.
+function onSql(pattern: RegExp, action: string, before = false) {
+  return `
+    import { DatabaseSync, StatementSync } from 'node:sqlite';
+    import fs from 'node:fs';
+    const paths = new WeakMap();
+    const prepare = DatabaseSync.prototype.prepare;
+    DatabaseSync.prototype.prepare = function(sql) {
+      const statement = prepare.call(this, sql);
+      paths.set(statement, this);
+      return statement;
+    };
+    let attached = false;
+    for (const [proto, name] of [[DatabaseSync.prototype,'exec'], [StatementSync.prototype,'run'],
+        [StatementSync.prototype,'all'], [StatementSync.prototype,'get']]) {
+      const original = proto[name];
+      proto[name] = function(...args) {
+        const sql = (name === "exec" ? args[0] : this.sourceSQL).trim();
+        const db = paths.get(this) ?? this;
+        if (/^ATTACH/i.test(sql)) attached = true;
+        const hit = attached && ${pattern}.test(sql);
+        if (hit && ${before}) { ${action} }
+        const result = original.apply(this, args);
+        if (hit && !${before}) { ${action} }
+        return result;
+      };
+    }
+  `;
+}
+
+it.each([
+  ["attach", /^ATTACH/i], ["lock", /^BEGIN IMMEDIATE/i], ["snapshot", /^VACUUM INTO/i],
+  ["drop", /^DROP TABLE/i], ["insert", /^INSERT INTO main\./i],
+  ["verify", /^PRAGMA main\.quick_check/i], ["commit", /^COMMIT$/i],
+] as const)("survives a kill after %s with a complete workspace ordinary commands can read and write", (phase, pattern) => {
+  save();
+  const db = new DatabaseSync(path);
+  db.exec("UPDATE issues SET title='Old' WHERE title='Plant herbs'; PRAGMA user_version=77");
+  db.close();
+  const killed = run(onSql(pattern, 'process.kill(process.pid, "SIGKILL");'), "backup", "restore", backup, "--yes");
+  expect(killed.signal ?? killed.status, killed.stderr).toBe(process.platform === "win32" ? 1 : "SIGKILL");
+  const result = run("", "ls");
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain(phase === "commit" ? "Plant herbs" : "Old");
+  expect(run("", "new", "After interruption").status).toBe(0);
+  const check = new DatabaseSync(path);
+  expect(check.prepare("PRAGMA user_version").get()?.user_version).toBe(phase === "commit" ? 0 : 77);
+  expect(check.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
+  check.close();
+  restore();
+  expect(readdirSync(dirname(path), { recursive: true }).filter(name => /\.backup-/.test(name))).toEqual([]);
+});
+
+it("keeps the writer lock through the safety snapshot and the last row until commit", () => {
+  save();
+  const probe = join(root, "probes");
+  const result = run(onSql(/^(VACUUM INTO|DROP TABLE|PRAGMA main\.quick_check)/i, `
+    const other = new DatabaseSync(${JSON.stringify(path)});
+    try {
+      other.exec("BEGIN IMMEDIATE");
+      process.exit(98);
+    } catch (err) {
+      if (err.errcode !== 5) throw err;
+      fs.appendFileSync(${JSON.stringify(probe)}, sql.split(" ")[0] + "\\n");
+    } finally { other.close(); }
+  `), "backup", "restore", backup, "--yes");
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(probe, "utf8")).toMatch(/VACUUM[\s\S]*DROP[\s\S]*PRAGMA/);
+});
+
+it("copies generated columns, rowids, without-rowid keys, autoincrement, views, triggers and version stamps", () => {
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE extra(a INTEGER, b GENERATED ALWAYS AS (a*2) STORED);
+    CREATE INDEX extra_a ON extra(a);
+    INSERT INTO extra(rowid,a) VALUES(71,4);
+    CREATE TABLE strict_key(k TEXT PRIMARY KEY) WITHOUT ROWID;
+    INSERT INTO strict_key VALUES('test');
+    CREATE VIEW twice AS SELECT b FROM extra;
+    CREATE TRIGGER extra_insert AFTER INSERT ON extra BEGIN INSERT INTO strict_key VALUES(new.a); END;
+    CREATE TABLE counter(id INTEGER PRIMARY KEY AUTOINCREMENT);
+    INSERT INTO counter VALUES(100);
+    DELETE FROM counter;
+    PRAGMA application_id=473; PRAGMA user_version=72;`);
+  db.close();
+  save();
+  const original = new DatabaseSync(backup);
+  original.exec("UPDATE extra SET rowid=129");
+  original.close();
+  const current = new DatabaseSync(path);
+  current.exec("DROP VIEW twice; DROP TABLE extra; PRAGMA application_id=0; PRAGMA user_version=0");
+  current.close();
+  restore();
+  const check = new DatabaseSync(path);
+  try {
+    expect(check.prepare("SELECT rowid,b FROM extra").get()).toEqual({ rowid: 129, b: 8 });
+    expect(check.prepare("SELECT * FROM twice").get()?.b).toBe(8);
+    check.exec("INSERT INTO extra(a) VALUES(10)");
+    expect(check.prepare("SELECT count(*) n FROM strict_key").get()?.n).toBe(2);
+    expect(check.prepare("INSERT INTO counter DEFAULT VALUES").run().lastInsertRowid).toBe(101);
+    expect(check.prepare("PRAGMA application_id").get()?.application_id).toBe(473);
+    expect(check.prepare("PRAGMA user_version").get()?.user_version).toBe(72);
+  } finally { check.close(); }
 });
