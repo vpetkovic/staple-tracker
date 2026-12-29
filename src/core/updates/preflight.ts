@@ -189,8 +189,8 @@ export function computeUpdatePreflight(options: PreflightOptions) {
     const advertised = status?.protocol ?? cached[endpoint]?.protocolMax ?? protocol;
     const names = status?.capabilities ?? cached[endpoint]?.capabilities;
     const missing = workerCapabilities.filter(c => !names?.includes(c));
-    if (advertised < workerProtocolMin) warnings.push(repositoryId + " requires Worker protocol " + workerProtocolMin);
-    if (missing.length) warnings.push(repositoryId + " Worker capabilities missing or unconfirmed: " + missing.join(", "));
+    if (advertised < workerProtocolMin) warnings.push(repositoryId + " requires sync service protocol " + workerProtocolMin);
+    if (missing.length) warnings.push(repositoryId + " sync service capabilities missing or unconfirmed: " + missing.join(", "));
     return { repositoryId, protocol: advertised, workerProtocolMin, missing };
   });
   let skillPlan = null;

@@ -413,6 +413,7 @@ describe("the join flow", () => {
     expect(html).toContain("60fff10e");
     expect(html).toContain("thinkpad");
     expect(html).toContain("Not end-to-end encrypted");
+    expect(html).toContain("Whoever runs the sync service at that address and every workspace member can read everything you sync.");
     expect(html).toContain("Nothing is sent until you continue");
     expect(html).toContain("Request to join");
   });

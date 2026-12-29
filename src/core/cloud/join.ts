@@ -95,7 +95,7 @@ export async function startJoin(preview: JoinPreview, args: StartJoinArgs): Prom
     throw cloudError(
       "forbidden",
       `${preview.endpoint.origin} does not support joining by approval yet. Whoever runs that ` +
-        "service has to deploy the newer Worker first. Nothing was sent apart from the capabilities check.",
+        "service needs to upgrade it first. Nothing was sent apart from the capabilities check.",
       { members: "unsupported" },
     );
   }

@@ -4507,7 +4507,7 @@ try {
  * S10: the CLI's entire automatic-sync registration.
  *
  * Contract: `design/sync.md`, "Three consents" — *"After automatic — bounded
- * triggers only … A tracker command never blocks indefinitely on Cloudflare."*
+ * triggers only … A tracker command never blocks indefinitely on the sync service."*
  *
  * **After the command, never around it.** Output is printed, `process.exitCode`
  * is set, and the error envelope is on stderr before this line is reached, so

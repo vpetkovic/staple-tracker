@@ -34,7 +34,7 @@
  * Nothing else here fires without a press. In particular the device list, which
  * is the one control on the page that leaves the machine, is behind a button and
  * is never fetched on mount — a panel that listed devices when you opened it
- * would have turned opening settings into a request to Cloudflare.
+ * would have turned opening settings into a request to the sync service.
  *
  * ── CONNECT IS TWO STEPS, AND THAT IS THE CONSENT MECHANISM ───────────────────
  *

@@ -182,7 +182,7 @@ describe("an older protocol", () => {
     const a = fleet.machine("a");
     a.store.createIssue({ title: "Needs the current fold" });
     await expect(a.sync()).rejects.toMatchObject({
-      message: expect.stringContaining("Deploy a newer Worker on your sync service first."),
+      message: expect.stringContaining("Ask the operator to upgrade your sync service first."),
       detail: { cloudCode: "protocol_unsupported", min: 1, max: 5, requiredFoldVersion: 2, foldVersion: foldVersion ?? 0, clientProtocol: CLIENT_PROTOCOL },
     });
     expect(server.calls).toEqual(["GET /v1/capabilities"]);
@@ -248,7 +248,7 @@ describe("an older protocol", () => {
     recordVerdict(a.store, { consumer: consumer.id, source: { repositoryId: repo, issueId: source.id,
       identifier: source.identifier }, kind: "assessing" }, "alex");
     await expect(a.sync()).rejects.toMatchObject({
-      message: expect.stringMatching(/deploy a newer Worker/i),
+      message: expect.stringMatching(/upgrade your sync service/i),
       detail: { cloudCode: "protocol_unsupported", min: 1, max: 5, requiredProtocol: 6, entity: "verdict", clientProtocol: CLIENT_PROTOCOL },
     });
     expect(server.calls).toEqual(["GET /v1/capabilities"]);

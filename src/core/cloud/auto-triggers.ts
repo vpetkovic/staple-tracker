@@ -395,7 +395,7 @@ export class SurfaceAutoSync {
    * returns a promise the surface has to handle. A UI route that awaited its own
    * post-write sync would make every write on a connected machine as slow as the
    * link, which is precisely the *"a tracker command never blocks indefinitely on
-   * Cloudflare"* failure wearing a different hat.
+   * the sync service"* failure wearing a different hat.
    */
   private fire(trigger: AutoSyncTrigger, ws?: string, due?: (repositoryId: string) => boolean): void {
     if (this.stopped) return;

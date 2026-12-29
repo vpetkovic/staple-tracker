@@ -143,8 +143,9 @@ export function renderJoinPreview(preview: JoinPreview): string {
   lines.push("    nobody works on a stale copy. It stays on while the workspace is shared; to stop");
   lines.push("    syncing, leave the workspace or run `staple cloud disconnect`.");
   lines.push("  - issue titles, descriptions, comments and documents are stored in PLAINTEXT on that");
-  lines.push("    service. There is no end-to-end encryption. Whoever holds that Cloudflare account");
-  lines.push("    can read them, and so can every member of the workspace.");
+  lines.push("    service. There is no end-to-end encryption.");
+  lines.push("    Whoever runs the sync service at that address can read everything you sync.");
+  lines.push("    Every member of the workspace can read it too.");
   lines.push("");
   lines.push("Nothing has been sent yet. Declining leaves no credential, no setting and no remote record.");
   return lines.join("\n");

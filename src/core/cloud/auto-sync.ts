@@ -4,7 +4,7 @@
  * Contract: `design/sync.md`, "Three consents" — *"After automatic — bounded
  * triggers only: startup, post-write, long-running session … Coalesced, jittered
  * backoff, cancellable, bounded timeout. **A tracker command never blocks
- * indefinitely on Cloudflare**; sync failure degrades to manual and reports, it
+ * indefinitely on the sync service**; sync failure degrades to manual and reports, it
  * does not hang `staple checkout`."*
  *
  * ## `sync.ts` is loaded late, and that is the point

@@ -100,7 +100,7 @@ export type AutoSyncSkip =
 export interface AutoSyncBound {
   /**
    * Wall clock for the whole run, across the handshake, the push and every pull
-   * page. *"A tracker command never blocks indefinitely on Cloudflare"* is a
+   * page. *"A tracker command never blocks indefinitely on the sync service"* is a
    * bound on the command, so the bound has to be on the run rather than on each
    * request inside it.
    */

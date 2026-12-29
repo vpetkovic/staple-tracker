@@ -369,7 +369,7 @@ export function openSession(home: string, repositoryId: string): Session {
  * Run one bounded request with retry.
  *
  * Bounded on both axes: a fixed number of attempts and a growing but capped
- * delay. *"A tracker command never blocks indefinitely on Cloudflare"* — the
+ * delay. *"A tracker command never blocks indefinitely on the sync service"* — the
  * per-request timeout in `client.ts` bounds each attempt, and this bounds how
  * many there are.
  */
@@ -461,7 +461,7 @@ function checkPendingProtocol(db: DatabaseSync, { protocol: { min, max } }: Capa
   if (requiredProtocol > max) {
     throw cloudError("protocol_unsupported",
       `Queued ${entity} changes require protocol ${requiredProtocol}, but your sync service supports up to ${max}. ` +
-      "Deploy a newer Worker on your sync service first.",
+      "Ask the operator to upgrade your sync service first.",
       { min, max, requiredProtocol, entity, clientProtocol: CLIENT_PROTOCOL });
   }
 }
