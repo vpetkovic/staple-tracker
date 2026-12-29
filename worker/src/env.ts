@@ -32,7 +32,7 @@ export interface Env {
    */
   PLAN?: string;
   /** Freeze writes while the operator exports the service. */
-  READ_ONLY?: string;
+  READ_ONLY?: string | boolean | number;
   WORKER_COMMIT?: string;
 
   SYNC_LIMITER?: RateLimiter;
@@ -53,8 +53,21 @@ export interface Env {
   ALLOW_INSECURE?: string;
 }
 
+export function switchValue(value?: string | boolean | number): boolean | undefined {
+  switch (typeof value === "string" ? value.trim().toLowerCase() : value) {
+    case undefined: case false: case 0: case "": case "0": case "false": case "no": case "off": return false;
+    case true: case 1: case "1": case "true": case "yes": case "on": return true;
+    default: return undefined;
+  }
+}
+
+// A Worker has no startup check. Keep a mistyped freeze safe until corrected.
+export function isReadOnly(env: Pick<Env, "READ_ONLY">): boolean {
+  return switchValue(env.READ_ONLY) !== false;
+}
+
 export function assertWritable(env: Env): void {
-  if (env.READ_ONLY === "1") {
+  if (isReadOnly(env)) {
     throw new SyncError("unavailable", "This sync service is read-only while its operator moves it. Try again later.");
   }
 }

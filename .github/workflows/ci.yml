@@ -199,6 +199,19 @@ jobs:
           trap 'rm -rf "$scratch"' EXIT
           env -i PATH="$PATH" HOME="$scratch" TMPDIR="$scratch" CI=1 node worker/scripts/smoke-cutover.mjs
 
+      # The server also runs without the container, on whatever Node a person has. One release
+      # line changed how it splits lines, which the oldest supported Node cannot show.
+      - name: Setup the newest Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+
+      - name: Test sync on the newest Node
+        run: |
+          unset STAPLE_DB STAPLE_AGENT STAPLE_RUN STAPLE_RUN_TICKET
+          export HOME=$(mktemp -d)
+          npm run test:node --prefix worker
+
   server-image:
     needs: tested
     if: needs.tested.outputs.already != 'true'

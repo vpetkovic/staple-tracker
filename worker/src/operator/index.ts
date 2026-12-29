@@ -1,11 +1,11 @@
-import { chmodSync, existsSync, lstatSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { NodeSqlite } from "../adapters/node-sqlite.js";
 import { type ServerConfig, StartupError } from "../config.js";
-import { acquireLock, acquireOperatorLock } from "../lock.js";
+import { acquireLock, acquireOperatorLock, ServerBusy } from "../lock.js";
 import { migrate } from "../migrations.js";
-import { save } from "./archive.js";
+import { history, save } from "./archive.js";
 import { install } from "./restore.js";
 import { parseRepo, runRepo } from "./repos.js";
 
@@ -15,6 +15,28 @@ function requireDatabase(dataDir: string) {
   const db = lstatSync(join(dataDir, "sync.db"), { throwIfNoEntry: false });
   if ((!db?.isFile() || !db.size) && !existsSync(join(dataDir, ".restoring"))) {
     throw new StartupError("No sync.db found. Check DATA_DIR or run repo create first.");
+  }
+}
+
+// A newer operator image must never migrate a running server out from under it.
+// Keep the separate operator lock until the command finishes, including file I/O.
+function prepareDatabase(dataDir: string, db: DatabaseSync) {
+  let release;
+  try {
+    release = acquireLock(dataDir);
+  } catch (error) {
+    if (!(error instanceof ServerBusy)) throw error;
+    const files = readdirSync(migrationsDir).filter(name => name.endsWith(".sql")).sort();
+    const applied = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='d1_migrations'").get() ? history(db) : [];
+    if (applied.length !== files.length || applied.some((name, i) => name !== files[i])) {
+      throw new StartupError("Database migrations differ. Run this command with the running server's own version, for example via docker compose exec.");
+    }
+    return;
+  }
+  try {
+    migrate(db, migrationsDir);
+  } finally {
+    release();
   }
 }
 
@@ -30,7 +52,7 @@ async function live(dataDir: string, create: boolean, run: (db: DatabaseSync) =>
     // Opening a server environment here would clear the running server's temporary uploads.
     const db = new NodeSqlite(join(dataDir, "sync.db"));
     try {
-      migrate(db.raw, migrationsDir);
+      prepareDatabase(dataDir, db.raw);
       await run(db.raw);
     } finally {
       db.close();
