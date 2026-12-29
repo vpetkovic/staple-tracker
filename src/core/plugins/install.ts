@@ -12,6 +12,7 @@ import {
   type InstalledPlugin, type PluginInfo, type PluginRecord,
 } from "./inventory.js";
 import { pluginPaths, type PluginPaths } from "./paths.js";
+import { withLocalLock } from "./snapshot.js";
 import { parsePluginSource } from "./source.js";
 
 interface Consent<T> {
@@ -127,7 +128,7 @@ export async function removePlugin(id: string, options: Consent<PluginInfo> & { 
   if (!pluginDirectory(paths, paths.installed) || !lstatSync(join(paths.installed, id + ".json"), { throwIfNoEntry: false }))
     throw new StapleError("validation", "Plugin is not installed. Run staple plugins list.");
   if (!await options.confirm(plugin)) return { status: "declined" as const, plugin };
-  return withInventoryLock(paths, async () => {
+  return withInventoryLock(paths, () => withLocalLock(paths, id, () => {
     if (JSON.stringify(inspectPlugin(id, options.home)) !== JSON.stringify(plugin))
       throw new StapleError("conflict", "Installation changed. Review the removal again.");
     const file = id + ".json";
@@ -151,5 +152,5 @@ export async function removePlugin(id: string, options: Consent<PluginInfo> & { 
     rmSync(join(paths.installed, file));
     sweepArtifacts(paths, id);
     return { status: "removed" as const, plugin };
-  });
+  }));
 }

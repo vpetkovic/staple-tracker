@@ -17,7 +17,7 @@ const source = z.union([localSourceSchema, githubSourceSchema.extend({
   assetId: z.int().positive().optional(), archiveSha256: digest,
 }).refine(s => (!s.assetId || s.releaseId) && (!commitPattern.test(s.ref) || s.commit === s.ref))]);
 const artifact = z.strictObject({ source, digest, installedAt: z.iso.datetime() });
-const recordSchema = z.strictObject({ format: z.literal(1), id: pluginIdSchema, active: artifact, previous: artifact.optional() });
+const recordSchema = z.strictObject({ format: z.literal(1), id: pluginIdSchema, active: artifact, previous: artifact.optional(), snapshot: digest.optional() });
 export type PluginRecord = z.infer<typeof recordSchema>;
 export type InstalledPlugin = PluginRecord & { manifest: PluginManifest; verification: "manifest" | "verified" };
 export type PluginInfo = InstalledPlugin | { id: string; problem: string };
@@ -110,6 +110,12 @@ function parseRecord(file: string, id: string): PluginRecord {
   const record = recordSchema.parse(data);
   if (record.id !== id) throw new StapleError("validation", "Plugin record name does not match its id.");
   return record;
+}
+
+export function readPluginRecord(paths: PluginPaths, id: string): PluginRecord {
+  if (!pluginIdSchema.safeParse(id).success || !pluginDirectory(paths, paths.installed))
+    throw new StapleError("validation", "Choose an installed plugin. Run staple plugins list.");
+  return parseRecord(join(paths.installed, id + ".json"), id);
 }
 
 export function writePluginRecord(paths: PluginPaths, input: PluginRecord, beforeRename?: () => void): void {

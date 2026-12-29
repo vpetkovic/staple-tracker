@@ -5,7 +5,7 @@ import { runningBuild } from "../../package/version.js";
 import { StapleError } from "../types.js";
 import { checkCompatibility } from "./compatibility.js";
 import { redactStream, type pluginEnvironment } from "./environment.js";
-import { inspectPlugin, pluginDirectory } from "./inventory.js";
+import { hashPluginTree, inspectPlugin, pluginDirectory, type InstalledPlugin } from "./inventory.js";
 import { PLUGIN_LIMITS as limits } from "./limits.js";
 import { pluginPaths, type PluginPaths } from "./paths.js";
 import { RpcPeer } from "./rpc.js";
@@ -75,12 +75,31 @@ function diagnostics(paths: PluginPaths, id: string, secrets: string[]) {
 
 export function launchPlugin(id: string, digest: string, init: Omit<RpcParams<"initialize">, "host" | "version">,
   environment: ReturnType<typeof pluginEnvironment>, options: ProcessOptions, onCrash: () => void) {
-  const paths = pluginPaths(options.home);
   const plugin = inspectPlugin(id, options.home);
   const prefix = "Plugin " + id + ": ";
   if ("problem" in plugin) throw new StapleError("validation", prefix + plugin.problem);
   if (plugin.active.digest !== digest)
     throw new StapleError("forbidden", prefix + "content changed. Review staple plugins enable " + id + ".");
+  return start(plugin, init, environment, options, onCrash);
+}
+
+/** A candidate is published by digest but has no active pointer yet. Never
+ * expose its peer or register host callbacks during the handshake. */
+export async function probePlugin(plugin: InstalledPlugin, init: Omit<RpcParams<"initialize">, "host" | "version">,
+  environment: ReturnType<typeof pluginEnvironment>, home?: string) {
+  const paths = pluginPaths(home);
+  const root = join(paths.artifacts, plugin.id, plugin.active.digest);
+  if (!pluginDirectory(paths, root) || hashPluginTree(root) !== plugin.active.digest)
+    throw new StapleError("conflict", "Plugin files changed. Review the source again.");
+  const child = start(plugin, init, environment, { home }, () => {});
+  try { await child.ready; } finally { await child.stop(); }
+}
+
+function start(plugin: InstalledPlugin, init: Omit<RpcParams<"initialize">, "host" | "version">,
+  environment: ReturnType<typeof pluginEnvironment>, options: ProcessOptions, onCrash: () => void) {
+  const { id, active: { digest } } = plugin;
+  const paths = pluginPaths(options.home);
+  const prefix = "Plugin " + id + ": ";
   const compatibility = checkCompatibility(plugin.manifest, { platform: process.platform, nodeVersion: process.versions.node });
   if (!compatibility.compatible) throw new StapleError("protocol_unsupported", prefix + compatibility.reasons.join(" "));
   const entry = plugin.manifest.entrypoint;
