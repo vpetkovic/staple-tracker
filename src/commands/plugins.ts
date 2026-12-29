@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { confirm, isInteractive } from "../onboarding/prompts.js";
+import { activationStatus, changeActivation, disablePlugin, type Activation } from "../core/plugins/activation.js";
+import type { ConfigValues } from "../core/plugins/config-schema.js";
+import { parsePluginJson } from "../core/plugins/manifest.js";
+import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
 import { installPlugin, removePlugin } from "../core/plugins/install.js";
 import { inspectPlugin, listPlugins, type InstalledPlugin, type PluginInfo } from "../core/plugins/inventory.js";
@@ -46,30 +51,54 @@ function details(plugin: InstalledPlugin): string {
 }
 
 const trust = "A plugin is a program that runs as you, with your access to files and network. Staple limits what it can ask Staple for. It does not sandbox it.";
-const usage = "Run staple plugins add <source>, list, info <id> or remove <id>. See staple plugins --help.";
+const usage = "Choose a plugin action and its options. See staple plugins --help.";
+
+function ask(preview: string, question: string, action: string, options: { json?: boolean; yes?: boolean }) {
+  if (options.yes) return true;
+  if (!options.json) console.error(preview);
+  if (options.json || !isInteractive() || !process.stderr.isTTY)
+    throw new StapleError("validation", "Review the preview, then repeat with --yes to " + action + " this plugin.",
+      options.json ? { preview } : undefined);
+  return confirm(question, { default: false });
+}
+
+function configInput(file: string | undefined): ConfigValues | undefined {
+  if (file === undefined) return;
+  try {
+    const data = readFileSync(file === "-" ? 0 : file);
+    if (data.length <= PLUGIN_LIMITS.messageBytes) {
+      const values = parsePluginJson(data.toString("utf8"));
+      if (values && typeof values === "object" && !Array.isArray(values)) return values as ConfigValues;
+    }
+  } catch { /* Never echo a config file or parse error. */ }
+  throw new StapleError("validation", "Provide a JSON object up to 1 MiB with --config <file|->.");
+}
+
+function settings(record: Activation) {
+  const config = Object.entries(record.config).map(([key, value]) => "  " + show(key) + " = " + json(value));
+  const grants = record.scope === "workspace" ? record.grants : [];
+  return ["Granted access: " + (grants.join(", ") || "none"), ...config];
+}
 
 export async function runPluginsCommand(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     db: { type: "string" }, ws: { type: "string" }, json: { type: "boolean" },
     yes: { type: "boolean" }, "purge-state": { type: "boolean" },
+    grant: { type: "string", multiple: true }, revoke: { type: "string", multiple: true },
+    "grant-requested": { type: "boolean" }, "no-grants": { type: "boolean" },
+    set: { type: "string", multiple: true }, config: { type: "string" },
   } });
   const [action, target] = positionals;
   const purgeState = values["purge-state"];
-  if (positionals.length !== (action === "list" ? 1 : 2) || (purgeState && action !== "remove") ||
-    (values.yes && action !== "add" && action !== "remove")) throw new StapleError("validation", usage);
-  const remains = purgeState ? "Cached links and connections stay. Local state, cursors and snapshots are deleted."
-    : "Cached links, local state and connections stay.";
-  const consent = (plugin: PluginInfo) => {
-    if (values.yes) return true;
-    const preview = action === "add" && !("problem" in plugin) ? [details(plugin), trust, "Nothing runs until enabled."].join("\n")
-      : "Remove " + summary(plugin) + " from this computer.\n" + remains;
-    if (!values.json) console.error(preview);
-    if (values.json || !isInteractive() || !process.stderr.isTTY) {
-      throw new StapleError("validation", "Review the preview, then repeat with --yes to " + action + " this plugin.",
-        values.json ? { preview } : undefined);
-    }
-    return confirm(action === "add" ? "Install this plugin?" : "Remove this plugin?", { default: false });
-  };
+  const grantRequested = values["grant-requested"];
+  const noGrants = values["no-grants"];
+  const policy = grantRequested || noGrants || values.grant || values.revoke;
+  const configure = values.config !== undefined || values.set;
+  if (!action || positionals.length !== (action === "list" ? 1 : 2) || (purgeState && action !== "remove") ||
+    (policy && action !== "enable" && action !== "grants") || (configure && action !== "configure" && action !== "enable") ||
+    (values.yes && !["add", "enable", "configure", "grants", "remove"].includes(action)) || values.ws === "")
+    throw new StapleError("validation", usage);
+  let store: WorkspaceStore | undefined;
   try {
     if (action === "list") {
       const plugins = listPlugins();
@@ -77,30 +106,78 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
       return;
     }
     if (!target) throw new StapleError("validation", usage);
-    if (action === "info") {
-      const plugin = inspectPlugin(target);
-      console.log(values.json ? json(plugin) : "problem" in plugin ? summary(plugin) : details(plugin));
-      if ("problem" in plugin) process.exitCode = 2;
+    if (action === "add" || action === "remove") {
+      const remains = purgeState ? "Cached links and connections stay. Local state, cursors and snapshots are deleted."
+        : "Cached links, local state and connections stay.";
+      const result = action === "add" ? await installPlugin(target, { confirm: plugin =>
+        ask([details(plugin), trust, "Nothing runs until enabled."].join("\n"), "Install this plugin?", action, values) })
+        : await removePlugin(target, { purgeState, confirm: plugin =>
+          ask("Remove " + summary(plugin) + " from this computer.\n" + remains + "\n" + trust, "Remove this plugin?", action, values) });
+      if (values.json) { console.log(json(result)); return; }
+      const label = "problem" in result.plugin ? show(result.plugin.id) : summary(result.plugin);
+      switch (result.status) {
+        case "declined": console.log("No changes made."); break;
+        case "unchanged": console.log(label + " is already installed."); break;
+        case "installed": console.log("Installed " + label + ". Nothing runs until enabled."); break;
+        case "removed": console.log("Removed " + label + ". " + remains); break;
+      }
       return;
     }
-    if (action !== "add" && action !== "remove") throw new StapleError("validation", usage);
-    const result = action === "add" ? await installPlugin(target, { confirm: consent })
-      : await removePlugin(target, { confirm: consent, purgeState });
-    if (values.json) { console.log(json(result)); return; }
-    const label = "problem" in result.plugin ? show(result.plugin.id) : summary(result.plugin);
-    switch (result.status) {
-      case "declined": console.log("No changes made."); break;
-      case "unchanged": console.log(label + " is already installed."); break;
-      case "installed": console.log("Installed " + label + ". Nothing runs until enabled."); break;
-      case "removed": console.log("Removed " + label + ". " + remains); break;
+    if (values.ws) {
+      const { resolveWorkspace } = await import("../core/workspace.js");
+      store = resolveWorkspace({ ws: values.ws, db: values.db }).store;
+      if (store.slug !== values.ws) throw new StapleError("validation", "The workspace does not match --ws. Check the workspace slug.");
     }
+    const where = store ? "in workspace " + show(store.slug) : "on this computer";
+    if (action === "info" || (action === "grants" && !policy)) {
+      const plugin = inspectPlugin(target);
+      if ("problem" in plugin) {
+        console.log(values.json ? json(plugin) : summary(plugin));
+        process.exitCode = 2;
+        return;
+      }
+      const { activation: record, ...status } = activationStatus(target, store);
+      const grants = record?.scope === "workspace" ? record.grants : [];
+      if (action === "grants") {
+        console.log(values.json ? json({ id: target, grants }) : "Granted access: " + (grants.join(", ") || "none"));
+        return;
+      }
+      const activation = { ...status, config: record?.config, grants };
+      const lines = [details(plugin), "Activation " + where + ": " + status.state];
+      if (record) lines.push(...settings(record));
+      else lines.push("Run " + show(status.command) + ".");
+      console.log(values.json ? json({ ...plugin, activation }) : lines.join("\n"));
+      return;
+    }
+    if (action === "disable") {
+      await disablePlugin(target, store);
+      console.log(values.json ? json({ id: target, status: "disabled" }) : "Disabled " + show(target) + " " + where + ".");
+      return;
+    }
+    if (action !== "enable" && action !== "configure" && action !== "grants") throw new StapleError("validation", usage);
+    if (action === "configure" && !configure) throw new StapleError("validation", "Supply --set key=value or --config <file|->.");
+    const changed = await changeActivation(target, {
+      store, action, grantRequested, noGrants, grant: values.grant, revoke: values.revoke,
+      config: configInput(values.config), set: values.set,
+      confirm: ({ plugin, record }) => {
+        if (action === "enable" && store && plugin.manifest.capabilities.length && values.yes && !policy)
+          throw new StapleError("validation", "Run staple plugins enable " + target + " --ws " + store.slug +
+            " --yes with --grant <name> for each grant, --grant-requested or --no-grants.");
+        const title = action === "enable" ? "Enable" : action === "grants" ? "Change grants for" : "Configure";
+        const preview = [details(plugin), title + " " + show(target) + " " + where + ".", ...settings(record), trust];
+        return ask(preview.join("\n"), title + " this plugin?", action === "grants" ? "change grants for" : action, values);
+      },
+    });
+    const status = !changed ? "declined" : action === "enable" ? "enabled" : action === "grants" ? "grants updated" : "configured";
+    const verb = action === "enable" ? "Enabled" : action === "grants" ? "Updated grants for" : "Configured";
+    console.log(values.json ? json({ id: target, status }) : changed ? verb + " " + show(target) + " " + where + "." : "No changes made.");
   } catch (e) {
     if (e instanceof StapleError) {
       const preview = e.detail?.preview;
       throw new StapleError(e.code, show(e.message), typeof preview === "string" ? { preview } : undefined);
     }
     throw new StapleError("unavailable", "Cannot access plugin files. Check the source and permissions in your Staple home.");
-  }
+  } finally { store?.db.close(); }
 }
 
 export { PluginPool } from "../core/plugins/pool.js";

@@ -1810,7 +1810,13 @@ Autopilot runs
 Documents & events
   plugins add <source> [--yes] [--json]   install a local directory or github:owner/repo@tag-or-full-commit
   plugins list [--json]                    list plugins on this computer
-  plugins info <id> [--json]               show source, content and requested access
+  plugins info <id> [--ws <slug>] [--json]  show source, content and access
+  plugins enable <id> [--ws <slug>] [--yes] [--grant <name> | --grant-requested | --no-grants]
+              Enable providers on this computer. Use --ws for commands and events.
+  plugins grants <id> --ws <slug> [--grant <name>] [--revoke <name>] [--yes]
+  plugins configure <id> --ws <slug> [--set key=value] [--config <file|->] [--yes]
+              Enable also accepts these configuration flags. Use environment variable names for credentials.
+  plugins disable <id> [--ws <slug>]       stop access immediately
   plugins remove <id> [--yes] [--purge-state] [--json]
               Remove the plugin. Keep cached links and connections.
               Local state stays unless you pass --purge-state.
