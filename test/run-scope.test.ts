@@ -1,10 +1,32 @@
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { TestProject } from "vitest/node";
 import { fileNeedsBrowserProbe, fileNeedsPackagePayload, selectedTestFiles } from "./setup/run-scope.js";
 import { REPO_ROOT } from "./fixtures/characterize-support.js";
 
 describe("Vitest globalSetup run-scope filtering", () => {
+  const originalLane = process.env.STAPLE_TEST_LANE;
+
+  beforeEach(() => {
+    delete process.env.STAPLE_TEST_LANE;
+  });
+
+  afterEach(() => {
+    if (originalLane === undefined) delete process.env.STAPLE_TEST_LANE;
+    else process.env.STAPLE_TEST_LANE = originalLane;
+  });
+
+  it("returns empty list when STAPLE_TEST_LANE is unit", async () => {
+    process.env.STAPLE_TEST_LANE = "unit";
+    const fullSuiteProject = {
+      vitest: {
+        config: { watch: false },
+        filenamePattern: undefined,
+        globTestSpecifications: async () => [],
+      },
+    } as unknown as TestProject;
+    expect(await selectedTestFiles(fullSuiteProject)).toEqual([]);
+  });
   it("returns null when project.vitest is absent, in watch mode, or unfiltered", async () => {
     expect(await selectedTestFiles({} as TestProject)).toBeNull();
 
