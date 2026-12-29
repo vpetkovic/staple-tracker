@@ -95,20 +95,24 @@ holders. Incoming tickets and ideas that would collide get unused numbers.
 
 ## Recover a missing or damaged workspace
 
-If Staple reports a damaged destination, stop other writers and move the damaged
-database and any `-wal`, `-shm` and `-journal` files aside together. Keep those
-files for recovery. Leave `.staple/repository.json` in place. From the project
-folder, use the same backup with `--into .` to recreate the missing database.
+If the database is missing, use the registered workspace name. This works for
+both a project checkout and a global workspace. You can skip `staple init`.
+
+If Staple reports damage, stop other writers first. Move the database and any
+`-wal`, `-shm` and `-journal` files aside together and keep them for recovery.
+Leave `repository.json` in place. Run the command Staple printed, or preview
+the recovery first. For a workspace named `garden`, run
 
 ```sh
-staple backup restore garden.db --into .
-staple backup restore garden.db --into . --yes
+staple backup restore garden.db --ws garden
+staple backup restore garden.db --ws garden --yes
 ```
 
-Staple reuses the hub entry for that path and the existing repository identity.
-It removes leftover sidecars of a missing file before making the new database
-available. If a new installation stops before the database appears, repeat
-the command. If it already appeared, open the workspace normally.
+You can also use `--db` with the registered database path. From a checkout,
+`--into .` still works. Staple keeps the registered name, prefix and repository
+identity. It clears leftover sidecars before publishing the new database.
+If interrupted before the database appears, repeat the command. If it already
+appeared, open the workspace normally.
 
 ## If you use sync
 
@@ -120,9 +124,9 @@ first. A local restore leaves the service and other devices alone.
 
 The restored workspace starts disconnected. Staple clears the old sync position,
 pending operations, conflict records, leases, device list and incoming feed
-data. That lets a later connection start fresh. When the repository identity
-stays the same, Staple keeps the highest operation number from the backup
-and destination. If only the identity survived, Staple also starts above the
-current time in microseconds to avoid reissuing numbers used since export.
-Check the computer's clock before recovering a lost database. A workspace outside a Git checkout is bound to
-the receiving computer.
+data. That lets a later connection start fresh. For an existing repository identity,
+Staple starts above both the highest known operation number for that identity
+and the current time in microseconds. This protects changes made after export
+even if you already ran `staple init` after losing the database. Check the
+computer's clock before recovery. A workspace outside a Git checkout is bound
+to the receiving computer.

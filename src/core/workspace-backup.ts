@@ -78,13 +78,17 @@ function readPeek<T>(path: string, read: (db: DatabaseSync) => T): T {
   finally { db.close(); }
 }
 
-function selected({ db, ws }: Selection): string {
+// Match Hub.get, including its slug ordering when a slug is also a prefix.
+function byName(rows: Registration[], name: string) {
+  return rows.find(row => row.slug === name || row.prefix === name.toUpperCase());
+}
+
+function selected({ db, ws }: Selection, rows?: Registration[]): string {
   let path = db ?? (ws ? undefined : process.env.STAPLE_DB);
   if (!path && ws) {
-    path = peek(Hub.hubPath(), hub => hub.prepare("SELECT path FROM workspaces WHERE slug=? OR prefix=?")
-      .get(ws, ws.toUpperCase())?.path as string | undefined);
+    path = byName(rows ?? registry(), ws)?.path;
   } else if (!path) path = findWorkspaceDb(process.cwd()) ?? undefined;
-  if (!path || !existsSync(path)) throw new StapleError("not_found", "No local workspace found. Use --ws or --db to select one.");
+  if (!path) throw new StapleError("not_found", "No local workspace found. Use --ws or --db to select one.");
   assertInTestSandbox(path);
   return normalizePath(path);
 }
@@ -219,6 +223,7 @@ function snapshot(db: DatabaseSync, file: string, version: number, force = false
 
 export function exportWorkspace(file: string, options: Selection & { force?: boolean }) {
   const path = selected(options);
+  if (!existsSync(path)) throw new StapleError("not_found", `No workspace database at ${path}.`);
   protectExport(path, file);
   if (!options.force && existsSync(file)) {
     throw new StapleError("conflict", `${file} already exists. Choose another file or use --force to replace it.`);
@@ -243,11 +248,11 @@ function requireOffline(...ids: Array<string | null | undefined>): void {
   }
 }
 
-interface Registration extends Address { path: string; repository_id?: string | null }
+interface Registration extends Address { path: string; kind: string; repository_id?: string | null }
 
 function registry(): Registration[] {
   if (!existsSync(Hub.hubPath())) return [];
-  return peek(Hub.hubPath(), hub => hub.prepare("SELECT * FROM workspaces").all() as unknown as Registration[]);
+  return peek(Hub.hubPath(), hub => hub.prepare("SELECT * FROM workspaces ORDER BY slug").all() as unknown as Registration[]);
 }
 
 function newAddress(dir: string, source: Contents, rows: Registration[], manifestId?: string): Address {
@@ -341,7 +346,8 @@ function prepareReplacement(
       // The device id lives in the home and survives disconnect. For a reused repository
       // id, rewinding even past compacted operations would reissue their deterministic
       // op ids and the service would silently discard new work as duplicates.
-      // With only a manifest left, even the newest known position can be stale.
+      // Even a present database may have just been reinitialized from a
+      // surviving manifest, losing its position. Protect every reused identity.
       // Reserve a microsecond timestamp for that identity only. SQLite INTEGER,
       // JS safe integers and the push validator all carry it exactly. The journal
       // orders numerically and compaction never lowers this singleton counter.
@@ -371,13 +377,23 @@ function checkIdentity(rows: Registration[], path: string, repositoryId: string)
     catch { /* Keep the registered id. */ }
     return { path: normalizePath(row.path), repositoryId: id };
   });
-  const collision = findRepositoryIdCollisions([...entries, { path, repositoryId }]).find(c => c.repositoryId === repositoryId);
+  const collision = findRepositoryIdCollisions([...entries, { path: normalizePath(path), repositoryId }]).find(c => c.repositoryId === repositoryId);
   if (collision) {
     throw new StapleError("conflict", `Two workspaces would share a repository identity: ${collision.paths.join(", ")}. Choose another destination.`);
   }
 }
 
-function readCurrent(path: string, file: string, confirmed: boolean): Contents {
+const shellQuote = (name: string) => "'" + name.replaceAll("'", "'\\''") + "'";
+
+function recoverySelector(path: string, rows: Registration[], registered?: Registration): string {
+  if (!registered) return `--into ${shellQuote(dirname(dirname(path)))}`;
+  // A slug can be shadowed by another workspace's prefix. Only the path
+  // unambiguously identifies that workspace after moving the file aside.
+  return byName(rows, registered.slug) === registered
+    ? `--ws ${shellQuote(registered.slug)}` : `--db ${shellQuote(path)}`;
+}
+
+function readCurrent(path: string, file: string, confirmed: boolean, selector: string): Contents {
   // A live WAL and shared-memory pair can be read consistently through SQLite
   // during writes. For a lone WAL, rebuild the missing index on a private copy.
   const read = confirmed && existsSync(path + "-shm") ? readPeek : peek;
@@ -386,9 +402,8 @@ function readCurrent(path: string, file: string, confirmed: boolean): Contents {
     if (error instanceof StapleError && error.code !== "validation") throw error;
     const code = (error as {errcode?: number}).errcode;
     if (!(error instanceof StapleError) && code !== 11 && code !== 26 && code !== 1) throw error;
-    const quote = (name: string) => "'" + name.replaceAll("'", "'\\''") + "'";
     throw new StapleError("conflict", `The workspace at ${path} is damaged. Stop writers and move the database and any -wal, -shm and -journal files aside together. ` +
-      `Keep them for recovery. Then run staple backup restore ${quote(file)} --into ${quote(dirname(dirname(path)))} --yes.`);
+      `Keep them for recovery. Then run staple backup restore ${shellQuote(file)} ${selector} --yes`);
   }
 }
 
@@ -396,28 +411,35 @@ interface RestoreOptions extends Selection { into?: string; yes?: boolean }
 
 function planRestore(file: string, options: RestoreOptions) {
   const dir = options.into ? resolve(options.into) : null;
-  const path = dir ? normalizePath(currentDbPathFor(dir)) : selected(options);
-  assertInTestSandbox(path);
+  const rows = registry();
+  const resolved = dir ? normalizePath(currentDbPathFor(dir)) : selected(options, rows);
+  assertInTestSandbox(resolved);
+  const registered = rows.find(row => row.path && normalizePath(row.path) === resolved);
+  // Global identity directories are relative to the configured home. Keep
+  // init's spelling of that path when the home itself is a symbolic link.
+  const path = registered?.kind === "global" ? registered.path : resolved;
+  const missing = !dir && !existsSync(path);
   protectWorkspace(path, file);
   singleFile(file);
   const original = statSync(file, { bigint: true, throwIfNoEntry: false });
   if (!original) throw new StapleError("not_found", `No backup file at ${file}.`);
   const source = peek(file, db => inspect(db, file));
-  const current = dir ? null : readCurrent(path, file, !!options.yes);
+  const current = dir || missing ? null : readCurrent(path, file, !!options.yes, recoverySelector(path, rows, registered));
   const manifestId = readWorkspaceManifest(path)?.repositoryId;
-  const rows = registry();
-  const prior = rows.find(row => row.path && normalizePath(row.path) === path)?.repository_id;
-  const stored = current?.repositoryId ?? prior;
+  const stored = current?.repositoryId ?? registered?.repository_id;
   if (manifestId && stored && manifestId !== stored) {
     throw new StapleError("conflict", `The repository manifest and the registered workspace at ${path} disagree. Check the destination first.`);
   }
   requireOffline(manifestId, stored, source.repositoryId);
-  const address = current ? { slug: current.slug, prefix: current.prefix } : newAddress(dir!, source, rows, manifestId);
+  const destination = dir ? newAddress(dir, source, rows, manifestId) : current ?? registered;
+  if (!destination) throw new StapleError("not_found", `No registered workspace at ${path}.`);
+  const address = { slug: destination.slug, prefix: destination.prefix };
   const repositoryId = manifestId ?? stored ?? randomUUID();
   checkIdentity(rows, path, repositoryId);
   const safety = current ? snapshotPathFor(path, current.schema, new Date()) : null;
-  const adopting = !current && !!(manifestId ?? stored);
-  return { file, original, source, current, path, address, manifestId, repositoryId, safety, adopting };
+  const adopting = !!(manifestId ?? stored);
+  const kind = registered?.kind ?? "repo";
+  return { file, original, source, current, path, address, manifestId, repositoryId, safety, adopting, kind, missing };
 }
 
 type RestorePlan = ReturnType<typeof planRestore>;
@@ -456,18 +478,20 @@ function saveCurrent(db: DatabaseSync, plan: RestorePlan): boolean {
   finally { reader.close(); }
 }
 
-function installManifest(plan: RestorePlan, created: string[]) {
+interface CreatedPaths { files: string[]; identityDir?: string }
+
+function installManifest(plan: RestorePlan, created: CreatedPaths) {
   if (plan.manifestId) return;
   const dir = workspaceIdentityDir(plan.path);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  created.identityDir = mkdirSync(dir, { recursive: true, mode: 0o700 });
   const manifest = repositoryManifestPath(dir);
   writeFileSync(manifest, renderRepositoryManifest({
     repositoryId: plan.repositoryId, format: REPOSITORY_MANIFEST_FORMAT,
   }), { flag: "wx" });
-  created.push(manifest);
+  created.files.push(manifest);
 }
 
-function installExisting(plan: RestorePlan, temp: string, created: string[]): boolean {
+function installExisting(plan: RestorePlan, temp: string, created: CreatedPaths): boolean {
   let restricted = true;
   replaceWorkspaceContents(plan.path, temp, db => {
     restricted = saveCurrent(db, plan);
@@ -483,7 +507,10 @@ function installExisting(plan: RestorePlan, temp: string, created: string[]): bo
 function registerDestination(hub: Hub, plan: RestorePlan) {
   const { path, address, repositoryId } = plan;
   const existing = hub.findBySlug(address.slug);
-  if (existing?.path && (normalizePath(existing.path) !== path ||
+  if (plan.missing && (!existing?.path || existing.kind !== plan.kind)) {
+    throw new StapleError("conflict", "The workspace registration changed. Preview the restore again.");
+  }
+  if (existing?.path && (normalizePath(existing.path) !== normalizePath(path) ||
       (existing.repositoryId && existing.repositoryId !== repositoryId))) {
     throw new StapleError("conflict", `The hub already has a workspace called ${address.slug}.`);
   }
@@ -492,7 +519,7 @@ function registerDestination(hub: Hub, plan: RestorePlan) {
     throw new StapleError("conflict", `Repository ${repositoryId} already has a workspace at ${other.path}.`);
   }
   const optOut = hub.db.prepare("SELECT * FROM registry_optouts WHERE repository_id=?").get(repositoryId);
-  hub.register({ ...address, path, kind: "repo" });
+  hub.register({ ...address, path, kind: plan.kind });
   hub.recordRepositoryId(address.slug, repositoryId);
   return () => tx(hub.db, () => {
     const row = hub.findBySlug(address.slug);
@@ -506,13 +533,16 @@ function registerDestination(hub: Hub, plan: RestorePlan) {
   });
 }
 
-function prepareFolder(plan: RestorePlan, temp: string, created: string[], moved: Map<string, string>) {
+function prepareFolder(plan: RestorePlan, temp: string, created: CreatedPaths, moved: Map<string, string>) {
   const { path, address } = plan;
   const dir = dirname(path);
-  const guide = writeAgentsGuide(dir, address);
-  if (guide.written) created.push(guide.path);
-  const ignore = join(dir, WORKSPACE_GITIGNORE_FILENAME);
-  if (createGuideFile(ignore, WORKSPACE_GITIGNORE_BODY)) created.push(ignore);
+  // Global databases share their parent folder with every other global.
+  if (plan.kind !== "global") {
+    const guide = writeAgentsGuide(dir, address);
+    if (guide.written) created.files.push(guide.path);
+    const ignore = join(dir, WORKSPACE_GITIGNORE_FILENAME);
+    if (createGuideFile(ignore, WORKSPACE_GITIGNORE_BODY)) created.files.push(ignore);
+  }
   recheck(plan);
   installManifest(plan, created);
   // A lost database can leave a journal that belongs to its former file.
@@ -529,7 +559,7 @@ function prepareFolder(plan: RestorePlan, temp: string, created: string[], moved
   }
 }
 
-function installNew(plan: RestorePlan, temp: string, created: string[]): boolean {
+function installNew(plan: RestorePlan, temp: string, created: CreatedPaths): boolean {
   const {path, repositoryId} = plan;
   const hub = Hub.open();
   const moved = new Map<string, string>();
@@ -568,10 +598,10 @@ function removeEmptyParents(dir: string, first: string) {
 
 export function restoreWorkspace(file: string, options: RestoreOptions) {
   const plan = planRestore(file, options);
-  const { original, repositoryId, manifestId, ...details } = plan;
+  const { original, repositoryId, manifestId, missing, kind, ...details } = plan;
   const parent = options.yes ? dirname(plan.path) : tmpdir();
   const first = options.yes ? mkdirSync(parent, { recursive: true, mode: 0o700 }) : undefined;
-  const created: string[] = [];
+  const created: CreatedPaths = { files: [] };
   try {
     const restricted = staged(parent, temp => {
       copyFileSync(file, temp, constants.COPYFILE_FICLONE);
@@ -584,7 +614,8 @@ export function restoreWorkspace(file: string, options: RestoreOptions) {
     });
     return { ...details, restricted, preview: !options.yes, modified: original.mtime.toISOString() };
   } catch (error) {
-    for (const name of created.reverse()) rmSync(name, { force: true });
+    for (const name of created.files.reverse()) rmSync(name, { force: true });
+    if (created.identityDir) removeEmptyParents(workspaceIdentityDir(plan.path), created.identityDir);
     if (first) removeEmptyParents(parent, first);
     throw error;
   }

@@ -17,6 +17,7 @@ import { seedModeOf, seedOwed, seedRepository } from "../src/core/cloud/seed.js"
 import { bindJournal, deriveOpId } from "../src/core/journal.js";
 import { Hub } from "../src/core/hub.js";
 import { WORKSPACE_SCHEMA_VERSION, workspaceSchemaState } from "../src/core/schema.js";
+import { restoreWorkspace } from "../src/core/workspace-backup.js";
 import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
 import { FIXTURES, fixturePath } from "./fixtures/schema/support.js";
@@ -205,6 +206,10 @@ it("refuses a local connection for either repository even when the other one is 
   }
 });
 
+// A known position above the clock floor must still win. Keep it in the
+// exact integer range, with headroom for the next seed.
+const aboveClock = 4_000_000_000_000_000;
+
 it("clears the previous device's log and seed marker, and binds only a non-checkout to this host", () => {
   const db = new DatabaseSync(path);
   db.exec(`
@@ -224,7 +229,7 @@ it("clears the previous device's log and seed marker, and binds only a non-check
   save();
   // The device id survives disconnect. Sequences consumed AFTER export cannot be reused.
   const newer = new DatabaseSync(path);
-  newer.exec("UPDATE sync_state SET client_seq_high_water=35");
+  newer.prepare("UPDATE sync_state SET client_seq_high_water=?").run(aboveClock + 35);
   newer.close();
   restore();
   const restored = openWorkspace(path).store;
@@ -234,7 +239,7 @@ it("clears the previous device's log and seed marker, and binds only a non-check
     assertOwnHost(restored.db);
     expect(seedModeOf(restored.db)).toBe("join");
     expect(seedOwed(restored.db, id)).toBe(true);
-    expect(restored.db.prepare("SELECT client_seq_high_water FROM sync_state").get()).toEqual({ client_seq_high_water: 35 });
+    expect(restored.db.prepare("SELECT client_seq_high_water FROM sync_state").get()).toEqual({ client_seq_high_water: aboveClock + 35 });
     for (const name of ["applied", "outbox", "devices", "leases", "field_writes", "entity_versions", "conflicts", "tombstones"]) {
       expect(restored.db.prepare(`SELECT * FROM sync_${name}`).all(), name).toEqual([]);
     }
@@ -246,7 +251,7 @@ it("clears the previous device's log and seed marker, and binds only a non-check
       survey: { epoch: 2, cutoffSeq: 0, tailCursor: "0", entities: [], pages: 1 },
     });
     expect(seed?.mode).toBe("join");
-    expect(restored.db.prepare("SELECT min(client_seq) n FROM sync_outbox").get()).toEqual({ n: 36 });
+    expect(restored.db.prepare("SELECT min(client_seq) n FROM sync_outbox").get()).toEqual({ n: aboveClock + 36 });
     expect(restored.db.prepare("SELECT verb FROM sync_outbox WHERE entity='issue' AND entity_id=?").get(issue.id)).toMatchObject({ verb: "create" });
   } finally { restored.db.close(); }
   mkdirSync(join(root, "garden", ".git"));
@@ -595,7 +600,7 @@ it.each(["fork", "restore"])("%s rewrites every local repository reference and k
 
 it("keeps a higher backup sequence only for its own repository", () => {
   const db = new DatabaseSync(path);
-  db.exec("UPDATE sync_state SET client_seq_high_water=900");
+  db.prepare("UPDATE sync_state SET client_seq_high_water=?").run(aboveClock + 900);
   db.close();
   save();
   const current = new DatabaseSync(path);
@@ -603,7 +608,7 @@ it("keeps a higher backup sequence only for its own repository", () => {
   current.close();
   restore();
   restore("--into", join(root, "copy"));
-  for (const [file, expected] of [[path, 900], [join(root, "copy", ".staple", "staple.db"), 0]] as const) {
+  for (const [file, expected] of [[path, aboveClock + 900], [join(root, "copy", ".staple", "staple.db"), 0]] as const) {
     const restored = new DatabaseSync(file);
     expect(restored.prepare("SELECT client_seq_high_water n FROM sync_state").get()?.n).toBe(expected);
     restored.close();
@@ -797,12 +802,12 @@ it("names the damaged workspace and recovers its address after moving the databa
   const result = cli("restore", backup, "--yes");
   expect(result.status).toBe(4);
   expect(result.stderr).toContain(`workspace at ${path} is damaged`);
-  expect(result.stderr).toMatch(/move.*aside.*staple backup restore.*--into.*--yes/is);
+  expect(result.stderr).toMatch(/move.*aside.*staple backup restore.*--ws.*--yes/is);
   expect(readFileSync(path, "utf8")).toBe("damaged");
   rmSync(path);
-  for (const suffix of ["-wal","-shm","-journal"]) writeFileSync(path + suffix, "left over");
+  for (const suffix of ["-wal", "-shm", "-journal"]) writeFileSync(path + suffix, "left over");
   restore("--into", dir);
-  for (const suffix of ["-wal","-shm","-journal"]) expect(existsSync(path + suffix)).toBe(false);
+  for (const suffix of ["-wal", "-shm", "-journal"]) expect(existsSync(path + suffix)).toBe(false);
   const restored = openWorkspace(path).store;
   expect(restored.getIssue(ticket).title).toBe("Plant herbs");
   expect(readStoredRepositoryId(restored.db)).toBe(id);
@@ -1018,11 +1023,17 @@ it.skipIf(process.platform === "win32").each(phases)("SIGKILL at %s leaves exact
   expect(readdirSync(dirname(path), {recursive:true}).filter(name => /\.backup-/.test(String(name)))).toEqual([]);
 }, 30_000);
 
-it.skipIf(process.platform === "win32").each(["before registration", "before publication", "after publication"])(
-  "SIGKILL --into %s leaves a retryable folder or a full workspace", phase => {
+const publicationPhases = ["before registration", "before publication", "after publication"];
+it.skipIf(process.platform === "win32").each(["--into", "missing global"].flatMap(target =>
+  publicationPhases.map(phase => [target, phase] as const)))(
+  "SIGKILL %s %s leaves a retryable folder or a full workspace", (target, phase) => {
+    const global = target === "missing global";
+    if (global) useGlobal();
     save();
+    if (global) rmSync(path);
     const dir = join(root, "copy");
-    const dest = join(dir, ".staple", "staple.db");
+    const dest = global ? path : join(dir, ".staple", "staple.db");
+    const selection = global ? [] : ["--into", dir];
     const prepared = join(root, "prepared");
     const hook = phase === "before registration"
       ? onSql(/^INSERT INTO workspaces/i, kill, true).replace("let attached = false", "let attached = true")
@@ -1034,20 +1045,22 @@ it.skipIf(process.platform === "win32").each(["before registration", "before pub
             link(src,target);
             ${kill}
           };`);
-    const killed = run(hook, "backup", "restore", backup, "--into", dir, "--yes");
+    const killed = run(hook, "backup", "restore", backup, ...selection, "--yes");
     expect(killed.signal, killed.stderr).toBe("SIGKILL");
     if (phase !== "after publication") {
       expect(existsSync(dest)).toBe(false);
-      restore("--into", dir);
+      restore(...selection);
     }
     path = dest;
     const list = run("", "ls");
     expect(list.status, list.stderr).toBe(0);
     if (phase === "after publication") expect(allTables(path)).toEqual(allTables(prepared));
-    ordinaryCommands(ticket.replace("GAR-", "COP-"), "Plant herbs");
+    ordinaryCommands(global ? ticket : ticket.replace("GAR-", "COP-"), "Plant herbs");
     const hub = Hub.openReadOnly();
     try {
-      expect(hub.findBySlug("copy")).toMatchObject({path:dest, repositoryId:readWorkspaceManifest(dest)!.repositoryId});
+      expect(hub.findBySlug(global ? "orchard" : "copy")).toMatchObject({
+        path: dest, kind: global ? "global" : "repo", repositoryId: readWorkspaceManifest(dest)!.repositoryId,
+      });
     } finally { hub.close(); }
   }, 30_000);
 
@@ -1094,4 +1107,149 @@ it("identifies the live database when exporting a damaged workspace", () => {
   expect(result.status).toBe(4);
   expect(result.stderr).toContain(path);
   expect(existsSync(backup)).toBe(false);
+});
+
+it("does not reuse operation numbers after losing the database and running init before restore", () => {
+  const original = new DatabaseSync(path);
+  original.exec("UPDATE sync_state SET client_seq_high_water=17");
+  original.close();
+  save();
+  const later = new DatabaseSync(path);
+  later.exec("UPDATE sync_state SET client_seq_high_water=800");
+  later.close();
+  rmSync(path);
+  // A new local registration can adopt the surviving checkout manifest.
+  const hub = Hub.open();
+  hub.unregister("garden");
+  hub.close();
+  const reinitialized = initWorkspace({ dir: join(root, "garden") });
+  expect(readStoredRepositoryId(reinitialized.store.db)).toBe(id);
+  expect(reinitialized.store.db.prepare("SELECT client_seq_high_water n FROM sync_state").get()?.n).toBe(0);
+  reinitialized.store.db.close();
+  const before = Date.now();
+  restore();
+  const db = new DatabaseSync(path);
+  try {
+    const journal = bindJournal(db, "survivor");
+    seedRepository(db, journal, { repositoryId: id, maxOpBytes: 512 * 1024,
+      survey: { epoch: 2, cutoffSeq: 0, tailCursor: "0", entities: [], pages: 1 } });
+    const next = journal.pending()[0]!;
+    expect(next.clientSeq).toBeGreaterThan(800);
+    expect(next.clientSeq).toBeGreaterThan(before * 1000);
+  } finally { db.close(); }
+});
+
+function useGlobal() {
+  const orchard = initWorkspace({ global: true, slug: "orchard" });
+  path = orchard.dbPath;
+  id = readStoredRepositoryId(orchard.store.db)!;
+  ticket = orchard.store.createIssue({ title: "Plant herbs" }).identifier;
+  orchard.store.db.close();
+}
+
+it.skipIf(process.platform === "win32").each(["checkout", "global", "shadowed global"])(
+  "runs the printed recovery command verbatim for a damaged %s", kind => {
+    const global = kind !== "checkout";
+    if (global) useGlobal();
+    const slug = global ? "orchard" : "garden";
+    const shadowed = kind === "shadowed global";
+    if (shadowed) {
+      const hub = Hub.open();
+      hub.register({ slug: "apple", prefix: "ORCHARD", path: join(root, "elsewhere.db"), kind: "repo" });
+      expect(hub.get(slug)?.slug).toBe("apple");
+      hub.close();
+    }
+    save();
+    writeFileSync(path, "damaged");
+    const error = cli("restore", backup, "--yes");
+    const command = error.stderr.trim().split("Then run ")[1];
+    expect(command, error.stderr).toContain(shadowed ? `--db '${path}' --yes` : `--ws '${slug}' --yes`);
+    rmSync(path);
+    for (const suffix of ["-wal", "-shm", "-journal"]) writeFileSync(path + suffix, "left over");
+    const preview = cli("restore", backup);
+    expect(preview.status, preview.stderr).toBe(2);
+    expect(preview.stdout).toContain("No database to replace");
+    expect(existsSync(path)).toBe(false);
+    const planned = restoreWorkspace(backup, shadowed ? { db: path } : { ws: slug });
+    expect(planned).toMatchObject({ path, current: null, safety: null, adopting: true, preview: true });
+    // Supply the same scratch pin as run(), leaving the shell to parse the
+    // printed command including the space and single quote in the file name.
+    const pin = shadowed ? "" : '--db "$pin"';
+    const result = spawnSync("sh", ["-c", `staple() { "$node" "$entry" "$@" ${pin}; }\n${command}`], {
+      cwd: root, encoding: "utf8", env: { ...process.env, STAPLE_HOME: home,
+        node: process.execPath, entry: process.env.STAPLE_TEST_CLI_BUNDLE, pin: path },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    for (const suffix of ["-wal", "-shm", "-journal"]) expect(existsSync(path + suffix)).toBe(false);
+    const restored = openWorkspace(path).store;
+    expect(restored.getIssue(ticket).title).toBe("Plant herbs");
+    expect(readStoredRepositoryId(restored.db)).toBe(id);
+    restored.db.close();
+    const hub = Hub.openReadOnly();
+    expect(hub.findBySlug(slug)).toMatchObject({ path, kind: global ? "global" : "repo", repositoryId: id });
+    hub.close();
+    if (global) {
+      for (const name of ["AGENTS.md", ".gitignore"]) expect(existsSync(join(dirname(path), name))).toBe(false);
+    }
+  });
+
+it("restores a missing global by slug with its registered prefix and identity even without a manifest", () => {
+  save();
+  useGlobal();
+  rmSync(path);
+  rmSync(join(dirname(path), "orchard"), { recursive: true });
+  const hub = Hub.open();
+  hub.db.prepare("UPDATE workspaces SET prefix='FRU' WHERE slug='orchard'").run();
+  hub.close();
+  const result = restoreWorkspace(backup, { ws: "orchard", yes: true });
+  expect(result.path).toBe(path);
+  const restored = openWorkspace(path).store;
+  expect(restored.prefix).toBe("FRU");
+  expect(restored.slug).toBe("orchard");
+  expect(restored.getIssue(ticket.replace("ORC-", "FRU-")).title).toBe("Plant herbs");
+  expect(readStoredRepositoryId(restored.db)).toBe(id);
+  restored.db.close();
+  expect(readWorkspaceManifest(path)?.repositoryId).toBe(id);
+  expect(readdirSync(join(dirname(path), "orchard"))).toEqual(["repository.json"]);
+  expect(readdirSync(dirname(path)).sort()).toEqual(["orchard", "orchard.db"]);
+});
+
+it("does not recreate an unregistered path or export a missing registered workspace", () => {
+  save();
+  rmSync(path);
+  expect(cli("export", join(root, "empty")).status).toBe(3);
+  path = join(root, "unregistered.db");
+  expect(cli("restore", backup, "--yes").status).toBe(3);
+  expect(existsSync(path)).toBe(false);
+});
+
+it("removes only newly created global identity files and folders after failed publication", () => {
+  useGlobal();
+  save();
+  rmSync(path);
+  const identity = join(dirname(path), "orchard");
+  rmSync(identity, { recursive: true });
+  const result = run(fsHook('fs.linkSync = () => {throw new Error("no space");};'), "backup", "restore", backup, "--yes");
+  expect(result.stderr).toContain("no space");
+  expect(existsSync(path)).toBe(false);
+  expect(existsSync(identity)).toBe(false);
+  const hub = Hub.openReadOnly();
+  expect(hub.findBySlug("orchard")).toMatchObject({ path, repositoryId: id, kind: "global" });
+  hub.close();
+});
+
+it.skipIf(process.platform === "win32")("keeps a linked global home and its per-workspace manifest separate", () => {
+  const alias = join(root, "linked-home");
+  symlinkSync(home, alias, "dir");
+  home = alias;
+  vi.stubEnv("STAPLE_HOME", home);
+  useGlobal();
+  save();
+  rmSync(path);
+  restoreWorkspace(backup, { ws: "orchard", yes: true });
+  expect(readdirSync(dirname(path)).sort()).toEqual(["orchard", "orchard.db"]);
+  const hub = Hub.openReadOnly();
+  expect(hub.findBySlug("orchard")).toMatchObject({ path, repositoryId: id });
+  hub.close();
+  expect(readWorkspaceManifest(path)?.repositoryId).toBe(id);
 });
