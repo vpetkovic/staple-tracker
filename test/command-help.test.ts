@@ -63,7 +63,7 @@ function helpCommands(): string[] {
 describe("every command answers --help and -h", () => {
   it("reads the command list off staple help, groups included", () => {
     const names = helpCommands();
-    for (const name of ["milestone", "kinds", "statuses", "settings", "doc", "hub", "cloud", "budget", "run", "queue", "new", "init", "open", "install"]) {
+    for (const name of ["milestone", "kinds", "statuses", "settings", "doc", "hub", "cloud", "budget", "run", "queue", "new", "init", "open", "install", "plugins"]) {
       expect(names).toContain(name);
     }
   }, 30_000);

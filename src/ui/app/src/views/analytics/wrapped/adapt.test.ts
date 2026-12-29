@@ -229,3 +229,10 @@ describe("the rest of the answer", () => {
     }
   });
 });
+
+it("hides unknown spend even when an older server supplied a numeric return", () => {
+  const roi = answer().roi!;
+  const unknown = { ...roi, measured: { ...roi.measured, spendStatus: "unknown" } };
+  expect(adaptWrapped(answer({ roi: unknown }), HUB).returns).toBeNull();
+  expect(chapterOf("return", { roi: unknown })).toBeUndefined();
+});

@@ -119,6 +119,14 @@ it("separates currencies and price sources, drops overlapping ACP turns and pric
   expect(result.coverage).toMatchObject({ capturedRequests: 5, pricedRequests: 4, unpricedRequests: 1, currencies: ["EUR", "USD"] });
 });
 
+it("does not ask for a model price without token counts", () => {
+  request("empty", start);
+  hub.db.exec("UPDATE usage_requests SET total_tokens = NULL");
+  const priceRequest = vi.fn(() => ({ amount: 1, currency: "USD" }));
+  expect(readAnalyticsUsage(hub.db, window, { priceRequest }).coverage.unpricedRequests).toBe(1);
+  expect(priceRequest).not.toHaveBeenCalled();
+});
+
 it("does not price requests already covered by a winning snapshot", () => {
   request("s", start);
   lifetime("s", 5);
@@ -222,4 +230,14 @@ it("inherits workspaceSlug from an unbound attempt when a request already carrie
   expect(result.groups).toMatchObject([{
     costAccountId: "api", workspaceSlug: "my-repo", costs: [{ amount: 3 }],
   }]);
+});
+
+it("uses the same request price in the invoice month and the requested days", () => {
+  request("s", start, { account: "team" });
+  request("s", late, { account: "team" });
+  const priceRequest = vi.fn(() => ({ amount: 4, currency: "USD" }));
+  const usage = readAnalyticsUsage(hub.db, { ...window, to: "2026-12-07" }, { billingMonths: new Set(["2026-12"]), priceRequest });
+  expect(usage.coverage).toMatchObject({ capturedRequests: 1, pricedRequests: 1 });
+  expect(usage.billingGroups).toHaveLength(2);
+  expect(priceRequest).toHaveBeenCalledTimes(2);
 });

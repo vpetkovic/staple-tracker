@@ -27,8 +27,8 @@ export interface CostApi {
   /** The server's latest answer: provenance and where the model is saved. */
   response: CostModelResponse;
   save: SaveStatus;
-  /** Save one edit (null is "nothing to change"), or a raw write such as a reset or a move. */
-  apply: (change: CostEdit | CostModelWrite | null) => void;
+  /** Save one edit (null is "nothing to change"), or a raw write such as a reset or a move. Resolves false if refused/failed. */
+  apply: (change: CostEdit | CostModelWrite | null) => Promise<boolean> | void;
   /** The server's sentence for a refused edit of `field`, if the latest save was refused there. */
   problem: (field: string) => string | undefined;
   /** The workspaces the model could be saved with. */
@@ -226,4 +226,13 @@ export function ChipField({ label, placeholder, values, onAdd, onRemove, problem
       <FieldProblem problem={problem} />
     </div>
   );
+}
+
+/** Reconciliation needs cents even when the headline rounds to whole units. */
+export function billingMoney(value: number, sign: string) {
+  return (value < 0 ? "−" : "") + sign + Math.abs(value).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+export function Evidence({ children }: { children: ReactNode }) {
+  return <span className="inline-flex rounded-full border bg-card px-2 py-0.5 text-caption font-medium text-text-secondary">{children}</span>;
 }

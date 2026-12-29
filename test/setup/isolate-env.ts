@@ -29,6 +29,10 @@ if (bundles) {
   process.env.STAPLE_TEST_MCP_BUNDLE = bundles.mcp;
   process.env.STAPLE_TEST_MIGRATE_BUNDLE = bundles.migrateChild;
   process.env.STAPLE_TEST_PACKAGE_ENTRY_BUNDLE = bundles.packageEntry;
-  process.env.STAPLE_TEST_CHROMIUM_AVAILABLE = bundles.chromiumAvailable ? "1" : "0";
+  if (bundles.chromiumAvailable !== undefined) {
+    process.env.STAPLE_TEST_CHROMIUM_AVAILABLE = bundles.chromiumAvailable ? "1" : "0";
+  } else {
+    delete process.env.STAPLE_TEST_CHROMIUM_AVAILABLE;
+  }
   if (!process.env.NODE_COMPILE_CACHE) process.env.NODE_COMPILE_CACHE = bundles.compileCache;
 }

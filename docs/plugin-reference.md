@@ -124,7 +124,11 @@ Use variable names matching `[A-Za-z_][A-Za-z0-9_]*`. The host refuses
 `PATH` and prefixes `STAPLE_`, `NODE_`, `LD_` and `DYLD_` regardless of case.
 It also rejects common token prefixes and long opaque alphanumeric strings.
 Never put a secret value in a manifest, input, state, log or error. The host
-passes only necessary runtime variables and explicitly configured credentials.
+passes the system path, home, locale, time zone, temporary directory, Windows
+runtime essentials and explicitly configured credential variables. Use dedicated
+variables for your plugin. Agent sockets and GitHub tokens are reserved. Proxy
+URLs can contain passwords, so Staple does not inherit them. It also leaves out
+custom certificate settings to keep trust configuration local to the host.
 
 ## JSON-RPC 2.0 over stdio
 
@@ -136,6 +140,13 @@ with either `result` or `error`. Use a null ID only for errors without a
 known request. The caller correlates the response with the pending method.
 See the [message schema](../examples/plugins/protocol/messages.schema.json)
 and [wire examples](../examples/plugins/protocol/fixtures/messages.json).
+
+Exit promptly on stdin EOF, even during a request. Shut down any children
+you started. A host killed abruptly may have no chance to send `shutdown`.
+On normal disposal, answer `shutdown` and exit within five seconds. Staple
+can end an idle session and start a new one for the next request. Write
+diagnostics to stderr. The host redacts configured credential values and keeps
+the latest log and one previous file, each up to 1 MiB, under `plugins/logs/`.
 
 ### Host to plugin
 
@@ -258,7 +269,7 @@ control characters. The [Staple error](errors.md) mappings are as follows.
 |---|---|
 | `invalid_request`, `invalid_params`, `invalid_result` | `validation` |
 | `unsupported_version`, `method_not_found` | `protocol_unsupported` |
-| `grant_denied`, `invocation_expired`, `forbidden` | `forbidden` |
+| `method_not_available`, `grant_denied`, `invocation_expired`, `forbidden` | `forbidden` |
 | `timeout`, `cancelled`, `internal_error`, `unavailable` | `unavailable` |
 | `not_found`, `conflict`, `revision_conflict`, `payload_too_large`, `auth`, `cursor_invalid`, `rate_limited`, `offline` | Same string |
 

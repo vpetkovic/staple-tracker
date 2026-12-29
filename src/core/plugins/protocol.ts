@@ -18,7 +18,7 @@ export type RpcMethod = PluginMethod | Capability;
 
 export const pluginErrorCodes = {
   invalid_request: "validation", invalid_params: "validation", invalid_result: "validation",
-  unsupported_version: "protocol_unsupported", method_not_found: "protocol_unsupported",
+  unsupported_version: "protocol_unsupported", method_not_found: "protocol_unsupported", method_not_available: "forbidden",
   grant_denied: "forbidden", invocation_expired: "forbidden", forbidden: "forbidden",
   not_found: "not_found", conflict: "conflict", revision_conflict: "revision_conflict",
   payload_too_large: "payload_too_large", auth: "auth", cursor_invalid: "cursor_invalid",

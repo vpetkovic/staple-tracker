@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { CostModelValue } from "@/lib/analytics-api";
 import { readCostModel } from "../../../../../core/analytics/home.ts";
 import { costModelPartProblem } from "../../../../../core/analytics/cost-model.ts";
-import { agentWords, costEdits, moveHome, refusalSentence, resetProfiles, withHome, type CostEdit } from "./cost-edits";
+import { agentWords, costEdits, linkBill, moveHome, refusalSentence, resetProfiles, withHome, type CostEdit } from "./cost-edits";
 
 const read = (): CostModelValue => readCostModel([], null, "/nonexistent-staple-home").model;
 const SOLO_ASSUMED = [
@@ -239,4 +239,23 @@ describe("several chips typed at once", () => {
     ]);
     expect(costEdits.chipsAdd(model, "design-engineer", "label", ["ci"])).toBeNull();
   });
+});
+
+it("keeps a billing identity across profiles and end dates without assigning it to overlapping bills", () => {
+  const solo = valid(costEdits.entry(read(), "ai-plan", { accountIds: ["stable"] })).next;
+  const company = valid(costEdits.scenario(solo, "company")).next;
+  const api = valid(costEdits.entryAdd(company, null, "api", "bill", "2026-09")).next;
+  const link = linkBill(api, api.company.entries[0]!, "stable");
+  expect(link.costAccountId).toBe("stable");
+  const linked = valid(link.edit).next;
+  expect(linked.company.entries[0]).toMatchObject({ costSource: "automatic", accountIds: ["stable"] });
+  expect(linkBill(linked, linked.company.entries[0]!, null)).toEqual({ costAccountId: "stable", edit: null });
+  const both = valid(costEdits.entryAdd(linked, null, "api", "second", "2026-10")).next;
+  const fresh = linkBill(both, both.company.entries[1]!, "stable");
+  expect(fresh.costAccountId).not.toBe("stable");
+  valid(fresh.edit);
+  const ended = valid(costEdits.entry(both, "bill", { to: "2026-09" })).next;
+  const next = linkBill(ended, ended.company.entries[1]!, "stable");
+  expect(next.costAccountId).toBe("stable");
+  valid(next.edit);
 });

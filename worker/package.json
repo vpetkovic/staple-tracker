@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "typecheck": "wrangler types >/dev/null && tsc --noEmit",
+    "typecheck": "node ./scripts/typecheck.mjs",
     "dev": "wrangler dev --local --persist-to ./.wrangler/state",
     "migrate:local": "wrangler d1 migrations apply staple-sync-dev --local",
     "lint:logs": "node ./scripts/lint-logs.mjs",
