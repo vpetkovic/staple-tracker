@@ -28,6 +28,7 @@ import { discoverPullRequests, DISCOVERY_ACTOR, type DiscoveryReport } from "./p
 export const INTEGRATION_READ_ACTIONS = ["connections","health","containers","search","resolve","list","preview","counts","mapping","organizations"] as const;
 export const INTEGRATION_WRITE_ACTIONS = ["link","create","unlink","refresh","stack","share","map","unmap","discover"] as const;
 export const INTEGRATION_CONFIG_ACTIONS = ["configure","remove"] as const;
+const MAX_SEARCH_CURSOR = 8192;
 export const integrationCommandSchema = z.object({
   action:z.enum([...INTEGRATION_READ_ACTIONS,...INTEGRATION_WRITE_ACTIONS,...INTEGRATION_CONFIG_ACTIONS]),
   providerId:z.union([z.enum(["github","linear","azure_devops","clickup","monday","jira"]),
@@ -36,7 +37,7 @@ export const integrationCommandSchema = z.object({
   organization:z.string().max(64).optional(),scopeId:z.string().max(128).optional(),credentialEnv:z.string().max(128).optional(),key:z.string().max(128).optional(),
   connectionId:z.string().max(80).optional(),host:z.string().max(255).optional(),account:z.string().max(128).optional(),email:z.string().max(254).optional(),
   url:z.string().max(8192).optional(),resourceId:z.string().max(128).optional(),ref:z.string().max(512).optional(),
-  text:z.string().max(2048).optional(),kind:z.enum(["issue","pull_request"]).optional(),containerId:z.string().max(512).optional(),cursor:z.string().max(8192).optional(),
+  text:z.string().max(2048).optional(),kind:z.enum(["issue","pull_request"]).optional(),containerId:z.string().max(512).optional(),cursor:z.string().max(MAX_SEARCH_CURSOR).optional(),
   confirmed:z.boolean().optional(),force:z.boolean().optional(),allWorkspaces:z.boolean().optional(),containerKind:z.enum(["repository","team","project","space","list","board"]).optional(),
   targetKey:z.string().max(300).optional(),containerKey:z.string().max(300).optional(),additionalWork:z.boolean().optional(),requestKey:z.string().max(512).optional(),title:z.string().max(8192).optional(),
   parentResourceId:z.string().max(128).nullable().optional(),position:z.number().int().nonnegative().safe().optional(),enabled:z.boolean().optional(),actor:z.string().max(512).optional(),
@@ -192,13 +193,13 @@ export class IntegrationOperations {
   }
   private scope(c:IntegrationCommand):SearchScope {
     return resolveScope({slug:this.store.slug,store:this.store},this.workspaces(),c.allWorkspaces===true,this.connections.list(),this.names,
-      c.action==="discover" ? undefined : this.plugins.connections.list().connections);
+      c.action==="discover" ? undefined : this.plugins.forMapping(c.connectionId));
   }
   private connection(id:string) {
     return id.startsWith("plugin.") ? this.plugins.connections.resolve(id) : this.connections.resolve(id);
   }
   private mapped() {
-    return {workspace:this.store.slug, targets:mappedTargets(this.store,this.connections.list(),this.names,this.plugins.connections.list().connections)};
+    return {workspace:this.store.slug, targets:mappedTargets(this.store,this.connections.list(),this.names,this.plugins.forMapping())};
   }
   reader(connectionId:string):IntegrationReader {
     const config=this.connection(connectionId);
@@ -253,12 +254,15 @@ export class IntegrationOperations {
     // Several Azure DevOps organizations share one host; a pasted address names its own.
     const choices=this.connections.list().filter(x=>x.host===host && (!providerId || x.providerId===providerId) && (x.providerId==="github" || !scopeId || x.scopeId===scopeId)
       && (x.providerId!=="azure_devops" || !href || servesUrl(x,href)));
-    if (!choices.length || c.providerId?.includes("/")) {
-      const requested=providerId ?? c.providerId;
-      const plugins=this.plugins.connections.list().connections.filter(x=>x.host===host && (!requested || x.providerId===requested) && (!scopeId || x.scopeId===scopeId));
+    if (!choices.length) {
+      const plugins=this.plugins.connections.list().connections.filter(x=>x.host===host && (!providerId || x.providerId===providerId) && (!scopeId || x.scopeId===scopeId));
       if (plugins.length===1) return plugins[0]!.id;
-      if (plugins.length>1) throw new StapleError("unavailable","Choose which plugin connection to use.");
-      if (requested?.includes("/")) throw new StapleError("unavailable","Connect this provider. Run staple integrations connections.");
+      if (plugins.length>1) {
+        const available=plugins.filter(p=>this.plugins.status(p).available);
+        if (available.length===1) return available[0]!.id;
+        throw new StapleError("unavailable","Choose which plugin connection to use. Run staple integrations connections.");
+      }
+      if (providerId?.includes("/")) throw new StapleError("unavailable","Connect this provider. Run staple integrations connections.");
     }
     if (!choices.length && href && (isServices(host) || isWorkItemUrl(href))) {
       const place=placeNameOf(href) ?? host;
@@ -306,9 +310,13 @@ export class IntegrationOperations {
     try { parsed=new URL(explicitPlugin ? url : canonicalAzureDevOpsUrl(url) ?? url); } catch { throw new StapleError("validation","Use an exact HTTPS issue or PR URL"); }
     if (parsed.protocol!=="https:" || parsed.username || parsed.password) throw new StapleError("validation","Use an HTTPS source URL without credentials");
     parsed.hash="";
-    const cached=c.providerId
-      ? this.store.db.prepare("SELECT id FROM external_resources WHERE url=? AND provider_id=? LIMIT 2").all(parsed.href,c.providerId) as Array<{id:string}>
-      : this.store.db.prepare("SELECT id FROM external_resources WHERE url=? LIMIT 2").all(parsed.href) as Array<{id:string}>;
+    // A cached plugin URL cannot implicitly select that plugin on a host
+    // served by a built-in. Explicit requests and offline caches still work.
+    const preferBuiltin=!c.providerId && !c.connectionId && this.options.liveReadsAvailable!==false &&
+      this.connections.list().some(x=>x.host===parsed.host && (x.providerId!=="azure_devops" || servesUrl(x,parsed.href)));
+    const cached=this.store.db.prepare(`SELECT id FROM external_resources WHERE url=?
+      AND (? IS NULL OR provider_id=?) AND (?=0 OR instr(provider_id,'/')=0) LIMIT 2`)
+      .all(parsed.href,c.providerId ?? null,c.providerId ?? null,Number(preferBuiltin)) as Array<{id:string}>;
     // A pasted cached URL remains usable without a machine connection.
     if(cached.length>1 && !c.connectionId) throw new StapleError("conflict","Several scoped resources use this URL. Choose a resource or connection explicitly.");
     if (cached.length===1 && !c.connectionId) return storedSource(this.store.externalLinks().resource(cached[0]!.id));
@@ -434,7 +442,7 @@ export class IntegrationOperations {
       case "containers": return this.containers(c);
       case "mapping": {
         const connections=this.connections.list();
-        const plugins=this.plugins.connections.list().connections;
+        const plugins=this.plugins.forMapping();
         if (c.allWorkspaces) {
           const listed=this.workspaces().map(w=>({workspace:w.slug,targets:mappedTargets(w.store,connections,this.names,plugins)}));
           // Each target is named once, however many workspaces map it.
@@ -549,7 +557,7 @@ export class IntegrationOperations {
   private async searchTargets(c:IntegrationCommand,scope:SearchScope,kind:"issue"|"pull_request",text:string) {
     const selected=c.connectionId ? this.connection(c.connectionId) : null;
     const narrowed=scope.targets.filter(t=>(kind==="issue" || t.providerId==="github")
-      && (!c.providerId || t.providerId===c.providerId)
+      && (!c.providerId?.includes("/") || t.providerId===c.providerId)
       && (!c.containerKey || t.key===c.containerKey) && (!c.containerId || t.containerId===c.containerId)
       && (!c.connectionId || t.connectionId===selected?.id));
     if ((c.containerKey || c.containerId) && !narrowed.length) throw new StapleError("validation","That source is not in this search's scope");
@@ -558,10 +566,10 @@ export class IntegrationOperations {
     const pending=narrowed.filter(t=>!parts || parts[t.key]);
     const remote:Array<ReturnType<IntegrationOperations["decorate"]>&{targetKey:string}>=[];
     const next:Record<string,string>={};
-    const failures:Array<{connectionId:string|null;targetKeys:string[];state:ConnectionState;message:string;action:string|null}>=[];
-    const fail=(connectionId:string|null,key:string,state:ConnectionState,message:string,action:string|null)=>{
+    const failures:Array<{connectionId:string|null;targetKeys:string[];state:ConnectionState;message:string;action:string|null;retryAfterSeconds?:number}>=[];
+    const fail=(connectionId:string|null,key:string,state:ConnectionState,message:string,action:string|null,retryAfterSeconds?:number|null)=>{
       const seen=failures.find(f=>f.connectionId===connectionId && f.state===state);
-      if (seen) seen.targetKeys.push(key); else failures.push({connectionId,targetKeys:[key],state,message,action});
+      if (seen) seen.targetKeys.push(key); else failures.push({connectionId,targetKeys:[key],state,message,action,...(retryAfterSeconds ? {retryAfterSeconds} : {})});
     };
     const readers=new Map<string,IntegrationReader>();
     const pages=await mapBounded(pending,4,async target=>{
@@ -584,14 +592,26 @@ export class IntegrationOperations {
         const health=snapshot(connection,healthFromError(error),new Date());
         if (isConnectionFailure(error)) this.caches.health.record(this.healthKey(connection),health);
         fail(connection.id,target.key,health.state,health.message ?? error.message,
-          typeof error.detail?.action==="string" ? error.detail.action : health.action);
+          typeof error.detail?.action==="string" ? error.detail.action : health.action,
+          "pluginId" in connection ? health.retryAfterSeconds : undefined);
         return null;
       }
     });
     for (const result of pages) {
       if (!result) continue;
       for (const item of result.page.items) remote.push({...this.decorate(item),targetKey:result.target.key});
-      if (result.page.nextCursor) next[result.target.key]=result.page.nextCursor;
+      if (result.page.nextCursor && !result.target.providerId.includes("/")) next[result.target.key]=result.page.nextCursor;
+    }
+    // A provider cursor can fit its wire limit but overflow the shared command
+    // once encoded with other targets. Keep every usable page and continuation.
+    for (const result of pages) {
+      if (!result?.page.nextCursor || !result.target.providerId.includes("/")) continue;
+      const { key, connectionId }=result.target;
+      next[key]=result.page.nextCursor;
+      if (encodeCursor(binding,next).length>MAX_SEARCH_CURSOR) {
+        delete next[key];
+        fail(connectionId,key,"unavailable","The combined search cursor is too large.","Search this source separately.");
+      }
     }
     return {remote,nextCursor:Object.keys(next).length ? encodeCursor(binding,next) : null,failures};
   }

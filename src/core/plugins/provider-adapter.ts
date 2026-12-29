@@ -39,7 +39,7 @@ function availability(pluginId: string, home: string): Availability {
 }
 
 function unavailable(id: string, reason: string, command = "staple plugins info " + id) {
-  return new StapleError("unavailable", reason + " Run " + command + ".", { action: command });
+  return new StapleError("unavailable", reason.includes(command) ? reason : reason + " Run " + command + ".", { action: command });
 }
 
 function contribution(plugin: InstalledPlugin, key: string) {
@@ -107,6 +107,15 @@ export class PluginProviders {
     }
     const pluginConnections = connections.map(c => ({ ...c, ...this.status(c) }));
     return { pluginProviders, pluginConnections, pluginProblems: problems };
+  }
+
+  // A synced mapping names a tenant, never a machine-local credential. Prefer
+  // the requested binding, then an available one, retaining unavailable targets.
+  forMapping(selected?: string) {
+    const { connections } = this.connections.list();
+    if (connections.length < 2) return connections;
+    const rank = (c: PluginProviderConnection) => c.id === selected ? 0 : this.status(c).available ? 1 : 2;
+    return connections.map(c => ({ c, rank: rank(c) })).sort((a, b) => a.rank - b.rank).map(entry => entry.c);
   }
 
   status(c: PluginProviderConnection): Availability {
@@ -190,7 +199,16 @@ export class PluginProviders {
     if (session.digest !== plugin.active.digest) throw unavailable(pluginId, "The plugin changed. Try again.");
     const request = async <M extends Method>(method: M, input: RpcParams<M>, options?: ProviderReadOptions): Promise<RpcResult<M>> => {
       const { secrets } = pluginEnvironment(pluginId, envNames);
-      const result = await pool(this.home).request(session, method, input, { signal: options?.signal });
+      let result: RpcResult<M>;
+      try {
+        result = await pool(this.home).request(session, method, input, { signal: options?.signal });
+      } catch (error) {
+        if (error instanceof StapleError && error.code === "unavailable" && !error.message.includes("staple plugins")) {
+          const action = "staple plugins info " + pluginId;
+          throw new StapleError(error.code, error.message + " Run " + action + ".", { ...error.detail, action });
+        }
+        throw error;
+      }
       if (includesCredential(result, secrets)) throw unavailable(pluginId, "The plugin returned a credential. Check the provider.");
       return result;
     };

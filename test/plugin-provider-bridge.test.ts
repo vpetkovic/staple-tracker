@@ -218,13 +218,18 @@ it("prefers a built-in on a shared host and keeps its search results through plu
   await map(connectionId);
   expect(await command("resolve", { url })).toMatchObject({ title: "Built-in" });
   expect(await command("resolve", { connectionId, url })).toMatchObject({ title: "Card 42" });
+  const task = a.store.createIssue({ title: "Local" });
+  await command("link", { ref: task.id, connectionId, url, confirmed: true });
+  expect(await command("resolve", { providerId, url })).toMatchObject({ title: "Card 42" });
+  expect(await command("resolve", { url })).toMatchObject({ title: "Built-in" });
   const before = calls();
   expect(await command("search", { kind: "pull_request" })).toMatchObject({ remote: [] });
   await command("discover");
   expect(calls()).toEqual(before);
-  expect(await command("search", { text: "limit" })).toMatchObject({ remote: [{ item }], failures: [{ connectionId, state: "rate_limited" }] });
+  expect(await command("search", { text: "limit" })).toMatchObject({ remote: [{ item }], failures: [{ connectionId, state: "rate_limited", retryAfterSeconds: 17 }] });
   expect(await command("health", { connectionId })).toMatchObject({ health: [{ state: "rate_limited", retryAfterSeconds: 17 }] });
   expect(await command("search", { text: "crash" })).toMatchObject({ remote: [{ item }], failures: [{ connectionId, state: "unavailable" }] });
+  await expect(command("containers", { connectionId })).rejects.toThrow("staple plugins");
   expect(await command("unmap", { targetKey: "github.com/1" })).toMatchObject({ targets: [{ providerId }] });
 });
 
@@ -266,4 +271,63 @@ it("uses repeated CLI fields, shuts down and accepts the same provider through M
     expect(read.structuredContent).toMatchObject({ result: { remote: [{ item: { ref: { providerId } } }] } });
     expect(JSON.stringify([configured, mapped, read]).includes(secret)).toBe(false);
   } finally { await mcp.close(); }
+});
+
+it("uses the chosen binding or a healthy sibling for the same mapped tenant", async () => {
+  vi.stubEnv("SECOND_CREDENTIAL", randomUUID());
+  await configure();
+  await configure({ token: "SECOND_CREDENTIAL" });
+  const [first, second] = new PluginProviderConnections(home).list().connections;
+  await map(first!.id);
+  expect(await command("search", { connectionId: second!.id })).toMatchObject({ remote: [{ item: { key: "first" } }] });
+  vi.stubEnv(String(first!.config.token), undefined);
+  expect(await command("search")).toMatchObject({ remote: [{ item: { key: "first" } }], failures: [] });
+  expect(await command("search", { connectionId: first!.id })).toMatchObject({ remote: [], failures: [{ connectionId: first!.id, state: "unauthenticated" }] });
+  expect(await command("resolve", { url: "https://cards.example/one/42" })).toMatchObject({ title: "Card 42" });
+});
+
+it("bounds the combined search cursor while retaining results and usable continuations", async () => {
+  const { id: connectionId } = await configure();
+  await map(connectionId);
+  const skipped = (await map(connectionId, "two")).targets[1]!;
+  const page = await command("search", { text: "big" }) as { nextCursor: string };
+  expect(page.nextCursor.length).toBeLessThanOrEqual(8192);
+  expect(page).toMatchObject({ remote: [{}, {}], failures: [{ connectionId, targetKeys: [skipped.key] }] });
+});
+
+it("uses manifest-only listings and avoids launching on incompatible or cached-only reads", async () => {
+  const { id: connectionId } = await configure();
+  await map(connectionId);
+  await disposeProviderPool(home);
+  const before = calls();
+  const offline = new IntegrationOperations(a.store, { home, liveReadsAvailable: false });
+  expect(await command("search", {}, offline)).toMatchObject({ remote: [], execution: "cached_only" });
+  await expect(command("configure", { providerId, config }, offline)).rejects.toMatchObject({ code: "unavailable" });
+  expect(await command("mapping", {}, service())).toMatchObject({ targets: [{ connectionId }] });
+  const root = join(home, "plugins", "artifacts", id);
+  const artifact = join(root, readdirSync(root)[0]!);
+  writeFileSync(join(artifact, "main.mjs"), "process.exit(1)");
+  expect(await command("connections")).toMatchObject({ pluginConnections: [{ available: true }] });
+  await expect(command("containers", { connectionId })).rejects.toThrow("files changed");
+  writeFileSync(join(artifact, "staple-plugin.json"), JSON.stringify({ ...manifest,
+    runtime: { type: "node", minVersion: "999.0.0" } }));
+  const action = "staple plugins info " + id;
+  expect(await command("connections")).toMatchObject({ pluginProviders: [{ available: false, command: action }] });
+  expect(await command("health")).toMatchObject({ health: [{ state: "unavailable", action, message: expect.stringContaining("999.0.0") }] });
+  expect(await command("search")).toMatchObject({ remote: [], failures: [{ connectionId, action }] });
+  expect(calls()).toEqual(before);
+});
+
+it("respects declared support without calling unavailable plugin methods", async () => {
+  await removePlugin(id, { home, confirm });
+  const provider = { ...manifest.contributes.providers[0], supports: { search: false, resolve: false } };
+  writeFileSync(join(src, "staple-plugin.json"), JSON.stringify({ ...manifest, contributes: { providers: [provider] } }));
+  await install();
+  await enable();
+  const { id: connectionId } = await configure();
+  await map(connectionId);
+  const before = calls();
+  expect(await command("search")).toMatchObject({ remote: [], failures: [{ connectionId }] });
+  await expect(command("resolve", { connectionId, key: "42", containerId: "one" })).rejects.toMatchObject({ code: "protocol_unsupported" });
+  expect(calls()).toEqual(before);
 });
