@@ -1,6 +1,6 @@
 ---
 title: Analytics
-description: See what agent work delivered and what it cost, across every workspace on this computer, and work out the return on your AI spend.
+description: See what agent work delivered and what it cost, across every workspace on this computer, and work out the return on AI spend and directing time.
 ---
 
 # Analytics
@@ -36,7 +36,7 @@ page.
 Five figures lead. The first four show their change against the period before:
 
 
-![The Analytics Overview: five figures across the top (agent capacity, features shipped, time to done, agent reliability, return on AI spend), then tickets closed per day by workspace and the kinds of work](../site/static/img/screens/analytics-overview-light.webp)
+![The Analytics Overview: five figures across the top (agent capacity, features shipped, time to done, agent reliability, return on total cost), then tickets closed per day by workspace and the kinds of work](../site/static/img/screens/analytics-overview-light.webp)
 
 | Figure | Means |
 | --- | --- |
@@ -44,7 +44,7 @@ Five figures lead. The first four show their change against the period before:
 | **Features shipped** | Epics that closed, with the tickets closed. |
 | **Time to done** | The typical time from an agent claiming a ticket to it being done. |
 | **Agent reliability** | The share of finished attempts that did the job. |
-| **Return on AI spend** | The return as a range. It opens the *Return* lens. |
+| **Return on total cost** | Hiring value divided by AI spend plus directing time. Open *Return* for the two scenarios. |
 
 Under them, four topics. The topic tabs stay at the top while you scroll.
 
@@ -72,27 +72,31 @@ The Return lens compares two costs for the same work.
 - **With AI:** what you paid for AI, plus the time of the person directing the
   agents.
 
-The figure at the top is the **return on total cost**: the first divided by the
-second. A scale beside it marks break-even at 1×; left of it, the work cost more
-than it returned.
+**Return on total cost** divides hiring value by AI spend plus the cost of
+directing the agents. At 1× the two costs are equal. **ROI percentage** is the
+difference between hiring value and total cost, divided by total cost and
+multiplied by 100. **Return on AI spend** divides hiring value by the AI bills
+alone. Each ratio needs a positive denominator. Cost per ticket uses all
+completed tickets, including those without estimates.
 
+![The Return lens with the break-even scale and role breakdown](../site/static/img/screens/analytics-return-light.webp)
 
-![The Return lens: the return on total cost as a range beside a scale with break-even marked, five figures, and the start of the role-by-role table](../site/static/img/screens/analytics-return-light.webp)
+Return leads with **completed-ticket estimates**. It prices estimated hours at
+each role’s rate and shows how many completed tickets contributed. A parent’s
+estimate is excluded when a descendant carries an estimate. Staple estimates
+are planning figures and give no guarantee of how long a human would take.
 
-The return is a range, because the hours of work are counted two ways and never
-mixed:
+The separate **agent-time equivalent** prices recorded sessions at the same
+role rates. It includes retries, failed attempts and unfinished work, so it can
+exceed the value of delivered work. It leads when no completed tickets have
+estimates.
 
-| Count | Is | Reads as |
-| --- | --- | --- |
-| **Agent time** | What the agents' sessions recorded. | The floor. Agents are fast and run in parallel, so a person would have needed longer. |
-| **Estimates** | The estimates on the finished tickets. | Closer to what a person would need, but only tickets that carry an estimate count. |
-
-**Role by role** lists the people the work would have needed. staple reads the
-roles from the tickets in the workspace and period on screen, so a workspace that
-did no documentation has no Technical Writer and pays nothing for one. Each role
-shows its two counts, what hiring would cost by each, and the AI you assigned to
-it. Your directing time and any AI shared by the whole team are their own rows,
-and the rows add up to the total.
+**Role by role** shows hiring value and assigned bills. An idle role adds no
+hiring value. Its paid seats still count in full in the hub’s AI spend.
+Workspace shares follow each role’s agent hours, or its completed tickets when
+it has no hours. Shared bills and directing time use the same rule across all
+roles. Bills without activity to allocate them stay on the hub. For the same
+dates, workspace AI costs plus this unallocated amount equal hub AI spend.
 
 Open a role for its page: the four figures with where each comes from, the
 tickets it caught with why (the 200 with the most agent time when there are
@@ -130,9 +134,24 @@ There are two profiles, and each keeps its own figures:
 | **Just me** | One person directing agents and paying for their own AI. Your time is counted at what it would earn elsewhere. | *Your AI plans*: each plan, its price a month and how many of it you have. One person's plans serve every role, so they are counted once. |
 | **A company** | A company that pays an employee to direct the agents and buys AI for the people in each role. | *The team*: for each role, what the person costs an hour and the seats of a plan or the API bill the company pays for that role. |
 
-In both you set the directing person's hourly rate and hours a day, and what each
-role costs an hour. A figure nobody has changed yet wears an **assumed** mark, and
-the page counts them, so a default is never read as your own number.
+For each profile, set the hourly rates for directing and hiring. Directing
+time defaults to hours per active day multiplied by the days agents ran across
+the hub. Enter **Actual hours** for the month in which the selected period
+ends to replace that month’s calculation. Enter the whole month’s hours,
+including active review time and excluding time waiting for approval.
+Zero is a valid override. Clear the field to resume the daily estimate.
+Partial months use the fraction of calendar days selected.
+
+A new expense starts in the last month of the selected period. **From** and
+**To** are inclusive months. Leave **To** blank for an ongoing bill, or set
+both to the same month for a one-off charge. Staple prorates each monthly
+amount by calendar day and multiplies subscriptions by their seat count.
+
+The **Just me** profile suggests a $200 subscription. Accept the price,
+customize it or remove it. An empty profile has unknown AI spend until you
+confirm a free setup. Adding an expense clears that confirmation. Return
+withholds a verdict while spend is unknown or assumed. Existing saved
+profiles retain their amounts and dates.
 
 An **API bill** is the monthly figure on your provider's invoice. The tokens and cost
 on the [Usage](budget-and-estimates.md#7-see-what-agents-used) page cover this
@@ -208,8 +227,8 @@ less than zero, and the widget says how many were affected.
   each row says how many that is.
 - **Roles are a reading, not a record.** They come from the rule you can see and
   change.
-- **Your time is your figure.** staple does not record a person's hours: directing
-  time is the days agents ran, times the hours a day you enter.
+- **Your time is your figure.** Directing hours come from your monthly
+  entries or the daily estimate for months without one.
 - **AI spend is what you enter.** staple reads no invoices, and this page prices no tokens.
 - **The model is often not logged.** Work is grouped by the model each session
   reported. A session that reported only its tool is shown under the tool

@@ -74,6 +74,17 @@ describe("on one machine", () => {
     expect(readCostModel(candidates, null, home).home.suggested).toBe("alpha");
   });
 
+  it("preserves a legacy profile while the other profile saves actual hours and free spend", () => {
+    const solo = { ...company(), entries: SPEND(112) };
+    const options = { scopeSlug: null, actor: "ui", now: at(1), home };
+    const before = writeCostModel(candidates, { home: "alpha", solo }, options).response.model.solo;
+    const actual = { ...company(), director: { ...company().director, monthlyHours: { "2026-09": 0 } }, spendConfirmedFree: true };
+    writeCostModel(candidates, { company: actual }, { ...options, now: at(2) });
+    const after = readCostModel(candidates, null, home).model;
+    expect(after.solo).toEqual(before);
+    expect(after.company).toMatchObject({ director: actual.director, spendConfirmedFree: true, savedAt: at(2) });
+  });
+
   it("refuses a first save that names no home, then saves where it is told and stamps savedAt", () => {
     expect(refusal(() => writeCostModel(candidates, { roles: ROLES }, { scopeSlug: null, actor: "ui", now: at(0), home })).message).toMatch(/name the workspace/);
     const { response, written } = writeCostModel(candidates, { home: "beta", roles: ROLES, scenario: SCENARIO, company: company() }, { scopeSlug: null, actor: "ui", now: at(1), home });

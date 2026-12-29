@@ -146,6 +146,7 @@ describe("the cost model over HTTP", () => {
     expect(before.body.model.solo.assumed).toEqual(expect.arrayContaining(["roles.software-engineer.hourlyRate", "director.hourlyRate"]));
     expect(before.body.model.solo.entries).toEqual([{ id: "ai-plan", label: "AI subscription", kind: "subscription", monthlyAmount: 200, quantity: 1, roleId: null, from: "2000-01", to: null }]);
     expect(before.body.model.company.entries).toEqual([]);
+    expect((await http(`/api/analytics/roi?${QUERY}`)).body.measured.spendStatus).toBe("assumed");
 
     const foreign = await fetch(`${origin}/api/analytics/cost-model`, {
       method: "POST",
@@ -192,6 +193,14 @@ describe("the cost model over HTTP", () => {
     expect(roi.body.measured.sharedAiCost).toBeCloseTo(70 * (2 / 3));
     expect(roi.body.measured.sharedAiEntries).toEqual([{ id: "plan", label: "Plan", kind: "subscription", monthlyAmount: 300, quantity: 1, cost: expect.closeTo(70 * (2 / 3), 6) }]);
     expect(roi.body.measured.aiCost).toBeCloseTo(70 * (2 / 3));
+    for (const lens of [roi.body.measured, roi.body.planned]) {
+      expect(lens.spendStatus).toBe("confirmed");
+      expect(lens.returnOnTotalCost).toBeCloseTo(lens.value / lens.totalCost);
+      expect(lens.returnOnAiSpend).toBeCloseTo(lens.value / lens.aiCost);
+      expect(lens.roiPercent).toBeCloseTo(100 * (lens.value - lens.totalCost) / lens.totalCost);
+      expect(lens.costPerItem).toBeCloseTo(lens.totalCost / 2);
+      expect(lens.aiCostPerItem).toBeCloseTo(lens.aiCost / 2);
+    }
     expect(roi.body.measured.director).toMatchObject({ hours: 8 * (2 / 3), hourlyRate: 100 });
     expect(roi.body.caveats.map((caveat: { code: string }) => caveat.code)).toContain("home_not_synced");
     expect(roi.body.caveats.map((caveat: { code: string }) => caveat.code)).not.toContain("no_ai_spend");
@@ -208,6 +217,12 @@ describe("the cost model over HTTP", () => {
     expect(company.body.measured.aiCost).toBe(0);
     expect(company.body.measured.byRole[0]).toMatchObject({ hourlyRate: 100 });
     expect(company.body.caveats).toContainEqual({ code: "no_ai_spend", count: 1, of: null });
+    expect(company.body.planned.spendStatus).toBe("unknown");
+    const free = { ...SOLO, entries: [], spendConfirmedFree: true, director: { ...SOLO.director, monthlyHours: { "2026-09": 0 } } };
+    expect((await http("/api/analytics/cost-model", { company: free })).status).toBe(200);
+    const confirmed = (await http(`/api/analytics/roi?${QUERY}`)).body;
+    expect(confirmed.planned).toMatchObject({ spendStatus: "confirmed", totalCost: 0, returnOnAiSpend: null, roiPercent: null });
+    expect(confirmed.caveats).not.toContainEqual(expect.objectContaining({ code: "no_ai_spend" }));
     // Back to the solo profile, as it was.
     await http(`/api/analytics/cost-model`, { scenario: { mode: "solo", currency: "USD" }, solo: SOLO });
 

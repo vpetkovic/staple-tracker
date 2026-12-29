@@ -95,14 +95,13 @@ export function RolePageView({ role, view, cost, tickets, onBack, onSetup, onOpe
   const money = (value: number) => formatMoney(value, view.sign);
   const model = cost.model;
   const title = model.roles.roles.find((item) => item.id === role.roleId)?.title ?? role.title;
-  const high = view.planned;
+  const estimated = role.estimatedTickets > 0;
   const without = role.tickets - role.estimatedTickets;
-  const toHire = [role.measuredValue, ...(high ? [role.plannedValue] : [])].sort((a, b) => a - b);
-  const hire = toHire.length > 1 && toHire[0] !== toHire[1] ? [money(toHire[0] ?? 0), money(toHire[1] ?? 0)] : [money(toHire[0] ?? 0)];
+  const hire = money(estimated ? role.plannedValue : role.measuredValue);
   const recognized = recognitionOf(model, role.roleId);
   const rate = `${view.sign}${formatNumber(role.rate)}`;
   const other = tickets.data?.otherAgentHours ?? 0;
-  const lineSum = (line: RoleView["aiLines"][number]) => `${planWords(line, view.sign)}, for ${view.period.days} days${!view.hub && role.share < 1 ? shareWords(role.share, "this role's agent time") : ""}: ${money(line.cost)}`;
+  const lineSum = (line: RoleView["aiLines"][number]) => `${planWords(line, view.sign)}, in this period${!view.hub && role.share < 1 ? shareWords(role.share, "this role's agent time") : ""}: ${money(line.cost)}`;
   return (
     <div className="flex flex-col gap-4" data-role-page={role.roleId}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -128,11 +127,11 @@ export function RolePageView({ role, view, cost, tickets, onBack, onSetup, onOpe
         <p className="mt-1.5 max-w-3xl text-reading text-pretty text-text-secondary" data-role-sentence>
           {role.present ? (
             <>
-              <b className="font-semibold text-foreground">{role.tickets.toLocaleString("en-US")} finished tickets</b> were this role&apos;s work. Hiring a {title} for them would have cost <b className="font-semibold text-foreground">{hire.join(" to ")}</b>
+              <b className="font-semibold text-foreground">{role.tickets.toLocaleString("en-US")} finished tickets</b> were this role&apos;s work. Hiring value by {estimated ? "completed-ticket estimates" : "agent time"} is <b className="font-semibold text-foreground">{hire}</b>
               {role.aiLines.length > 0 ? <>; the AI assigned to it cost <b className="font-semibold text-foreground">{money(role.aiCost)}</b>.</> : <>. No AI cost is assigned to it yet.</>}
             </>
           ) : (
-            <>This role did no work in {view.hub ? "this period" : `${view.scope} in this period`}, so it is not part of the team here and its AI is not counted. Give it a kind of agent work or a chip below to recognize its tickets.</>
+            <>This role did no work in {view.hub ? "this period" : `${view.scope} in this period`}. It adds no hiring value.{role.aiCost > 0 ? ` Its paid AI still costs ${money(role.aiCost)}.` : ""}</>
           )}
         </p>
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5" data-role-recognized>
@@ -159,12 +158,12 @@ export function RolePageView({ role, view, cost, tickets, onBack, onSetup, onOpe
           sentence={`What the agents' sessions recorded on this role's work in the period, each capped at ${view.attemptCapHours} hours.${other > 0 ? ` ${formatEffortHours(other)} of it is on tickets not finished in this period.` : ""}`}
         />
         <StatTile label="Estimates" value={formatEffortHours(role.plannedHours).replace(" h", "")} unit="h" sentence={`Planned for the ${role.estimatedTickets} of its ${role.tickets} tickets that carry an estimate.`} note={without > 0 ? `${without} tickets add nothing` : undefined} />
-        <StatTile label="To hire" value={hire.join("–")} sentence={`Those hours × ${rate} an hour: ${money(role.measuredValue)} by agent time${high ? `, ${money(role.plannedValue)} by estimates` : ""}.`} />
+        <StatTile label="To hire" value={hire} sentence={`${estimated ? "Estimated hours" : "Agent hours"} × ${rate} an hour.${estimated ? ` Agent-time equivalent is ${money(role.measuredValue)}.` : ""}`} />
         <StatTile
           label="With AI instead"
           value={role.aiLines.length > 0 ? money(role.aiCost) : null}
           emptyText="No AI cost assigned. Assign a subscription or an API bill to this role in Cost setup."
-          sentence={role.present ? role.aiLines.map(lineSum).join("; ") : `This role did no work here, so its AI counts for nothing: ${role.aiLines.map((line) => planWords(line, view.sign)).join(", ")}.`}
+          sentence={role.aiLines.map(lineSum).join(". ")}
         />
       </div>
 

@@ -305,7 +305,7 @@ export type CaveatCode =
   | "default_cost_model"
   | "home_not_synced"
   | "several_homes"
-  /** The profile in use has no spend entry that costs anything in force in the period (a fresh company profile): the AI cost reads 0. */
+  /** No positive spend in effect and no explicit confirmation of a free setup. */
   | "no_ai_spend";
 
 /** One limit on what the figures can claim: `count` of `of` records are affected. */
@@ -400,9 +400,16 @@ export interface AiSpendEntryWrite {
 
 /** One payer's figures (VP's ruling, 2026-11-26: "a company's setup can differ from mine"). */
 export interface CostProfileValue {
-  readonly director: { readonly title: string; readonly hourlyRate: number; readonly hoursPerActiveDay: number };
+  readonly director: {
+    readonly title: string;
+    readonly hourlyRate: number;
+    readonly hoursPerActiveDay: number;
+    /** Actual directing hours for a whole calendar month, by YYYY-MM. Zero is an override. */
+    readonly monthlyHours?: Readonly<Record<string, number>>;
+  };
   /** Every role's hourly rate, by role id. On a read every role in the list is present; one the profile did not set reads at 100 and is listed in `assumed`. */
   readonly rates: Readonly<Record<string, number>>;
+  readonly spendConfirmedFree?: boolean;
   readonly entries: readonly AiSpendEntryValue[];
   readonly assumed: readonly string[];
   readonly savedAt: string | null;
@@ -457,8 +464,9 @@ export interface CostModelResponse {
 
 /** A profile as a write sends it. Rates may name a subset of the roles. */
 export interface CostProfileWrite {
-  readonly director: { readonly title: string; readonly hourlyRate: number; readonly hoursPerActiveDay: number };
+  readonly director: CostProfileValue["director"];
   readonly rates: Readonly<Record<string, number>>;
+  readonly spendConfirmedFree?: boolean;
   readonly entries: readonly AiSpendEntryWrite[];
   readonly assumed?: readonly string[];
 }
@@ -498,17 +506,9 @@ export interface RoiRoleValue {
   readonly tickets: number;
   /** Planned lens: of those, the ones whose estimate counts ("47 h estimated on 15 of the 20 tickets"). Null on the measured lens. */
   readonly estimatedTickets: number | null;
-  /**
-   * True when the role did work in the scope and period (agent-hours, or a finished ticket).
-   * The page lists only present roles; an absent role's entries cost 0 here (VP: a role the
-   * team did not hire is not included in the cost).
-   */
+  /** Activity in scope, independent of any paid seats. */
   readonly present: boolean;
-  /**
-   * The share of this role's entries the scope carries: 1 on the hub; on one workspace, the
-   * role's agent-hours there over its agent-hours on the hub (finished tickets when it has no
-   * hours anywhere); 0 when absent. Shared entries and the director's time use `basis.share`.
-   */
+  /** Always 1 on the hub. Workspaces carry their share of this role's hours or, without hours, tickets. */
   readonly share: number;
   /** The sum of the spend entries assigned to this role, each times `share`. Nothing is split between roles. */
   readonly aiCost: number;
@@ -529,7 +529,13 @@ export interface RoiLens {
   readonly director: { readonly hours: number; readonly hourlyRate: number; readonly cost: number };
   readonly totalCost: number;
   readonly net: number;
+  readonly spendStatus: "confirmed" | "assumed" | "unknown";
   readonly returnOnTotalCost: number | null;
+  /** Net divided by total cost, as a percentage. */
+  readonly roiPercent: number | null;
+  /** Per completed ticket, including tickets without estimates. */
+  readonly costPerItem: number | null;
+  readonly aiCostPerItem: number | null;
   readonly returnOnAiSpend: number | null;
   readonly breakEvenRate: number | null;
   readonly outputMultiplier: number | null;
@@ -549,6 +555,11 @@ export interface RoiResponse {
   readonly basis: {
     /** The profile in use's AI spend over the period, before the share. */
     readonly aiSpendHub: number;
+    /** Hub spend with no activity to allocate it to any workspace. Already included in hub aiCost. */
+    readonly unallocatedAiSpendHub: number;
+    /** Prorated monthly overrides and remaining active days used for the fallback. */
+    readonly actualHoursHub: number;
+    readonly estimatedDaysHub: number;
     readonly directorHoursHub: number;
     /** Days agents ran anywhere in the hub. */
     readonly activeDaysHub: number;

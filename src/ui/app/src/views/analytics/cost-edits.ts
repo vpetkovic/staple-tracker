@@ -32,9 +32,6 @@ export interface CostEdit {
   field: string;
 }
 
-/** A new entry covers every month (the dialog does not expose dates in this release). */
-export const EVERY_MONTH = "2000-01";
-
 const entryWrite = (entry: AiSpendEntryValue): AiSpendEntryWrite => ({
   id: entry.id,
   label: entry.label,
@@ -50,6 +47,7 @@ export const profileWrite = (profile: CostProfileValue): CostProfileWrite => ({
   director: { ...profile.director },
   rates: { ...profile.rates },
   entries: profile.entries.map(entryWrite),
+  ...(profile.spendConfirmedFree !== undefined ? { spendConfirmedFree: profile.spendConfirmedFree } : {}),
   assumed: [...profile.assumed],
 });
 const rolesWrite = (model: CostModelValue): NonNullable<CostModelWrite["roles"]> => ({ roles: model.roles.roles.map((role) => ({ id: role.id, title: role.title })), assumed: [...model.roles.assumed] });
@@ -95,9 +93,19 @@ export const costEdits = {
   directorHours: (model: CostModelValue, hoursPerActiveDay: number): CostEdit =>
     inProfile(model, "director.hoursPerActiveDay", (profile) => ({ director: { ...profile.director, hoursPerActiveDay } }), "director.hoursPerActiveDay"),
 
-  /** Change an entry's label, price or quantity. Only the price was ever assumed. */
-  entry: (model: CostModelValue, id: string, patch: Partial<Pick<AiSpendEntryValue, "label" | "monthlyAmount" | "quantity">>): CostEdit => {
-    const key = "monthlyAmount" in patch ? "monthlyAmount" : "quantity" in patch ? "quantity" : "label";
+  monthlyHours: (model: CostModelValue, month: string, hours: number | null): CostEdit =>
+    inProfile(model, `director.monthlyHours.${month}`, ({ director }) => {
+      const monthlyHours = { ...director.monthlyHours };
+      if (hours === null) delete monthlyHours[month];
+      else monthlyHours[month] = hours;
+      return { director: { ...director, monthlyHours } };
+    }),
+  confirmFree: (model: CostModelValue, spendConfirmedFree: boolean): CostEdit =>
+    inProfile(model, "spendConfirmedFree", () => ({ spendConfirmedFree })),
+
+  /** Editing a date, label or quantity does not confirm an assumed price. */
+  entry: (model: CostModelValue, id: string, patch: Partial<Pick<AiSpendEntryValue, "label" | "monthlyAmount" | "quantity" | "from" | "to">>): CostEdit => {
+    const key = Object.keys(patch)[0];
     return inProfile(
       model,
       `entries.${id}.${key}`,
@@ -105,10 +113,10 @@ export const costEdits = {
       ...("monthlyAmount" in patch ? [`entries.${id}.monthlyAmount`] : []),
     );
   },
-  /** A new entry for a role, or with null shared by the whole team. It covers every month. */
-  entryAdd: (model: CostModelValue, roleId: string | null, kind: SpendKind, id: string): CostEdit => {
-    const entry: AiSpendEntryValue = { id, label: kind === "api" ? "API bill" : "Subscription", kind, monthlyAmount: 0, quantity: kind === "api" ? null : 1, roleId, from: EVERY_MONTH, to: null };
-    return inProfile(model, `entries.${id}`, (profile) => ({ entries: [...profile.entries, entry] }));
+  /** A new entry for a role, or with null shared by the whole team. It starts in the month the selected period ends. */
+  entryAdd: (model: CostModelValue, roleId: string | null, kind: SpendKind, id: string, from: string): CostEdit => {
+    const entry: AiSpendEntryValue = { id, label: kind === "api" ? "API bill" : "Subscription", kind, monthlyAmount: 0, quantity: kind === "api" ? null : 1, roleId, from, to: null };
+    return inProfile(model, `entries.${id}`, (profile) => ({ entries: [...profile.entries, entry], spendConfirmedFree: false }));
   },
   entryRemove: (model: CostModelValue, id: string): CostEdit =>
     inProfile(model, `entries.${id}`, (profile) => ({ entries: profile.entries.filter((entry) => entry.id !== id) }), `entries.${id}.monthlyAmount`),

@@ -12,7 +12,7 @@
  * cost model; every figure the person owns is set in Cost setup, a dialog opened from here and
  * from nowhere else, and a figure still at its default wears an "assumed" mark.
  */
-import { ChevronRight, CircleCheck, OctagonAlert, Settings2, TriangleAlert, type LucideIcon } from "lucide-react";
+import { ChevronRight, CircleCheck, OctagonAlert, Settings2, type LucideIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { formatDayRange, formatEffortHours, formatMoney, formatMultiple, formatNumber, formatPercent } from "@/components/analytics/format";
 import { ReturnRange } from "@/components/analytics/ReturnRange";
@@ -28,7 +28,7 @@ import { CostSetupDialog, SCENARIOS } from "./CostSetupDialog";
 import { costEdits } from "./cost-edits";
 import { AssumedTag, Segmented, type CostApi } from "./return-parts";
 import { RolePage } from "./RolePage";
-import { aiDetail, assumedFigures, assumedWords, isAssumed, netFigure, orderedEnds, peopleWords, returnView, scenarioWords, sharePercent, shareWords, type ReturnView, type RoleView } from "./return-model";
+import { aiDetail, assumedFigures, assumedWords, isAssumed, netFigure, peopleWords, returnView, scenarioWords, sharePercent, shareWords, type ReturnView, type RoleView } from "./return-model";
 
 export function ReturnPage({ roi, stale = false, cost, error, onRetry, query, onAuthError, onOpenTicket }: {
   roi: RoiResponse | undefined;
@@ -98,27 +98,24 @@ export function ReturnPage({ roi, stale = false, cost, error, onRetry, query, on
 
 // ---------------------------------------------------------------- the answer
 
-type Verdict = { tone: "ok" | "tight" | "risk"; icon: LucideIcon; word: string };
+type Verdict = { tone: "ok" | "risk"; icon: LucideIcon; word: string };
 function verdictOf(view: ReturnView): Verdict | null {
-  const ends = orderedEnds(view.measured, view.planned);
-  const low = ends.low.multiple;
-  const high = ends.high?.multiple ?? null;
-  if (low === null) return null;
-  if (low >= 1) return { tone: "ok", icon: CircleCheck, word: "Paid for itself" };
-  if (high !== null && high >= 1) return { tone: "tight", icon: TriangleAlert, word: ends.crossed ? "Paid for itself by agent time only" : "Paid for itself by planned effort only" };
-  return { tone: "risk", icon: OctagonAlert, word: "Cost more than it returned" };
+  const { multiple, hours } = view.primary;
+  if (view.spendStatus !== "confirmed" || multiple === null || !hours) return null;
+  return multiple >= 1
+    ? { tone: "ok", icon: CircleCheck, word: "Paid for itself" }
+    : { tone: "risk", icon: OctagonAlert, word: "Cost more than it returned" };
 }
 
 function Answer({ view, cost, onSetup }: { view: ReturnView; cost: CostApi; onSetup: () => void }) {
   const money = (value: number) => formatMoney(value, view.sign);
   const words = scenarioWords(view.mode);
-  // Every range reads low to high, whichever count is the smaller.
-  const { low, high, crossed } = orderedEnds(view.measured, view.planned);
+  const { primary, measured, planned, estimates, spendStatus } = view;
+  const unknown = spendStatus === "unknown";
   const verdict = verdictOf(view);
   const figures = assumedFigures(cost.model);
   const assumed = assumedWords(figures, scenarioWords(cost.model.scenario.mode).whose);
   const defaults = view.caveats.default_cost_model;
-  const perDollar = (multiple: number) => `${view.sign}${multiple < 10 ? multiple.toFixed(2) : Math.round(multiple)}`;
   return (
     <section aria-label="Return on total cost" className="flex flex-col gap-4" data-return-answer>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -134,18 +131,29 @@ function Answer({ view, cost, onSetup }: { view: ReturnView; cost: CostApi; onSe
           </button>
         </div>
       </div>
-      {low.multiple === null ? (
+      <div className="text-body text-text-secondary">
+        <p className="font-medium text-foreground">
+          {planned ? `Based on estimates for ${estimates.covered} of ${estimates.total} completed tickets` : "Agent-time equivalent · No completed tickets with estimates"}
+        </p>
+        {planned ? <p>Staple estimates do not guarantee human completion times. Tickets without estimates add no hiring value here.</p> : null}
+      </div>
+      {unknown ? (
+        <Notice tone="tight" action={<NoticeButton onClick={onSetup}>Set AI cost</NoticeButton>} data="no_ai_spend">
+          AI spend is unknown for this period. Enter your bills or confirm a free setup to see the return.
+        </Notice>
+      ) : primary.multiple === null ? (
         <h2 className="text-display font-semibold" data-nothing-spent>Nothing was spent in this period, so there is no return to work out.</h2>
+      ) : primary.hours === 0 ? (
+        <p>No agent hours or completed estimates to price in this period.</p>
       ) : (
         <div className="grid items-center gap-x-10 gap-y-4 lg:grid-cols-[minmax(0,auto)_minmax(0,1fr)]">
           <div className="min-w-0">
             <p className="text-[48px] leading-none font-semibold tracking-tight md:text-[56px]" data-figure>
-              {formatMultiple(low.multiple).replace("×", "")}
-              {high?.multiple != null ? <>–{formatMultiple(high.multiple)}</> : "×"}
+              {formatMultiple(primary.multiple)}
             </p>
-            <p className="mt-2 text-reading font-medium">return on total cost</p>
+            <p className="mt-2 text-reading font-medium">{spendStatus === "assumed" ? "Estimated return on total cost" : "Return on total cost"}</p>
             <p className="text-label text-muted-foreground">
-              value of the work ÷ (AI spend + {words.personShort})
+              Hiring value ÷ (AI spend + {words.personShort})
             </p>
             {verdict ? (
               <p className="mt-3">
@@ -158,22 +166,20 @@ function Answer({ view, cost, onSetup }: { view: ReturnView; cost: CostApi; onSe
           </div>
           <div className="min-w-0 max-w-3xl">
             <p className="text-reading text-pretty text-text-secondary" data-answer-sentence>
-              Every {view.sign}1 {words.who} put in came back as{" "}
-              <b className="font-semibold text-foreground">
-                {perDollar(low.multiple)}
-                {high?.multiple != null ? <> to {perDollar(high.multiple)}</> : null}
-              </b>{" "}
-              of work. Hiring people for it would have cost <b className="font-semibold text-foreground">{money(low.value)}{high ? <> to {money(high.value)}</> : null}</b>; with AI it cost <b className="font-semibold text-foreground">{money(view.cost)}</b>.
-              {view.breakEvenRate !== null ? <> It pays for itself whenever the same work by hand costs more than {money(view.breakEvenRate)} an hour.</> : null}
+              Hiring value is <b className="font-semibold text-foreground">{money(primary.value)}</b> and total cost is <b className="font-semibold text-foreground">{money(view.cost)}</b>.
+              {view.roiPercent !== null ? <> ROI is {formatNumber(view.roiPercent, 1)}%.</> : null}
+              {view.aiMultiple !== null ? <> Return on AI spend alone is {formatMultiple(view.aiMultiple)}.</> : null}
             </p>
-            <ReturnRange className="mt-4" low={view.measured.multiple !== null ? { value: view.measured.multiple, label: crossed ? "by measured agent time" : "by measured agent time (conservative)" } : null} high={view.planned?.multiple != null ? { value: view.planned.multiple, label: "by planned effort (estimates)" } : null} />
+            <ReturnRange compact className="mt-4" low={{ value: primary.multiple, label: planned ? "completed-ticket estimates" : "agent-time equivalent" }} high={null} />
+            <p className="text-label text-muted-foreground">Break-even is 1×{view.breakEvenRate !== null ? ` at ${money(view.breakEvenRate)} per hour` : ""}.</p>
           </div>
         </div>
       )}
-      {view.caveats.no_ai_spend ? (
-        <Notice tone="tight" action={<NoticeButton onClick={onSetup}>Assign AI cost</NoticeButton>} data="no_ai_spend">
-          No AI spend is entered in this profile for this period, so the cost here is only {words.personShort} and the return is too high.
-        </Notice>
+      {planned ? (
+        <p className="text-body text-text-secondary" data-secondary>
+          <b className="font-medium text-foreground">Agent-time equivalent{!unknown && measured.multiple !== null && measured.hours > 0 ? ` · ${formatMultiple(measured.multiple)}` : ""}</b>
+          {" · "}{formatEffortHours(measured.hours)} at role rates, worth {money(measured.value)}. Sessions can include retries, failed attempts and unfinished work.
+        </p>
       ) : null}
       {figures.length > 0 ? (
         <Notice action={<NoticeButton onClick={onSetup}>Set your figures</NoticeButton>} data="assumed">
@@ -208,17 +214,17 @@ function Figures({ view }: { view: ReturnView }) {
   const money = (value: number) => formatMoney(value, view.sign);
   const solo = view.mode === "solo";
   const words = scenarioWords(view.mode);
-  const { low, high } = orderedEnds(view.measured, view.planned);
-  const range = (a: string, b: string | null) => (b && b !== a ? `${a}–${b}` : a);
-  // In a range the cents of a thousand are noise: $43K–$129K, not $43.3K–$129.2K.
-  const round = (value: number) => (Math.abs(value) >= 10_000 && Math.abs(value) < 1_000_000 ? `${value < 0 ? "−" : ""}${view.sign}${Math.round(Math.abs(value) / 1000)}K` : money(value));
+  const { primary, spendStatus } = view;
+  const unknown = spendStatus === "unknown";
   const weeks = formatNumber(view.period.weeks);
-  const net = netFigure(low.net, high ? high.net : null, high ? round : money);
+  const net = spendStatus === "confirmed" ? netFigure(primary.net, null, money) : {
+    label: "Estimated net value", value: unknown ? null : money(primary.net), sentence: "Hiring value less the assumed cost.",
+  };
   const aiShare = view.cost > 0 ? view.aiSpend / view.cost : 0;
   return (
     <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5 max-xl:[&>*:last-child]:col-span-2" data-return-figures>
-      <StatTile label="To hire the team" value={high ? range(round(low.value), round(high.value)) : money(low.value)} sentence={<>What {formatEffortHours(low.hours)}{high ? <> to {formatEffortHours(high.hours)}</> : null} of this work costs at the role rates.</>} />
-      <StatTile label="It cost with AI" value={money(view.cost)} sentence={<>{money(view.aiSpend)} of AI spend and {formatEffortHours(view.director.hours)} of {words.personShort}.</>}>
+      <StatTile label="To hire the team" value={money(primary.value)} sentence={<>{formatEffortHours(primary.hours)} of {view.planned ? "completed-ticket estimates" : "agent time"} at role rates.</>} />
+      <StatTile label={spendStatus === "confirmed" ? "It cost with AI" : "Estimated total cost"} value={unknown ? null : money(view.cost)} emptyText={`AI spend unknown. Directing time costs ${money(view.director.cost)}.`} sentence={<>{money(view.aiSpend)} of AI spend and {formatEffortHours(view.director.hours)} of {words.personShort}.</>}>
         <span role="img" aria-label={`AI spend is ${formatPercent(aiShare)} of the cost; the rest is ${words.personShort}`} className="mt-1 flex h-2 w-full gap-[2px]">
           {view.aiSpend > 0 ? <span className="min-w-[3px] rounded-full bg-[var(--viz-series-2)]" style={{ flexGrow: view.aiSpend, flexBasis: 0 }} /> : null}
           {view.director.cost > 0 ? <span className="min-w-[3px] rounded-full bg-[var(--viz-accent)]" style={{ flexGrow: view.director.cost, flexBasis: 0 }} /> : null}
@@ -228,14 +234,14 @@ function Figures({ view }: { view: ReturnView }) {
           <span className="inline-flex items-center gap-1"><span className="size-2 rounded-full bg-[var(--viz-accent)]" />{solo ? "Your time" : "Employee"}</span>
         </span>
       </StatTile>
-      <StatTile label={net.label} value={net.value} sentence={net.sentence} />
+      <StatTile label={net.label} value={net.value} emptyText="Needs AI spend" sentence={net.sentence} />
       <StatTile
         label={solo ? "Your leverage" : "Output per employee"}
-        value={low.leverage === null ? null : range(formatMultiple(low.leverage).replace("×", high?.leverage != null ? "" : "×"), high?.leverage != null ? formatMultiple(high.leverage) : null)}
-        sentence={solo ? "Hours of work delivered for every hour you spent directing." : "One employee with AI, against the same employee alone."}
+        value={primary.leverage === null ? null : formatMultiple(primary.leverage)}
+        sentence={`${view.planned ? "Estimated hours" : "Agent hours"} per hour spent directing.`}
         emptyText="No directing time counted"
       />
-      <StatTile label="Team to match it" value={range(peopleWords(low.fte), high ? peopleWords(high.fte) : null)} unit="people" sentence={`Full-time for these ${weeks} weeks, to put in the same hours.`} />
+      <StatTile label="Team to match it" value={peopleWords(primary.fte)} unit="people" sentence={`Full-time for these ${weeks} weeks, to put in the same hours.`} />
     </div>
   );
 }
@@ -247,9 +253,7 @@ const ROW = "grid grid-cols-[minmax(9rem,1fr)_6rem_minmax(18rem,23rem)_minmax(10
 const LEDGER = "grid grid-cols-[minmax(0,1fr)_4.5rem_5.5rem] gap-x-3";
 
 /**
- * The team this work would have needed, role by role. Roles come from the work: only roles that
- * did work in the scope on screen are listed, so a workspace that did no documentation has no
- * Technical Writer. From 820px of its own width it is a table; narrower, each role is a card
+ * Show roles with work or a charge in this scope. From 820px it is a table. Each narrower row is a card
  * with the two figures that matter (to hire, with AI) and the rest behind the role's page.
  */
 function RoleByRole({ view, cost, onOpenRole, onSetup }: { view: ReturnView; cost: CostApi; onOpenRole: (roleId: string) => void; onSetup: () => void }) {
@@ -258,17 +262,23 @@ function RoleByRole({ view, cost, onOpenRole, onSetup }: { view: ReturnView; cos
   const high = view.planned;
   const sign = view.sign;
   const directorAssumed = isAssumed(cost.model, "director.hourlyRate") || isAssumed(cost.model, "director.hoursPerActiveDay");
-  const present = view.roles;
+  const present = [...view.roles, ...view.absent.filter((role) => role.aiCost > 0)];
+  const inactive = view.absent.filter((role) => role.aiCost === 0);
+  const unknown = view.spendStatus === "unknown";
+  const total = { amount: unknown ? "Unknown" : money(view.cost), detail: `${unknown ? "Unknown" : money(view.aiSpend)} AI + ${money(view.director.cost)} ${words.personShort}`, muted: false };
   const estimatedAll = present.reduce((sum, role) => sum + role.estimatedTickets, 0);
   const ticketsAll = present.reduce((sum, role) => sum + role.tickets, 0);
   const scope = view.hub ? "this work" : view.scope;
-  const personDetail = `${view.director.activeDays} days agents ran × ${formatNumber(view.director.hoursPerActiveDay)} h a day${view.share < 1 ? shareWords(view.share, "agent time") : ""}`;
+  const daily = `${view.estimatedDays} days agents ran × ${formatNumber(view.director.hoursPerActiveDay)} h a day`;
+  const actual = `${formatEffortHours(view.actualHours)} from monthly hours`;
+  const time = view.actualHours || view.estimatedDays < view.director.activeDays ? actual + (view.estimatedDays ? ` + ${daily}` : "") : daily;
+  const personDetail = time + (view.share < 1 ? shareWords(view.share, "hub activity") : "");
   const aiOf = (role: RoleView) => ({ amount: role.aiLines.length > 0 ? money(role.aiCost) : "—", detail: role.aiLines.length > 0 ? aiDetail(role.aiLines, sign, view.hub ? null : role.share, "its agent time") : "No AI cost assigned", muted: role.aiLines.length === 0 });
   const sharedDetail = aiDetail(view.shared.lines, sign, view.hub ? null : view.share, "agent time");
   // Said after a row's own figures: what opening it shows. One hidden sentence per role, for the table and the cards.
   const openHints = (
     <div hidden>
-      {view.roles.map((role) => (
+      {present.map((role) => (
         <span key={role.roleId} id={`open-role-${role.roleId}`}>
           Opens {role.title}: its tickets, how it is worked out and how it is recognized.
         </span>
@@ -281,9 +291,11 @@ function RoleByRole({ view, cost, onOpenRole, onSetup }: { view: ReturnView; cos
       {openHints}
       <h3 className="text-title font-semibold">Role by role</h3>
       <p className="mt-0.5 max-w-4xl text-label text-pretty text-muted-foreground">
-        The people {scope} would have needed, read from its tickets: what hiring each would cost, and what you paid for AI instead. Hours are counted two ways: <b className="font-medium text-foreground">agent time</b> is what the agents&apos; sessions recorded,{" "}
-        <b className="font-medium text-foreground">estimates</b> is what was planned for the same tickets. Open a role for its tickets.
+        {high ? "Completed-ticket estimates lead each row. Agent time prices recorded sessions separately." : "Agent time prices recorded sessions at each role’s rate."} Open a role for its tickets.
       </p>
+      {view.unallocated > 0 ? (
+        <p className="mt-1 text-label text-muted-foreground">{money(view.unallocated)} of hub AI spend has no activity to allocate to a workspace. It counts once in the hub total.</p>
+      ) : null}
 
       {/* ── a desk: the table ── */}
       <div className="@max-[820px]/roles:hidden" data-role-layout="table">
@@ -304,13 +316,13 @@ function RoleByRole({ view, cost, onOpenRole, onSetup }: { view: ReturnView; cos
               <button type="button" aria-describedby={`open-role-${role.roleId}`} onClick={() => onOpenRole(role.roleId)} className={cn(ROW, "focus-ring-inset group/role w-full min-h-0 py-3 text-left transition-colors hover:bg-surface-hover")}>
                 <span className="min-w-0">
                   <span className="block truncate text-body font-medium group-hover/role:underline">{role.title}</span>
-                  <span className="block text-label text-muted-foreground tabular-nums">{role.tickets.toLocaleString("en-US")} tickets</span>
+                  <span className="block text-label text-muted-foreground tabular-nums">{role.present ? `${role.tickets.toLocaleString("en-US")} tickets` : "Idle · paid AI only"}</span>
                 </span>
                 <span className="flex items-center justify-end gap-1.5 text-body tabular-nums">
                   <span className="font-medium">{rate(role.rate)}<span className="font-normal text-muted-foreground">/h</span></span>
                   {isAssumed(cost.model, `roles.${role.roleId}.hourlyRate`) ? <AssumedDot /> : null}
                 </span>
-                <Ledger measured={{ hours: role.measuredHours, cost: money(role.measuredValue) }} planned={{ hours: role.plannedHours, cost: high ? money(role.plannedValue) : "—", note: `${role.estimatedTickets} of ${role.tickets} tickets` }} />
+                <Ledger measured={{ hours: role.measuredHours, cost: money(role.measuredValue) }} planned={{ hours: role.plannedHours, cost: role.estimatedTickets ? money(role.plannedValue) : "—", note: `${role.estimatedTickets} of ${role.tickets} tickets` }} />
                 <AiCell {...aiOf(role)} />
                 <ChevronRight aria-hidden className="mt-0.5 size-4 justify-self-end text-text-tertiary" />
               </button>
@@ -345,7 +357,7 @@ function RoleByRole({ view, cost, onOpenRole, onSetup }: { view: ReturnView; cos
             <span className="text-body font-semibold">In total</span>
             <span />
             <Ledger strong measured={{ hours: view.measured.hours, cost: money(view.measured.value) }} planned={{ hours: high?.hours ?? 0, cost: high ? money(high.value) : "—", note: `${estimatedAll} of ${ticketsAll} tickets` }} />
-            <AiCell strong amount={money(view.cost)} detail={`${money(view.aiSpend)} AI + ${money(view.director.cost)} ${words.personShort}`} />
+            <AiCell strong {...total} />
             <span />
           </li>
         </ul>
@@ -362,12 +374,12 @@ function RoleByRole({ view, cost, onOpenRole, onSetup }: { view: ReturnView; cos
                   <span className="min-w-0">
                     <span className="block truncate text-body font-semibold">{role.title}</span>
                     <span className="block text-label text-muted-foreground tabular-nums">
-                      {role.tickets.toLocaleString("en-US")} tickets · {rate(role.rate)}/h
+                      {role.present ? `${role.tickets.toLocaleString("en-US")} tickets · ${rate(role.rate)}/h` : "Idle · paid AI only"}
                     </span>
                   </span>
                   <ChevronRight aria-hidden className="mt-0.5 size-4 shrink-0 text-text-tertiary" />
                 </span>
-                <CardFigures hire={[{ label: "agent time", value: money(role.measuredValue) }, { label: "estimates", value: high ? money(role.plannedValue) : "—" }]} ai={ai} />
+                <CardFigures hire={[{ label: "estimates", value: role.estimatedTickets ? money(role.plannedValue) : "—" }, { label: "agent time", value: money(role.measuredValue) }]} ai={ai} />
               </button>
             </li>
           );
@@ -390,7 +402,7 @@ function RoleByRole({ view, cost, onOpenRole, onSetup }: { view: ReturnView; cos
         </li>
         <li className="flex flex-col gap-2.5 rounded-lg bg-surface-sunken p-3" data-role-card="total">
           <span className="text-body font-semibold">In total</span>
-          <CardFigures strong hire={[{ label: "agent time", value: money(view.measured.value) }, { label: "estimates", value: high ? money(high.value) : "—" }]} ai={{ amount: money(view.cost), detail: `${money(view.aiSpend)} AI + ${money(view.director.cost)} ${words.personShort}`, muted: false }} />
+          <CardFigures strong hire={[{ label: "estimates", value: high ? money(high.value) : "—" }, { label: "agent time", value: money(view.measured.value) }]} ai={total} />
         </li>
       </ul>
 
@@ -400,10 +412,10 @@ function RoleByRole({ view, cost, onOpenRole, onSetup }: { view: ReturnView; cos
         </p>
       ) : null}
       <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2">
-        {view.absent.length > 0 ? (
+        {inactive.length > 0 ? (
           <p className="text-label text-muted-foreground" data-roles-absent>
-            Not part of {scope}, so not counted:{" "}
-            {view.absent.map((role, index) => (
+            No activity or allocated cost for {scope} from{" "}
+            {inactive.map((role, index) => (
               <span key={role.roleId}>
                 {index > 0 ? ", " : null}
                 <button type="button" onClick={() => onOpenRole(role.roleId)} className="focus-ring relative min-h-0 rounded-sm underline decoration-dotted underline-offset-2 before:absolute before:-inset-y-1.5 before:inset-x-0 before:content-[''] hover:text-foreground" data-role-absent={role.roleId}>
@@ -419,7 +431,7 @@ function RoleByRole({ view, cost, onOpenRole, onSetup }: { view: ReturnView; cos
           Change rates and AI cost
         </button>
         <HelpToggle dense>
-          Agent time is the floor: agents are fast and run in parallel, so a person would have needed longer than the sessions recorded. Estimates are planning figures, close to what a person would need, but only tickets that carry one are counted, so that line can be lower when few tickets were estimated. Staple has no record of what kind of agent did a ticket, so it reads the ticket (labels, title, kind, workspace, agent name) to pick the role; open a role to see and change that.
+          Agent time can include failed attempts, retries and unfinished work. Staple uses ticket labels, titles, kinds, workspaces and agent names to infer roles. Open a role to change its rules.
         </HelpToggle>
       </div>
     </section>
@@ -440,7 +452,7 @@ function CardFigures({ hire, ai, strong = false }: { hire: readonly { label: str
     <span className="grid grid-cols-2 gap-3">
       <span className="min-w-0">
         <span className="block text-caption font-medium tracking-[var(--tracking-eyebrow)] text-text-tertiary uppercase">To hire</span>
-        {hire.map((line) => (
+        {hire.filter((line) => line.value !== "—").map((line) => (
           <span key={line.label} className="flex items-baseline gap-1.5 tabular-nums">
             <span className={cn("text-body", weight)}>{line.value}</span>
             <span className="truncate text-label text-muted-foreground">{line.label}</span>
@@ -461,17 +473,19 @@ function Ledger({ measured, planned, strong = false }: { measured: { hours: numb
   const weight = strong ? "font-semibold" : "font-medium";
   return (
     <span className="block min-w-0 text-body tabular-nums" data-ledger>
+      {planned.cost !== "—" ? (
+        <span className={LEDGER}>
+          <span className="truncate text-label leading-5 text-muted-foreground">
+            Estimates{planned.note ? <span className="text-text-tertiary"> · {planned.note}</span> : null}
+          </span>
+          <span className="text-right">{formatEffortHours(planned.hours)}</span>
+          <span className={cn("text-right", weight)}>{planned.cost}</span>
+        </span>
+      ) : null}
       <span className={LEDGER}>
         <span className="truncate text-label leading-5 text-muted-foreground">Agent time</span>
         <span className="text-right">{formatEffortHours(measured.hours)}</span>
         <span className={cn("text-right", weight)}>{measured.cost}</span>
-      </span>
-      <span className={LEDGER}>
-        <span className="truncate text-label leading-5 text-muted-foreground">
-          Estimates{planned.note ? <span className="text-text-tertiary"> · {planned.note}</span> : null}
-        </span>
-        <span className="text-right">{formatEffortHours(planned.hours)}</span>
-        <span className={cn("text-right", weight)}>{planned.cost}</span>
       </span>
     </span>
   );
@@ -503,12 +517,15 @@ function ReturnMethod({ view }: { view: ReturnView }) {
     <ShowDetails dense label="How the return is worked out">
       <ul className="max-w-3xl list-disc space-y-1.5 pl-5 text-body text-text-secondary">
         <li>Return = value of the work ÷ (AI spend + the directing person&apos;s time). Value = each role&apos;s hours × that role&apos;s rate.</li>
-        <li>Agent time is recorded attempt time, each attempt capped at {view.attemptCapHours} hours. Planned effort is the sum of estimates on finished tickets (a ticket whose subtasks carry estimates adds nothing of its own, so nothing is counted twice).</li>
-        <li>Directing time is the days on which agents ran anywhere on this computer × the hours a day you enter. Staple does not record a person&apos;s time, so this is your figure.</li>
-        <li>AI spend is what you assign in Cost setup: each subscription (its price × how many) and each monthly API bill belongs to a role or to the whole team, counted by the day over the period. Nothing is divided between roles. Staple does not record token use, so it cannot price API usage itself.</li>
+        <li>Completed tickets contribute their estimates unless a descendant carries the plan. Agent time counts sessions separately, capped at {view.attemptCapHours} hours each.</li>
+        <li>Directing time uses actual monthly hours prorated by calendar day when entered. Other months use hours per active day across the hub. Approval wait time is excluded.</li>
+        <li>Subscriptions and monthly API bills count by day between their effective months, including paid seats on idle roles.</li>
+        {view.spendStatus !== "unknown" && view.costPerItem !== null && view.aiCostPerItem !== null ? (
+          <li>Cost per completed ticket is {formatMoney(view.costPerItem, view.sign)}, including {formatMoney(view.aiCostPerItem, view.sign)} for AI.</li>
+        ) : null}
         {view.share < 1 ? (
           <li data-method-share>
-            This is one workspace: it carries {sharePercent(view.share)} of the shared AI spend and of the directing time, its share of agent time on this computer. A role&apos;s own AI counts for that role&apos;s share of its agent time here.
+            This is one workspace: it carries {sharePercent(view.share)} of the shared AI spend and of the directing time, based on agent hours. Role expenses use each role’s own hours. Where there are no hours, completed tickets determine the share.
           </li>
         ) : null}
         <li>The role of a ticket is read from the kind of agent work it was and from your rules (labels, title words, agent names, kinds, workspaces). You can see and change that by opening the role; it is not a recorded fact.</li>

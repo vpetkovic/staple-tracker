@@ -373,7 +373,7 @@ export function caveatSentences(report: AnalyticsReport, codes: readonly CaveatC
 // ---------------------------------------------------------------- the return tile
 
 export interface ReturnTile {
-  /** Return on total cost counted from measured agent time (the low end), and from planned effort (the high end). */
+  /** Return on total cost from agent time and completed-ticket estimates. Either may be higher. */
   measured: number | null;
   planned: number | null;
   /** The profile in use still holds a shipped default figure. */
@@ -382,10 +382,11 @@ export interface ReturnTile {
 
 export function returnTile(roi: RoiResponse): ReturnTile {
   const model = roi.model.model;
+  const unknown = roi.measured.spendStatus === "unknown";
   return {
-    measured: roi.measured.returnOnTotalCost,
+    measured: !unknown && roi.measured.valueHours > 0 ? roi.measured.returnOnTotalCost : null,
     // With no estimated ticket there is no planned count: the server's 0 is "nothing counted", not a return of 0×.
-    planned: roi.planned.valueHours > 0 ? roi.planned.returnOnTotalCost : null,
+    planned: !unknown && roi.planned.valueHours > 0 ? roi.planned.returnOnTotalCost : null,
     // Only figures that still exist: a removed role's rate is not something left to set.
     assumed: assumedFigures(model).length > 0,
   };

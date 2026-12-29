@@ -113,12 +113,14 @@ export interface ProfileValue {
     readonly title: string;
     /** solo: what an hour of their time is worth elsewhere; company: their loaded hourly cost. */
     readonly hourlyRate: number;
-    /** Staple does not record a person's time, so it is estimated per day agents ran. */
+    /** Fallback for months without actual directing hours. */
     readonly hoursPerActiveDay: number;
+    readonly monthlyHours?: Readonly<Record<string, number>>;
   };
   /** Each role's hourly rate, by role id. A role without one is priced at `DEFAULT_ROLE_RATE`, assumed. */
   readonly rates: Readonly<Record<string, number>>;
   readonly entries: readonly AiSpendEntry[];
+  readonly spendConfirmedFree?: boolean;
   readonly assumed?: Assumed;
   readonly savedAt: string | null;
 }
@@ -165,7 +167,7 @@ export const DEFAULT_ROLE_MAPPING: RoleMappingValue = Object.freeze({
 
 export const DEFAULT_SCENARIO: ScenarioValue = Object.freeze({ mode: "solo", currency: "USD", assumed: Object.freeze([]), savedAt: null });
 
-/** Just me: one $200 subscription. */
+/** Just me: a suggested $200 subscription until the person confirms or changes it. */
 export const DEFAULT_SOLO: ProfileValue = Object.freeze({
   director: Object.freeze({ title: "You", hourlyRate: 100, hoursPerActiveDay: 8 }),
   rates: SHIPPED_RATES,
@@ -174,7 +176,7 @@ export const DEFAULT_SOLO: ProfileValue = Object.freeze({
   savedAt: null,
 });
 
-/** A company: no spend entered yet, so a fresh company profile says there is none. */
+/** Company spend is unknown until entered or confirmed free. */
 export const DEFAULT_COMPANY: ProfileValue = Object.freeze({
   director: Object.freeze({ title: "Employee", hourlyRate: 100, hoursPerActiveDay: 8 }),
   rates: SHIPPED_RATES,
@@ -322,18 +324,28 @@ function entryProblem(entry: unknown, index: number, seen: Set<string>): string 
 function profileProblem(value: unknown, mode: ScenarioMode): string | null {
   const name = `the ${mode} profile`;
   if (!isObject(value)) return `an object {director, rates, entries, savedAt}`;
-  const extra = unknownField(value, ["director", "rates", "entries", "assumed", "savedAt"], name);
+  const extra = unknownField(value, ["director", "rates", "entries", "spendConfirmedFree", "assumed", "savedAt"], name);
   if (extra) return extra;
   const director = value.director;
   if (!isObject(director)) return "director must be an object {title, hourlyRate, hoursPerActiveDay}";
-  const directorExtra = unknownField(director, ["title", "hourlyRate", "hoursPerActiveDay"], "the director");
+  const directorExtra = unknownField(director, ["title", "hourlyRate", "hoursPerActiveDay", "monthlyHours"], "the director");
   if (directorExtra) return directorExtra;
   if (!isText(director.title, 80)) return "director.title must be text of at most 80 characters";
   if (!isAmount(director.hourlyRate, MAX_RATE)) return `director.hourlyRate must be a number from 0 to ${MAX_RATE}`;
   if (!isAmount(director.hoursPerActiveDay, 24)) return "director.hoursPerActiveDay must be a number from 0 to 24";
+  if (director.monthlyHours !== undefined) {
+    if (!isObject(director.monthlyHours)) return "director.monthlyHours must map YYYY-MM to hours";
+    const entries = Object.entries(director.monthlyHours);
+    if (entries.length > 240) return "director.monthlyHours must list at most 240 months";
+    for (const [month, hours] of entries) {
+      if (!MONTH.test(month) || !isAmount(hours, 744)) return "director.monthlyHours must map YYYY-MM to a number from 0 to 744";
+    }
+  }
+  if (value.spendConfirmedFree !== undefined && typeof value.spendConfirmedFree !== "boolean") return "spendConfirmedFree must be a boolean";
   const rates = byRoleProblem(value.rates, "rates", (rate) => isAmount(rate, MAX_RATE), `a number from 0 to ${MAX_RATE}`);
   if (rates) return rates;
   if (!Array.isArray(value.entries) || value.entries.length > MAX_SPEND_ENTRIES) return `entries must be a list of at most ${MAX_SPEND_ENTRIES}`;
+  if (value.spendConfirmedFree && value.entries.length > 0) return "spendConfirmedFree requires an empty list of entries";
   const seen = new Set<string>();
   for (const [index, entry] of value.entries.entries()) {
     const problem = entryProblem(entry, index, seen);
@@ -370,6 +382,25 @@ export const monthlyCostOf = (entry: AiSpendEntry): number => (kindOf(entry) ===
 
 const inForce = (entry: AiSpendEntry, month: string): boolean => month >= entry.from && (entry.to === null || month <= entry.to);
 
+function monthLength(month: string): number {
+  const [year, number] = month.split("-").map(Number) as [number, number];
+  return new Date(Date.UTC(year, number, 0)).getUTCDate();
+}
+
+/** Actual totals are prorated over calendar days, including days without agent activity. */
+export function directingTime(director: ProfileValue["director"], days: readonly string[], activeDates: ReadonlySet<string>) {
+  let actualHoursHub = 0;
+  let estimatedDaysHub = 0;
+  for (const day of days) {
+    const month = day.slice(0, 7);
+    const actual = director.monthlyHours?.[month];
+    if (actual !== undefined) actualHoursHub += actual / monthLength(month);
+    else if (activeDates.has(day)) estimatedDaysHub++;
+  }
+  const directorHoursHub = actualHoursHub + estimatedDaysHub * director.hoursPerActiveDay;
+  return { actualHoursHub, estimatedDaysHub, directorHoursHub };
+}
+
 /**
  * The AI spend that falls inside `days` (calendar days): each day costs its month's cost
  * divided by the days in that month, summed over every entry in force that month. Proration by
@@ -379,8 +410,7 @@ export function aiSpendFor(entries: readonly AiSpendEntry[], days: readonly stri
   let total = 0;
   for (const day of days) {
     const month = day.slice(0, 7);
-    const [year, monthNumber] = month.split("-").map(Number) as [number, number];
-    const daysInMonth = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+    const daysInMonth = monthLength(month);
     for (const entry of entries) if (inForce(entry, month)) total += monthlyCostOf(entry) / daysInMonth;
   }
   return total;
@@ -421,17 +451,9 @@ export interface RoleValue {
   readonly tickets: number;
   /** Planned lens: of those, the ones whose estimate counts. Null on the measured lens. */
   readonly estimatedTickets: number | null;
-  /**
-   * True when the role did work in the scope and period: it has agent-hours or caught a
-   * finished ticket. VP's ruling (2026-11-26): a role the team did not need does not cost
-   * anything, so an absent role's entries cost 0 here.
-   */
+  /** Activity in scope, independent of any paid seats. */
   readonly present: boolean;
-  /**
-   * The share of this role's entries this scope carries: 1 on the hub; on one workspace, the
-   * role's agent-hours there over its agent-hours on the hub (its finished tickets when it has
-   * no hours anywhere); 0 when absent.
-   */
+  /** Always 1 on the hub. Workspaces carry their share of this role's hours or, without hours, tickets. */
   readonly share: number;
   /** The sum of the spend entries assigned to this role, times `share`. Nothing is split between roles. */
   readonly aiCost: number;
@@ -456,6 +478,10 @@ export interface RoiResult {
   readonly totalCost: number;
   /** value − totalCost. */
   readonly net: number;
+  readonly spendStatus: "confirmed" | "assumed" | "unknown";
+  readonly roiPercent: number | null;
+  readonly costPerItem: number | null;
+  readonly aiCostPerItem: number | null;
   /** value ÷ totalCost; null when totalCost is 0. */
   readonly returnOnTotalCost: number | null;
   /** value ÷ aiCost: the return on what was actually paid out, for the solo case; null when aiCost is 0. */
@@ -532,6 +558,8 @@ export function roi(input: {
   readonly roleShares: ReadonlyMap<string, number>;
   /** The share of the team's shared entries (and of the director's time) the scope carries. */
   readonly sharedShare: number;
+  /** Only the whole hub carries bills for roles with no activity anywhere. */
+  readonly includeUnallocated: boolean;
   readonly directorHours: number;
   readonly model: CostModel;
 }): RoiResult {
@@ -555,10 +583,9 @@ export function roi(input: {
     held.tickets += tally.tickets;
     if (held.estimatedTickets !== null) held.estimatedTickets += tally.estimatedTickets ?? 0;
   }
-  // Each entry lands whole on the role it names, at that role's share (0 for a role that did no
-  // work here, which still gets a row so its lines can be shown), or on the shared row.
+  // Presence controls hiring value. A paid seat still costs the hub money when idle.
   const sharedAiEntries: AiEntryCost[] = [];
-  const shareOf = (id: string): number => input.roleShares.get(id) ?? 0;
+  const shareOf = (id: string): number => input.roleShares.get(id) ?? (input.includeUnallocated ? 1 : 0);
   for (const { entry, cost } of input.aiEntries) {
     if (typeof entry.roleId === "string" && roles.has(entry.roleId)) hold(entry.roleId).aiEntries.push(entryCost(entry, cost * shareOf(entry.roleId)));
     else sharedAiEntries.push(entryCost(entry, cost * input.sharedShare));
@@ -584,7 +611,11 @@ export function roi(input: {
   const value = byRole.reduce((total, role) => total + role.value, 0);
   const sharedAiCost = sum(sharedAiEntries);
   const aiCost = byRole.reduce((total, role) => total + role.aiCost, 0) + sharedAiCost;
-  const rate = activeProfile(input.model).director.hourlyRate;
+  const completed = byRole.reduce((total, role) => total + role.tickets, 0);
+  const profile = activeProfile(input.model);
+  const paid = input.aiEntries.filter(({ cost }) => cost > 0);
+  const assumed = paid.some(({ entry }) => profile.assumed?.includes(`entries.${entry.id}.monthlyAmount`));
+  const rate = profile.director.hourlyRate;
   const directorCost = input.directorHours * rate;
   const totalCost = aiCost + directorCost;
   return {
@@ -598,6 +629,10 @@ export function roi(input: {
     director: { hours: input.directorHours, hourlyRate: rate, cost: directorCost },
     totalCost,
     net: value - totalCost,
+    spendStatus: assumed ? "assumed" : paid.length > 0 || profile.spendConfirmedFree ? "confirmed" : "unknown",
+    roiPercent: totalCost > 0 ? (value - totalCost) / totalCost * 100 : null,
+    costPerItem: completed > 0 ? totalCost / completed : null,
+    aiCostPerItem: completed > 0 ? aiCost / completed : null,
     returnOnTotalCost: totalCost > 0 ? value / totalCost : null,
     returnOnAiSpend: aiCost > 0 ? value / aiCost : null,
     breakEvenRate: valueHours > 0 ? totalCost / valueHours : null,

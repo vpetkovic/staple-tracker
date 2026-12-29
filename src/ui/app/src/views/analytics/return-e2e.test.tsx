@@ -141,8 +141,15 @@ describe("Just me, on the shipped defaults, every workspace", () => {
     const html = page(roi, model);
     const low = roi.measured.returnOnTotalCost!;
     const high = roi.planned.returnOnTotalCost!;
-    expect(text(section(html, "data-figure"))).toBe(`${formatMultiple(low).replace("×", "")}–${formatMultiple(high)}`);
-    expect(text(section(html, "data-answer-sentence"))).toContain(`with AI it cost ${money(roi.measured.totalCost)}`);
+    expect(text(section(html, "data-figure"))).toBe(formatMultiple(high));
+    expect(text(section(html, "data-answer-sentence"))).toContain(`Return on AI spend alone is ${formatMultiple(roi.planned.returnOnAiSpend!)}`);
+    const ledger = text(section(html, "data-ledger"));
+    expect(ledger.indexOf("Estimates")).toBeLessThan(ledger.indexOf("Agent time"));
+    expect(text(section(html, "data-secondary"))).toContain(`Agent-time equivalent · ${formatMultiple(low)}`);
+    expect(text(html)).toContain("Based on estimates for 4 of 5 completed tickets");
+    expect(text(html)).toContain("Staple estimates do not guarantee human completion times");
+    expect(html).not.toContain("data-verdict");
+    expect(text(section(html, "data-answer-sentence"))).toContain(`total cost is ${money(roi.measured.totalCost)}`);
     const table = section(html, 'data-role-layout="table"');
     for (const row of roi.measured.byRole.filter((item) => item.present)) {
       const cells = text(section(table, `data-role-row="${row.roleId}"`));
@@ -171,6 +178,17 @@ describe("Just me, on the shipped defaults, every workspace", () => {
     expect(page(roi, model)).not.toContain('data-notice="no_ai_spend"');
   });
 
+  it("falls back to agent time when there are no estimates", async () => {
+    // Only the unestimated CI ticket ran after midnight in Dubai.
+    const roi = await get<RoiResponse>("/api/analytics/roi?scope=hub&from=2026-09-02&to=2026-09-02&tz=Asia/Dubai");
+    expect(roi.planned.valueHours).toBe(0);
+    expect(roi.measured.valueHours).toBeGreaterThan(0);
+    const html = page(roi, await modelOf());
+    expect(text(section(html, "data-figure"))).toBe(formatMultiple(roi.measured.returnOnTotalCost!));
+    expect(text(html)).toContain("Agent-time equivalent");
+    expect(html).not.toContain("data-secondary");
+  });
+
   it("says where the first save will go", async () => {
     const model = await modelOf();
     expect(model.home.slug).toBeNull();
@@ -185,7 +203,7 @@ describe("one workspace", () => {
     expect(roi.basis.share).toBeGreaterThan(0);
     expect(roi.basis.share).toBeLessThan(1);
     const share = formatPercent(roi.basis.share);
-    expect(text(section(html, 'data-role-row="person"'))).toContain(`× ${share} of agent time`);
+    expect(text(section(html, 'data-role-row="person"'))).toContain(`× ${share} of hub activity`);
     expect(text(section(html, 'data-role-row="shared"'))).toContain(`AI subscription $200 × 1 a month × ${share} of agent time`);
     expect(text(section(html, "data-method-share"))).toContain(`it carries ${share} of the shared AI spend`);
     expect(text(html)).toContain("Return on total cost · Sep 1");
@@ -200,7 +218,10 @@ describe("A company", () => {
     const roi = await roiOf();
     expect(roi.caveats.map((caveat) => caveat.code)).toContain("no_ai_spend");
     const html = page(roi, await modelOf());
-    expect(text(section(html, 'data-notice="no_ai_spend"'))).toContain("No AI spend is entered in this profile for this period, so the cost here is only an employee's time");
+    expect(text(section(html, 'data-notice="no_ai_spend"'))).toContain("AI spend is unknown");
+    expect(roi.planned.returnOnTotalCost).toBeGreaterThan(1);
+    expect(html).not.toContain("Paid for itself");
+    expect(html).not.toContain("Saved against hiring");
     expect(text(section(html, 'data-role-row="person"'))).toContain("Employee time, directing the agents");
     expect(html).not.toContain('data-role-row="shared"');
     expect(text(section(html, 'data-notice="assumed"'))).not.toContain("not saved yet");
@@ -208,11 +229,17 @@ describe("A company", () => {
 
   it("with seats bought for a role and a shared API bill, prints each line and the server's cost", async () => {
     let model = (await modelOf()).model;
-    model = (await save(costEdits.entryAdd(model, "design-engineer", "subscription", "seat-design"))).model;
+    model = (await save(costEdits.entryAdd(model, "design-engineer", "subscription", "seat-design", query.to.slice(0, 7)))).model;
     model = (await save(costEdits.entry(model, "seat-design", { monthlyAmount: 30 }))).model;
     model = (await save(costEdits.entry(model, "seat-design", { quantity: 2 }))).model;
-    model = (await save(costEdits.entryAdd(model, null, "api", "shared-api"))).model;
+    model = (await save(costEdits.entryAdd(model, null, "api", "shared-api", query.to.slice(0, 7)))).model;
     model = (await save(costEdits.entry(model, "shared-api", { monthlyAmount: 100 }))).model;
+    const before = await get<RoiResponse>("/api/analytics/roi?scope=hub&from=2026-08-01&to=2026-08-31&tz=UTC");
+    expect(before.measured.aiCost).toBe(0);
+    expect(before.measured.spendStatus).toBe("unknown");
+    model = (await save(costEdits.entry(model, "shared-api", { to: "2026-09" }))).model;
+    const after = await get<RoiResponse>("/api/analytics/roi?scope=hub&from=2026-10-01&to=2026-10-31&tz=UTC");
+    expect(after.measured.aiCost).toBeCloseTo(60);
     const roi = await roiOf();
     const designer = roi.measured.byRole.find((row) => row.roleId === "design-engineer")!;
     expect(designer.aiEntries).toHaveLength(1);
@@ -226,6 +253,22 @@ describe("A company", () => {
     // The narrow layout carries the same figures.
     expect(text(section(html, 'data-role-card="design-engineer"'))).toContain(money(designer.aiCost));
   });
+});
+
+it("shows idle cash without adding a hire, and uses the monthly override in the arithmetic", async () => {
+  let model = (await save(costEdits.roleAdd((await modelOf()).model, "idle"))).model;
+  model = (await save(costEdits.entryAdd(model, "idle", "subscription", "idle-seat", "2026-09"))).model;
+  model = (await save(costEdits.entry(model, "idle-seat", { monthlyAmount: 300 }))).model;
+  model = (await save(costEdits.monthlyHours(model, "2026-09", 30))).model;
+  const roi = await roiOf();
+  const html = page(roi, await modelOf());
+  expect(text(section(html, 'data-role-row="idle"'))).toContain("$70");
+  expect(text(section(html, 'data-role-card="idle"'))).toContain("$70");
+  expect(text(section(html, 'data-role-row="person"'))).toContain("7 h from monthly hours");
+  expect(text(section(html, "data-verdict"))).toBe("Paid for itself");
+  model = (await save(costEdits.monthlyHours(model, "2026-09", null))).model;
+  model = (await save(costEdits.entryRemove(model, "idle-seat"))).model;
+  await save(costEdits.roleRemove(model, "idle"));
 });
 
 describe("a role page", () => {
@@ -328,7 +371,11 @@ describe("states", () => {
     let model = (await modelOf()).model;
     model = (await save(costEdits.directorRate(model, 0))).model;
     for (const entry of model.company.entries) model = (await save(costEdits.entryRemove(model, entry.id))).model;
+    const unknown = await roiOf();
+    expect(page(unknown, await modelOf())).not.toContain("Nothing was spent");
+    await save(costEdits.confirmFree(model, true));
     const roi = await roiOf();
+    expect(roi.measured.spendStatus).toBe("confirmed");
     expect(roi.measured.totalCost).toBe(0);
     expect(roi.measured.returnOnTotalCost).toBeNull();
     expect(text(section(page(roi, await modelOf()), "data-nothing-spent"))).toBe("Nothing was spent in this period, so there is no return to work out.");
