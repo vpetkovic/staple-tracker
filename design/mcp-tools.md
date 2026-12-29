@@ -34,7 +34,39 @@ Common tools by area
 | Execution telemetry and budget | `list_attempts`, `get_attempt`, `get_budget`, `list_budget_samples`, `record_budget_sample`, `forget_budget_samples` |
 | [Cloud sync](../docs/cloud-sync.md) | `cloud_status`, `conflict_list`, `conflict_resolve` |
 | Workspaces and the hub | `init`, `hub_overview`, `cross_link`, `cross_unlink`, `hub_unregister`, `hub_prune` |
+| [Plugins](#plugin-tools) | `list_plugins`, `get_plugin`, `plugin_doctor`, `disable_plugin`, `run_plugin_read_command`, `run_plugin_write_command` |
 | [MCP Apps views](#mcp-apps-views) | `show_about`, `show_ticket`, `show_progress`, `show_queue`, `show_thread` |
+
+## Plugin tools
+
+Register six fixed tools at startup. Package metadata never contributes tool
+names, descriptions or schemas. Discovery starts no executable. The CLI and
+MCP share [command operations](../src/core/plugins/operations.ts) and the
+[workspace session](../src/core/plugins/session.ts) that validates fields,
+checks current consent and binds host calls to an invocation.
+
+- `list_plugins {ws?, cursor?}` returns `{items, nextCursor, personOnly}`.
+  Read up to ten manifests per page, keeping whole command schemas together
+  within a 512 KiB metadata budget. A broken installation has its own
+  `problem`. Only enabled workspace commands appear in `commands`.
+- `get_plugin` and `plugin_doctor` take `{pluginId, ws?, scope?}`. The first
+  reads metadata. The second verifies the artifact tree too. Neither returns
+  local paths, configuration values or the consent record.
+- `disable_plugin` adds `actor?` to those arguments. Scope defaults to
+  `workspace`. Use `machine` for a provider. Revoke consent and retire the
+  matching process. This is a machine-local write, excluded from auto-sync.
+- Both dispatchers take `{pluginId, command, input?, ws?}`. They reject the
+  wrong access level before launch. Both set `openWorldHint` because even a
+  read command can affect files or the network. The read tool sets
+  `readOnlyHint` and denies all host writes. The write tool sets
+  `destructiveHint`, resolves `actor` or `STAPLE_AGENT`, and alone requests
+  post-write sync on success. The plugin remains the author of host writes.
+
+The [CLI envelope and limits](../docs/cli.md#run-a-plugin-command) apply to
+both dispatchers. MCP escapes display controls in keys and values and puts
+plugin diagnostics in `detail.pluginMessage`. The server shares a pool across
+calls. It releases idle processes, checks approval before each request and
+host callback, and disposes the pool on disconnect or stdin EOF.
 
 ## Changing an estimate
 

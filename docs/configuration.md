@@ -149,6 +149,7 @@ syncs it sees the same value.
 
 | Key | Values | Default | What it does |
 |---|---|---|---|
+| `integrations.pluginMapping` | a JSON list of up to 64 plugin containers | `[]` | Shares container names and links with other devices. Connections and credentials stay on each computer. Devices without the plugin keep the mappings. |
 | `queue.policy` | `advisory`, `strict` | `advisory` | Whether the [pickup queue](queue.md) only orders work, or refuses an agent that takes a ticket out of turn |
 | `queue.overlapPolicy` | `warn`, `hold` | `warn` | [File overlaps](queue.md#file-overlaps) at pickup. Warn includes unmerged branches in review. Hold skips work that overlaps a live claim and excludes work in review. Both warn during work and let the write through. |
 | `queue.silentClaimMinutes` | 1 to 10080 | `30` | How long a claim's holder may write nothing and send no attempt heartbeat before `staple attention` lists the claim. It never releases or takes over the claim |

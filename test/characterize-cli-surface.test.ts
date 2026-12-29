@@ -222,7 +222,7 @@ const COMMANDS: ReadonlyArray<{
     strings: ["to", "channel", "progress-file", "trigger", "limit", "for", "mode", "target", "window", "priority"],
     booleans: ["json", "yes", "no-restart", "no-skills", "when-idle", "replace-modified", "refresh", "trigger-all"],
     shorts: [] },
-  { name: "plugins", strings: ["db", "ws", "set", "config", "grant", "revoke", "to"], booleans: ["probe", "json", "yes", "purge-state", "grant-requested", "no-grants"], shorts: [] },
+  { name: "plugins", strings: ["db", "ws", "input", "set", "config", "grant", "revoke", "to"], booleans: ["probe", "json", "yes", "purge-state", "grant-requested", "no-grants"], shorts: [] },
   // `skill status|install|update`: the bundled agent skill in this computer's harnesses.
   // Machine-level like `budget`, so it takes no --db or --ws.
   { name: "skill", strings: ["harness"], booleans: ["json", "yes", "replace-modified"], shorts: [] },

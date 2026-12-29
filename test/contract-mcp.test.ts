@@ -352,7 +352,7 @@ describe("tool inventory", () => {
   // Recording what came of a stage added record_flow_outcome: 131 -> 132.
   // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 132 -> 134.
   // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 134 -> 136.
-  it("exposes exactly these 137 tools with these annotations and output schemas", async () => {
+  it("exposes exactly these 143 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -1394,6 +1394,12 @@ describe("tool inventory", () => {
       },
       { name: "flow_read", annotations: { title: "Read flows", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       { name: "flow_write", annotations: { title: "Change flows", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
+      { name: "list_plugins", annotations: { title: "List plugins", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "get_plugin", annotations: { title: "Get plugin", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "plugin_doctor", annotations: { title: "Diagnose plugin", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "disable_plugin", annotations: { title: "Disable plugin", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "run_plugin_read_command", annotations: { title: "Run plugin read command", readOnlyHint: true, idempotentHint: false, openWorldHint: true }, hasOutputSchema: false },
+      { name: "run_plugin_write_command", annotations: { title: "Run plugin write command", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }, hasOutputSchema: false },
     ]);
   });
 
@@ -1480,13 +1486,14 @@ describe("tool inventory", () => {
       "show_thread",
       // Agent flows: every read of them.
       "flow_read",
+      "list_plugins", "get_plugin", "plugin_doctor", "run_plugin_read_command",
     ]);
   });
 
   it("never marks a read tool destructive and never omits openWorldHint", async () => {
     const tools = await harness.listTools();
     for (const tool of tools) {
-      expect(tool.annotations?.openWorldHint, tool.name).toBe(["integration_read", "integration_write"].includes(tool.name));
+      expect(tool.annotations?.openWorldHint, tool.name).toBe(["integration_read", "integration_write", "run_plugin_read_command", "run_plugin_write_command"].includes(tool.name));
       if (tool.annotations?.readOnlyHint === true) {
         expect(tool.annotations?.destructiveHint, tool.name).toBeUndefined();
       }
@@ -2284,6 +2291,8 @@ describe("tool response shapes (31/31)", () => {
   it("covers every registered tool exactly once", async () => {
     const tools = (await harness.listTools()).map((t) => t.name);
     const covered = new Set([
+      // Independent plugin processes and both dispatchers in plugin-commands.test.ts.
+      "list_plugins", "get_plugin", "plugin_doctor", "disable_plugin", "run_plugin_read_command", "run_plugin_write_command",
       // Shared integration behavior is pinned in integration-operations.test.ts.
       "integration_read", "integration_write", "configure_integration",
       "init",

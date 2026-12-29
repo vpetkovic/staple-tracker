@@ -564,6 +564,7 @@ describe("registered workspace settings", () => {
     expect(store.settingValues()).toEqual([
       { key: "integrations.repositories", scope: "workspace", value: "", source: "default", version: 1 },
       { key: "integrations.mapping", scope: "workspace", value: "", source: "default", version: 1 },
+      { key: "integrations.pluginMapping", scope: "workspace", value: "[]", source: "default", version: 1 },
       { key: "kinds.default", scope: "workspace", value: "task", source: "default", version: 1 },
       { key: "kinds.appearance", scope: "workspace", value: {}, source: "default", version: 1 },
       { key: "queue.policy", scope: "workspace", value: "advisory", source: "default", version: 1 },
@@ -642,6 +643,7 @@ describe("registered workspace settings", () => {
     expect(store.settingValues().map((v) => v.key)).toEqual([
       "integrations.repositories",
       "integrations.mapping",
+      "integrations.pluginMapping",
       "kinds.default",
       "kinds.appearance",
       "queue.policy",
@@ -759,6 +761,7 @@ describe("registered workspace settings", () => {
     expect(store.applySettingOps([{ op: "set", key: "kinds.default", value: "spike" }])).toEqual([
       { key: "integrations.repositories", scope: "workspace", value: "", source: "default", version: 1 },
       { key: "integrations.mapping", scope: "workspace", value: "", source: "default", version: 1 },
+      { key: "integrations.pluginMapping", scope: "workspace", value: "[]", source: "default", version: 1 },
       { key: "kinds.default", scope: "workspace", value: "spike", source: "workspace", version: 1 },
       { key: "kinds.appearance", scope: "workspace", value: {}, source: "default", version: 1 },
       { key: "queue.policy", scope: "workspace", value: "advisory", source: "default", version: 1 },
@@ -975,4 +978,19 @@ it("requires a person for every follow-up setting including reset and validates 
     expect(store.getSetting(key)).toBe(value);
     expect(() => store.resetSetting(key, "worker")).toThrow(/person/);
   }
+});
+
+it("accepts a plugin list with unknown entries and records its set and reset", () => {
+  const key = "integrations.pluginMapping";
+  expect(store.getSetting(key)).toBe("[]");
+  for (const bad of ["", "null", "{}", "[invalid"]) expect(() => store.setSetting(key, bad, "alex")).toThrow();
+  const raw = '[null,{"future":true}]';
+  store.setSetting(key, raw, "alex");
+  expect(store.getSetting(key)).toBe(raw);
+  store.resetSetting(key, "alex");
+  expect(store.getSetting(key)).toBe("[]");
+  expect(store.listEvents(0, 100).filter(e => e.kind === "setting_changed")).toMatchObject([
+    { actor: "alex", payload: { action: "set", key, from: "[]", to: raw } },
+    { actor: "alex", payload: { action: "reset", key, from: raw, to: "[]" } },
+  ]);
 });

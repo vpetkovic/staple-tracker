@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { stapleHome } from "../../config/home.js";
 import { StapleError } from "../types.js";
 import { pluginEnvironment } from "./environment.js";
 import { pluginIdSchema } from "./ids.js";
@@ -13,6 +14,7 @@ type Work = Exclude<PluginMethod, "initialize" | "shutdown">;
 export interface PluginSession {
   id: string;
   digest: string;
+  consent?: string;
   scope: { type: "machine" } | { type: "workspace"; key: string; slug: string; prefix: string };
   config?: Initialize["config"];
   grants?: Initialize["grants"];
@@ -45,6 +47,12 @@ export class PluginPool {
     if (slot.child) void slot.child.stop(force);
   }
 
+  revoke(id: string, workspaceKey?: string) {
+    const key = JSON.stringify([id, workspaceKey ?? null]);
+    const slot = this.slots.get(key);
+    if (slot) this.retire(key, slot, true);
+  }
+
   async dispose() {
     this.disposed = true;
     for (const [key, slot] of this.slots) this.retire(key, slot);
@@ -71,7 +79,7 @@ export class PluginPool {
     const names = [...new Set(session.envNames)].sort();
     const environment = pluginEnvironment(id, names);
     const fingerprint = createHash("sha256").update(JSON.stringify([
-      digest, scope, Object.entries(config).sort(([a], [b]) => a.localeCompare(b)), [...grants].sort(), names, environment.secrets,
+      digest, session.consent, scope, Object.entries(config).sort(([a], [b]) => a.localeCompare(b)), [...grants].sort(), names, environment.secrets,
     ])).digest("hex");
     const existing = this.slots.get(key);
     if (existing && existing.fingerprint !== fingerprint) this.retire(key, existing, true);
@@ -120,4 +128,22 @@ export class PluginPool {
       }
     }
   }
+}
+
+// Requests in the UI and MCP create fresh operations. Keep their children for
+// the lifetime of the host, isolated by home when embedding more than one.
+const pools = new Map<string, PluginPool>();
+export function pluginPool(home = stapleHome()) {
+  let current = pools.get(home);
+  if (!current) {
+    current = new PluginPool({ home });
+    pools.set(home, current);
+  }
+  return current;
+}
+
+export async function disposePluginPool(home = stapleHome()) {
+  const current = pools.get(home);
+  pools.delete(home);
+  await current?.dispose();
 }
