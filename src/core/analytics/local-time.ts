@@ -27,10 +27,18 @@ export interface ZonedParts {
 
 const WEEKDAYS: Record<string, number> = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
 
-/** A validated zone and the formatter that places instants in it. */
+/**
+ * A validated zone and the formatter that places instants in it.
+ *
+ * There is one instance per zone name for the life of the process. What a zone's calendar says
+ * about an instant or a day never changes, and one Analytics page load asks about the same days
+ * in several reads.
+ */
 export class Zone {
+  private static readonly known = new Map<string, Zone>();
   private readonly format: Intl.DateTimeFormat;
   private readonly memo = new Map<number, ZonedParts>();
+  private readonly starts = new Map<DateKey, number>();
 
   private constructor(readonly name: string) {
     this.format = new Intl.DateTimeFormat("en-US", {
@@ -47,10 +55,13 @@ export class Zone {
   }
 
   /** Refuses anything `Intl` does not know as a zone, by name, rather than silently reading UTC. */
-  static of(name: string | undefined | null): Zone {
-    const wanted = (name ?? "").trim() || "UTC";
+  static of(asked: string | undefined | null): Zone {
+    const wanted = (asked ?? "").trim() || "UTC";
     try {
-      return new Zone(new Intl.DateTimeFormat("en-US", { timeZone: wanted }).resolvedOptions().timeZone);
+      const name = new Intl.DateTimeFormat("en-US", { timeZone: wanted }).resolvedOptions().timeZone;
+      let zone = Zone.known.get(name);
+      if (!zone) Zone.known.set(name, (zone = new Zone(name)));
+      return zone;
     } catch {
       throw new StapleError("validation", `tz takes an IANA time zone such as America/New_York or UTC; got "${wanted}".`);
     }
@@ -83,9 +94,18 @@ export class Zone {
    *
    * Found by reading the zone's offset near the guess and correcting once more, which settles
    * on the right side of a transition; a midnight that does not exist (a zone that skips it)
-   * resolves to the first instant of that day.
+   * resolves to the first instant of that day. Memoized per day.
    */
   startOf(date: DateKey): number {
+    const held = this.starts.get(date);
+    if (held !== undefined) return held;
+    const start = this.findStart(date);
+    if (this.starts.size > 50_000) this.starts.clear();
+    this.starts.set(date, start);
+    return start;
+  }
+
+  private findStart(date: DateKey): number {
     const match = DATE_KEY.exec(date);
     if (!match) throw new StapleError("validation", `Expected a calendar day YYYY-MM-DD; got "${date}".`);
     const utcMidnight = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));

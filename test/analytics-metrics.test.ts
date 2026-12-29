@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { analyticsReport, quantileOf, resolvePeriod, roleTallies, type AnalyticsQuery } from "../src/core/analytics/metrics.js";
 import { readWorkspaceRows, type AnalyticsAttempt, type AnalyticsIssue, type WorkspaceRows } from "../src/core/analytics/rows.js";
 import type { AnalyticsReport } from "../src/core/analytics/contract.js";
+import { Zone } from "../src/core/analytics/local-time.js";
 import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
@@ -448,5 +449,24 @@ describe("read from a real workspace", () => {
     store.updateIssue(done, { status: "done" }, "p");
     const report = read([readWorkspaceRows(store.db, { slug: "test", prefix: "TST" })], { from: "2026-09-01", to: "2026-09-01" });
     expect(report.delivery.done).toBe(0);
+  });
+});
+
+describe("a named time zone", () => {
+  it("works out each day's midnight once, however many reads ask", () => {
+    const places = vi.spyOn(Intl.DateTimeFormat.prototype, "formatToParts");
+    try {
+      // The 23-hour day, the day after it, and the 25-hour day of New York's 2031.
+      const days = ["2031-03-09", "2031-03-10", "2031-11-02", "2031-11-03"];
+      const starts = () => days.map((day) => new Date(Zone.of("America/New_York").startOf(day)).toISOString());
+      const first = starts();
+      expect(first).toEqual(["2031-03-09T05:00:00.000Z", "2031-03-10T04:00:00.000Z", "2031-11-02T04:00:00.000Z", "2031-11-03T05:00:00.000Z"]);
+      const asked = places.mock.calls.length;
+      expect(asked).toBeGreaterThan(0);
+      expect(starts()).toEqual(first);
+      expect(places.mock.calls.length).toBe(asked);
+    } finally {
+      places.mockRestore();
+    }
   });
 });
