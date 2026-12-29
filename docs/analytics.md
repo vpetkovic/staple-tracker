@@ -211,6 +211,33 @@ your other devices; if it is not, the dialog says *Saved on this computer only*.
 syncs. *Reset both profiles* asks first, then puts the two profiles' figures back
 to the defaults (marked *assumed* again) and keeps your roles and chips.
 
+### How token-only requests are priced
+
+Return and Wrapped use a versioned local catalog of USD API rates when a
+request has token counts but no price. A reported charge, an API-equivalent
+price or a session total that covers the request always takes precedence,
+even when the amount is zero. Staple calculates estimates when you open
+the report and leaves the captured records unchanged.
+
+The catalog uses the model and the request’s UTC date. Each rate applies
+from its start date up to, but excluding, its end date. The catalog supports
+service tiers and uses the default tier when none was recorded. It prices
+fresh input, cache reads, cache writes and output separately. Codex output
+already includes reasoning tokens. Staple counts them once and uses the
+recorded total to distinguish separate Gemini thoughts from those already
+included in output.
+
+The **Estimated** pill marks catalog prices (`model_priced`). For a
+subscription such as Codex Pro, the estimate contributes to API-equivalent
+usage and leverage. Only the fee counts toward expenditure. For an
+**Automatic** pay-as-you-go bill, an estimate can count toward spend until
+a monthly invoice replaces it. **Where the money went** separates estimated
+amounts from reported charges, even after reconciliation.
+
+Unknown models, dates outside the catalog’s effective ranges and incomplete
+token breakdowns leave the price unknown. **Usage coverage** counts these
+requests as unpriced (`unpricedRequests`) so you can see the gap.
+
 ## 5. Estimates: how far off they run
 
 The Estimates lens says how long work really takes against its estimate.

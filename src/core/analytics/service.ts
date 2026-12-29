@@ -4,6 +4,7 @@
  * them could not be opened) and call one function here, so the HTTP layer stays a thin parse.
  */
 import type { DatabaseSync } from "node:sqlite";
+import { priceUsageTokens } from "../telemetry/model-pricing.js";
 import { StapleError } from "../types.js";
 import type { AgentTypeRule } from "./agent-type.js";
 import type { AnalyticsReport, AnalyticsWorkspaceRef, Caveat, CostModelResponse, FlowFigureResponse, FlowsReport, RoiResponse, RoiTicketsResponse, WrappedReport, WrappedYearsResponse } from "./contract.js";
@@ -141,7 +142,7 @@ function roiFromRows(
       billingMonths.add(resolved.period.to.slice(0, 7));
     }
   }
-  const usage = input.hubDb ? readAnalyticsUsage(input.hubDb, resolved.period, { billingMonths }) : undefined;
+  const usage = input.hubDb ? readAnalyticsUsage(input.hubDb, resolved.period, { billingMonths, priceRequest: priceUsageTokens }) : undefined;
   /**
    * Which roles worked here, and the share of each one's own spend this scope carries: the
    * role's agent-hours here over its agent-hours on the hub, or its finished tickets when it

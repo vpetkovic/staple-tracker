@@ -578,6 +578,8 @@ export interface ExpenditureLine extends SubscriptionPerformance {
   readonly accountIds: readonly string[];
   readonly cashCost: number;
   readonly meteredCharges: number;
+  /** Scoped usage by price source, independent of the fee or invoice counted as cash. */
+  readonly usageBySource: Readonly<Partial<Record<"reported" | "api_equivalent" | "model_priced", number>>>;
   readonly invoiceAmount: number | null;
   readonly invoiceDifference: number | null;
   readonly provenance: readonly SpendEvidence[];
@@ -599,6 +601,7 @@ export interface Expenditure extends SubscriptionPerformance {
     readonly captureEnabled: boolean;
     readonly capturedRequests: number;
     readonly pricedRequests: number;
+    readonly unpricedRequests: number;
     readonly unclassifiedRequests: number;
     readonly unlinkedRequests: number;
     readonly unmatchedSessions: number;
