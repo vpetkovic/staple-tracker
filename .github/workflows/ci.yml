@@ -146,9 +146,25 @@ jobs:
       - name: Test sync on workerd and Node
         run: |
           unset STAPLE_DB STAPLE_AGENT STAPLE_RUN STAPLE_RUN_TICKET
-          export HOME=$(mktemp -d)
+          HOME=$(mktemp -d)
+          export HOME
           time npm run test:workerd --prefix worker
-          time npm run test:node --prefix worker
+          time bash worker/scripts/with-minio.sh npm run test:node --prefix worker
+
+      - name: Sync isolated CLI homes through the bundled server
+        run: |
+          npm run build:server --prefix worker
+          node --import tsx --test scripts/sync-client-proof.ts
+
+  server-image:
+    name: Sync server image and TLS smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash worker/scripts/smoke-image.sh
 
   build:
     name: Build, typecheck, MCP smoke + npx drill
@@ -194,7 +210,7 @@ jobs:
   gates:
     name: Gates + clean-machine drill
     runs-on: ubuntu-latest
-    needs: [unit, browser, worker, build, windows]
+    needs: [unit, browser, worker, server-image, build, windows]
     if: always()
     steps:
       - name: Every job passed

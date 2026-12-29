@@ -363,9 +363,28 @@ jobs:
       - name: Test sync on workerd and Node
         run: |
           unset STAPLE_DB STAPLE_AGENT STAPLE_RUN STAPLE_RUN_TICKET
-          export HOME=$(mktemp -d)
+          HOME=$(mktemp -d)
+          export HOME
           time npm run test:workerd --prefix worker
-          time npm run test:node --prefix worker
+          time bash worker/scripts/with-minio.sh npm run test:node --prefix worker
+
+      - name: Sync isolated CLI homes through the bundled server
+        run: |
+          npm run build:server --prefix worker
+          node --import tsx --test scripts/sync-client-proof.ts
+
+  server-image:
+    name: Sync server image and TLS smoke test
+    needs: [plan]
+    if: ${{ needs.plan.outputs.should_publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - run: bash worker/scripts/smoke-image.sh
 
   build:
     needs: [plan, nightly-notes]
@@ -436,7 +455,7 @@ jobs:
 
   deploy-worker:
     name: Deploy and verify Sync Worker
-    needs: [plan, unit, browser, worker, build]
+    needs: [plan, unit, browser, worker, server-image, build]
     if: >-
       ${{
         !cancelled() &&
@@ -445,6 +464,7 @@ jobs:
         needs.unit.result == 'success' &&
         needs.browser.result == 'success' &&
         needs.worker.result == 'success' &&
+        needs.server-image.result == 'success' &&
         needs.build.result == 'success'
       }}
     runs-on: ubuntu-latest
@@ -477,9 +497,63 @@ jobs:
           STAPLE_SYNC_PLAN: ${{ vars.STAPLE_SYNC_PLAN }}
         run: node --import tsx scripts/deploy-sync-worker.ts
 
+  publish-image:
+    name: Publish the self-hosted sync server to GHCR
+    needs: [plan, nightly-notes, server-image, deploy-worker]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.plan.result == 'success' &&
+        needs.plan.outputs.should_publish == 'true' &&
+        (needs.plan.outputs.channel != 'nightly' || needs.nightly-notes.result == 'success') &&
+        needs.server-image.result == 'success' &&
+        needs.deploy-worker.result == 'success'
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Prepare the CLI version for backup manifests
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: node scripts/prepare-release.mjs
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the version and its channel alias
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
+          REVISION: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          case "$CHANNEL:$DIST_TAG" in
+            stable:latest|nightly:nightly) ;;
+            *) echo "Invalid release channel or image tag." >&2; exit 1 ;;
+          esac
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/staple-sync-server"
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$REVISION" \
+            -t "$image:$VERSION" -t "$image:$DIST_TAG" -f worker/Dockerfile .
+
   publish:
     name: Publish to npm with provenance (${{ needs.plan.outputs.dist_tag }})
-    needs: [plan, nightly-notes, unit, browser, worker, build, deploy-worker]
+    needs: [plan, nightly-notes, unit, browser, worker, server-image, build, deploy-worker, publish-image]
     if: >-
       ${{
         !cancelled() &&
@@ -489,6 +563,8 @@ jobs:
         needs.unit.result == 'success' &&
         needs.browser.result == 'success' &&
         needs.worker.result == 'success' &&
+        needs.server-image.result == 'success' &&
+        needs.publish-image.result == 'success' &&
         needs.build.result == 'success' &&
         needs.deploy-worker.result == 'success'
       }}
