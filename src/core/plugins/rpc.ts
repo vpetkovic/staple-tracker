@@ -165,20 +165,24 @@ export class RpcPeer {
     this.inbound.add(id);
     const call = [...this.pending.values()].find(p => p.invocationId === params.invocationId);
     const handler = call?.handlers?.[method];
-    const fail = (code: PluginErrorCode) => encodeLine({
-      jsonrpc: "2.0", id, error: { code: -32000, message: code, data: { code } },
+    const fail = (code: PluginErrorCode, message: string = code) => encodeLine({
+      jsonrpc: "2.0", id, error: { code: -32000, message: message.slice(0, limits.description), data: { code } },
     });
     try {
       let line: string;
       if (!handler || !call) line = fail("method_not_available");
       else {
+        let result: unknown, refused = true;
         try {
           // decodeLine has already paired this exact method with its parameter schema.
-          const result = await handler(params as never, call.lifetime.signal);
+          result = await handler(params as never, call.lifetime.signal);
+          refused = false;
           line = encodeLine({ jsonrpc: "2.0", id, result }, method);
         } catch (e) {
           const code = e instanceof StapleError ? e.code : "internal_error";
-          line = fail(Object.hasOwn(pluginErrorCodes, code) ? code as PluginErrorCode : "internal_error");
+          // A refused request is the author's to correct, so it says why. A reply we cannot encode is ours.
+          line = refused && code === "validation" ? fail("invalid_params", (e as StapleError).message)
+            : fail(Object.hasOwn(pluginErrorCodes, code) ? code as PluginErrorCode : "internal_error");
         }
       }
       if (!this.send(Buffer.from(line))) this.close();
