@@ -145,7 +145,12 @@ it("filters inherited variables and bounds, rotates and redacts diagnostics even
   expect(supplied).toBe(true);
   for (const key of ["UNRELATED", "GH_TOKEN", "STAPLE_DB"]) expect(names).not.toContain(key);
   await run("stderr");
-  await expect(run("error")).rejects.toMatchObject({ code: "auth", message: expect.not.stringContaining(value) });
+  const failure = await run("error").catch(e => e);
+  expect(failure).toMatchObject({ code: "auth", message: expect.stringMatching(/Plugin acme.tools: .*Denied +\[redacted\]/),
+    detail: { pluginCode: "auth", retryAfterSeconds: 42 } });
+  expect(failure.message.length).toBeLessThan(1100);
+  expect(failure.message).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+  expect(failure.message + JSON.stringify(failure.detail)).not.toContain(value);
   await pool.dispose();
   const log = join(pluginPaths(home).logs, id + ".log");
   for (const path of [log, log + ".1"]) {
@@ -197,7 +202,7 @@ it("expires idle sessions, kills unresponsive children and clears their process 
   expect(await pid()).not.toBe(first);
 });
 
-it.each(["natural", "uncaught", "SIGTERM", "SIGKILL"])("launches from the package and leaves no child after %s host exit", async exit => {
+it.each(["natural", "uncaught", "SIGTERM", "SIGKILL", "handled"])("launches from the package and leaves no child after %s host exit", async exit => {
   const chunks = join(testPackageDir(), "chunks");
   const module = readdirSync(chunks).find(name => /^plugins-.*\.mjs$/.test(name))!;
   const source = [
@@ -206,6 +211,7 @@ it.each(["natural", "uncaught", "SIGTERM", "SIGKILL"])("launches from the packag
     'const result = await pool.request({ ...' + JSON.stringify(session) + ', isActive: () => true }, "command.run", ' +
       JSON.stringify(command("good")) + ');',
     'console.log(result.output.pid);',
+    exit === "handled" ? 'setInterval(() => {}, 1000); process.once("SIGTERM", async () => { await pool.dispose(); process.exit(0); }); process.kill(process.pid, "SIGTERM");' :
     exit === "uncaught" ? 'throw Error("fixture exception");' :
       exit === "natural" ? '' : 'setInterval(() => {}, 1000); process.kill(process.pid, ' + JSON.stringify(exit) + ');',
   ].join("\n");
@@ -218,7 +224,8 @@ it.each(["natural", "uncaught", "SIGTERM", "SIGKILL"])("launches from the packag
   const [code, signal] = await once(host, "close");
   expect(entries()[0]?.pid, stderr).toBe(Number(stdout));
   if (exit.startsWith("SIG")) expect(signal).toBe(exit);
-  else expect(code).toBe(exit === "natural" ? 0 : 1);
+  else expect(code).toBe(exit === "uncaught" ? 1 : 0);
+  if (exit === "handled") expect(entries().at(-1)).toMatchObject({ clean: true });
   await vi.waitFor(() => expect(gone(Number(stdout))).toBe(true), { timeout: 2000 });
   if (exit === "SIGKILL") expect(entries().at(-1)).toMatchObject({ eof: true });
 }, 10_000);
@@ -275,4 +282,25 @@ it("allows one delivery at a time per subscription while independent subscriptio
   expect(result).toMatchObject([{ status: "fulfilled" }, { status: "rejected", reason: { code: "conflict" } }, { status: "fulfilled" }]);
   expect(entries().filter(e => e.method === "event.deliver")).toHaveLength(2);
   await deliver("notify");
+});
+
+it("opens one trial after five minutes and clears the crash count on success", async () => {
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  try {
+    session.config = { trace, mode: "three" };
+    for (const pause of [100, 200, 299999]) {
+      await expect(run()).rejects.toThrow(/acme.tools/);
+      now += pause;
+    }
+    const error = await run().catch(e => e);
+    expect(error.message).toContain(new Date(now + 1).toISOString());
+    expect(error.message).toContain("acme.tools.log");
+    writeFileSync(trace + ".ok", "");
+    now++;
+    const calls = await Promise.allSettled([run(), run()]);
+    expect(calls.map(c => c.status)).toEqual(["fulfilled", "rejected"]);
+    await run();
+    expect(entries().filter(e => e.method === "initialize")).toHaveLength(4);
+  } finally { clock.mockRestore(); }
 });

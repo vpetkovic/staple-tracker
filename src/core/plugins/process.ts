@@ -31,9 +31,9 @@ function killTree(child: ChildProcess) {
 
 function killAll() { for (const child of children) killTree(child); }
 function onSignal(signal: NodeJS.Signals) {
-  killAll();
   // Preserve the default exit status when the host has no signal handler of its own.
   if (process.listenerCount(signal) === 1) {
+    killAll();
     process.off(signal, onSignal);
     process.kill(process.pid, signal);
   }
@@ -42,7 +42,7 @@ const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 function watch(child: ChildProcess) {
   if (!children.size) {
     process.on("exit", killAll);
-    for (const signal of signals) process.on(signal, onSignal);
+    for (const signal of signals) process.prependListener(signal, onSignal);
   }
   children.add(child);
 }
@@ -107,7 +107,7 @@ export function launchPlugin(id: string, digest: string, init: Omit<RpcParams<"i
       onCrash();
       if (!exited) killTree(child);
     }
-  });
+  }, environment.secrets);
   const closed = new Promise<void>(resolve => {
     child.on("error", () => peer.close(cannotStart));
     child.once("exit", () => {

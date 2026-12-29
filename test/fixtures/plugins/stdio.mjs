@@ -1,6 +1,6 @@
 // Independent wire implementation. All behavior is selected by initialize.
 import { createInterface } from "node:readline";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
@@ -20,7 +20,7 @@ reader.on("line", async line => {
     config = params.config;
     scope = params.scope;
     trace({ method, version: params.version, host: params.host.name, grants: params.grants, scope });
-    if (config.mode === "crash-start") process.exit(3);
+    if (config.mode === "crash-start" || (config.mode === "three" && !existsSync(config.trace + ".ok"))) process.exit(3);
     if (config.mode === "never") return;
     if (config.mode === "slow") await delay(150);
     answer({ version: config.mode === "wrong" ? "2.0" : "1.0" });
@@ -63,7 +63,7 @@ reader.on("line", async line => {
     process.stderr.write(value.slice(4) + " after\n");
   }
   if (params.name === "error")
-    return send({ id, error: { code: -32000, message: process.env.TEST_KEY, data: { code: "auth" } } });
+    return send({ id, error: { code: -32000, message: "Denied\n\u202e " + process.env.TEST_KEY + " " + "x".repeat(2000), data: { code: "auth", retryAfterSeconds: 42 } } });
   if (params.name === "environment")
     return answer({ output: { names: Object.keys(process.env), supplied: Boolean(process.env.TEST_KEY) } });
   const output = { pid: process.pid, cwd: process.cwd(), exec: process.execPath, args: process.argv.slice(2) };

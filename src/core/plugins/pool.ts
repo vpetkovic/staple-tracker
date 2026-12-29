@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { StapleError } from "../types.js";
 import { pluginEnvironment } from "./environment.js";
 import { pluginIdSchema } from "./ids.js";
+import { join } from "node:path";
+import { pluginPaths } from "./paths.js";
 import { launchPlugin, type ProcessOptions } from "./process.js";
 import type { PluginMethod, RpcParams, RpcResult } from "./protocol.js";
 import type { RequestOptions } from "./rpc.js";
@@ -74,7 +76,11 @@ export class PluginPool {
     const existing = this.slots.get(key);
     if (existing && existing.fingerprint !== fingerprint) this.retire(key, existing, true);
     const slot: Slot = this.slots.get(key) ?? { fingerprint, busy: 0, failures: 0, retry: 0 };
-    if (slot.failures >= 3) throw error("the plugin crashed repeatedly. Check staple plugins info " + id + " and restart the host.");
+    if (slot.failures >= 3 && (slot.retry > Date.now() || slot.busy)) {
+      const log = join(pluginPaths(this.options.home).logs, id + ".log");
+      const retry = slot.busy ? "Wait for the current attempt to finish." : "Retry at " + new Date(slot.retry).toISOString() + ".";
+      throw error("the plugin crashed repeatedly. " + retry + " Check " + log + ".");
+    }
     if (slot.retry > Date.now()) throw error("the plugin stopped. Wait before you retry.");
     if (slot.busy >= 32) throw error("the plugin is busy. Retry later.");
     if (!slot.child) {
@@ -82,7 +88,8 @@ export class PluginPool {
         scope: machine ? scope : { type: "workspace", slug: scope.slug, prefix: scope.prefix }, config, grants,
       }, environment, this.options, () => {
         slot.child = undefined;
-        slot.retry = Date.now() + (this.options.backoffMs ?? 1000) * 2 ** slot.failures++;
+        slot.failures++;
+        slot.retry = Date.now() + (slot.failures >= 3 ? 300_000 : (this.options.backoffMs ?? 1000) * 2 ** (slot.failures - 1));
       });
       slot.child = child;
       this.slots.set(key, slot);

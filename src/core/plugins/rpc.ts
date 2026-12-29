@@ -1,9 +1,10 @@
 import type { Readable, Writable } from "node:stream";
 import { StapleError } from "../types.js";
 import type { Capability } from "./compatibility.js";
+import { redactStream } from "./environment.js";
 import { PLUGIN_LIMITS as limits } from "./limits.js";
 import {
-  decodeLine, encodeLine, HOST_METHODS, pluginErrorCodes, resultSchemas,
+  decodeLine, encodeLine, HOST_METHODS, pluginErrorCodes, pluginText, resultSchemas,
   type PluginErrorCode, type PluginMethod, type RpcParams, type RpcResult,
 } from "./protocol.js";
 
@@ -41,7 +42,7 @@ export class RpcPeer {
   lateReplies = 0;
 
   constructor(private readonly id: string, input: Readable, private readonly output: Writable,
-    private readonly onClose: () => void) {
+    private readonly onClose: () => void, private readonly secrets: readonly string[] = []) {
     input.on("data", (data: Buffer) => this.read(data));
     input.once("end", () => this.close());
     input.on("error", () => this.close());
@@ -146,8 +147,12 @@ export class RpcPeer {
         const call = typeof message.id === "number" && this.pending.get(message.id);
         if (!call) { this.lateReplies++; continue; }
         if ("error" in message) {
-          const code = message.error.data.code;
-          call.finish(this.error(call.method + " failed (" + code + ")", pluginErrorCodes[code]));
+          const { code, retryAfterSeconds } = message.error.data;
+          const redact = redactStream(this.secrets);
+          const reason = redact(Buffer.from(message.error.message)) + redact();
+          call.finish(new StapleError(pluginErrorCodes[code], pluginText(this.id, reason), {
+            pluginCode: code, ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+          }));
         } else {
           const result = resultSchemas[call.method].parse(message.result);
           call.finish(undefined, result);
