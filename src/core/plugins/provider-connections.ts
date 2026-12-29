@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod/v4";
 import { writeFileAtomic } from "../../config/atomic.js";
 import { stapleHome } from "../../config/home.js";
@@ -43,10 +43,15 @@ export class PluginProviderConnections {
     const connections: PluginProviderConnection[] = [];
     const problems: { file: string; message: string }[] = [];
     let files: string[];
-    try { files = readdirSync(this.directory); }
-    catch (error) {
+    try {
+      // A redirected directory could put even a valid plugin file in the built-in store.
+      for (const dir of [dirname(this.directory), this.directory]) {
+        if (!lstatSync(dir).isDirectory()) throw new Error();
+      }
+      files = readdirSync(this.directory);
+    } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-        problems.push({ file: "connections", message: "Check the permissions on the plugin connections directory." });
+        problems.push({ file: "connections", message: "Check the plugin connections directory and its permissions." });
       return { connections, problems };
     }
     for (const file of files.sort()) {
@@ -79,7 +84,7 @@ export class PluginProviderConnections {
       throw new StapleError("validation", "Check the plugin connection settings. Supply a credential environment variable name only.");
     }
     const file = saved.id + ".json";
-    if (this.list().problems.some(p => p.file === file))
+    if (this.list().problems.some(p => p.file === "connections" || p.file === file))
       throw new StapleError("validation", "Repair the unreadable plugin connection or update Staple before saving it.");
     const data = JSON.stringify(saved) + "\n";
     if (Buffer.byteLength(data) > limits.messageBytes)

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, symlinkSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -65,6 +65,16 @@ describe("machine plugin connections", () => {
       expect(() => store.save({ ...input, ...bad }, fields)).toThrow(/^((?!example-not-a-name).)*environment variable/i);
     }
     expect(readdirSync(home)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a plugin directory redirected into the built-in store", () => {
+    const machine = join(home, "integrations", "machine");
+    mkdirSync(machine, { recursive: true });
+    mkdirSync(join(home, "plugins"));
+    symlinkSync(machine, store.directory);
+    expect(() => store.save(input, fields)).toThrow();
+    expect(store.list().problems).toHaveLength(1);
+    expect(readdirSync(machine)).toEqual([]);
   });
 
   it("reports each bad file without letting it hide, replace or remove a good connection", () => {
