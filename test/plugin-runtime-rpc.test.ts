@@ -1,6 +1,7 @@
 import { PassThrough, Writable } from "node:stream";
 import { expect, it, vi } from "vitest";
 import { RpcPeer } from "../src/core/plugins/rpc.js";
+import { StapleError } from "../src/core/types.js";
 import { PLUGIN_LIMITS } from "../src/core/plugins/limits.js";
 
 const command = { name: "run", input: {}, invocationId: "a" };
@@ -80,4 +81,17 @@ it("never sends a cancelled request that was still queued behind a blocked write
   peer.close();
   await first;
   expect(sent).toHaveLength(1);
+});
+it("tells the plugin which kind of refusal it met, and why when it can correct the request", async () => {
+  const { peer, input, sent } = setup();
+  const thrown = [new StapleError("validation", "Supply a short document suffix."), new StapleError("forbidden", "Private detail."), new Error("Private detail.")];
+  const call = peer.request("command.run", command, { handlers: { "state.get": () => { throw thrown.shift()!; } } });
+  const replies = () => sent.slice(1).map(line => JSON.parse(line).error);
+  for (const id of ["a", "b", "c"]) input.write(JSON.stringify({ jsonrpc: "2.0", id, method: "state.get", params: { invocationId: "a" } }) + "\n");
+  await vi.waitFor(() => expect(replies()).toHaveLength(3));
+  expect(replies().map(e => [e.data.code, e.message])).toEqual([
+    ["invalid_params", "Supply a short document suffix."], ["forbidden", "forbidden"], ["internal_error", "internal_error"],
+  ]);
+  peer.close();
+  await expect(call).rejects.toThrow();
 });

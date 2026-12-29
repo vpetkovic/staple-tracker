@@ -7,7 +7,7 @@ import { recoverInterrupted, withLocalLock } from "./snapshot.js";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError } from "../types.js";
 import { checkCompatibility, HOST_METHODS, type Capability } from "./compatibility.js";
-import { describeProblems, fieldProblems, validateConfig, type ConfigField, type ConfigValues } from "./config-schema.js";
+import { describeProblems, fieldProblems, suggestedCredentials, validateConfig, type ConfigField, type ConfigValues } from "./config-schema.js";
 import { pluginEnvironment } from "./environment.js";
 import { pluginIdSchema } from "./ids.js";
 import { withInventoryLock } from "./install.js";
@@ -164,6 +164,8 @@ export interface ActivationPreview {
   plugin: InstalledPlugin;
   record: Activation;
   previous?: Activation;
+  /** Credential fields holding the plugin's own suggestion, which nobody has named or approved yet. */
+  suggested: string[];
 }
 interface ChangeOptions {
   home?: string;
@@ -213,7 +215,9 @@ export async function changeActivation(id: string, options: ChangeOptions) {
   const common = { format: 1 as const, id, digest, consent: randomUUID(), enabledAt: new Date().toISOString() };
   let record: Activation;
   if (store) {
-    const input = Object.assign(Object.create(null), previous?.digest === digest ? previous.config : {}, options.config);
+    // Only enabling shows every value, so only enabling may propose the plugin's own variable names.
+    const input = Object.assign(Object.create(null), action === "enable" ? suggestedCredentials(plugin.manifest.config ?? []) : {},
+      previous?.digest === digest ? previous.config : {}, options.config);
     for (const pair of options.set ?? []) {
       const index = pair.indexOf("=");
       const key = pair.slice(0, index);
@@ -234,7 +238,10 @@ export async function changeActivation(id: string, options: ChangeOptions) {
   }
   const bytes = JSON.stringify(record) + "\n";
   if (Buffer.byteLength(bytes) > PLUGIN_LIMITS.messageBytes) throw new StapleError("payload_too_large", "Use a smaller configuration.");
-  if (!await options.confirm({ plugin, record, previous: structuredClone(previous) })) return false;
+  const named = { ...(previous?.digest === digest ? previous.config : {}), ...options.config };
+  const suggested = action !== "enable" ? [] : Object.keys(suggestedCredentials(plugin.manifest.config ?? []))
+    .filter(key => store && !Object.hasOwn(named, key) && !options.set?.some(pair => pair.startsWith(key + "=")));
+  if (!await options.confirm({ plugin, record, previous: structuredClone(previous), suggested })) return false;
   return withInventoryLock(t.paths, async () => {
     const current = inspectPlugin(id, home);
     const changed = new StapleError("conflict", "Plugin or consent changed during review. Preview the change again.");

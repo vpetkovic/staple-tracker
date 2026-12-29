@@ -58,7 +58,8 @@ function changes(preview: UpdatePreview) {
     const old = current.find(f => f.name === field.name);
     if (old && old.type === field.type && old.default === field.default && old.required === field.required) continue;
     lines.push((old ? "Changes " : "Adds ") + field.name + " (" + field.type + ")" +
-      (field.default === undefined ? field.required ? ", required" : "" : ", default " + show(JSON.stringify(field.default))));
+      (field.type === "envVar" ? ". Not read until you name a variable for it"
+        : field.default === undefined ? field.required ? ", required" : "" : ", default " + show(JSON.stringify(field.default))));
   }
   const from = sourceLabel(before), to = sourceLabel(next);
   lines.push("Source: " + (from === to ? from : from + " -> " + to),

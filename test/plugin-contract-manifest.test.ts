@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { StapleError } from "../src/core/types.js";
 import { pluginIdSchema, providerId, providerIdSchema, pluginDocumentKey } from "../src/core/plugins/ids.js";
-import { describeProblems, fieldProblems, parseConfigSchema, validateConfig } from "../src/core/plugins/config-schema.js";
+import { describeProblems, fieldProblems, parseConfigSchema, suggestedCredentials, validateConfig } from "../src/core/plugins/config-schema.js";
 import { parseManifest } from "../src/core/plugins/manifest.js";
 import { checkCompatibility } from "../src/core/plugins/compatibility.js";
 
@@ -148,4 +148,10 @@ it("names each wrong field in a sentence and never repeats what was typed", () =
   });
   expect(describeProblems(problems)).not.toMatch(/hunter2|https:\/\/x|99|bad key/);
   expect(fieldProblems(fields, { token: "MY_TOKEN", ref: "DEMO-1" })).toEqual([]);
+});
+it("fills in ordinary defaults but never a credential variable nobody named", () => {
+  const fields = parseConfigSchema([{ ...token, required: false, default: "SOME_SECRET" }, { key: "limit", type: "number", label: "Limit", default: 5 }]);
+  expect(validateConfig(fields, {})).toEqual({ limit: 5 });
+  expect(suggestedCredentials(fields)).toEqual({ credential: "SOME_SECRET" });
+  expect(() => validateConfig(parseConfigSchema([{ ...token, default: "SOME_SECRET" }]), {})).toThrow();
 });
