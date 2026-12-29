@@ -926,8 +926,8 @@ mode at a time. Add `--json` for machine-readable results.
 
 | Command | What it does |
 |---|---|
-| `staple backup export <file> [--force]` | Save the workspace and local attachment bytes to one private SQLite file. Use `--force` to replace an existing file. |
-| `staple backup restore <file> [--into <dir>] [--yes]` | Preview and exit 2. Add `--yes` to save a safety copy and replace a disconnected workspace, or use `--into` for a new workspace. Local sync state resets. |
+| `staple backup export <file> [--force]` | Save the workspace and local attachment bytes to one private SQLite file. Use `--force` to replace an existing file outside Staple’s home and workspace data folders. |
+| `staple backup restore <file> [--into <dir>] [--yes]` | Preview and exit 2. Add `--yes` to save a safety copy and replace a disconnected workspace, or use `--into` for a folder without a workspace database. Readers can stay open. Local sync state resets. |
 
 ## Cloud sync
 

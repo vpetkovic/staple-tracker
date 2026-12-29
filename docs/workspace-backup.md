@@ -17,7 +17,14 @@ staple backup export garden.db
 
 Choose a path outside the repository for long-term storage. Staple prints the
 path, file size and counts of tickets and attachments. If the file exists, use
-another name or add `--force` to replace it.
+another name or add `--force` to replace it. Even with `--force`, choose a
+regular file outside the Staple home, `.staple/` and `.tasks/`. Staple protects
+registered databases, refuses symbolic links and checks for SQLite sidecars.
+
+Staple checks a private copy before publishing it. On drives without hard links,
+creating a new file requires an exclusive copy. Wait for the success message
+before removing the drive. If interrupted, discard any incomplete export and
+export again.
 
 **Keep the file private.** Anyone who can read it can read the whole workspace
 database, including comments, documents, plans, voided tickets and attachment
@@ -40,9 +47,9 @@ you copy it. A preview changes nothing and exits with code 2.
 staple backup restore garden.db
 ```
 
-Close the UI and stop any agents using the workspace. Restoring replaces the
-entire local database. Changes made since the backup disappear from the active
-workspace. To proceed, repeat the command with confirmation.
+Restoring replaces all the content in the local database. Changes made since
+the backup disappear from the active workspace. To proceed, repeat the command
+with confirmation.
 
 ```sh
 staple backup restore garden.db --yes
@@ -51,7 +58,18 @@ staple backup restore garden.db --yes
 Staple checks the file and saves the current workspace first. It prints the
 safety copy's path under `snapshots/` beside the database, usually
 `.staple/snapshots/`. To undo the restore, use that file in place of
-`garden.db` in the same two commands. Reopen the UI when you're done.
+`garden.db` in the same two commands.
+
+The UI can stay open. Refresh any open views to see the restored data.
+Staple holds the SQLite writer lock from the safety copy through the commit.
+Earlier writes are in the safety copy and later writes go to the restored
+workspace. If a writer holds the lock too long, wait for it and try again.
+
+Leave room for a working copy, the safety copy and SQLite's write-ahead log.
+For two similarly sized databases, allow at least three extra database sizes
+plus free space for SQLite's temporary files and other writes. A reader that
+keeps an old transaction open can delay reclaiming the log. Finish that read
+or restart that reader if space stays tight.
 
 The destination keeps its repository identity, workspace name and ticket
 prefix. If the backup used another prefix, check the change in the preview.
@@ -73,7 +91,25 @@ Staple creates the workspace under `garden-copy/.staple/` and registers it in
 the local hub. A new folder gets a new repository identity. A checkout with a
 repository manifest keeps that identity. If a live workspace already uses it,
 choose a different folder. When the original prefix is taken, the preview shows
-the new prefix for tickets and ideas.
+the new prefix for tickets and ideas. Occupied numbers stay with their
+holders. Incoming tickets and ideas that would collide get unused numbers.
+
+## Recover a missing or damaged workspace
+
+If Staple reports a damaged destination, stop other writers and move the damaged
+database and any `-wal`, `-shm` and `-journal` files aside together. Keep those
+files for recovery. Leave `.staple/repository.json` in place. From the project
+folder, use the same backup with `--into .` to recreate the missing database.
+
+```sh
+staple backup restore garden.db --into .
+staple backup restore garden.db --into . --yes
+```
+
+Staple reuses the hub entry for that path and the existing repository identity.
+It removes leftover sidecars of a missing file before making the new database
+available. If a new installation stops before the database appears, repeat
+the command. If it already appeared, open the workspace normally.
 
 ## If you use sync
 
@@ -86,6 +122,8 @@ first. A local restore leaves the service and other devices alone.
 The restored workspace starts disconnected. Staple clears the old sync position,
 pending operations, conflict records, leases, device list and incoming feed
 data. That lets a later connection start fresh. When the repository identity
-stays the same, Staple keeps the highest operation number it knows so new
-changes get unused numbers. A workspace outside a Git checkout is bound to
+stays the same, Staple keeps the highest operation number from the backup
+and destination. If only the identity survived, Staple also starts above the
+current time in microseconds to avoid reissuing numbers used since export.
+Check the computer's clock before recovering a lost database. A workspace outside a Git checkout is bound to
 the receiving computer.
