@@ -36,3 +36,23 @@ test("refuses plain HTTP off loopback without revealing credentials", async t =>
   assert.equal(error.data.code, "invalid_params");
   assert.doesNotMatch(JSON.stringify(error), /private|secret/);
 });
+
+test("cancel and stdin EOF each close an in-flight webhook", { timeout: 4500 }, async t => {
+  const server = createServer().listen(0, "127.0.0.1");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await once(server, "listening");
+  const { send, initialize, child, exited } = session(t, {
+    HOOK_URL: "http://127.0.0.1:" + server.address().port, HOOK_TOKEN: "demo",
+  });
+  await initialize({ config });
+  for (const id of [1, 2]) {
+    const request = once(server, "request");
+    send(id, "event.deliver", { ...delivery, invocationId: String(id) });
+    const [, response] = await request;
+    const closed = once(response, "close");
+    if (id === 1) send({ method: "$/cancel", params: { id } });
+    else child.stdin.end();
+    await closed;
+  }
+  assert.equal((await exited)[0], 0);
+});

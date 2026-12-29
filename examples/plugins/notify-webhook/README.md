@@ -1,7 +1,7 @@
 # Notify a webhook
 
 Copy this directory and its sibling [sdk](../sdk). From this directory, use
-Node 22.13 or newer and tar. The tests start their own local HTTP receiver.
+Node 22.13 or newer with built-in TypeScript support and tar. The tests start their own local HTTP receiver.
 
 ```sh
 node ../sdk/build.mjs

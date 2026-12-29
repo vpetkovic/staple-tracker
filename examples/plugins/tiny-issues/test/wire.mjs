@@ -31,4 +31,6 @@ test("reads a loopback service while keeping identity and links on the configure
   }
   assert.equal(await call("resolve", { locator: { key: "MAP-1", containerId: "elsewhere" } }), null);
   assert.equal((await call("read", { ref: item.ref })).title, item.title);
+  send(3, "provider.read", { ...connection, scopeId: "other", ref: { ...item.ref, scopeId: "other" } });
+  assert.equal((await read()).error.data.code, "forbidden");
 });

@@ -1,6 +1,6 @@
 # Tiny Issues
 
-Copy this directory and its sibling [sdk](../sdk). Use Node 22.13 or newer
+Copy this directory and its sibling [sdk](../sdk). Use Node 22.13 or newer with built-in TypeScript support
 and tar. From this directory, build, test and start the local service.
 
 ```sh
