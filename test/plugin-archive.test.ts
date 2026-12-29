@@ -44,7 +44,8 @@ it("refuses dangerous or ambiguous paths and metadata", () => {
   expect(() => read(entry("meta", "../x\0", "L"), entry("ok"))).toThrow();
 });
 it("rejects damaged checksums, missing end markers, truncated members and invalid gzip", () => {
-  const bad = entry("a"); bad[1] = 12;
+  // Still a perfectly good name: only the checksum can tell that the header was altered.
+  const bad = entry("a"); bad[0] = "b".charCodeAt(0);
   for (const input of [tar(bad), gzipSync(entry("a")), tar(entry("x", "a", "0", "", 3000)), Buffer.from("bad"),
     tar(entry("x"), Buffer.alloc(1024), entry("trailing"))])
     expect(() => readPluginArchive(input, false)).toThrow();
