@@ -52,10 +52,20 @@ export interface LogFields {
   method?: string;
 }
 
+let jsonLines = false;
+
+export function useJsonLogs(): void {
+  jsonLines = true;
+}
+
+export function logStartupError(message: string): void {
+  console.error(JSON.stringify({ event: "server.startup_error", status: 500, message }));
+}
+
 export function log(fields: LogFields): void {
   // Structured JSON, not interpolated text: Workers Logs indexes the fields of an
   // object and does not index the contents of a string.
-  console.log(fields);
+  console.log(jsonLines ? JSON.stringify(fields) : fields);
 }
 
 /**

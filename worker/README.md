@@ -606,6 +606,28 @@ id: Miniflare keys its SQLite file by that id, so local dev, the vitest integrat
 
 ---
 
+## Self-hosted server variables
+
+- `DATA_DIR` defaults to `./data`. Use a persistent local directory for the database,
+  server lock and filesystem attachments. Network filesystems may not honor the OS
+  lock that keeps two servers from using the same directory.
+- `HOST` and `PORT` default to `127.0.0.1` and `8787`. In a container, use
+  `HOST=0.0.0.0` to listen on the container network.
+- `TRUST_PROXY=1` trusts the last `X-Forwarded-Proto` value and the rightmost
+  untrusted `X-Forwarded-For` address. Enable it only behind a TLS proxy that sets
+  both headers, replacing any client-supplied values at the public edge. Bind to
+  loopback or an unpublished private network so clients cannot reach Node directly.
+  By default the server ignores forwarded headers and allows plain HTTP only on loopback.
+- `PLAN` defaults to `selfhost`, with the same limits as `paid`. `READ_ONLY=1`
+  freezes writes and scheduled catch-up while keeping reads available.
+- `BLOB_STORE` defaults to `fs` for attachments under `DATA_DIR`. Set it to `s3`
+  for an existing bucket. Set `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`,
+  `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and `S3_FORCE_PATH_STYLE` (`1` for
+  the bucket in the path, `0` for the bucket in the hostname). Use HTTPS. Signing
+  the payload hash does not hide attachment bytes or headers sent over HTTP.
+
+---
+
 ## Deploying
 
 Both stable and nightly releases run `deploy-worker` before `npm publish`.
