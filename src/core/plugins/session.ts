@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError } from "../types.js";
-import { activationCheck, activationStatus, environmentNames } from "./activation.js";
+import { activationCheck, activationStatus, environmentNames, subscriptionApproved } from "./activation.js";
 import { validateConfig } from "./config-schema.js";
 import { pluginEnvironment } from "./environment.js";
 import type { PublicEvent } from "./events.js";
@@ -70,6 +70,8 @@ export function workspaceSession(id: string, store: WorkspaceStore, options: { h
       const subscription = manifest.contributes.events?.find(e => e.name === name);
       if (!subscription?.events.includes(event.name))
         throw new StapleError("validation", "Check the event subscription. Run staple plugins info " + id + ".");
+      if (!subscriptionApproved(record, name, event.name))
+        throw new StapleError("forbidden", "This event was not approved. Review staple plugins enable " + id + " --ws " + store.slug + ".");
       const invocationId = randomUUID();
       return pool.request(session, "event.deliver", { invocationId, name, event }, {
         signal, handlers: handlers({ type: "event", invocationId, deliveryKey: event.key, subscription: name }),

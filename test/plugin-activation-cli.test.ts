@@ -227,3 +227,12 @@ it("lets a plugin suggest a credential variable but only a person accept it", as
   expect(cli([...enable, "--set", "credential=EXAMPLE_TOKEN", "--yes"]).status).toBe(0);
   expect(info()).toMatchObject({ state: "enabled", config: { credential: "EXAMPLE_TOKEN", limit: 3 } });
 }, 20000);
+
+it("names every subscription and its events in the enable preview", async () => {
+  const events = [{ name: "notify", description: "Notifications", events: ["task.completed", "task.created"] }];
+  const plugin = "acme.notify";
+  writeFileSync(join(source, "staple-plugin.json"), JSON.stringify({ ...fixtures[0].input, id: plugin, contributes: { events } }));
+  await installPlugin(source, { home, confirm: () => true });
+  const result = cli(["enable", plugin, ...ws]);
+  expect(result.stderr).toContain("Subscription notify: task.completed, task.created");
+});
