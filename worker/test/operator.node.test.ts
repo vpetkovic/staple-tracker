@@ -550,3 +550,99 @@ it("creates a missing data directory but refuses unrelated files on an uninitial
   expect(existsSync(join(data, "sync.db"))).toBe(false);
   expect(readFileSync(join(data, "notes"), "utf8")).toBe("keep");
 });
+
+it("rejects mistyped switches before an operator command creates anything", () => {
+  for (const name of ["TRUST_PROXY", "READ_ONLY"]) {
+    command([...create, "hub"], new RegExp(name + ".*true.*false"), { [name]: "typo" });
+    expect(existsSync(data)).toBe(false);
+  }
+});
+
+it("never upgrades a running older server from a live command", () => {
+  command([...create, "workspace"]);
+  const db = new NodeSqlite(join(data, "sync.db"));
+  try {
+    db.raw.exec("DROP TABLE device_runtime; DROP TABLE fleet_policy; DELETE FROM d1_migrations WHERE id >= 11");
+    const release = acquireLock(data);
+    try {
+      for (const args of [["repo", "ls"], ["backup", join(dir, "out")], rotate,
+        ["repo", "create", "--repo-id", randomUUID(), "--vocabulary", "hub"]]) {
+        command(args, /migration.*running server/i);
+        expect(db.raw.prepare("SELECT count(*) n FROM d1_migrations").get()?.n).toBe(10);
+      }
+    } finally {
+      release();
+    }
+    command(["repo", "ls"]);
+    expect(db.raw.prepare("SELECT count(*) n FROM fleet_policy").get()?.n).toBe(0);
+  } finally {
+    db.close();
+  }
+});
+
+it("keeps the operator lock throughout a live backup but releases the server lock after migration", async () => {
+  command([...create, "workspace"]);
+  const out = join(dir, "saved");
+  command(["backup", out]);
+  const hook = join(dir, "pause.cjs");
+  const ready = join(dir, "ready");
+  writeFileSync(hook, `
+    const fs = require("node:fs");
+    fs.renameSync = () => {
+      fs.writeFileSync(process.env.READY, "");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+    };
+    require("node:module").syncBuiltinESMExports();
+  `);
+  const child = spawn(process.execPath, ["-r", hook, entry, "backup", join(dir, "second")], {
+    env: { DATA_DIR: data, READY: ready },
+  });
+  const exit = once(child, "exit");
+  try {
+    await expect.poll(() => existsSync(ready)).toBe(true);
+    acquireLock(data)();
+    command(["restore", out], /operator command/i);
+  } finally {
+    child.kill("SIGKILL");
+    await exit;
+  }
+  command(["restore", out]);
+});
+
+it("drops saved leases, keeps the higher fence and abandons a staged cloud restore", () => {
+  command([...create, "workspace"]);
+  const out = join(dir, "saved");
+  const db = new NodeSqlite(join(data, "sync.db"));
+  try {
+    db.raw.prepare("INSERT INTO leases VALUES (?, 'work', 11, 'owner', 'device', 1, 1, ?)").run(repo, Date.now() + 60_000);
+    db.raw.exec("UPDATE repos SET last_fencing_token=11");
+    db.raw.prepare(`INSERT INTO restores(repo_id, restore_id, from_backup_id, pre_restore_backup_id,
+      from_epoch, to_epoch, guard_seq, entity_count, staged_count, status, device_id, began_at)
+      VALUES (?, 'partial', 'from', 'undo', 1, 2, 0, 2, 1, 'staging', 'device', 1)`).run(repo);
+    command(["backup", out]);
+    db.raw.exec("UPDATE repos SET last_fencing_token=19");
+  } finally {
+    db.close();
+  }
+  command(["restore", out]);
+  const restored = new NodeSqlite(join(data, "sync.db"));
+  try {
+    expect(restored.raw.prepare("SELECT * FROM leases").all()).toEqual([]);
+    expect(restored.raw.prepare("SELECT last_fencing_token FROM repos").get()?.last_fencing_token).toBe(19);
+    expect(restored.raw.prepare("SELECT status FROM restores WHERE restore_id='partial'").get()?.status).toBe("abandoned");
+  } finally {
+    restored.close();
+  }
+});
+
+it("leaves lost+found untouched on a replacement disk", () => {
+  command([...create, "workspace"]);
+  const out = join(dir, "saved");
+  command(["backup", out]);
+  data = join(dir, "replacement");
+  mkdirSync(join(data, "lost+found"), { recursive: true });
+  const recovered = join(data, "lost+found", "recovered");
+  writeFileSync(recovered, "keep");
+  command(["restore", out]);
+  expect(readFileSync(recovered, "utf8")).toBe("keep");
+});

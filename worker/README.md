@@ -620,6 +620,9 @@ id: Miniflare keys its SQLite file by that id, so local dev, the vitest integrat
   By default the server ignores forwarded headers and allows plain HTTP only on loopback.
 - `PLAN` defaults to `selfhost`, with the same limits as `paid`. `READ_ONLY=1`
   freezes writes and scheduled catch-up while keeping reads available.
+  Both `READ_ONLY` and `TRUST_PROXY` accept `1`, `true`, `yes` or `on` to enable,
+  and `0`, `false`, `no`, `off`, empty or unset to disable. Case and surrounding
+  whitespace do not matter. The Node server and its commands refuse any other value.
 - `BLOB_STORE` defaults to `fs` for attachments under `DATA_DIR`. Set it to `s3`
   for an existing bucket. Set `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`,
   `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and `S3_FORCE_PATH_STYLE` (`1` for

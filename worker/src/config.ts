@@ -1,3 +1,4 @@
+import { switchValue } from "./env.js";
 import { resolve } from "node:path";
 import { s3Config } from "./adapters/s3-blobs.js";
 
@@ -12,6 +13,14 @@ export function requireNode(version: string): void {
 }
 
 export type ServerConfig = ReturnType<typeof serverConfig>;
+
+function setting(name: string, raw?: string) {
+  const value = switchValue(raw);
+  if (value === undefined) {
+    throw new StartupError("Set " + name + " to 1, true, yes or on to enable it, or 0, false, no, off or empty to disable it.");
+  }
+  return value;
+}
 
 export function serverConfig(env: Readonly<Record<string, string | undefined>>) {
   const port = env.PORT ?? "8787";
@@ -37,8 +46,8 @@ export function serverConfig(env: Readonly<Record<string, string | undefined>>) 
     host: env.HOST || "127.0.0.1",
     port: Number(port),
     plan: env.PLAN ?? "selfhost",
-    trustProxy: env.TRUST_PROXY === "1",
-    readOnly: env.READ_ONLY,
+    trustProxy: setting("TRUST_PROXY", env.TRUST_PROXY),
+    readOnly: setting("READ_ONLY", env.READ_ONLY) ? "1" : "0",
     workerCommit: env.WORKER_COMMIT,
     blobStore,
     s3,
