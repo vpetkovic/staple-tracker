@@ -53,8 +53,11 @@ const initialize = object({
 const provider = { providerId: providerIdSchema, host: hostSchema, scopeId: id };
 const ref = object({ ...provider, containerId: id, id, kind: z.enum(["issue", "pull_request"]) });
 const resolved = { ref, key: id, url: httpsUrlSchema };
+function matchesHost(url: string, host: string): boolean {
+  try { return new URL(url).host === new URL("https://" + host).host; } catch { return false; }
+}
 function sameHost(item: { ref: { host: string }; url: string }): boolean {
-  try { return new URL(item.url).host === new URL("https://" + item.ref.host).host; } catch { return false; }
+  return matchesHost(item.url, item.ref.host);
 }
 const item = object({
   ...resolved, title: text, body: body.nullable(), fetchedAt: z.iso.datetime(),
@@ -91,8 +94,11 @@ export const requestSchemas = {
   "provider.listContainers": object({ ...connection, cursor: cursor.optional() }),
   "provider.readContainer": object({ ...connection, id, kind: containerKindSchema }),
   "provider.search": object({ ...connection, text, containerId: id.optional(), cursor: cursor.optional() }),
-  "provider.resolve": object({ ...connection, locator: z.union([object({ url: httpsUrlSchema }), object({ key: id, containerId: id })]) }),
-  "provider.read": object({ ...connection, ref }),
+  "provider.resolve": object({
+    ...connection, locator: z.union([object({ url: httpsUrlSchema }), object({ key: id, containerId: id })]),
+  }).refine(p => !("url" in p.locator) || matchesHost(p.locator.url, p.host)),
+  "provider.read": object({ ...connection, ref }).refine(p => p.providerId === p.ref.providerId
+    && p.scopeId === p.ref.scopeId && matchesHost("https://" + p.ref.host, p.host)),
   "task.read": object(target),
   "task.list": object({ ...invocation, cursor: cursor.optional(), limit: z.int().min(1).max(limits.page).optional() }),
   "document.read": object({ ...target, key: documentKeySchema }),
@@ -161,8 +167,12 @@ export function decodeLine(input: string | Uint8Array, expectedMethod?: RpcMetho
 
 export function encodeLine(message: unknown, expectedMethod?: RpcMethod): string {
   let line: string;
-  try { line = JSON.stringify(message) + "\n"; }
-  catch { throw new StapleError("validation", "Use JSON values in plugin messages."); }
+  try {
+    line = JSON.stringify(message, (_, value: unknown) => {
+      if (typeof value === "number" && !Number.isFinite(value)) throw new Error();
+      return value;
+    }) + "\n";
+  } catch { throw new StapleError("validation", "Use JSON values in plugin messages."); }
   decodeLine(line, expectedMethod);
   return line;
 }

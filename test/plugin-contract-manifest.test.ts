@@ -105,3 +105,13 @@ it("checks capabilities, platform, Node and API range together and selects the h
   for (const patch of [{ api: { min: "1.4", max: "1.3" } }, { api: { min: "1.0", max: "2.0" } },
     { version: "1.0" }, { version: "1.0.0-01" }, { version: "1.01.0" }, { contributes: {} }]) expect(() => parse(patch)).toThrow();
 });
+it("rejects invalid host bindings, unsafe URL defaults and repeated capabilities and options", () => {
+  const provider = { name: "cards", label: "Cards", itemLabel: "Card", containerKind: "board",
+    containerLabel: { singular: "Board", plural: "Boards" }, config: [token], host: { field: "credential" },
+    supports: { search: true, resolve: true } };
+  expect(() => parse({ contributes: { providers: [provider] } })).toThrow();
+  expect(() => parse({ capabilities: [...manifest.capabilities, ...manifest.capabilities] })).toThrow();
+  expect(() => parse({ config: [{ type: "enum", key: "x", label: "X", options: Array(2).fill({ label: "A", value: "a" }) }] })).toThrow();
+  expect(() => parse({ config: [{ ...token, default: "ghp_exampleOnly" }] })).toThrow();
+  expect(() => parse({ config: [{ type: "string", key: "tag", label: "Tag", format: "url", default: "https://@example.org" }] })).toThrow();
+});

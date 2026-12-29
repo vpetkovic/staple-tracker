@@ -56,3 +56,18 @@ it("requires stable error data and bounds attributed plugin text", () => {
   expect(text).not.toMatch(/[\x00-\x1f\u202e]/);
   expect(text.length).toBeLessThan(2000);
 });
+it("rejects mismatched connection scope and resource hosts before provider dispatch", () => {
+  const connection = { providerId: "acme.tools/cards", host: "cards.example", scopeId: "team" };
+  const ref = { ...connection, id: "card", containerId: "board", kind: "issue" };
+  const params = { ...connection, config: {}, ref };
+  expect(requestSchemas["provider.read"].parse(params)).toEqual(params);
+  for (const patch of [{ scopeId: "other" }, { providerId: "acme.other/cards" }, { host: "other.example" }])
+    expect(requestSchemas["provider.read"].safeParse({ ...params, ref: { ...ref, ...patch } }).success).toBe(false);
+  const locator = { url: "https://other.example/card" };
+  expect(requestSchemas["provider.resolve"].safeParse({ ...connection, config: {}, locator }).success).toBe(false);
+});
+it("rejects machine grants and non-JSON numbers without changing them to null", () => {
+  const params = { version: "1.0", host: { name: "Staple", version: "1" }, scope: { type: "machine" }, config: {}, grants: ["task.read"] };
+  expect(requestSchemas.initialize.safeParse(params).success).toBe(false);
+  expect(() => encodeLine({ jsonrpc: "2.0", id: 1, result: { output: NaN } })).toThrow();
+});

@@ -16,7 +16,7 @@ export interface PluginEventRow {
 
 export interface EventLookup {
   issue(id: string): Pick<Issue, "identifier" | "kind" | "title" | "status"> | null;
-  category(status: string): StatusCategory | undefined;
+  category(status: string): StatusCategory | null | undefined;
 }
 
 const id = z.string().min(1).max(limits.id);

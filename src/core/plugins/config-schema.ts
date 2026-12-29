@@ -14,10 +14,10 @@ export const hostSchema = z.string().min(1).max(limits.id).refine(host => {
   if (/[\s\\/?#@%]/.test(host) || host.endsWith(":")) return false;
   try { return Boolean(new URL("https://" + host).hostname); } catch { return false; }
 }, "Use a hostname with an optional port.");
-export const httpsUrlSchema = z.string().max(limits.url).regex(/^https:\/\/[^/\\\s]/i).refine(value => {
+export const httpsUrlSchema = z.string().max(limits.url).regex(/^https:\/\/[^/\\\s]/).refine(value => {
   try {
     const url = new URL(value);
-    return !url.username && !url.password && !/[\s\\]/.test(value);
+    return !/^https:\/\/[^/?#]*@/.test(value) && !/[\s\\]/.test(value) && !url.username && !url.password;
   } catch { return false; }
 }, "Use an HTTPS URL without credentials.");
 
@@ -54,7 +54,10 @@ function valueSchema(f: ConfigField) {
   switch (f.type) {
     case "string": {
       let schema = text.min(f.minLength ?? 0).max(f.maxLength ?? limits.text);
-      if (f.pattern !== undefined) schema = schema.refine(value => safePattern(f.pattern!)?.test(value), "Match the field pattern.");
+      if (f.pattern !== undefined) {
+        const pattern = safePattern(f.pattern);
+        schema = schema.refine(value => pattern?.test(value), "Match the field pattern.");
+      }
       return f.format === "host" ? schema.pipe(hostSchema).transform(v => new URL("https://" + v).host)
         : f.format === "url" ? schema.pipe(httpsUrlSchema) : schema;
     }
