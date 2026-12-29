@@ -82,10 +82,16 @@ at `$` and use dot-separated keys and zero-based indices.
 * Installation alone runs no plugin. Installation, updates, enablement and new
   grants require deliberate CLI approval. Executables, credentials configuration,
   approvals, cursors and state stay on the machine.
-  Workspace approval, grants, state and subscription positions belong to one
-  database file. Enable separately for each clone or moved folder. An update
-  keeps only previously approved subscriptions and event names. Run enable
-  again to approve additions.
+* An update keeps only events that the workspace approved under the same
+  subscription name and that the new version still declares. A missing list
+  grants no event access. Run `staple plugins enable <id> --ws <slug>` to
+  review new subscriptions and events. Rollback restores the older approvals
+  and leaves delivery cursors in place.
+* Workspace approval, grants, state and subscription positions belong to one
+  database file. Enable separately for each clone or manually moved folder.
+  `staple config home <path> --move` transfers those records and rollback
+  snapshots for databases it moves. Databases outside the home keep their
+  existing approvals.
 
 ## Contributions
 

@@ -1,9 +1,8 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { hostname } from "node:os";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { z } from "zod/v4";
 import type { CheckResult } from "../../commands/doctor.js";
-import { pidAlive } from "../file-lock.js";
+import { inspectFileLock, pidAlive } from "../file-lock.js";
 import { shellQuote } from "../run-driver.js";
 import { StapleError } from "../types.js";
 import { environmentNames } from "./activation.js";
@@ -42,8 +41,10 @@ export function diagnosePlugins(home?: string, only?: string) {
       warn("leftover", "Unexpected link or special file at " + relative(paths.root, path) + ".", aside(path));
       return;
     }
-    const mode = stat.isDirectory() ? 0o700 : 0o600;
-    if (process.platform !== "win32" && (stat.mode & 0o777) !== mode)
+    const artifact = relative(paths.artifacts, path).split(sep);
+    const protectedCopy = artifact[0] !== ".." && /^[0-9a-f]{64}$/.test(artifact[1] ?? "");
+    const mode = (stat.isDirectory() ? 0o500 : 0o400) | (protectedCopy ? 0 : 0o200);
+    if (process.platform !== "win32" && (stat.mode & 0o7777) !== mode)
       warn("permissions", "Check permissions on " + (relative(paths.root, path) || "plugins") + ".",
         "chmod " + mode.toString(8) + " " + shellQuote(safe(path)));
     if (stat.isDirectory()) for (const name of readdirSync(path)) permissions(join(path, name));
@@ -84,8 +85,16 @@ export function diagnosePlugins(home?: string, only?: string) {
       try {
         const stat = lstatSync(path);
         if (stat.isFile() && stat.size < 1024) {
-          const owner = JSON.parse(readFileSync(path, "utf8"));
-          if (typeof owner.host === "string" && (owner.host !== hostname() || (Number.isSafeInteger(owner.pid) && owner.pid > 0 && pidAlive(owner.pid)))) continue;
+          const owner = inspectFileLock(path);
+          if (!owner) continue;
+          if (!owner.stale && owner.pid) {
+            if (name.startsWith("cursor-") && (!only || name.includes("." + only + "."))) {
+              checks.push({ id: "plugin-lock-held", title: "Plugins", status: "pass",
+                detail: safe("Subscription lock " + name + " held by PID " + owner.pid + " on " + owner.host + "."),
+                data: { pid: owner.pid, host: safe(owner.host) }, fix: null });
+            }
+            continue;
+          }
         }
       } catch { /* unreadable lock */ }
       warn("lock", "Stale or unreadable lock " + name + ". Check for active writers before moving it.", aside(path));
@@ -186,6 +195,6 @@ export function pluginCheck(): CheckResult {
   const problem = problems.length > 0;
   return { id: "plugins", title: "Plugins", status: problem ? "warn" : "pass",
     detail: problem ? problems.length + " plugin problem(s). Run staple plugins doctor."
-      : checks.length ? checks.length + " plugin(s) verified." : "No installed plugins.",
+      : checks.length ? checks.filter(c => c.id === "plugin").length + " plugin(s) verified." : "No installed plugins.",
     data: { checks }, fix: problem ? { id: "plugins", description: "Review plugin repairs.", command: "staple plugins doctor" } : null };
 }
