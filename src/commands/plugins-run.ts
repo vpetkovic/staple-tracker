@@ -6,7 +6,7 @@ import { PluginPool } from "../core/plugins/pool.js";
 import { StapleError } from "../core/types.js";
 import { resolveWorkspace } from "../core/workspace.js";
 
-const usage = "Use staple plugins run <id> <command> [json | --input <file> | -] --ws <slug> [--json].";
+const usage = "Use staple plugins run <id> <command> [json | --input <file> | -] --ws <slug|prefix> [--json].";
 
 function readInput(arg?: string, file?: string) {
   const maxBytes = PLUGIN_LIMITS.messageBytes;
@@ -36,7 +36,7 @@ export async function runPluginAction(positionals: string[], values: {
   const cancel = () => controller.abort();
   process.once("SIGINT", cancel);
   try {
-    if (store.slug !== ws) throw new StapleError("validation", "The workspace does not match --ws. Check the workspace slug.");
+    if (store.slug !== ws && store.prefix !== ws.toUpperCase()) throw new StapleError("validation", "The workspace does not match --ws. Check the workspace slug.");
     const result = await runPluginCommand(pool, store, pluginId, command, readInput(arg, input?.[0]), {
       caller: process.env.STAPLE_AGENT ?? process.env.USER ?? "user", signal: controller.signal,
     });

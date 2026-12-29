@@ -8,28 +8,12 @@ import { pluginEnvironment } from "./environment.js";
 import { providerId } from "./ids.js";
 import { inspectPlugin, listPlugins, type InstalledPlugin } from "./inventory.js";
 import type { ProviderContribution } from "./manifest.js";
-import { PluginPool } from "./pool.js";
+import { pluginPool } from "./pool.js";
 import { pluginText, type PluginMethod, type RpcParams, type RpcResult } from "./protocol.js";
 import { PluginProviderConnections, type PluginProviderConnection } from "./provider-connections.js";
 import { machineSession } from "./session.js";
 
-// Requests in the UI and MCP create fresh operations. Keep their children for
-// the lifetime of the host, isolated by home when embedding more than one.
-const pools = new Map<string, PluginPool>();
-function pool(home: string) {
-  let current = pools.get(home);
-  if (!current) {
-    current = new PluginPool({ home });
-    pools.set(home, current);
-  }
-  return current;
-}
-
-export async function disposeProviderPool(home = stapleHome()) {
-  const current = pools.get(home);
-  pools.delete(home);
-  await current?.dispose();
-}
+export { disposePluginPool as disposeProviderPool } from "./pool.js";
 
 type Availability = { available: true } | { available: false; reason: string; command: string; code?: string };
 function availability(pluginId: string, home: string): Availability {
@@ -207,7 +191,7 @@ export class PluginProviders {
       const { secrets } = pluginEnvironment(pluginId, envNames);
       let result: RpcResult<M>;
       try {
-        result = await pool(this.home).request(session, method, input, { signal: options?.signal });
+        result = await pluginPool(this.home).request(session, method, input, { signal: options?.signal });
       } catch (error) {
         if (error instanceof StapleError && error.code === "unavailable" && !options?.signal?.aborted) {
           const action = "staple plugins info " + pluginId;

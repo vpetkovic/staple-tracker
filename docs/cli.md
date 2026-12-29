@@ -905,7 +905,7 @@ hold returns `wait` (`waiting_on_others`). An absent workspace is `not_here`.
 
 ## Run a plugin command
 
-Use `staple plugins run <id> <command> [json | --input <file> | -] --ws <slug> [--json]`.
+Use `staple plugins run <id> <command> [json | --input <file> | -] --ws <slug|prefix> [--json]`.
 The plugin must be enabled in that workspace. A plugin command named `done`
 runs only under `plugins run`. It cannot replace `staple done`.
 
@@ -939,7 +939,11 @@ data. A plugin is a program that runs as you, with your access to files and
 network. Staple limits what it can ask Staple for. It does not sandbox it.
 A read command cannot write through Staple's host methods.
 [Errors](errors.md) go to stderr. Invalid input exits 2 and missing workspace
-consent exits 12. A plugin error uses the [protocol mapping](plugin-reference.md#errors-and-limits).
+consent exits 12. For example, omitting the required `ref` from the title
+command prints `error(validation): ref is required. Run staple plugins info acme.tools.`
+With `--json`, `detail.fields` identifies each invalid field and its expected
+value type without echoing the input. A plugin error uses the
+[protocol mapping](plugin-reference.md#errors-and-limits).
 
 ## Agent hooks
 

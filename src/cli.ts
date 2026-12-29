@@ -1816,7 +1816,7 @@ Documents & events
   plugins grants <id> --ws <slug> [--grant <name>] [--revoke <name>] [--yes]
   plugins configure <id> --ws <slug> [--set key=value] [--config <file|->] [--yes]
               Enable also accepts these configuration flags. Use environment variable names for credentials.
-  plugins run <id> <command> [json | --input <file> | -] --ws <slug> [--json]
+  plugins run <id> <command> [json | --input <file> | -] --ws <slug|prefix> [--json]
               Run an enabled workspace command. Use - to read JSON from stdin.
   plugins disable <id> [--ws <slug>]       stop access immediately
   plugins remove <id> [--yes] [--purge-state] [--json]

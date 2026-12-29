@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { stapleHome } from "../../config/home.js";
 import { StapleError } from "../types.js";
 import { pluginEnvironment } from "./environment.js";
 import { pluginIdSchema } from "./ids.js";
@@ -127,4 +128,22 @@ export class PluginPool {
       }
     }
   }
+}
+
+// Requests in the UI and MCP create fresh operations. Keep their children for
+// the lifetime of the host, isolated by home when embedding more than one.
+const pools = new Map<string, PluginPool>();
+export function pluginPool(home = stapleHome()) {
+  let current = pools.get(home);
+  if (!current) {
+    current = new PluginPool({ home });
+    pools.set(home, current);
+  }
+  return current;
+}
+
+export async function disposePluginPool(home = stapleHome()) {
+  const current = pools.get(home);
+  pools.delete(home);
+  await current?.dispose();
 }

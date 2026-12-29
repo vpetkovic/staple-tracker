@@ -86,7 +86,7 @@ it("rejects bad input before launch without echoing it", () => {
   for (const input of ["{bad", "null", '{"ref":42}', '{"ref":"a","ref":"b"}', '{"extra":"' + hostile + '"}']) {
     const run = cli(["done", input]);
     expect(run.status).toBe(2);
-    expect(run.stderr).toMatch(/input|JSON/);
+    expect(run.stderr).toMatch(/ref (is required|must be text)|JSON/);
     expect(run.stderr).not.toContain(hostile);
   }
   expect(cli(["done", "--input", join(home, "absent")]).status).toBe(3);
@@ -256,4 +256,46 @@ it("notices external disable and starts a fresh session after identical reapprov
     config: { trace, key: "DEMO_KEY" }, grantRequested: true, confirm: () => true });
   expect((await call()).isError).toBeFalsy();
   expect(log().match(/initialize/g)).toHaveLength(3);
+});
+
+it("accepts the workspace prefix and refuses a prefix that disagrees with --db", () => {
+  const run = (prefix: string) => spawnSync(process.execPath, directCliNodeArgs([
+    "plugins", "run", pluginId, "done", JSON.stringify({ ref }), "--ws", prefix, "--db", workspace.dbPath,
+  ]), { cwd: home, env: env(), encoding: "utf8" });
+  expect(run(other.store.prefix).status).toBe(2);
+  expect(log()).toBe("");
+  expect(run(workspace.store.prefix.toLowerCase()).status).toBe(0);
+});
+
+it("names missing fields in CLI and MCP diagnostics without starting the plugin", async () => {
+  const mcp = await server();
+  const fields = [{ field: "ref", message: "is required." }];
+  for (const error of [JSON.parse(cli(["done", "--json"]).stderr), mcpEnvelope(await mcp.call(read, { pluginId, command: "done" }))]) {
+    expect(error).toMatchObject({ code: "validation", message: expect.stringContaining("ref is required."), detail: { fields } });
+  }
+  expect(log()).toBe("");
+});
+
+it("retires a provider launched by integration tools on machine disable", async () => {
+  const id = "example.cards";
+  const source = join(home, "source");
+  const base = JSON.parse(readFileSync(join(source, "staple-plugin.json"), "utf8"));
+  copyFileSync("test/fixtures/plugins/provider.mjs", join(source, "main.mjs"));
+  writeFileSync(join(source, "staple-plugin.json"), JSON.stringify({ ...base, id, capabilities: [], config: [],
+    contributes: { providers: [{
+      name: "lists", label: "Cards", itemLabel: "Card", containerKind: "list", host: { value: "cards.example" },
+      containerLabel: { singular: "List", plural: "Lists" }, supports: { search: true, resolve: true },
+      config: [{ key: "token", label: "Variable", type: "envVar" }, { key: "team", label: "Team", type: "string" },
+        { key: "active", label: "Active", type: "boolean", default: true }, { key: "limit", label: "Limit", type: "number", default: 3 }],
+    }] },
+  }));
+  await installPlugin(source, { home, confirm: () => true });
+  await changeActivation(id, { home, action: "enable", confirm: () => true });
+  const mcp = await server();
+  const response = await mcp.call("configure_integration", { action: "configure", providerId: id + "/lists",
+    config: { token: "DEMO_KEY", team: "team" }, actor: "writer" });
+  expect(response.isError).toBeFalsy();
+  const pid = Number(readFileSync(join(home, "calls"), "utf8").split(" ")[0]);
+  expect((await mcp.call("disable_plugin", { pluginId: id, scope: "machine", actor: "writer" })).isError).toBeFalsy();
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 2000 });
 });

@@ -3,7 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { PLUGIN_LIMITS as limits } from "./core/plugins/limits.js";
 import { escapePluginControls, personGuidance, pluginInfo, pluginPage, revokePlugin, runPluginCommand } from "./core/plugins/operations.js";
-import { PluginPool } from "./core/plugins/pool.js";
+import { disposePluginPool, pluginPool } from "./core/plugins/pool.js";
 import type { WorkspaceStore } from "./core/store.js";
 import { StapleError } from "./core/types.js";
 
@@ -44,7 +44,7 @@ function display(value: unknown): unknown {
 }
 
 export function registerPluginTools(server: McpServer, { storeFor, requireActor, runAsync, wsSchema: ws, actorSchema: actor }: Tools) {
-  const pool = new PluginPool();
+  const pool = pluginPool();
   const run = (fn: () => unknown) => runAsync(async () => {
     try { return display(await fn()); }
     catch (e) {
@@ -57,7 +57,7 @@ export function registerPluginTools(server: McpServer, { storeFor, requireActor,
       throw new StapleError(e.code, personGuidance(escapePluginControls(e.message)), e.detail);
     }
   });
-  const dispose = () => { void pool.dispose(); };
+  const dispose = () => { void disposePluginPool(); };
   // The SDK's stdio transport does not signal close on EOF.
   process.stdin.once("end", dispose);
   server.server.onclose = dispose;
