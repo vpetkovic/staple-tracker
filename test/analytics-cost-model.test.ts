@@ -207,7 +207,10 @@ it("validates monthly directing hours and explicit free spend without requiring 
   for (const invalid of [null, [], { "2026-13": 8 }, { "2026-10": -1 }, { "2026-10": 745 }, { "2026-10": "8" }]) {
     expect(check(invalid)).toMatch(/monthlyHours/);
   }
+  const tooMany = Object.fromEntries(Array.from({ length: 241 }, (_, i) => [`${2000 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}`, 8]));
+  expect(check(tooMany)).toMatch(/240/);
   expect(check({}, "yes")).toMatch(/spendConfirmedFree/);
+  expect(costModelPartProblem("solo", { ...DEFAULT_COST_MODEL.solo, spendConfirmedFree: true })).toMatch(/empty/);
 });
 
 describe("the ROI", () => {

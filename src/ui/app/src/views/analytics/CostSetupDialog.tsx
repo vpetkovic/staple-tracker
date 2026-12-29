@@ -19,14 +19,14 @@
  * Figures still at their shipped default wear the "assumed" mark until they are changed.
  */
 import { X } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { formatEffortHours, formatMoney } from "@/components/analytics/format";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { AiSpendEntryValue, CostRole, ProfileId } from "@/lib/analytics-api";
 import { useReturnFocus } from "@/lib/return-focus";
 import { cn } from "@/lib/utils";
 import { costEdits, moveHome, newId, resetProfiles } from "./cost-edits";
-import { AddButton, AmountField, AssumedTag, IconButton, MonthField, Segmented, TextField, type CostApi, type SaveStatus } from "./return-parts";
+import { AddButton, AmountField, AssumedTag, FieldProblem, IconButton, MonthField, Segmented, TextField, type CostApi, type SaveStatus } from "./return-parts";
 import { DEFAULT_RATE, activeProfile, catchAllRole, currencySymbol, entryDates, isAssumed, monthWords, monthlyOf, scenarioWords, type ReturnView } from "./return-model";
 
 export const SCENARIOS: readonly { id: ProfileId; label: string }[] = [
@@ -49,6 +49,8 @@ export function CostSetupDialog({ open, onOpenChange, view, cost }: { open: bool
   const shared = profile.entries.filter((entry) => entry.roleId === null || !known.has(entry.roleId));
   const month = view.period.to.slice(0, 7);
   const actual = profile.director.monthlyHours?.[month];
+  const actualProblem = cost.problem(`director.monthlyHours.${month}`);
+  const actualProblemId = useId();
   const monthly = profile.entries.filter((entry) => entry.from <= month && (!entry.to || entry.to >= month)).reduce((sum, entry) => sum + monthlyOf(entry), 0);
   const lineOf = (roleId: string) => view.all.find((role) => role.roleId === roleId);
   const found = model.roles.roles.filter((role) => lineOf(role.id)?.present);
@@ -167,20 +169,25 @@ export function CostSetupDialog({ open, onOpenChange, view, cost }: { open: bool
               <AmountField label={words.rateLabel} prefix={sign} suffix="/h" value={profile.director.hourlyRate} onCommit={(rate) => cost.apply(costEdits.directorRate(model, rate))} problem={cost.problem("director.hourlyRate")} />
               <AmountField label="Hours a day directing agents" suffix="h" max={24} value={profile.director.hoursPerActiveDay} onCommit={(hours) => cost.apply(costEdits.directorHours(model, hours))} problem={cost.problem("director.hoursPerActiveDay")} />
             </div>
-            <label className="flex flex-wrap items-center gap-2 text-label">
-              Actual hours for {monthWords(month)}
-              <input
-                key={`${mode}-${month}-${actual}`}
-                type="number" min={0} max={744} step="any" placeholder="Optional"
-                className="focus-ring h-control-md min-h-0 w-28 rounded-md border bg-card px-2 text-body tabular-nums"
-                defaultValue={actual ?? ""}
-                onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
-                onBlur={({ currentTarget: field }) => {
-                  if (!field.reportValidity()) field.value = String(actual ?? "");
-                  else if (field.value !== String(actual ?? "")) cost.apply(costEdits.monthlyHours(model, month, field.value === "" ? null : field.valueAsNumber));
-                }}
-              />
-            </label>
+            <div>
+              <label className="flex flex-wrap items-center gap-2 text-label">
+                Actual hours for {monthWords(month)}
+                <input
+                  key={`${mode}-${month}-${actual}`}
+                  type="number" min={0} max={744} step="any" placeholder="Optional"
+                  aria-invalid={actualProblem ? true : undefined}
+                  aria-describedby={actualProblem ? actualProblemId : undefined}
+                  className={cn("focus-ring h-control-md min-h-0 w-28 rounded-md border bg-card px-2 text-body tabular-nums", actualProblem && "border-[var(--plain-risk-border)]")}
+                  defaultValue={actual ?? ""}
+                  onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+                  onBlur={({ currentTarget: field }) => {
+                    if (!field.reportValidity()) field.value = String(actual ?? "");
+                    else if (field.value !== String(actual ?? "")) cost.apply(costEdits.monthlyHours(model, month, field.value === "" ? null : field.valueAsNumber));
+                  }}
+                />
+              </label>
+              <FieldProblem id={actualProblemId} problem={actualProblem} />
+            </div>
             <p className="text-label text-muted-foreground">Enter the whole month’s hours across all workspaces. Partial months are prorated by day. Leave blank to use hours per active day.</p>
           </Section>
           {profile.entries.length === 0 ? (

@@ -335,7 +335,9 @@ function profileProblem(value: unknown, mode: ScenarioMode): string | null {
   if (!isAmount(director.hoursPerActiveDay, 24)) return "director.hoursPerActiveDay must be a number from 0 to 24";
   if (director.monthlyHours !== undefined) {
     if (!isObject(director.monthlyHours)) return "director.monthlyHours must map YYYY-MM to hours";
-    for (const [month, hours] of Object.entries(director.monthlyHours)) {
+    const entries = Object.entries(director.monthlyHours);
+    if (entries.length > 240) return "director.monthlyHours must list at most 240 months";
+    for (const [month, hours] of entries) {
       if (!MONTH.test(month) || !isAmount(hours, 744)) return "director.monthlyHours must map YYYY-MM to a number from 0 to 744";
     }
   }

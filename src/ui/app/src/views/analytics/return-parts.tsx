@@ -79,6 +79,8 @@ export function TextField({ value, onCommit, label, className, problem }: { valu
   );
 }
 
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
 /** Keep incomplete keyboard edits local until the person leaves the month field. */
 export function MonthField({ label, value, onCommit, min, max, optional = false }: { label: string; optional?: boolean; value: string | null; onCommit: (month: string | null) => void; min?: string; max?: string }) {
   return (
@@ -88,6 +90,7 @@ export function MonthField({ label, value, onCommit, min, max, optional = false 
         key={value}
         type="month"
         placeholder="YYYY-MM"
+        pattern="\d{4}-(0[1-9]|1[0-2])"
         defaultValue={value ?? ""}
         min={min}
         max={max}
@@ -95,8 +98,10 @@ export function MonthField({ label, value, onCommit, min, max, optional = false 
         className="focus-ring h-control-md min-h-0 min-w-0 rounded-md border bg-card px-2 text-body text-foreground"
         onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
         onBlur={({ currentTarget: field }) => {
-          if (!field.reportValidity()) field.value = value ?? "";
-          else if (field.value !== (value ?? "")) onCommit(field.value || null);
+          const next = field.value.trim();
+          const outOfRange = next !== "" && (!MONTH_RE.test(next) || (min !== undefined && next < min) || (max !== undefined && next > max));
+          if (!field.reportValidity() || outOfRange || (!optional && next === "")) field.value = value ?? "";
+          else if (next !== (value ?? "")) onCommit(next || null);
         }}
       />
     </label>

@@ -402,10 +402,10 @@ describe("caveats", () => {
 });
 
 describe("the Return tile", () => {
-  const roi = (assumed: string[], measured: number | null, planned: number | null, plannedHours = 100) =>
+  const roi = (assumed: string[], measured: number | null, planned: number | null, plannedHours = 100, measuredHours = 50) =>
     ({
       model: { model: { scenario: { mode: "solo" }, solo: { assumed, entries: [] }, company: { assumed: ["director.hourlyRate"], entries: [] }, roles: { roles: [{ id: "software-engineer", title: "Software Engineer" }], assumed: [] } } },
-      measured: { returnOnTotalCost: measured },
+      measured: { returnOnTotalCost: measured, valueHours: measuredHours },
       planned: { returnOnTotalCost: planned, valueHours: plannedHours },
     }) as unknown as RoiResponse;
 
@@ -418,6 +418,11 @@ describe("the Return tile", () => {
   it("has no planned end when no finished ticket carries an estimate, whatever the route divides out", () => {
     // The route answers 0 for the planned return when nothing was estimated; that is no count, not a return of 0.
     expect(returnTile(roi([], 2.4, 0, 0))).toEqual({ measured: 2.4, planned: null, assumed: false });
+  });
+
+  it("suppresses a bogus 0x measured return when no agent hours ran in the period", () => {
+    expect(returnTile(roi([], 0, 0, 0, 0))).toEqual({ measured: null, planned: null, assumed: false });
+    expect(returnTile(roi([], 0, 6.5, 40, 0))).toEqual({ measured: null, planned: 6.5, assumed: false });
   });
 
   it("does not call a removed role's unset rate a default still to set", () => {

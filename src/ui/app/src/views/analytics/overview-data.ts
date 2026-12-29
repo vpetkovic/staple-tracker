@@ -384,7 +384,7 @@ export function returnTile(roi: RoiResponse): ReturnTile {
   const model = roi.model.model;
   const unknown = roi.measured.spendStatus === "unknown";
   return {
-    measured: unknown ? null : roi.measured.returnOnTotalCost,
+    measured: !unknown && roi.measured.valueHours > 0 ? roi.measured.returnOnTotalCost : null,
     // With no estimated ticket there is no planned count: the server's 0 is "nothing counted", not a return of 0×.
     planned: !unknown && roi.planned.valueHours > 0 ? roi.planned.returnOnTotalCost : null,
     // Only figures that still exist: a removed role's rate is not something left to set.

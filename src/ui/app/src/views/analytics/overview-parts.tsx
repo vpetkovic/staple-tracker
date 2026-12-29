@@ -101,8 +101,8 @@ export function KpiRow({ report, roi, onOpenReturn, className }: Pick<OverviewPr
   const measured = ret?.measured ?? null;
   const planned = ret?.planned ?? null;
   // The figure reads low to high, whichever count is the smaller.
-  const low = measured !== null && planned !== null ? Math.min(measured, planned) : measured;
-  const high = measured !== null && planned !== null ? Math.max(measured, planned) : planned;
+  const low = measured !== null && planned !== null ? Math.min(measured, planned) : (measured ?? planned);
+  const high = measured !== null && planned !== null ? Math.max(measured, planned) : null;
   return (
     <div className={className} data-kpi-row>
       <StatTile
@@ -143,13 +143,28 @@ export function KpiRow({ report, roi, onOpenReturn, className }: Pick<OverviewPr
         label="Return on total cost"
         loading={loading || roi === undefined}
         value={low !== null && high !== null && formatMultiple(low) !== formatMultiple(high) ? `${formatMultiple(low).replace("×", "")}–${formatMultiple(high)}` : low !== null ? formatMultiple(low) : null}
-        sentence={low !== null ? (planned === null ? "Agent-time equivalent per unit of total cost." : "Hiring value from estimates and agent time, divided by total cost.") : null}
+        sentence={
+          low === null
+            ? null
+            : measured !== null && planned !== null
+              ? "Hiring value from estimates and agent time, divided by total cost."
+              : planned !== null
+                ? "Hiring value from completed-ticket estimates, divided by total cost."
+                : "Agent-time equivalent per unit of total cost."
+        }
         note={roi?.measured.spendStatus === "assumed" ? "Includes assumed AI spend" : ret?.assumed ? "Default rates until you set yours" : undefined}
         onOpen={onOpenReturn}
         openLabel="Open the return on total cost"
-        emptyText={roi === null ? "Could not be worked out" : roi?.measured.spendStatus === "unknown" ? "Confirm AI spend in Cost setup" : "Set rates and AI spend to see it"}
+        emptyText={roi === null ? "Could not be worked out" : roi?.measured.spendStatus === "unknown" ? "Confirm AI spend in Cost setup" : "No priced work in this period"}
       >
-        {measured !== null ? <ReturnRange compact className="mt-1" low={{ value: measured, label: "measured agent time" }} high={planned !== null ? { value: planned, label: "planned effort" } : null} /> : null}
+        {low !== null ? (
+          <ReturnRange
+            compact
+            className="mt-1"
+            low={measured !== null ? { value: measured, label: "measured agent time" } : { value: planned!, label: "planned effort" }}
+            high={measured !== null && planned !== null ? { value: planned, label: "planned effort" } : null}
+          />
+        ) : null}
       </StatTile>
     </div>
   );
