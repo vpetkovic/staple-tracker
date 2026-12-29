@@ -3,7 +3,7 @@
  * binding resolved at runtime and `PLAN` is a plain string.
  */
 
-import type { BlobStore, SqlDatabase } from "./ports.js";
+import type { BlobStore, RequestContext, SqlDatabase } from "./ports.js";
 
 export type Plan = "free" | "paid";
 
@@ -33,6 +33,8 @@ export interface Env {
   WORKER_COMMIT?: string;
 
   SYNC_LIMITER?: RateLimiter;
+  /** Supplied by the entry for this request only. */
+  CONTEXT?: RequestContext;
 
   /**
    * Attachment bytes, one object per file (`blobs.ts`). Optional so a Worker deployed before
@@ -43,7 +45,7 @@ export interface Env {
 
   /**
    * Test-only escape for the TLS requirement. Absent in every committed
-   * configuration; see `assertTls` in http.ts for why loopback does not need it.
+   * configuration. The entry already trusts direct loopback requests.
    */
   ALLOW_INSECURE?: string;
 }

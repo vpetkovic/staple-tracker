@@ -93,7 +93,7 @@ export async function serve(request: Request, env: Env): Promise<Response> {
 }
 
 async function handle(request: Request, env: Env, startedAt: number): Promise<Response> {
-  assertTls(request, env);
+  assertTls(env);
 
   const url = new URL(request.url);
   const segments = url.pathname.split("/").filter((s) => s.length > 0);

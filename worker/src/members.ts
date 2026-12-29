@@ -203,7 +203,7 @@ export async function createJoinRequest(
   protocol: number,
   startedAt: number,
 ): Promise<Response> {
-  await assertJoinRateLimit(request, env);
+  await assertJoinRateLimit(env);
 
   const body = await readJson(request);
   const deviceId = requireBoundedString(body.deviceId, "deviceId", MAX_DEVICE_ID_LENGTH);
@@ -288,7 +288,7 @@ export async function collectJoinRequest(
   protocol: number,
   startedAt: number,
 ): Promise<Response> {
-  await assertJoinRateLimit(request, env);
+  await assertJoinRateLimit(env);
 
   const raw = bearerToken(request);
   if (!raw) {
