@@ -911,8 +911,8 @@ describe("a pre-A4 hub (no meta table at all)", () => {
         // (conversation selections): latest 8 -> 9, pending gains 9. Hub 010 adds ACP usage and 011 adds request measurements.
         expect(describeSchema(db, HUB_TARGET)).toEqual({
           current: 1,
-          latest: 11,
-          pending: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+          latest: 12,
+          pending: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
           detection: "unstamped",
         });
         // Nothing to read: this is the quirk A4 exists to close.
@@ -941,7 +941,7 @@ describe("a pre-A4 hub (no meta table at all)", () => {
         // (attempt presence): "5" -> "6", and by hub 007 (presence role): "6" -> "7",
         // and by hub 008 (forgotten budget readings): "7" -> "8", and by hub 009
         // (conversation selections): "8" -> "9". Hub 010 adds ACP usage and 011 adds request measurements.
-        expect(row).toEqual({ t: "text", value: "11" });
+        expect(row).toEqual({ t: "text", value: "12" });
       } finally {
         db.close();
       }

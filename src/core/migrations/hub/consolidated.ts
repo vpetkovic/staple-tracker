@@ -3,7 +3,7 @@
  * Regenerate with: npx tsx scripts/regen-migration-snapshots.ts
  *
  * The `sqlite_master` dump of a hub database that walked migrations
- * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011. Executed verbatim by the runner when — and only when —
+ * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011, 012. Executed verbatim by the runner when — and only when —
  * version detection proved the file has no tables at all.
  *
  * No `IF NOT EXISTS` anywhere, deliberately: reaching this text with tables
@@ -207,7 +207,7 @@ CREATE TABLE usage_requests (
   cost_amount REAL,
   cost_currency TEXT,
   cost_provenance TEXT CHECK(cost_provenance IN ('reported','api_equivalent','model_priced'))
-);
+, provider_id TEXT, account_id TEXT, workspace_slug TEXT);
 
 CREATE INDEX usage_requests_observed_idx ON usage_requests(observed_at);
 
@@ -224,5 +224,19 @@ CREATE TABLE usage_session_costs (
   cost_amount REAL NOT NULL,
   cost_provenance TEXT NOT NULL CHECK(cost_provenance IN ('reported','api_equivalent','model_priced')),
   PRIMARY KEY(harness, session_ref, source, currency)
+);
+
+CREATE INDEX usage_requests_account_idx ON usage_requests(account_id, observed_at);
+
+CREATE INDEX usage_requests_workspace_idx ON usage_requests(workspace_slug, observed_at);
+
+CREATE TABLE analytics_account_mappings (
+  discovered_key TEXT PRIMARY KEY NOT NULL,
+  provider_id TEXT,
+  account_id TEXT NOT NULL,
+  cost_account_id TEXT,
+  billing_mode TEXT NOT NULL CHECK(billing_mode IN ('subscription','pay_as_you_go','free','unclassified')),
+  label TEXT,
+  updated_at TEXT NOT NULL
 );
 `;

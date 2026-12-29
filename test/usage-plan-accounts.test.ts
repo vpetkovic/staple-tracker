@@ -5,6 +5,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readAnalyticsUsage } from "../src/core/analytics/usage-reader.js";
+import { Hub } from "../src/core/hub.js";
+import { deleteAccountMapping, readUsageAccountsWithMappings, upsertAccountMapping } from "../src/core/telemetry/account-mappings.js";
 import { recordDelivery } from "../src/core/hook-health.js";
 import { applyHookPlan, planHookChange } from "../src/core/hook-manager.js";
 import { HOOK_PROVIDERS } from "../src/core/run-hook-providers.js";
@@ -236,4 +239,67 @@ describe("turn counts", () => {
 
     expect(claude()).toMatchObject({ turns7d: 0, turnsMeasured: true });
   });
+});
+
+it("maps duplicate sign-ins to one local subscription and keeps provider identities separate", () => {
+  const source = saveProxySource(home, { label: "NAS", url: "http://100.64.0.1:8317", managementKey: "test-key" });
+  mkdirSync(join(home, "telemetry"), { recursive: true });
+  const first = account("cliproxy-nas-claude-11111111", "Claude #1", "claude");
+  const second = { ...account("cliproxy-nas-claude-22222222", "Claude #2", "claude"), duplicateOf: first.accountRef };
+  writeFileSync(proxyStatePath(home), JSON.stringify({ version: 1, sources: { [source.id]: {
+    url: source.url, lastCheckedAt: null, lastSuccessAt: null, error: null, accounts: [first, second],
+  } } }));
+  const hub = Hub.openAt(home);
+  try {
+    setBudgetCapture(home, true);
+    const identity = { providerId: "anthropic", accountId: second.accountRef };
+    const read = () => readUsageAccountsWithMappings(hub.db);
+    expect(read()).toMatchObject([{ accountId: first.accountRef, label: "Claude #1", billingMode: "unclassified", aliases: [second.accountRef] }]);
+    upsertAccountMapping(hub.db, { ...identity, billingMode: "subscription", costAccountId: "plan", label: "Design" });
+    expect(read()).toMatchObject([{ accountId: first.accountRef, billingMode: "subscription", costAccountId: "plan", label: "Design" }]);
+    for (const seat of [first, second]) {
+      hub.db.prepare(`INSERT INTO usage_requests(request_key,harness,session_ref,observed_at,source,provider_id,account_id,total_tokens)
+        VALUES (?,'claude_code','session','2026-12-07T12:00:00.000Z','host','anthropic',?,100)`).run(seat.accountRef, seat.accountRef);
+    }
+    const usage = readAnalyticsUsage(hub.db, { from: "2026-12-07", to: "2026-12-07", tz: "UTC" });
+    expect(usage.groups).toMatchObject([{ costAccountId: "plan", billingMode: "subscription", capturedRequests: 2, tokens: 200 }]);
+    upsertAccountMapping(hub.db, { ...identity, accountId: first.accountRef, billingMode: "free" });
+    expect(read()).toMatchObject([{ billingMode: "free", costAccountId: null }]);
+    upsertAccountMapping(hub.db, { ...identity, providerId: "other", billingMode: "free" });
+    expect(read()).toHaveLength(2);
+    deleteAccountMapping(hub.db, identity);
+    expect(read().find(row => row.providerId === "anthropic")?.billingMode).toBe("unclassified");
+    expect(hub.db.prepare("SELECT provider_id FROM analytics_account_mappings").all()).toEqual([{ provider_id: "other" }]);
+  } finally { hub.close(); }
+});
+
+it("resolves duplicateOf chains transitively and ignores cycles and dangling targets", () => {
+  const source = saveProxySource(home, { label: "NAS", url: "http://100.64.0.1:8317", managementKey: "test-key" });
+  mkdirSync(join(home, "telemetry"), { recursive: true });
+  const a = account("cliproxy-nas-claude-aaaaaaaa", "Claude A", "claude");
+  const b = { ...account("cliproxy-nas-claude-bbbbbbbb", "Claude B", "claude"), duplicateOf: a.accountRef };
+  const c = { ...account("cliproxy-nas-claude-cccccccc", "Claude C", "claude"), duplicateOf: b.accountRef };
+  const dangling = { ...account("cliproxy-nas-claude-dddddddd", "Claude D", "claude"), duplicateOf: "cliproxy-nas-claude-deadbeef" };
+  const selfLoop = { ...account("cliproxy-nas-claude-eeeeeeee", "Claude E", "claude"), duplicateOf: "cliproxy-nas-claude-eeeeeeee" };
+  writeFileSync(proxyStatePath(home), JSON.stringify({ version: 1, sources: { [source.id]: {
+    url: source.url, lastCheckedAt: null, lastSuccessAt: null, error: null, accounts: [a, b, c, dangling, selfLoop],
+  } } }));
+  const hub = Hub.openAt(home);
+  try {
+    setBudgetCapture(home, true);
+    upsertAccountMapping(hub.db, { providerId: "anthropic", accountId: a.accountRef, billingMode: "subscription", costAccountId: "plan-a", label: "Plan A" });
+    const rows = readUsageAccountsWithMappings(hub.db);
+    expect(rows).toHaveLength(3);
+    expect(rows.find(r => r.accountId === a.accountRef)).toMatchObject({
+      label: "Plan A", billingMode: "subscription", costAccountId: "plan-a", aliases: [b.accountRef, c.accountRef],
+    });
+    expect(rows.find(r => r.accountId === dangling.accountRef)).toMatchObject({ label: "Claude D", aliases: [] });
+    expect(rows.find(r => r.accountId === selfLoop.accountRef)).toMatchObject({ label: "Claude E", aliases: [] });
+    for (const ref of [b.accountRef, c.accountRef]) {
+      hub.db.prepare(`INSERT INTO usage_requests(request_key,harness,session_ref,observed_at,source,provider_id,account_id,total_tokens)
+        VALUES (?,'claude_code','s','2026-12-07T12:00:00.000Z','host','anthropic',?,50)`).run(ref, ref);
+    }
+    const usage = readAnalyticsUsage(hub.db, { from: "2026-12-07", to: "2026-12-07", tz: "UTC" });
+    expect(usage.groups).toMatchObject([{ costAccountId: "plan-a", billingMode: "subscription", capturedRequests: 2, tokens: 100 }]);
+  } finally { hub.close(); }
 });

@@ -55,6 +55,8 @@ export function usageTotals(
   snapshots: readonly UsageSessionCost[] = [],
   turns: readonly AgentTurnRecord[] = [],
   sessions: readonly AcpUsage[] = [],
+  /** Inspect the same winning measurements before aggregating by day or account. */
+  onRequest?: (row: UsageRequest, pricing: "request" | "session" | "none") => void,
 ): UsageTotals {
   const counts: Partial<UsageTotals>[] = [];
   const ledgerRefs = new Set<string>();
@@ -87,6 +89,13 @@ export function usageTotals(
       }
       if (!preferSnapshot && r.costAmount != null && r.costCurrency && r.costProvenance) {
         add(ref, sourcePriority[r.source], { amount: r.costAmount, currency: r.costCurrency, costProvenance: r.costProvenance });
+      }
+    }
+    if (onRequest) {
+      const priority = costs.get(ref)?.priority;
+      for (const row of rows) {
+        const priced = row.costAmount != null && row.costCurrency && row.costProvenance && sourcePriority[row.source] === priority;
+        onRequest(row, preferSnapshot ? "session" : priced ? "request" : "none");
       }
     }
   }

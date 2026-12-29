@@ -497,6 +497,7 @@ describe("the machine home", () => {
       "index:limit_windows_limit_idx",
       // Hub migration 004 (STA-287): this machine's own cross-link changes.
       "index:sqlite_autoindex_acp_usage_1",
+      "index:sqlite_autoindex_analytics_account_mappings_1",
       "index:sqlite_autoindex_attempt_presence_1",
       // Hub migration 008: the dedup keys of readings removed with budget forget.
       "index:sqlite_autoindex_budget_forgotten_1",
@@ -516,12 +517,15 @@ describe("the machine home", () => {
       "index:sqlite_autoindex_workspaces_2",
       "index:thread_collections_binding_uq",
       "index:thread_items_order_uq",
+      "index:usage_requests_account_idx",
       "index:usage_requests_harness_idx",
       "index:usage_requests_observed_idx",
       "index:usage_requests_session_idx",
+      "index:usage_requests_workspace_idx",
       "index:workspaces_repository_id_idx",
       // Hub migration 005: provider limit windows and budget samples, machine state.
       "table:acp_usage",
+      "table:analytics_account_mappings",
       "table:attempt_presence",
       "table:budget_forgotten",
       "table:budget_samples",
@@ -559,7 +563,7 @@ describe("the machine home", () => {
     // is no longer the only key the hub can ever hold: `hub_id` is minted, once,
     // the first time something asks the hub to identify itself (a hub backup).
     // Lazily on purpose, so that no existing hub grows one until it is used.
-    expect(metaRows(join(home, "hub.db"))).toEqual([{ key: "schema_version", value: "11" }]);
+    expect(metaRows(join(home, "hub.db"))).toEqual([{ key: "schema_version", value: "12" }]);
   }, 30_000);
 
   it("mints ~/.staple/ui-token at 0600 the first time the UI is asked for", () => {

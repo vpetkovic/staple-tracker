@@ -314,7 +314,7 @@ function collectLocked(home: string, options: CollectOptions, now: () => string,
           { source: "codex-rollout", file: path, rolloutScan: scan },
           { home, now, attemptLinker: options.attemptLinker },
         ) : null;
-        if (!recordUsageRequests(home, scan.requests, scan.replaceSession)) throw new Error("Usage store unavailable");
+        if (!recordUsageRequests(home, scan.requests, scan.replaceSession, codexBindingFor(telemetry, path))) throw new Error("Usage store unavailable");
         nextFiles[key] = { ...fileCursor(path, entry, scan.completeBytes), accountRef: entry.accountRef,
           state: scan.state, leadingRunEnded: scan.leadingRunEnded };
         files.push({ file: path, accountRef: result?.accountRef ?? null, storedCount: result?.storedCount ?? 0,
