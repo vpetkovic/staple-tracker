@@ -3,6 +3,7 @@ import { lstatSync, realpathSync, writeSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { Socket } from "node:net";
 import { dirname, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 // Load the mutable built-in before an ESM import can capture DatabaseSync.
 const sqlite = process.getBuiltinModule("node:sqlite");
 
@@ -25,7 +26,12 @@ function check(path) {
 
 sqlite.DatabaseSync = class extends sqlite.DatabaseSync {
   constructor(path, ...options) {
-    check(path);
+    // The move preview peeks at a WAL-free database via this exact SQLite URI.
+    if (typeof path === "string" && path.startsWith("file:") && options[0]?.readOnly) {
+      const file = fileURLToPath(path);
+      if (path !== pathToFileURL(file).href + "?immutable=1") refuse("Unexpected SQLite URI");
+      check(file);
+    } else check(path);
     super(path, ...options);
   }
 };
