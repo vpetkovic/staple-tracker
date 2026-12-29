@@ -1110,6 +1110,24 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 100
+                },
+                "categories": {
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "unstarted",
+                      "ready",
+                      "active",
+                      "review",
+                      "gated",
+                      "blocked",
+                      "done",
+                      "cancelled"
+                    ]
+                  }
                 }
               },
               "required": [

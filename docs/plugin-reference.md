@@ -205,7 +205,7 @@ write grants. Provider sessions cannot call any host method.
 | Method | Additional parameters | Result |
 |---|---|---|
 | `task.read` | Task `ref` | Task summary and nullable `description` |
-| `task.list` | Optional `cursor` and positive `limit` up to 100 | Page of summaries |
+| `task.list` | Optional `cursor`, positive `limit` up to 100 and `categories`, a nonempty list of status categories. Without `categories` it lists open tasks | Page of summaries |
 | `document.read` | Task `ref` and document `key` | `{key, body, revision}` |
 | `state.get` | None | `{revision, value}` |
 | `comment.add` | Task `ref`, `body`, optional `idempotencyKey` | `{commentId}` |

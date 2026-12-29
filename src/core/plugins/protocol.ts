@@ -102,7 +102,10 @@ export const requestSchemas = {
   "provider.read": object({ ...connection, ref }).refine(p => p.providerId === p.ref.providerId
     && p.scopeId === p.ref.scopeId && matchesHost("https://" + p.ref.host, p.host)),
   "task.read": object(target),
-  "task.list": object({ ...invocation, cursor: cursor.optional(), limit: z.int().min(1).max(limits.page).optional() }),
+  "task.list": object({
+    ...invocation, cursor: cursor.optional(), limit: z.int().min(1).max(limits.page).optional(),
+    categories: z.array(z.enum(STATUS_CATEGORIES)).min(1).max(STATUS_CATEGORIES.length).optional(),
+  }),
   "document.read": object({ ...target, key: documentKeySchema }),
   "comment.add": object({ ...target, body: body.min(1), idempotencyKey: text.min(1).optional() }),
   "document.put": object({ ...target, name: documentKeySchema, body, baseRevision: revision }),

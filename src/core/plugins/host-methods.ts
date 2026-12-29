@@ -68,10 +68,13 @@ export function createHostHandlers(context: HostContext): Required<HostHandlers>
       const issue = ordinary(ref);
       return { ...summary(issue), description: issue.description };
     }),
-    "task.list": method("task.list", ({ limit = PLUGIN_LIMITS.page, cursor = "0" }) => {
+    "task.list": method("task.list", ({ limit = PLUGIN_LIMITS.page, cursor = "0", categories }) => {
       if (!/^(0|[1-9]\d{0,8})$/.test(cursor)) throw new StapleError("cursor_invalid", "Start again at the first page.");
       const offset = Number(cursor);
-      const { items, hasMore } = store.listIssuesPage({ excludeHorizons: true }, { limit, offset });
+      // Status names belong to the workspace. A plugin asks by category, which every workspace shares.
+      const status = categories && store.getStatuses().filter(s => categories.includes(s.category)).map(s => s.id);
+      if (status && !status.length) return { items: [], nextCursor: null };
+      const { items, hasMore } = store.listIssuesPage({ excludeHorizons: true, status }, { limit, offset });
       return { items: items.map(summary), nextCursor: hasMore ? String(offset + items.length) : null };
     }),
     "document.read": method("document.read", ({ ref, key }) => {
