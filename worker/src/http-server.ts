@@ -55,7 +55,8 @@ async function handle(req: IncomingMessage, env: Env, trustProxy: boolean): Prom
   const head = req.method === "HEAD";
   const method = head ? "GET" : req.method;
   const init: RequestInit & { duplex: "half" } = { method, headers, duplex: "half" };
-  if (method !== "GET") {
+  // Without either header HTTP says there is no body. The core tells that from an empty one.
+  if (method !== "GET" && (req.headers["content-length"] ?? req.headers["transfer-encoding"]) !== undefined) {
     // The Web strategy counts chunks. Node's default high water mark counts bytes.
     init.body = Readable.toWeb(req, { strategy: { highWaterMark: 1 } });
   }
