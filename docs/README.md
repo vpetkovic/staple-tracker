@@ -94,6 +94,7 @@ the reference pages at the end are for looking things up.
 | [CLI](cli.md) | Every command, with its main flags |
 | [MCP tools](mcp-tools.md) | Every tool the MCP server offers |
 | [Configuration](configuration.md) | The staple home, machine preferences and workspace settings |
+| [Plugin reference](plugin-reference.md) | Package a plugin and implement the version 1.0 protocol |
 | [Errors and exit codes](errors.md) | What each error means and what to do about it |
 
 Working on staple itself is covered in [CONTRIBUTING.md](https://github.com/vpetkovic/staple-tracker/blob/master/CONTRIBUTING.md),
