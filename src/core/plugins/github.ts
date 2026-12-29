@@ -56,18 +56,27 @@ async function read(endpoint: string, binary: boolean, network: PluginNetwork, s
     }
     const reader = response.body?.getReader();
     if (!reader) throw new StapleError("unavailable", "GitHub returned an empty response. Check the revision.");
+    // A response stream can remain open after headers, even when a fetcher
+    // no longer observes the request signal.
+    const stop = () => { void reader.cancel().catch(() => {}); };
+    signal.addEventListener("abort", stop, { once: true });
     const chunks: Uint8Array[] = [];
     let size = 0;
     try {
+      signal.throwIfAborted();
       if (Number(response.headers.get("content-length")) > limit) archiveLimit();
       for (;;) {
         const { done, value } = await reader.read();
+        signal.throwIfAborted();
         if (done) return Buffer.concat(chunks, size);
         size += value.byteLength;
         if (size > limit) archiveLimit();
         chunks.push(value);
       }
-    } finally { await reader.cancel(); }
+    } finally {
+      signal.removeEventListener("abort", stop);
+      stop();
+    }
   }
   throw new StapleError("unavailable", "Too many GitHub redirects. Check the source.");
 }

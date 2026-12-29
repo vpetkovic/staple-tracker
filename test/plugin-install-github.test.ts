@@ -101,3 +101,19 @@ it("allows binary gh reads only on exact plugin endpoints and bounds stdout", as
     await expect(createGhPluginRunner({ executable, maxBytes: 2 })("repos/a/b/releases/assets/8")).rejects.toMatchObject({ detail: { reason: "output_limit" } });
   } finally { rmSync(dir, { force: true, recursive: true }); }
 });
+it("times out while streaming even after successful response headers", async () => {
+  let cancelled = false;
+  const response = new Response(new ReadableStream({ cancel() { cancelled = true; } }));
+  const download = downloadPlugin(pinned, { fetcher: async () => response, timeoutMs: 25, gh: missing });
+  const expired = new Promise(resolve => setTimeout(resolve, 300));
+  await expect(Promise.race([download, expired])).rejects.toThrow(/timed out/);
+  expect(cancelled).toBe(true);
+});
+it("bounds metadata and rejects malformed resolutions and redirect loops", async () => {
+  for (const data of [{ object: { type: "tree", sha } }, { object: { type: "commit", sha: "not-a-sha" } }])
+    await expect(downloadPlugin(tag, { fetcher: async () => Response.json(data), gh: missing })).rejects.toThrow(/metadata/);
+  await expect(downloadPlugin(tag, { fetcher: async () => new Response(Buffer.alloc(3 * 1024 * 1024)), gh: missing }))
+    .rejects.toMatchObject({ code: "payload_too_large" });
+  await expect(downloadPlugin(tag, { fetcher: async () => Response.redirect("https://github.com/loop"), gh: missing }))
+    .rejects.toThrow(/redirect/);
+});

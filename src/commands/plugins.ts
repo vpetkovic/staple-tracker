@@ -54,12 +54,12 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
   const purgeState = values["purge-state"];
   if (positionals.length !== (action === "list" ? 1 : 2) || (purgeState && action !== "remove") ||
     (values.yes && action !== "add" && action !== "remove")) throw new StapleError("validation", usage);
-  const remains = purgeState ? "Keeps cached links and connections. Deletes local state, cursors and snapshots."
-    : "Keeps cached links, local state and connections.";
+  const remains = purgeState ? "Cached links and connections stay. Local state, cursors and snapshots are deleted."
+    : "Cached links, local state and connections stay.";
   const consent = (plugin: InstalledPlugin) => {
     if (values.yes) return true;
     const preview = action === "add" ? [details(plugin), trust, "Nothing runs until enabled."].join("\n")
-      : "Remove " + summary(plugin) + " from this computer?\n" + remains;
+      : "Remove " + summary(plugin) + " from this computer.\n" + remains;
     if (!values.json) console.error(preview);
     if (values.json || !isInteractive() || !process.stderr.isTTY) {
       throw new StapleError("validation", "Review the preview, then repeat with --yes to " + action + " this plugin.",

@@ -55,3 +55,7 @@ it("bounds compressed bytes, inflated bytes, extracted bytes and file count", ()
     tar(...Array.from({ length: 5001 }, (_, i) => entry("f" + i)))])
     expect(() => readPluginArchive(bytes, false)).toThrow(/limit|large/i);
 });
+it("refuses embedded NULs and ambiguous overrides in pax metadata", () => {
+  for (const data of [pax("path=renamed\0"), pax("path=first") + pax("path=second"), pax("size=5") + pax("size=0")])
+    expect(() => read(entry("meta", data, "x"), entry("file"))).toThrow();
+});

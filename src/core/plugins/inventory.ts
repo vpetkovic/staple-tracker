@@ -41,6 +41,7 @@ export function readPluginTree(root: string, local = false): PluginFile[] {
   const tree = new PluginTree();
   const files: PluginFile[] = [];
   function visit(dir: string, prefix: string) {
+    if (!lstatSync(dir).isDirectory()) throw new StapleError("validation", "Use a real directory for plugin files.");
     for (const name of readdirSync(dir)) {
       if (local && (name === ".git" || name === "node_modules")) continue;
       const path = prefix + name;

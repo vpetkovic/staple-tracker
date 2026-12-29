@@ -51,6 +51,7 @@ function octal(bytes: Buffer): number {
 }
 interface Extension { path?: string; size?: number }
 function pax(bytes: Buffer): Extension {
+  if (bytes.includes(0)) invalid();
   const extension: Extension = {};
   for (let pos = 0; pos < bytes.length;) {
     const space = bytes.indexOf(32, pos);
@@ -63,9 +64,12 @@ function pax(bytes: Buffer): Extension {
     const key = record.slice(0, equals);
     const value = record.slice(equals + 1);
     if (equals <= 0 || /sparse|realsize/i.test(key) || key === "linkpath") invalid();
-    if (key === "path") extension.path = value;
+    if (key === "path") {
+      if (extension.path !== undefined) invalid();
+      extension.path = value;
+    }
     if (key === "size") {
-      if (!/^\d+$/.test(value)) invalid();
+      if (extension.size !== undefined || !/^\d+$/.test(value)) invalid();
       extension.size = Number(value);
     }
     pos = end;

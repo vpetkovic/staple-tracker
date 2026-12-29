@@ -164,3 +164,15 @@ it("serializes competing processes installing the same and unrelated plugins", a
   expect(replies.map(r => r.stdout.trim()).sort()).toEqual(["installed", "installed", "unchanged", "unchanged"]);
   expect(listPlugins(home).map(p => p.id)).toEqual(["demo.other", "demo.tools"]);
 });
+it("refuses a staging tree swapped for a symbolic link during consent", async () => {
+  const paths = pluginPaths(home);
+  const pending = installPlugin(src, { home, confirm: () => {
+    const stage = join(paths.staging, readdirSync(paths.staging)[0]!);
+    rmSync(stage, { recursive: true });
+    symlinkSync(src, stage, "dir");
+    return true;
+  } });
+  await expect(pending).rejects.toThrow();
+  expect(listPlugins(home)).toEqual([]);
+  expect(existsSync(join(src, "main.mjs"))).toBe(true);
+});
