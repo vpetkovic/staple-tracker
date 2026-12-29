@@ -36,14 +36,19 @@ export function redactStream(secrets: readonly string[]) {
     const text = tail + (chunk ? decoder.write(chunk) : decoder.end());
     if (!values.length) return text;
     const end = chunk ? Math.max(0, text.length - values[0]!.length + 1) : text.length;
+    // Cache each next match. A repeated one-character value must not cause
+    // a full scan of the remaining chunk for every other credential.
+    const next = values.map(value => text.indexOf(value));
     let at = 0;
     let result = "";
     while (at < end) {
       let start = end;
       let length = 0;
-      for (const value of values) {
-        const index = text.indexOf(value, at);
-        if (index !== -1 && index < start) { start = index; length = value.length; }
+      for (let i = 0; i < values.length; i++) {
+        if (next[i] === -1) continue;
+        if (next[i]! < at) next[i] = text.indexOf(values[i]!, at);
+        const index = next[i]!;
+        if (index !== -1 && index < start) { start = index; length = values[i]!.length; }
       }
       result += text.slice(at, start);
       if (length) result += "[redacted]";

@@ -65,3 +65,19 @@ it("refuses host calls on a machine session with a typed method_not_available re
   input.write(JSON.stringify({ jsonrpc: "2.0", id: "a", method: "task.list", params: { invocationId: "none" } }) + "\n");
   await vi.waitFor(() => expect(JSON.parse(sent[0]!)).toMatchObject({ id: "a", error: { data: { code: "method_not_available" } } }));
 });
+it("never sends a cancelled request that was still queued behind a blocked write", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough({ highWaterMark: 1 });
+  const peer = new RpcPeer("demo.tools", input, output, () => {});
+  const first = peer.request("command.run", command).catch(() => {});
+  const ctrl = new AbortController();
+  const second = peer.request("command.run", { ...command, invocationId: "b" }, { signal: ctrl.signal });
+  ctrl.abort();
+  await expect(second).rejects.toThrow(/cancelled/);
+  const sent: string[] = [];
+  output.on("data", line => sent.push(line.toString()));
+  await new Promise(resolve => setImmediate(resolve));
+  peer.close();
+  await first;
+  expect(sent).toHaveLength(1);
+});

@@ -104,6 +104,12 @@ export class RpcPeer {
       };
       const cancel = (reason: string) => {
         finish(this.error(reason));
+        const queued = this.queue.indexOf(bytes);
+        if (queued !== -1) {
+          this.queue.splice(queued, 1);
+          this.queued -= bytes.length;
+          return;
+        }
         if (!this.send(Buffer.from(encodeLine({ jsonrpc: "2.0", method: "$/cancel", params: { id } })))) this.close();
       };
       const abort = () => cancel("the request was cancelled");
