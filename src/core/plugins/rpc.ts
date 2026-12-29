@@ -139,7 +139,7 @@ export class RpcPeer {
         this.used = 0;
         if ("method" in message) {
           const method = HOST_METHODS.find(m => m === message.method);
-          if (!method || !("id" in message) || this.inbound.has(message.id) || this.inbound.size >= maxPending)
+          if (!method || !("id" in message) || this.inbound.has(message.id))
             throw new Error();
           void this.handle(message.id, method, message.params as RpcParams<Capability>);
           continue;
@@ -162,12 +162,16 @@ export class RpcPeer {
   }
 
   private async handle(id: string | number, method: Capability, params: RpcParams<Capability>) {
-    this.inbound.add(id);
     const call = [...this.pending.values()].find(p => p.invocationId === params.invocationId);
     const handler = call?.handlers?.[method];
     const fail = (code: PluginErrorCode, message: string = code) => encodeLine({
       jsonrpc: "2.0", id, error: { code: -32000, message: message.slice(0, limits.description), data: { code } },
     });
+    if (this.inbound.size >= maxPending) {
+      if (!this.send(Buffer.from(fail("rate_limited")))) this.close();
+      return;
+    }
+    this.inbound.add(id);
     try {
       let line: string;
       if (!handler || !call) line = fail("method_not_available");

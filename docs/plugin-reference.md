@@ -204,6 +204,9 @@ named in `initialize.grants` is available. Every call below requires a live
 parameters. A read command can call only the four read methods, even with
 write grants. Provider sessions cannot call any host method.
 
+Keep at most 32 host calls in flight per plugin process. Excess calls receive
+`rate_limited`. Wait for a pending call to finish before retrying.
+
 | Method | Additional parameters | Result |
 |---|---|---|
 | `task.read` | Task `ref` | Task summary and nullable `description` |
