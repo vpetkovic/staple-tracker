@@ -47,6 +47,11 @@ export class PluginPool {
     if (slot.child) void slot.child.stop(force);
   }
 
+  /** A watcher must wait out process cooldown without spending delivery attempts. */
+  retryAt(id: string, workspaceKey: string): number {
+    return this.slots.get(JSON.stringify([id, workspaceKey]))?.retry ?? 0;
+  }
+
   revoke(id: string, workspaceKey?: string) {
     const key = JSON.stringify([id, workspaceKey ?? null]);
     const slot = this.slots.get(key);

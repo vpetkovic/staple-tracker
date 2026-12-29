@@ -62,6 +62,7 @@ import {
 } from "./core/settings-registry.js";
 import { GENERIC_KIND_FALLBACK } from "./core/kind-appearance.js";
 import { Hub, notifyHubResolvedSafe } from "./core/hub.js";
+import { readWithRetry, sleep, tolerateLock } from "./core/poll.js";
 import { dataVersion } from "./core/db.js";
 import { acknowledgeRenumbers, takeRenumberNotices } from "./core/identifier-moves.js";
 import {
@@ -336,50 +337,6 @@ function getStore(values: { db?: string; ws?: string; "ack-renumber"?: boolean }
   return opened;
 }
 
-
-const SLEEP_LOCK = new Int32Array(new SharedArrayBuffer(4));
-
-/** Blocking sleep for synchronous retries and `wait`. */
-function sleep(ms: number): void {
-  if (ms > 0) Atomics.wait(SLEEP_LOCK, 0, 0, ms);
-}
-
-/** SQLITE_BUSY and friends: contention, not corruption — safe to try again. */
-function isTransientLock(error: unknown): boolean {
-  return (
-    (error as { code?: string } | null)?.code === "ERR_SQLITE_ERROR" &&
-    /locked|busy/i.test((error as Error).message)
-  );
-}
-
-/** Run a poll tick; a lock contention costs the tick, never the process. */
-function tolerateLock<T>(read: () => T): T | undefined {
-  try {
-    return read();
-  } catch (error) {
-    if (isTransientLock(error)) return undefined;
-    throw error;
-  }
-}
-
-/**
- * Bounded retry for the reads a poller must land before it can start blocking.
- * Long-lived pollers open the workspace while other agents are mid-commit, and
- * openDb runs `PRAGMA journal_mode=WAL` before busy_timeout is armed
- * (core/db.ts), so a concurrent writer can fail the open outright. One-shot
- * commands let that surface; `wait` and `events --follow` promise to block, so
- * they retry briefly instead of dying at t=0.
- */
-function readWithRetry<T>(read: () => T, intervalMs: number): T {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return read();
-    } catch (error) {
-      if (attempt >= 20 || !isTransientLock(error)) throw error;
-      sleep(Math.min(intervalMs, 100));
-    }
-  }
-}
 
 /** Numeric flag parse that fails loudly instead of looping on a silent NaN. */
 function positiveOption(raw: string | undefined, fallback: number, flag: string): number {
@@ -1818,6 +1775,10 @@ Documents & events
               Enable also accepts these configuration flags. Use environment variable names for credentials.
   plugins run <id> <command> [json | --input <file> | -] --ws <slug|prefix> [--json]
               Run an enabled workspace command. Use - to read JSON from stdin.
+  plugins watch --ws <slug> [--plugin <id> | --subscription <id>/<name> [--replay-from <seq>]] [--json]
+              Deliver local events until stopped. Replay may repeat an effect.
+  plugins subscriptions --ws <slug> [--json]
+  plugins subscriptions retry|skip|reset <id>/<name> --ws <slug>
   plugins disable <id> [--ws <slug>]       stop access immediately
   plugins remove <id> [--yes] [--purge-state] [--json]
               Remove the plugin. Keep cached links and connections.
