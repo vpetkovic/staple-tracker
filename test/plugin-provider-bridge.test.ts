@@ -95,6 +95,8 @@ it("lists enabled and disabled provider metadata without launching, and refuses 
 it("learns the tenant, rechecks health and saves an edit only after success", async () => {
   const store = new PluginProviderConnections(home);
   await expect(configure({ token: "not-a-variable" })).rejects.toMatchObject({ code: "validation" });
+  await expect(configure({ token: "UNSET_KEY" })).rejects.toMatchObject({ code: "auth", message: expect.not.stringContaining("UNSET_KEY"), detail: { fields: [{ field: "token", message: expect.stringContaining("not set") }] } });
+  await expect(configure({ token: "not-a-variable", limit: false })).rejects.toMatchObject({ code: "validation", detail: { fields: expect.arrayContaining([expect.objectContaining({ field: "token" }), expect.objectContaining({ field: "limit" })]) } });
   await expect(configure({ unknown: true })).rejects.toMatchObject({ code: "validation" });
   expect(calls()).toEqual([]);
   await expect(configure({ team: "deny" })).rejects.toMatchObject({ code: "auth" });
