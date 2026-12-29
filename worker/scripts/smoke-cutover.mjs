@@ -154,6 +154,8 @@ try {
   await a.registry("publish", "--enable", "--yes");
   await a.registry("publish");
   const issue = JSON.parse(await a.cli(["new", "Before the move", "--json"]));
+  const pasted = "one\u2028two\u2029three\u0085four 🌍";
+  await a.cli(["comment", issue.id, pasted]);
   const fixture = join(root, "attachment.txt");
   writeFileSync(fixture, "a file shared by both devices\n");
   const file = JSON.parse(await a.cli(["file", "attach", issue.identifier, fixture, "--json"]));
@@ -271,7 +273,7 @@ try {
   await a.cloud("sync");
   for (const client of [a, b]) {
     const comments = rows(client.db, "SELECT body FROM comments WHERE issue_id=?", issue.id).map(row => row.body);
-    for (const body of ["Late source write", "Waiting offline", "Reply on destination"]) {
+    for (const body of [pasted, "Late source write", "Waiting offline", "Reply on destination"]) {
       assert.equal(comments.filter(value => value === body).length, 1);
     }
     const out = join(client.cwd, "restored.txt");

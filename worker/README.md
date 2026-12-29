@@ -658,7 +658,19 @@ Stop the server before `restore` or `import`.
 
 Follow [Move from Cloudflare](../docs/self-hosting.md#move-from-cloudflare)
 for the freeze, drain, export, import, device switch and recovery procedure.
-The destination must be empty. Never allow both services to accept writes.
+The destination must be empty apart from the filesystem's `lost+found` directory.
+Never allow both services to accept writes.
+
+Import reads the SQL export twice. Before applying newer migrations, it checks
+each exported row against SQLite by value, then checks for extra rows. A mismatch
+reports the table and row number without printing the row. Keep the export
+unchanged during both passes. Downloaded files are checked against their SHA-256
+names. Reusing a bucket in place only checks that the objects exist.
+
+The local D1 binding replaces lone UTF-16 surrogates with U+FFFD before export.
+The importer preserves that exported value. Wrangler can emit a raw NUL byte
+inside a SQL string. Import refuses that file to prevent truncation. Correct
+the original text and export again. Escaped NULs in JSON are safe.
 
 ---
 

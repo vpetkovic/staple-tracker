@@ -1,14 +1,17 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AwsClient } from "aws4fetch";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { NodeSqlite } from "../src/adapters/node-sqlite.js";
 import { s3Config } from "../src/adapters/s3-blobs.js";
 import { acquireLock } from "../src/lock.js";
 import { migrate } from "../src/migrations.js";
+import { createNodeEnv } from "../src/node-env.js";
+import { serve } from "../src/service.js";
 
 const root = mkdtempSync(join(tmpdir(), "d1-import-"));
 const entry = join(root, "dist/server.mjs");
@@ -48,9 +51,10 @@ beforeAll(() => {
 beforeEach(() => { data = join(root, randomUUID()); });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-function command(source: string, extra: string[] = [], env: Record<string, string> = {}) {
+function command(source: string, extra: string[] = [], env: Record<string, string> = {}, hook?: string) {
   writeFileSync(dump, source);
-  return spawnSync(process.execPath, [entry, "import", "--d1", dump, ...extra], {
+  const flags = hook ? ["--import", "data:text/javascript," + encodeURIComponent(hook)] : [];
+  return spawnSync(process.execPath, [...flags, entry, "import", "--d1", dump, ...extra], {
     env: { DATA_DIR: data, ...env }, encoding: "utf8", timeout: 10_000,
   });
 }
@@ -112,6 +116,9 @@ it("rejects unexpected SQL without executing it or printing its contents", () =>
     "CREATE TRIGGER private AFTER INSERT ON repos BEGIN DELETE FROM devices; END;",
     "INSERT INTO sqlite_sequence VALUES('private',(SELECT 1));", "DELETE FROM devices;",
     "INSERT INTO sqlite_sequence VALUES(replace('x','x','xx'),1);",
+    "INSERT INTO sqlite_sequence VALUES(replace('x','\\n',char(13)),1);",
+    "INSERT INTO sqlite_sequence VALUES(replace('x','\\r',char(10)),1);",
+    "INSERT INTO sqlite_sequence VALUES(replace('x','\\n',char(9)),1);",
     "INSERT INTO sqlite_sequence VALUES('unclosed",
   ]) {
     const result = command(sql + "\n" + statement);
@@ -149,7 +156,9 @@ it("detects inline bytes, reports missing keys and requires explicit consent to 
 it("verifies every downloaded object before publishing and refuses corrupt bytes even with consent", () => {
   const source = attachment({ sha256: sha });
   writeFileSync(join(r2, key), "corrupt");
-  expect(command(source, ["--r2", r2, "--allow-missing-blobs"]).stderr).toMatch(/SHA-256/);
+  const corrupt = command(source, ["--r2", r2, "--allow-missing-blobs"]);
+  expect(corrupt.stderr).toMatch(/SHA-256/);
+  expect(corrupt.stderr).toContain(sha);
   expect(existsSync(join(data, "sync.db"))).toBe(false);
   writeFileSync(join(r2, key), content);
   const result = command(source, ["--r2", r2]);
@@ -216,3 +225,159 @@ it.skipIf(!endpoint)("copies into MinIO and checks the reused bucket without cop
     expect((await client.fetch(bucket, { method: "DELETE" })).ok).toBe(true);
   }
 }, 30_000);
+
+it.each(["\u2028\u2029\u0085", "\rbare\r\npaired", "\nline';--", "x".repeat(3_000_000)].map((value, index) => ({ value, index })))(
+  "preserves text and a multi-byte character across reads (case $index)", ({ value }) => {
+    const start = sql + "\nINSERT INTO devices VALUES('" + repo + "','long',X'0123','";
+    const text = "x".repeat(65535 - Buffer.byteLength(start)) + "🌍" + value;
+    const result = command(start + text.replaceAll("'", "''") + "',1,2,NULL,NULL);");
+    expect(result.status, result.stderr).toBe(0);
+    const db = new NodeSqlite(join(data, "sync.db"));
+    try {
+      const row = db.raw.prepare("SELECT label FROM devices WHERE device_id='long'").get();
+      expect(row?.label === text).toBe(true);
+    } finally {
+      db.close();
+    }
+  },
+);
+
+it("refuses raw NUL instead of truncating a value", () => {
+  const result = command(sql.replace("it''s", "NUL\0line"));
+  expect(result.status).toBe(1);
+  expect(existsSync(join(data, "sync.db"))).toBe(false);
+});
+
+it("preserves lost+found on a new disk", () => {
+  mkdirSync(join(data, "lost+found"), { recursive: true });
+  const result = command(sql);
+  expect(result.status, result.stderr).toBe(0);
+  expect(existsSync(join(data, "lost+found"))).toBe(true);
+});
+
+it.each(["UPDATE devices SET label=replace(label,'line','lime')", "DELETE FROM devices; INSERT INTO devices(repo_id, device_id, token_sha256, created_at) VALUES ('r','d',X'01',1)"])(
+  "checks every value against the export even when counts match (%s)", mutation => {
+    // Corrupt the staged copy immediately after loading, independently of the importer.
+    const result = command(sql, [], {}, `
+      import { DatabaseSync } from "node:sqlite";
+      const prepare = DatabaseSync.prototype.prepare;
+      DatabaseSync.prototype.prepare = function (sql, ...rest) {
+        if (sql.startsWith("INSERT INTO devices ")) {
+          const stmt = prepare.call(this, sql);
+          return { run: () => { stmt.run(); this.exec(${JSON.stringify(mutation)}); } };
+        }
+        return prepare.call(this, sql, ...rest);
+      };
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/devices.*row 1/i);
+    expect(existsSync(join(data, "sync.db"))).toBe(false);
+  },
+);
+
+it.each(["CHECK (v > 0)", "REFERENCES repos(repo_id)"])("checks an imported violation of %s", constraint => {
+  // The current schema has no foreign key. Give this bundle a matching test
+  // migration and disable enforcement only while inserting the invalid row.
+  const ddl = "CREATE TABLE probe (v INTEGER " + constraint + ")";
+  const migration = join(root, "dist/migrations/9999_probe.sql");
+  writeFileSync(migration, ddl + ";");
+  try {
+    const result = command(sql + "\n" + ddl + ";\nINSERT INTO d1_migrations VALUES (12,'9999_probe.sql','now');\n" +
+      "INSERT INTO probe VALUES(-1);", [], {}, `
+      import { DatabaseSync } from "node:sqlite";
+      const exec = DatabaseSync.prototype.exec;
+      DatabaseSync.prototype.exec = function (sql) {
+        if (sql.startsWith("BEGIN IMMEDIATE; PRAGMA defer_foreign_keys")) {
+          exec.call(this, "PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON");
+        }
+        const result = exec.call(this, sql);
+        if (sql.endsWith("COMMIT")) exec.call(this, "PRAGMA ignore_check_constraints=OFF");
+        return result;
+      };
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/integrity check/i);
+    expect(existsSync(join(data, "sync.db"))).toBe(false);
+  } finally {
+    rmSync(migration);
+  }
+});
+
+it("imports a real local Wrangler dump byte for byte and serves its operations and snapshot", async () => {
+  const cwd = join(root, "wrangler");
+  mkdirSync(cwd);
+  cpSync("wrangler.toml", join(cwd, "wrangler.toml"));
+  cpSync("migrations", join(cwd, "migrations"), { recursive: true });
+  function wrangler(...args: string[]) {
+    execFileSync(process.execPath, ["--import", join(import.meta.dirname, "../../scripts/sync-client-guard.mjs"),
+      join(import.meta.dirname, "../node_modules/wrangler/bin/wrangler.js"), "d1", ...args, "--local"], {
+      cwd, timeout: 30_000, stdio: "pipe", env: {
+        PATH: process.env.PATH, HOME: cwd, TMPDIR: cwd, CI: "1", WRANGLER_SEND_METRICS: "false",
+        WRANGLER_HIDE_BANNER: "true", CLOUDFLARE_CF_FETCH_ENABLED: "false", npm_config_offline: "true",
+      },
+    });
+  }
+  const name = "staple-sync-dev";
+  wrangler("migrations", "apply", name);
+  const token = randomUUID();
+  const text = "one\u2028two\u2029three\u0085four\rbare\r\npair 🌍 'quoted';";
+  const payload = JSON.stringify({ title: text, description: "escaped \0 and \ud800" });
+  const label = "x".repeat(3_100_000) + text + "\ud800";
+  async function seed(removeNul: boolean) {
+    const mf = new Miniflare(convertV4MiniflareOptions({
+      modules: true, script: "export default { fetch() { return new Response('ok'); } }",
+      cf: false, host: "127.0.0.1", d1Databases: { DB: "00000000-0000-0000-0000-000000000000" },
+      resourcePersistencePath: join(cwd, ".wrangler/state/v3"),
+    }));
+    try {
+      const db = await mf.getD1Database("DB");
+      if (removeNul) {
+        await db.prepare("DELETE FROM devices WHERE device_id='nul'").run();
+        return;
+      }
+      await db.prepare("INSERT INTO repos(repo_id,created_at,last_seq,vocabulary) VALUES (?,1,1,'workspace')").bind(repo).run();
+      await db.prepare("INSERT INTO members VALUES (?,'m',?,'member',1,1,NULL)").bind(repo, text).run();
+      await db.prepare("INSERT INTO devices VALUES (?,'d',?,?,1,NULL,NULL,'m')")
+        .bind(repo, Array.from(createHash("sha256").update(token).digest()), label).run();
+      await db.prepare("INSERT INTO devices VALUES (?,'nul',X'ff',?,1,NULL,NULL,'m')").bind(repo, "A\0B").run();
+      await db.prepare("INSERT INTO ops VALUES (?,1,1,'op','d','issue','i','create',NULL,?,'a',1,10,'now',1)")
+        .bind(repo, payload).run();
+      // D1 has already converted a lone surrogate to U+FFFD before export.
+      expect(await db.prepare("SELECT hex(substr(label,-1)) AS suffix FROM devices WHERE device_id='d'").first("suffix")).toBe("EFBFBD");
+    } finally {
+      await mf.dispose();
+    }
+  }
+  await seed(false);
+  const file = join(cwd, "export.sql");
+  wrangler("export", name, "--output", file);
+  const nul = readFileSync(file, "utf8");
+  expect(nul.includes("A\0B")).toBe(true);
+  expect(command(nul).stderr).toContain("NUL");
+  expect(existsSync(join(data, "sync.db"))).toBe(false);
+  await seed(true);
+  rmSync(file);
+  wrangler("export", name, "--output", file);
+  const result = command(readFileSync(file, "utf8"));
+  expect(result.status, result.stderr).toBe(0);
+  const env = createNodeEnv({ dataDir: data, migrationsDir: "migrations" });
+  try {
+    for (const [query, expected] of [
+      ["SELECT payload FROM ops", payload], ["SELECT label FROM devices", label.slice(0, -1) + "\ufffd"], ["SELECT name FROM members", text],
+    ] as const) {
+      const row = env.DB.raw.prepare(query).get()!;
+      expect(Buffer.from(String(Object.values(row)[0])).equals(Buffer.from(expected)), query).toBe(true);
+    }
+    const get = async (route: string) => {
+      const response = await serve(new Request("https://sync.test/v1/repos/" + repo + "/" + route, {
+        headers: { Authorization: "Bearer " + token, "Staple-Protocol": "5" },
+      }), { ...env, CONTEXT: { secureTransport: true, clientIp: null } });
+      expect(response.status, route).toBe(200);
+      return response.json();
+    };
+    expect(await get("ops")).toMatchObject({ ops: [{ payload: JSON.parse(payload) }] });
+    expect(await get("snapshot")).toMatchObject({ entities: [{ state: JSON.parse(payload) }] });
+  } finally {
+    env.DB.close();
+  }
+}, 60_000);

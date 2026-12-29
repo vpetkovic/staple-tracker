@@ -164,6 +164,8 @@ it("advertises the freeze only while it is active", async () => {
   const paused = await worker.fetch(request(url), frozen);
   expect(await normal.json()).not.toHaveProperty("readOnly");
   expect(await paused.json()).toHaveProperty("readOnly", true);
+  const typo = await worker.fetch(request(url), { ...env, READ_ONLY: "treu" });
+  expect(await typo.json()).toHaveProperty("readOnly", true);
 });
 
 it("only allows writes when READ_ONLY is unset, empty or explicitly disabled", async () => {
