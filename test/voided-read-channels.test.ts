@@ -79,6 +79,7 @@ const ALL = [...TICKETS, ...IDEAS] as const;
 const OWN = "about the record asked for alone";
 const FIGURES = "figures, naming none of what they count";
 const PROCESS = "a flow's own stages and versions";
+const PLUGIN_READS = "plugin commands can return ticket content through task.list and task.read, which hide voided tickets as proved in plugin-host-methods.test.ts";
 const STARTED = "tickets somebody started: one that was is not voided";
 /** A flow set on a ticket is no flow once the ticket is voided, and is listed among the removed ones: tickets may be pinned to it. */
 const REMOVED = "the flow set on a mistake is one more removed flow";
@@ -189,14 +190,13 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
   "the vocabulary and who holds it: a status a voided ticket is in is still held": verbs("statuses ls|add|rename|recategorize|reorder|rm", "kinds ls|add|rename|reorder|rm"),
   "this machine, its settings, its list of workspaces and its services": [
     ...["acp", "acp usage", "guide", "init", "integrations", "integrations mapping", "open", "ui", "add", "discover", "budget"],
-    "plugins run",
     ...verbs("config show|get|set|home", "settings ls|get|set", "labs ls|on|off|reset", "skill status|install|update", "install status"),
     ...verbs("update status|check|history|rollback|prune|skip|snooze|cancel", "update fleet status", "update fleet policy set"),
     ...verbs("hub unregister|prune|unlink", "hub registry status|id|identity|connect|publish|adopt|backup|restore|ignore|unignore|locate|disconnect"),
     ...verbs("budget ingest|history|forget|setup|unsetup|bind|unbind|bindings|capture|collect|live|status"),
     ...verbs("run hook status|clear|install|remove|pair|unpair|bind|unbind"),
   ],
-  "the programs a person installed and what each may ask for: what one reads is held in plugin-host-methods.test.ts": verbs("plugins add|list|info|enable|disable|configure|grants|remove"),
+  [`the programs a person installed and what each may ask for. ${PLUGIN_READS}`]: verbs("plugins add|list|info|enable|disable|configure|grants|remove|run"),
   "sharing: who and what is connected, by device and member": verbs(
     "cloud status|connect|sync|disconnect|join|requests|approve|deny|share|share-endpoint|restore|purge|fork-id",
     "cloud auto on|off", "cloud devices ls|revoke", "cloud members ls|rename|remove", "cloud backup enable|disable|create|ls|rm", "cloud lease status|acquire|renew|release",
@@ -307,7 +307,8 @@ const TOOLS_ELSEWHERE: Record<string, readonly string[]> = {
   ],
   "a void's preview, an undone scaffold's or a taken back actor's, which names what it would take": ["void_issue", "unscaffold_idea", "retract_actor"],
   "the vocabulary and the settings": ["list_statuses", "list_kinds", "list_settings", "get_setting"],
-  "plugin metadata, local consent and explicit invocations": ["list_plugins", "get_plugin", "plugin_doctor", "disable_plugin", "run_plugin_read_command", "run_plugin_write_command"],
+  "installed plugin metadata and local consent": ["list_plugins", "get_plugin", "plugin_doctor", "disable_plugin"],
+  [PLUGIN_READS]: ["run_plugin_read_command", "run_plugin_write_command"],
   "this machine, its accounts and services": ["integration_read", "check_guide", "cloud_status", "get_budget", "list_budget_samples", "list_acp_usage"],
   "what two devices disagree on, a void among it, which a person must see to settle": ["conflict_list"],
   "a comparison with another revision of a source": ["source_change"],
