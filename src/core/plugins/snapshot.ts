@@ -56,15 +56,17 @@ export function localFiles(paths: PluginPaths, id: string, activationOnly = fals
   if (!activationOnly && pluginDirectory(paths, paths.connections)) {
     for (const key of readdirSync(paths.connections).sort()) {
       if (!connection.test(key)) continue;
-      const text = read(join(paths.connections, key));
-      if ((parsePluginJson(text) as { pluginId: string }).pluginId === id) files.push({ kind: "connection", key, text });
+      try {
+        const text = read(join(paths.connections, key));
+        if ((parsePluginJson(text) as { pluginId: string }).pluginId === id) files.push({ kind: "connection", key, text });
+      } catch { /* Leave unidentifiable records untouched. Doctor reports them separately. */ }
     }
   }
   return files;
 }
 
 export function readSnapshot(paths: PluginPaths, id: string, expected: string, name: string): LocalFile[] {
-  const root = join(paths.snapshots, id);
+  const root = join(paths.snapshots, id, digest.parse(expected));
   if (!digest.safeParse(name).success || !pluginDirectory(paths, root)) throw invalid();
   const text = read(join(root, name + ".json"), Number.MAX_SAFE_INTEGER);
   if (hash(text) !== name) throw invalid();
@@ -126,7 +128,7 @@ export function switchPlugin(paths: PluginPaths, before: PluginRecord, next: Plu
   const files = localFiles(paths, id);
   const text = JSON.stringify({ format: 1, id, digest: active.digest, files }) + "\n";
   const backup = hash(text);
-  const saved = join(paths.snapshots, id, backup + ".json");
+  const saved = join(paths.snapshots, id, active.digest, backup + ".json");
   pluginDirectory(paths, dirname(saved), true);
   writeFileAtomic(saved, text, { ...privateFile, validate: path => {
     if (hash(readFileSync(path, "utf8")) !== backup) throw invalid();

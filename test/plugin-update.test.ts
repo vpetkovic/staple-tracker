@@ -147,3 +147,17 @@ it("restores the current state if rollback is killed before publication", async 
   await rollbackPlugin(id, { home, confirm });
   expect(readPluginState(id, key, home).value).toBe("original");
 });
+it("isolates unreadable foreign connections and binds the undo record to the previous content", async () => {
+  const paths = pluginPaths(home);
+  mkdirSync(paths.connections);
+  const foreign = join(paths.connections, "plugin." + "b".repeat(64) + ".json");
+  writeFileSync(foreign, "{");
+  const old = workspaceSession(id, store, { home });
+  await updatePlugin(id, { home, confirm });
+  const dir = join(paths.snapshots, id, old.digest);
+  const snapshot = join(dir, readdirSync(dir)[0]!);
+  writeFileSync(snapshot, "{}");
+  await expect(rollbackPlugin(id, { home, confirm })).rejects.toThrow(/snapshot/);
+  expect(workspaceSession(id, store, { home }).manifest.version).toBe("2.0.0");
+  expect(readFileSync(foreign, "utf8")).toBe("{");
+});
