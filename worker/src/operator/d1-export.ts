@@ -1,0 +1,125 @@
+import { createReadStream } from "node:fs";
+import { createInterface } from "node:readline";
+import type { DatabaseSync } from "node:sqlite";
+import { NodeSqlite } from "../adapters/node-sqlite.js";
+import { StartupError } from "../config.js";
+import { migrate } from "../migrations.js";
+import { history } from "./archive.js";
+
+const invalid = "Unexpected statement in the D1 export. Use a complete wrangler d1 export file.";
+const drift = "The exported schema or migration history is missing, different or newer. Use a matching server version.";
+
+// D1 emits a single INSERT per row. A string can contain semicolons, doubled
+// quotes and newlines. Keep at most one statement, including multi-line DDL.
+async function* statements(file: string) {
+  const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
+  let pending = "";
+  let quoted = false;
+  for await (const line of lines) {
+    if (line.includes("\0")) throw new StartupError(invalid);
+    let start = 0;
+    for (const match of line.matchAll(/'|;|--/g)) {
+      if (match[0] === "'") quoted = !quoted;
+      else if (!quoted) {
+        if (match[0] === "--") {
+          pending += line.slice(start, match.index);
+          start = line.length;
+          break;
+        }
+        const sql = (pending + line.slice(start, match.index)).trim();
+        if (sql) yield sql;
+        pending = "";
+        start = match.index + 1;
+      }
+    }
+    pending += line.slice(start) + "\n";
+    if (pending.length > 32 * 1024 * 1024) throw new StartupError(invalid);
+  }
+  if (pending.trim()) throw new StartupError("Incomplete statement at the end of the D1 export. Export it again.");
+}
+
+// SQLite retains source comments. Wrangler drops them and quotes some table names.
+// Compare only against locally generated definitions, and execute the local SQL.
+function shape(sql: string) {
+  return sql.replace(/--[^\n]*/g, "").replace(/\bIF\s+NOT\s+EXISTS\b/gi, "")
+    .replace(/["\s]/g, "");
+}
+
+function schema(db: DatabaseSync) {
+  return db.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name")
+    .all().map(row => String(row.sql));
+}
+
+function catalogue(directory: string) {
+  const reference = new NodeSqlite(":memory:");
+  const definitions = new Map<string, string>();
+  const versions: string[][] = [];
+  try {
+    migrate(reference.raw, directory, () => {
+      const ddl = schema(reference.raw);
+      for (const sql of ddl) definitions.set(shape(sql), sql);
+      versions.push(ddl.map(shape));
+    });
+    return { definitions, versions, files: history(reference.raw) };
+  } finally {
+    reference.close();
+  }
+}
+
+// Values are literals. Wrangler additionally uses nested replace(...,char(10))
+// and char(13) for line endings. Scan strings without backtracking on long rows.
+function validateValues(sql: string, offset: number) {
+  const token = /\s+|NULL|[-+]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|X'[a-f0-9]*'|replace\(|char\((?:10|13)\)|[),]/iy;
+  while (offset < sql.length) {
+    if (sql[offset] === "'") {
+      const end = sql.indexOf("'", offset + 1);
+      if (end < 0) throw new StartupError(invalid);
+      // Two adjacent string fragments cover a doubled quote.
+      offset = end + 1;
+    } else {
+      token.lastIndex = offset;
+      if (!token.test(sql)) throw new StartupError(invalid);
+      offset = token.lastIndex;
+    }
+  }
+}
+
+function load(db: DatabaseSync, sql: string, definitions: Map<string, string>) {
+  if (/^PRAGMA\s+defer_foreign_keys\s*=\s*(?:TRUE|ON|1)$/i.test(sql)) return;
+  if (/^DELETE FROM "?sqlite_sequence"?$/i.test(sql)) return db.exec("DELETE FROM sqlite_sequence");
+  if (/^ANALYZE sqlite_schema$/i.test(sql)) return;
+  if (/^CREATE (?:TABLE|(?:UNIQUE )?INDEX) (?:IF NOT EXISTS )?["']?_cf_/i.test(sql)) return;
+  if (/^CREATE (?:TABLE|(?:UNIQUE )?INDEX) /i.test(sql)) {
+    const local = definitions.get(shape(sql));
+    if (!local) throw new StartupError(drift);
+    db.exec(local);
+    return;
+  }
+  const insert = /^INSERT INTO "?(\w+)"?\s*(?:\(\s*"?\w+"?(?:\s*,\s*"?\w+"?)*\s*\)\s*)?VALUES\s*\(/i.exec(sql);
+  if (!insert) throw new StartupError(invalid);
+  if (/^(?:_cf_|sqlite_stat\d+$)/i.test(insert[1]!)) return;
+  validateValues(sql, insert[0].length);
+  db.prepare(sql).run();
+}
+
+export async function loadExport(db: DatabaseSync, file: string, directory: string) {
+  const { definitions, versions, files } = catalogue(directory);
+  db.exec("BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON");
+  try {
+    for await (const sql of statements(file)) load(db, sql, definitions);
+    const applied = history(db);
+    const expected = versions[applied.length - 1];
+    if (!expected || applied.some((name, i) => name !== files[i]) ||
+        JSON.stringify(schema(db).map(shape)) !== JSON.stringify(expected)) throw new StartupError(drift);
+    db.exec("DELETE FROM sqlite_sequence WHERE lower(name) GLOB '_cf_*'; COMMIT");
+    migrate(db, directory);
+    if (db.prepare("PRAGMA integrity_check").get()?.integrity_check !== "ok" ||
+        db.prepare("PRAGMA foreign_key_check").get()) {
+      throw new StartupError("The imported database failed its integrity check. Export it again.");
+    }
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    if (error instanceof StartupError) throw error;
+    throw new StartupError("Cannot load the D1 export. Check the file, schema and migration history.");
+  }
+}

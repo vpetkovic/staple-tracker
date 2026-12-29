@@ -4,7 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "./adapters/node-sqlite.js";
 
 /** Continue the same migration history whether the database started here or on D1. */
-export function migrate(db: DatabaseSync, directory: string): void {
+export function migrate(db: DatabaseSync, directory: string, afterMigration?: () => void): void {
   const files = readdirSync(directory).filter(name => name.endsWith(".sql")).sort();
   db.exec(`CREATE TABLE IF NOT EXISTS d1_migrations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -29,5 +29,6 @@ export function migrate(db: DatabaseSync, directory: string): void {
       return false;
     });
     if (finished) return;
+    afterMigration?.();
   }
 }

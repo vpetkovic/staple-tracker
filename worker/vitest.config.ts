@@ -14,6 +14,7 @@ const only = {
   ],
   node: [
     "test/fs-blobs.node.test.ts", // Filesystem durability and crash recovery.
+    "test/import.node.test.ts", // D1 export files and the bundled import command.
     "test/operator.node.test.ts", // Operator child processes and local files.
     "test/server-lock.node.test.ts", // Kernel lock release after SIGKILL.
     "test/sqlite.node.test.ts", // SQLite files, PRAGMAs and process locks.

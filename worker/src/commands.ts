@@ -1,3 +1,4 @@
+import { importDeployment } from "./operator/import.js";
 import { repo, backup, restore } from "./operator/index.js";
 import { type ServerConfig, StartupError } from "./config.js";
 
@@ -5,6 +6,7 @@ export type OperatorCommand = (config: ServerConfig, args: string[]) => void | P
 
 /** An operator command owns its database and lock lifetime. Only the server runs the scheduler. */
 const commands = new Map<string, OperatorCommand>([
+  ["import", importDeployment],
   ["repo", repo],
   ["backup", backup],
   ["restore", restore],

@@ -157,3 +157,11 @@ it("leaves a backlog untouched until the scheduler is unfrozen", async () => {
   await scheduledCatchUp(coreEnv);
   expect((await tables()).fold_marks).not.toBe(before.fold_marks);
 });
+
+it("advertises the freeze only while it is active", async () => {
+  const url = "/v1/capabilities";
+  const normal = await worker.fetch(request(url), env);
+  const paused = await worker.fetch(request(url), frozen);
+  expect(await normal.json()).not.toHaveProperty("readOnly");
+  expect(await paused.json()).toHaveProperty("readOnly", true);
+});
