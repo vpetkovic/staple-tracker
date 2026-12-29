@@ -1,13 +1,15 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { confirm, isInteractive } from "../onboarding/prompts.js";
-import { activationStatus, changeActivation, disablePlugin, type Activation } from "../core/plugins/activation.js";
+import { changeActivation, type Activation } from "../core/plugins/activation.js";
 import type { ConfigValues } from "../core/plugins/config-schema.js";
 import { parsePluginJson } from "../core/plugins/manifest.js";
 import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
 import { installPlugin, removePlugin } from "../core/plugins/install.js";
-import { inspectPlugin, listPlugins, type InstalledPlugin, type PluginInfo } from "../core/plugins/inventory.js";
+import type { InstalledPlugin, PluginInfo } from "../core/plugins/inventory.js";
+import { activationStatus, disablePlugin, inspectPlugin, listPlugins } from "../core/plugins/operations.js";
+import { runPluginAction } from "./plugins-run.js";
 import { PLUGIN_LIMITS } from "../core/plugins/limits.js";
 
 /** Every string from a package, source or record crosses this boundary before display. */
@@ -86,6 +88,7 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
     yes: { type: "boolean" }, "purge-state": { type: "boolean" },
     grant: { type: "string", multiple: true }, revoke: { type: "string", multiple: true },
     "grant-requested": { type: "boolean" }, "no-grants": { type: "boolean" },
+    input: { type: "string", multiple: true },
     set: { type: "string", multiple: true }, config: { type: "string" },
   } });
   const [action, target] = positionals;
@@ -94,7 +97,8 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
   const noGrants = values["no-grants"];
   const policy = grantRequested || noGrants || values.grant || values.revoke;
   const configure = values.config !== undefined || values.set;
-  if (!action || positionals.length !== (action === "list" ? 1 : 2) || (purgeState && action !== "remove") ||
+  if (action === "run") return runPluginAction(positionals, values);
+  if (values.input || !action || positionals.length !== (action === "list" ? 1 : 2) || (purgeState && action !== "remove") ||
     (policy && action !== "enable" && action !== "grants") || (configure && action !== "configure" && action !== "enable") ||
     (values.yes && !["add", "enable", "configure", "grants", "remove"].includes(action)) || values.ws === "")
     throw new StapleError("validation", usage);
