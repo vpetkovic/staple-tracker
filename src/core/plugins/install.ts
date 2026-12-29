@@ -8,17 +8,17 @@ import { checkCompatibility } from "./compatibility.js";
 import { downloadPlugin, type PluginNetwork } from "./github.js";
 import { pluginIdSchema } from "./ids.js";
 import {
-  contentDigest, hashPluginTree, inspectPlugin, pluginDirectory, readPluginTree, readTreeManifest, writePluginRecord,
-  type InstalledPlugin, type PluginRecord,
+  contentDigest, hashPluginTree, inspectPlugin, pluginDirectory, readPluginTree, readTreeManifest, sweepArtifacts, writePluginRecord,
+  type InstalledPlugin, type PluginInfo, type PluginRecord,
 } from "./inventory.js";
 import { pluginPaths, type PluginPaths } from "./paths.js";
 import { parsePluginSource } from "./source.js";
 
-interface Consent {
+interface Consent<T> {
   home?: string;
-  confirm(plugin: InstalledPlugin): Promise<boolean> | boolean;
+  confirm(plugin: T): Promise<boolean> | boolean;
 }
-interface InstallOptions extends Consent {
+interface InstallOptions extends Consent<InstalledPlugin> {
   network?: PluginNetwork;
   onStep?(step: "staged" | "hashed" | "published" | "pointer-written" | "installed"): void;
 }
@@ -39,6 +39,7 @@ export async function withInventoryLock<T>(paths: PluginPaths, action: () => Pro
         if (/^\.[a-z0-9-]+\.[a-z0-9-]+\.json\.[a-f0-9]{12}\.tmp$/.test(name)) rmSync(join(paths.installed, name), { force: true });
       }
     }
+    sweepArtifacts(paths);
     return await action();
   } finally { lock.release(); }
 }
@@ -83,7 +84,7 @@ export async function installPlugin(input: string, options: InstallOptions) {
         if (held.active.digest === digest) return { status: "unchanged" as const, plugin: held };
         throw new StapleError("conflict", id + " is installed with different content. Run staple plugins update " + id + ".");
       }
-      const plugin = { ...record, manifest };
+      const plugin: InstalledPlugin = { ...record, manifest, verification: "verified" };
       if (!await options.confirm(plugin)) return { status: "declined" as const, plugin };
       const target = join(paths.artifacts, id, digest);
       pluginDirectory(paths, dirname(target), true);
@@ -100,12 +101,13 @@ export async function installPlugin(input: string, options: InstallOptions) {
   });
 }
 
-export async function removePlugin(id: string, options: Consent & { purgeState?: boolean }) {
+export async function removePlugin(id: string, options: Consent<PluginInfo> & { purgeState?: boolean }) {
   if (!pluginIdSchema.safeParse(id).success) throw new StapleError("validation", "Use a plugin id in publisher.name form.");
   const paths = pluginPaths(options.home);
   return withInventoryLock(paths, async () => {
     const plugin = inspectPlugin(id, options.home);
-    if ("problem" in plugin) throw new StapleError("validation", plugin.problem);
+    if (!pluginDirectory(paths, paths.installed) || !lstatSync(join(paths.installed, id + ".json"), { throwIfNoEntry: false }))
+      throw new StapleError("validation", "Plugin is not installed. Run staple plugins list.");
     if (!await options.confirm(plugin)) return { status: "declined" as const, plugin };
     const file = id + ".json";
     const eachWorkspace = (root: string, remove: (dir: string) => void) => {
@@ -126,6 +128,7 @@ export async function removePlugin(id: string, options: Consent & { purgeState?:
       if (pluginDirectory(paths, paths.snapshots)) rmSync(join(paths.snapshots, id), { recursive: true, force: true });
     }
     rmSync(join(paths.installed, file));
+    sweepArtifacts(paths, id);
     return { status: "removed" as const, plugin };
   });
 }

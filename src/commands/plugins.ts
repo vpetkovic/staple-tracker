@@ -7,8 +7,11 @@ import { PLUGIN_LIMITS } from "../core/plugins/limits.js";
 
 /** Every string from a package, source or record crosses this boundary before display. */
 export function displayPluginText(value: string): string {
-  const escaped = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
-  return escaped.length <= PLUGIN_LIMITS.description ? escaped : escaped.slice(0, PLUGIN_LIMITS.description - 1) + "…";
+  const escaped = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c => {
+    const point = c.codePointAt(0)!;
+    return "\\u" + (point > 0xffff ? "{" + point.toString(16) + "}" : point.toString(16).padStart(4, "0"));
+  });
+  return escaped.length <= PLUGIN_LIMITS.description ? escaped : escaped.slice(0, PLUGIN_LIMITS.description - 1).replace(/[\ud800-\udbff]$/, "") + "…";
 }
 const show = displayPluginText;
 const json = (data: unknown) => JSON.stringify(data, (_, value) => typeof value === "string" ? show(value) : value);
@@ -56,9 +59,9 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
     (values.yes && action !== "add" && action !== "remove")) throw new StapleError("validation", usage);
   const remains = purgeState ? "Cached links and connections stay. Local state, cursors and snapshots are deleted."
     : "Cached links, local state and connections stay.";
-  const consent = (plugin: InstalledPlugin) => {
+  const consent = (plugin: PluginInfo) => {
     if (values.yes) return true;
-    const preview = action === "add" ? [details(plugin), trust, "Nothing runs until enabled."].join("\n")
+    const preview = action === "add" && !("problem" in plugin) ? [details(plugin), trust, "Nothing runs until enabled."].join("\n")
       : "Remove " + summary(plugin) + " from this computer.\n" + remains;
     if (!values.json) console.error(preview);
     if (values.json || !isInteractive() || !process.stderr.isTTY) {
@@ -84,7 +87,7 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
     const result = action === "add" ? await installPlugin(target, { confirm: consent })
       : await removePlugin(target, { confirm: consent, purgeState });
     if (values.json) { console.log(json(result)); return; }
-    const label = summary(result.plugin);
+    const label = "problem" in result.plugin ? show(result.plugin.id) : summary(result.plugin);
     switch (result.status) {
       case "declined": console.log("No changes made."); break;
       case "unchanged": console.log(label + " is already installed."); break;

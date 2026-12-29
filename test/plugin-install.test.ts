@@ -50,7 +50,7 @@ it("copies private regular files offline, verifies content and never runs instal
   expect((await installPlugin(src, options)).status).toBe("unchanged");
   writeFileSync(join(src, "main.mjs"), "different");
   await expect(installPlugin(src, options)).rejects.toThrow("staple plugins update demo.tools");
-  expect(listPlugins(home)).toEqual([plugin]);
+  expect(listPlugins(home, "verify")).toEqual([plugin]);
   expect(existsSync(marker)).toBe(false);
   writeFileSync(join(artifact, "main.mjs"), "tampered");
   expect(inspectPlugin(plugin.id, home)).toHaveProperty("problem");
@@ -89,7 +89,7 @@ it("isolates bad or newer pointers and never follows storage symlinks", async ()
   await expect(installPlugin(src, { home: other, confirm: yes })).rejects.toThrow();
   expect(existsSync(join(dir, "locks"))).toBe(false);
 });
-it("removes consent before the pointer, retains open artifacts and connections, purges only named state", async () => {
+it("removes consent before the pointer, deletes artifacts, retains connections, purges only named state", async () => {
   const paths = pluginPaths(home);
   const options = { home, confirm: yes };
   await installPlugin(src, options);
@@ -109,7 +109,8 @@ it("removes consent before the pointer, retains open artifacts and connections, 
   await removePlugin(id, options);
   expect(listPlugins(home)).toEqual([]);
   for (const folder of [workspace, paths.machine]) expect(existsSync(join(folder, file))).toBe(false);
-  for (const path of [open, join(state, file), join(paths.connections, file)]) expect(existsSync(path)).toBe(true);
+  expect(existsSync(open)).toBe(false);
+  for (const path of [join(state, file), join(paths.connections, file)]) expect(existsSync(path)).toBe(true);
   await installPlugin(src, options);
   await removePlugin(id, { ...options, purgeState: true });
   expect(existsSync(join(state, file))).toBe(false);
@@ -175,4 +176,49 @@ it("refuses a staging tree swapped for a symbolic link during consent", async ()
   await expect(pending).rejects.toThrow();
   expect(listPlugins(home)).toEqual([]);
   expect(existsSync(join(src, "main.mjs"))).toBe(true);
+});
+it.each(["damaged", "unreadable", "newer"])("previews and removes %s plugins and allows reinstallation", async kind => {
+  const paths = pluginPaths(home);
+  const id = "demo.tools";
+  const options = { home, confirm: yes };
+  const { plugin } = await installPlugin(src, options);
+  mkdirSync(paths.machine, { recursive: true });
+  writeFileSync(join(paths.machine, id + ".json"), "{}");
+  if (kind === "damaged") writeFileSync(join(paths.artifacts, id, plugin.active.digest, "main.mjs"), "changed");
+  else writeFileSync(join(paths.installed, id + ".json"), kind === "newer" ? '{"format":3}' : "{");
+  await expect(installPlugin(src, options)).rejects.toThrow("staple plugins remove demo.tools");
+  const preview = await removePlugin(id, { home, confirm: () => false });
+  expect(preview).toMatchObject({ status: "declined", plugin: { id, problem: expect.any(String) } });
+  expect(existsSync(join(paths.machine, id + ".json"))).toBe(true);
+  await removePlugin(id, options);
+  for (const path of [join(paths.machine, id + ".json"), join(paths.artifacts, id), join(paths.installed, id + ".json")])
+    expect(existsSync(path)).toBe(false);
+  expect((await installPlugin(src, options)).status).toBe("installed");
+});
+it("sweeps only unreferenced trees and preserves active, previous, and unreadable records", async () => {
+  const paths = pluginPaths(home);
+  const options = { home, confirm: yes };
+  const { plugin } = await installPlugin(src, options);
+  const id = plugin.id;
+  const held = join(paths.installed, id + ".json");
+  const record = JSON.parse(readFileSync(held, "utf8"));
+  const prev = "a".repeat(64);
+  const extra = "b".repeat(64);
+  writeFileSync(held, JSON.stringify({ ...record, previous: { ...record.active, digest: prev } }));
+  writeFileSync(join(paths.installed, "demo.unknown.json"), "{");
+  const tree = (id: string, digest: string) => join(paths.artifacts, id, digest);
+  const keep = [tree(id, prev), tree("demo.unknown", extra), tree(id, plugin.active.digest)];
+  const remove = [tree(id, extra), tree("demo.removed", extra)];
+  for (const path of [...keep, ...remove]) mkdirSync(path, { recursive: true });
+  await installPlugin(src, options);
+  for (const path of keep) expect(existsSync(path)).toBe(true);
+  for (const path of remove) expect(existsSync(path)).toBe(false);
+});
+it("lists by manifest only and marks the verification mode", async () => {
+  const { plugin } = await installPlugin(src, { home, confirm: yes });
+  expect(inspectPlugin(plugin.id, home)).toMatchObject({ verification: "verified" });
+  rmSync(join(pluginPaths(home).artifacts, plugin.id, plugin.active.digest, "main.mjs"));
+  expect(listPlugins(home)).toMatchObject([{ id: plugin.id, verification: "manifest" }]);
+  expect(inspectPlugin(plugin.id, home, "manifest")).toMatchObject({ verification: "manifest" });
+  expect(inspectPlugin(plugin.id, home)).toMatchObject({ problem: expect.stringContaining("staple plugins remove demo.tools") });
 });

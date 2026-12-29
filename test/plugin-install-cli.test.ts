@@ -87,3 +87,16 @@ it("keeps ordinary startup, version, ls and doctor offline even with corrupt plu
   }
   expect(existsSync(log)).toBe(false);
 });
+it("names the damaged plugin in a removal preview and escapes astral controls in full", async () => {
+  const { displayPluginText } = await import("../src/commands/plugins.js");
+  expect(displayPluginText("\u{e0001}")).toBe("\\u{e0001}");
+  expect(displayPluginText("a".repeat(1022) + "🦊and more")).not.toMatch(/[\ud800-\udfff]/u);
+  const added = cli("plugins", "add", src, "--yes");
+  expect(added.status).toBe(0);
+  writeFileSync(join(home, "plugins", "installed", "acme.tools.json"), "{");
+  const preview = cli("plugins", "remove", "acme.tools");
+  expect(preview.stderr).toContain("acme.tools");
+  expect(preview.stderr).toContain("Cannot read");
+  expect(preview.stderr).toContain("--yes");
+  expect(cli("plugins", "remove", "acme.tools", "--yes").status).toBe(0);
+});

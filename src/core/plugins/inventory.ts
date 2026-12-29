@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { z } from "zod/v4";
 import { writeFileAtomic } from "../../config/atomic.js";
@@ -19,7 +19,7 @@ const source = z.union([localSourceSchema, githubSourceSchema.extend({
 const artifact = z.strictObject({ source, digest, installedAt: z.iso.datetime() });
 const recordSchema = z.strictObject({ format: z.literal(1), id: pluginIdSchema, active: artifact, previous: artifact.optional() });
 export type PluginRecord = z.infer<typeof recordSchema>;
-export type InstalledPlugin = PluginRecord & { manifest: PluginManifest };
+export type InstalledPlugin = PluginRecord & { manifest: PluginManifest; verification: "manifest" | "verified" };
 export type PluginInfo = InstalledPlugin | { id: string; problem: string };
 
 /** Walk from the trusted home, never through a symlink in managed storage. */
@@ -121,9 +121,37 @@ export function writePluginRecord(paths: PluginPaths, input: PluginRecord, befor
   });
 }
 
-export function inspectPlugin(id: string, home?: string): PluginInfo {
+/** Under the writer lock only. A broken or future record may still own files. */
+export function sweepArtifacts(paths: PluginPaths, onlyId?: string): void {
+  let ids: string[];
+  try {
+    if (!pluginDirectory(paths, paths.artifacts)) return;
+    ids = onlyId ? [onlyId] : readdirSync(paths.artifacts);
+  } catch { return; }
+  for (const id of ids) {
+    if (!pluginIdSchema.safeParse(id).success) continue;
+    try {
+      const root = join(paths.artifacts, id);
+      if (!pluginDirectory(paths, root)) continue;
+      const file = join(paths.installed, id + ".json");
+      if (!pluginDirectory(paths, paths.installed) || !lstatSync(file, { throwIfNoEntry: false })) {
+        rmSync(root, { recursive: true, force: true });
+        continue;
+      }
+      const { active, previous } = parseRecord(file, id);
+      for (const name of readdirSync(root)) {
+        if (digest.safeParse(name).success && name !== active.digest && name !== previous?.digest)
+          rmSync(join(root, name), { recursive: true, force: true });
+      }
+    } catch { /* A subsequent writer retries after open files are released. */ }
+  }
+}
+
+type Inspection = "manifest" | "verify";
+export function inspectPlugin(id: string, home?: string, mode: Inspection = "verify"): PluginInfo {
   const paths = pluginPaths(home);
   if (!pluginIdSchema.safeParse(id).success) return { id, problem: "Invalid plugin id. Use publisher.name." };
+  const recover = " Run staple plugins remove " + id + ", then add it again from a trusted source.";
   try {
     const file = join(paths.installed, id + ".json");
     if (!pluginDirectory(paths, paths.installed) || !lstatSync(file, { throwIfNoEntry: false }))
@@ -131,19 +159,29 @@ export function inspectPlugin(id: string, home?: string): PluginInfo {
     const record = parseRecord(file, id);
     const root = join(paths.artifacts, id, record.active.digest);
     if (pluginDirectory(paths, root)) {
-      const files = readPluginTree(root);
-      if (contentDigest(files) !== record.active.digest) return { id, problem: "Plugin files changed. Reinstall from a trusted source." };
-      const manifest = readTreeManifest(files, record.active.source.kind);
-      if (manifest.id === id) return { ...record, manifest };
+      const source = record.active.source.kind;
+      if (mode === "manifest") {
+        const path = join(root, "staple-plugin.json");
+        const stat = lstatSync(path);
+        if (stat.isFile() && stat.size <= PLUGIN_LIMITS.manifestBytes) {
+          const manifest = parseManifest(readFileSync(path), { source });
+          if (manifest.id === id) return { ...record, manifest, verification: "manifest" };
+        }
+      } else {
+        const files = readPluginTree(root);
+        if (contentDigest(files) !== record.active.digest) return { id, problem: "Plugin files changed." + recover };
+        const manifest = readTreeManifest(files, source);
+        if (manifest.id === id) return { ...record, manifest, verification: "verified" };
+      }
     }
   } catch (e) {
-    if (e instanceof StapleError && e.code === "schema_ahead") return { id, problem: e.message };
+    if (e instanceof StapleError && e.code === "schema_ahead") return { id, problem: e.message + recover };
   }
-  return { id, problem: "Cannot read this plugin. Check its installed record and artifact." };
+  return { id, problem: "Cannot read this plugin. Check its installed record and artifact." + recover };
 }
 
-export function listPlugins(home?: string): PluginInfo[] {
+export function listPlugins(home?: string, mode: Inspection = "manifest"): PluginInfo[] {
   const paths = pluginPaths(home);
   if (!pluginDirectory(paths, paths.installed)) return [];
-  return readdirSync(paths.installed).filter(f => f.endsWith(".json")).sort().map(f => inspectPlugin(f.slice(0, -5), home));
+  return readdirSync(paths.installed).filter(f => f.endsWith(".json")).sort().map(f => inspectPlugin(f.slice(0, -5), home, mode));
 }
