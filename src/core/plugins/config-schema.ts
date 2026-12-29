@@ -94,10 +94,19 @@ export function parseConfigSchema(input: unknown): ConfigField[] {
   return configSchema.parse(input);
 }
 
+/** The variable names a plugin suggests, for a preview or form that shows them before anything is saved. */
+export function suggestedCredentials(fields: readonly ConfigField[]): ConfigValues {
+  return Object.fromEntries(fields.flatMap(f => f.type === "envVar" && f.default !== undefined ? [[f.key, f.default]] : []));
+}
+
+/**
+ * Applies defaults, except for credentials. A plugin's suggested variable name could be any secret in
+ * the person's environment, so it counts only once they have named or confirmed it: see suggestedCredentials.
+ */
 export function validateConfig(fields: readonly ConfigField[], input: unknown): ConfigValues {
   const shape = Object.fromEntries(fields.map(f => {
     const schema: z.ZodType<ConfigValues[string]> = valueSchema(f);
-    return [f.key, f.default !== undefined ? schema.prefault(f.default) : f.required ? schema : schema.optional()];
+    return [f.key, f.default !== undefined && f.type !== "envVar" ? schema.prefault(f.default) : f.required ? schema : schema.optional()];
   }));
   return z.strictObject(shape).parse(input) as ConfigValues;
 }

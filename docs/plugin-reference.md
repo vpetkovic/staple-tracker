@@ -104,7 +104,9 @@ digits, underscores or hyphens. Object prototype names and `prototype` are
 reserved. Optional properties are `description`, `placeholder`, `required`
 (default false) and `default` (a valid value of the declared type). Submit a
 JSON object keyed by field name. Missing fields take defaults first, then
-required fields must be present. Other missing values stay absent. Unknown
+required fields must be present. A default for a credential variable is a
+suggestion. It applies only after a person sees it, when enabling the plugin or in
+the connection form, and never through an update or another change. Other missing values stay absent. Unknown
 keys, nested values, references and implicit scalar conversions are refused.
 
 | Type | Additional constraints |

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { StapleError } from "../src/core/types.js";
 import { pluginIdSchema, providerId, providerIdSchema, pluginDocumentKey } from "../src/core/plugins/ids.js";
-import { parseConfigSchema, validateConfig } from "../src/core/plugins/config-schema.js";
+import { parseConfigSchema, suggestedCredentials, validateConfig } from "../src/core/plugins/config-schema.js";
 import { parseManifest } from "../src/core/plugins/manifest.js";
 import { checkCompatibility } from "../src/core/plugins/compatibility.js";
 
@@ -132,4 +132,10 @@ it("refuses text that could redraw or reorder a consent prompt, and keeps ordina
     expect(() => parse({ capabilities: [{ name: "task.read", reason: bad }] }), JSON.stringify(bad)).toThrow();
   }
   for (const good of ["Büro Tools", "工具", "👩‍💻 Tools"]) expect(parse({ name: good }).name).toBe(good);
+});
+it("fills in ordinary defaults but never a credential variable nobody named", () => {
+  const fields = parseConfigSchema([{ ...token, required: false, default: "SOME_SECRET" }, { key: "limit", type: "number", label: "Limit", default: 5 }]);
+  expect(validateConfig(fields, {})).toEqual({ limit: 5 });
+  expect(suggestedCredentials(fields)).toEqual({ credential: "SOME_SECRET" });
+  expect(() => validateConfig(parseConfigSchema([{ ...token, default: "SOME_SECRET" }]), {})).toThrow();
 });
