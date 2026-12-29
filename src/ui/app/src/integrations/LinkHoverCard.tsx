@@ -3,13 +3,16 @@
  * one link (`SingleLinkCard`), a task row's badge lists that row's links (`LinkListCard`).
  * The card never triggers the row or panel behind it (useHoverCard stops its events).
  */
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { ExternalLink as ExternalLinkIcon } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { integrationWrite } from "@/lib/api";
+import { connectionNotices } from "./links-view";
+import { PluginNotice } from "./PluginNotice";
+import { pluginViews, type PluginCatalog, type ConnectionView } from "./connection-status";
+import { integrationRead, integrationWrite } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { ExternalLinkPreview } from "../../../../core/integrations/link-store";
-import { containerLabel, linkTone, providerName, savedAge, shortKey, type LinkTone } from "./link-state";
+import { containerLabel, workspaceNames, linkTone, providerName, savedAge, shortKey, type LinkTone } from "./link-state";
 import type { ExternalLink, SourceItem } from "./model";
 import { LinkGlyph, LinkStatePill, ProviderMark } from "./parts";
 import { ChecksMark, TicketButtons } from "./PullRequestParts";
@@ -59,6 +62,22 @@ export function LinkHoverCard({
 const ACTION =
   "focus-ring relative inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-label text-foreground hover:bg-[var(--surface-hover)] disabled:pointer-events-none disabled:opacity-50 pointer-coarse:h-11";
 
+// Only an open card needs names and availability. Neither read probes a provider.
+function usePluginDetails(workspace?: string, issueId?: string) {
+  const [connections, setConnections] = useState<ConnectionView[] | null>(null);
+  const [links, setLinks] = useState<ExternalLink[]>([]);
+  useEffect(() => {
+    if (!workspace) return;
+    let current = true;
+    integrationRead<PluginCatalog>({ action: "connections" }, workspace)
+      .then(answer => { if (current) setConnections(pluginViews(answer)); }).catch(() => {});
+    if (issueId) integrationRead<ExternalLink[]>({ action: "list", ref: issueId }, workspace)
+      .then(answer => { if (current) setLinks(answer); }).catch(() => {});
+    return () => { current = false; };
+  }, [workspace, issueId]);
+  return { connections, links };
+}
+
 /** One link: where it lives, what it is called, its state, how old our copy is, and what to do with it. */
 export function SingleLinkCard({
   link,
@@ -81,7 +100,11 @@ export function SingleLinkCard({
 }) {
   const item = link.resource;
   const age = savedAge(item);
-  const provider = providerName(item.ref.providerId);
+  const plugin = item.ref.providerId.includes("/");
+  const { connections } = usePluginDetails(plugin ? workspace : undefined);
+  const connection = connections?.find(c => c.providerId === item.ref.providerId);
+  const provider = providerName(item.ref.providerId, connection && "pluginId" in connection ? connection.provider?.label : undefined);
+  const notice = plugin && connections ? connectionNotices([link], connections)[0] : null;
   const entry = item.ref.kind === "pull_request" ? linkEntry(link) : null;
   const checks = entry ? checksWords(entry) : null;
   const [busy, setBusy] = useState(false);
@@ -103,7 +126,7 @@ export function SingleLinkCard({
     <div className="flex flex-col gap-2" data-link-card="single">
       <p className="m-0 flex min-w-0 items-center gap-1.5 text-label text-text-tertiary">
         <ProviderMark providerId={item.ref.providerId} />
-        <span className="min-w-0 truncate">{containerLabel(item)}</span>
+        <span className="min-w-0 truncate">{plugin ? provider : containerLabel(item)}</span>
         <span aria-hidden>·</span>
         <span className="shrink-0 tabular-nums">{shortKey(item, [item])}</span>
       </p>
@@ -114,6 +137,7 @@ export function SingleLinkCard({
           {age ? age.sentence : "Linked by URL, not read yet"}
         </span>
       </p>
+      {notice?.command && <PluginNotice notice={notice} />}
       {checks ? (
         <p data-link-checks={entry!.checks} className="m-0 flex min-w-0 items-start gap-1.5 text-label text-text-secondary">
           <ChecksMark checks={entry!.checks} className="mt-0.5" />
@@ -174,6 +198,7 @@ export function countLabel(count: number, kind: "issue" | "pull_request"): strin
 
 /** A row's links of one kind: a line each, and the way to all of them. */
 export function LinkListCard({
+  workspace, issueId,
   kind,
   count,
   items,
@@ -181,10 +206,17 @@ export function LinkListCard({
 }: {
   kind: "issue" | "pull_request";
   count: number;
+  workspace?: string;
+  issueId?: string;
   items: readonly ExternalLinkPreview[];
   onShowAll: () => void;
 }) {
-  const sources = items.map((item) => previewItem(item, kind));
+  const plugin = items.some(item => item.providerId.includes("/"));
+  const { connections, links } = usePluginDetails(plugin ? workspace : undefined, issueId);
+  const saved = links.filter(l => items.some(i => i.id === l.resource.id && i.providerId.includes("/")));
+  const names = workspaceNames(connections ?? []);
+  const notices = connections ? connectionNotices(saved, connections) : [];
+  const sources = items.map(item => saved.find(link => link.resource.id === item.id)?.resource ?? previewItem(item, kind));
   const tones = previewTones(items, kind);
   return (
     <div className="flex flex-col" data-link-card="list">
@@ -197,15 +229,25 @@ export function LinkListCard({
               href={source.url}
               target="_blank"
               rel="noreferrer noopener"
-              className="focus-ring flex h-7 min-w-0 items-center gap-2 rounded-md px-1.5 text-label text-foreground hover:bg-[var(--surface-hover)] pointer-coarse:h-11"
+              className={cn("focus-ring flex min-w-0 items-center gap-2 rounded-md px-1.5 text-label text-foreground hover:bg-[var(--surface-hover)]",
+                source.ref.providerId.includes("/") ? "min-h-7 py-1" : "h-7 pointer-coarse:h-11")}
             >
               <LinkGlyph kind={kind} tone={tones[index]!} className="size-3.5" />
-              <span className="min-w-0 flex-1 truncate">{items[index]!.title || source.key}</span>
-              <span className="shrink-0 text-text-tertiary tabular-nums">{shortKey(source, sources)}</span>
+              <span className={cn("min-w-0 flex-1", source.ref.providerId.includes("/") ? "line-clamp-2 wrap-anywhere" : "truncate")}>{items[index]!.title || source.key}</span>
+              <span className={cn("shrink-0 text-text-tertiary tabular-nums", source.ref.providerId.includes("/") && "max-w-[35%] truncate")}>{shortKey(source, sources)}</span>
             </a>
+            {source.ref.providerId.includes("/") && (
+              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-1.5 pb-1 text-label text-text-tertiary">
+                <ProviderMark providerId={source.ref.providerId} />
+                <span className="min-w-0 truncate" title={source.ref.providerId}>{containerLabel(source, names)}</span>
+                <LinkStatePill item={source} className="min-w-0 truncate" />
+                <span className="ml-auto shrink-0">{savedAge(source)?.sentence}</span>
+              </div>
+            )}
           </li>
         ))}
       </ul>
+      {notices.map(notice => notice.command && <PluginNotice key={notice.key} notice={notice} />)}
       <div className="-mx-3 mt-1 border-t" />
       <button
         type="button"

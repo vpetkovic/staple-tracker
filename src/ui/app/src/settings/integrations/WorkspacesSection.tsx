@@ -141,17 +141,18 @@ function WorkspaceRow({ row, rows, current, tile, connections, editable, canAdd,
         {row.targets.map((target) => {
           const label = chipLabel(target);
           const orphan = target.connectionId === null;
+          const source = target.providerId.includes("/") ? [label.title, target.label, target.providerId].filter(Boolean).join(" · ") : label.title;
           return (
             <span
               key={target.key}
               data-source-chip={target.kind}
               aria-busy={removing === target.key || undefined}
-              title={orphan ? `${label.title}\n${NO_READER}` : label.title}
+              title={orphan ? `${source}\n${NO_READER}` : source}
               className={cn("inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-md border pl-2 text-label", editable ? "pr-1" : "pr-2", removing === target.key && "opacity-60")}
             >
               {orphan ? <AlertTriangle aria-label={NO_READER} className="size-3.5 shrink-0 text-[var(--status-task-icon-todo)]" /> : null}
               <ProviderMark providerId={target.providerId} className="text-muted-foreground" />
-              {target.kind === "project" && withTeams ? <span className="text-text-tertiary">Project</span> : null}
+              {!target.providerId.includes("/") && target.kind === "project" && withTeams ? <span className="text-text-tertiary">Project</span> : null}
               <span className="max-w-[16rem] truncate">{label.text}</span>
               {editable ? (
                 <button

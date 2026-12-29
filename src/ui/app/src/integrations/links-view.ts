@@ -3,7 +3,7 @@
  * counts, which links a connection on this computer can refresh, the one notice per
  * provider that cannot, and how old the oldest refreshable saved copy is. Pure.
  */
-import { connectionStatus, isReady, type ConnectionView } from "./connection-status";
+import { connectionStatus, isReady, pluginFix, type ConnectionView } from "./connection-status";
 import { providerName } from "./link-state";
 import type { ExternalLink } from "./model";
 
@@ -36,7 +36,7 @@ function serves(connection: ConnectionView, link: RefreshTarget): boolean {
   return (
     connection.providerId === ref.providerId &&
     connection.host === ref.host &&
-    (connection.providerId === "github" || connection.scopeId === ref.scopeId)
+    (!("scopeId" in connection) || connection.scopeId === ref.scopeId)
   );
 }
 
@@ -57,6 +57,7 @@ export interface ConnectionNotice {
   providerId: string;
   /** The first sentence: what is wrong with the connection. */
   text: string;
+  command?: string;
 }
 
 /** One notice per provider and host that has links here but no ready connection for them. */
@@ -66,8 +67,16 @@ export function connectionNotices(links: readonly RefreshTarget[], connections: 
     const { providerId, host } = link.resource.ref;
     const key = `${providerId} ${host}`;
     if (notices.has(key) || isRefreshable(link, connections)) continue;
-    const name = providerName(providerId);
     const held = connections.find((c) => serves(c, link));
+    const name = providerName(providerId, held && "pluginId" in held ? held.provider?.label : undefined);
+    if (providerId.includes("/")) {
+      const fix = held && pluginFix(held, name);
+      if (fix || !held) {
+        const text = fix?.message ?? `Connect ${name} on this computer to refresh saved copies.`;
+        notices.set(key, { key, providerId, text, command: fix?.command ?? "staple integrations connections" });
+        continue;
+      }
+    }
     const text = !held
       ? `${name} isn't connected on this computer.`
       : held.health?.message
@@ -98,6 +107,6 @@ export function refreshFailure(messages: readonly string[], total: number): stri
 export const stackIndent = (depth: number): number => Math.min(depth, 3);
 
 /** "Open on GitHub", "Open in Linear". */
-export function openLabel(providerId: string): string {
-  return providerId === "github" ? "Open on GitHub" : `Open in ${providerName(providerId)}`;
+export function openLabel(providerId: string, label?: string): string {
+  return providerId === "github" ? "Open on GitHub" : `Open in ${providerName(providerId, label)}`;
 }

@@ -11,6 +11,7 @@ import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { integrationRead, integrationWrite } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { providerName } from "@/integrations/link-state";
 import type { ConnectionView } from "@/integrations/connection-status";
 import { ConnectionStatusPill, ProviderMark } from "@/integrations/parts";
 import type { ContainerKind } from "../../../../../core/integrations/contracts";
@@ -40,6 +41,7 @@ export function SourcePicker({ workspace, targets, connections, onChange }: {
       </PopoverTrigger>
       <PopoverContent
         align="start"
+        side={connections.some(c => "pluginId" in c) ? "top" : "bottom"}
         collisionPadding={8}
         className="flex w-[min(340px,calc(100vw-16px))] max-h-[min(26rem,var(--radix-popover-content-available-height))] flex-col overflow-hidden p-0"
       >
@@ -51,7 +53,8 @@ export function SourcePicker({ workspace, targets, connections, onChange }: {
 
 type Slot = PickerPage & { loading: boolean; error: string | null };
 const groupName = (c: ConnectionView) =>
-  c.providerId === "linear"
+  "pluginId" in c ? [providerName(c.providerId, c.provider?.label), c.label ?? c.account ?? c.host].join(" · ")
+    : c.providerId === "linear"
     ? (c.health?.identity?.organization ?? c.health?.identity?.login ?? "Linear")
     : c.providerId === "azure_devops" ? azurePlaceName(c)
     : c.providerId === "clickup" ? (c.health?.identity?.organization ?? "ClickUp")
@@ -71,7 +74,7 @@ function PickerBody({ workspace, targets, connections, onChange }: {
   const [writeError, setWriteError] = useState<string | null>(null);
   /** Bumped per query; an answer for an older query is dropped. */
   const generation = useRef(0);
-  const readable = connections.filter((c) => !c.health || c.health.state === "ready");
+  const readable = connections.filter((c) => (!("pluginId" in c) || c.available) && (!c.health || c.health.state === "ready"));
   const slotKey = (connectionId: string, kind: ContainerKind) => `${connectionId}:${kind}`;
 
   const load = (connection: ConnectionView, kind: ContainerKind, query: string, cursor: string | null, mine: number) => {
@@ -82,7 +85,7 @@ function PickerBody({ workspace, targets, connections, onChange }: {
       connectionId: connection.id,
       text: query || undefined,
       // The connection's first kind is its default and is left unnamed.
-      containerKind: kind === containerKinds(connection.providerId)[0] ? undefined : kind,
+      containerKind: kind === containerKinds(connection)[0] ? undefined : kind,
       cursor: cursor ?? undefined,
     })
       .then((page) => {
@@ -101,7 +104,7 @@ function PickerBody({ workspace, targets, connections, onChange }: {
     const mine = ++generation.current;
     const timer = setTimeout(
       () => {
-        for (const c of readable) for (const kind of containerKinds(c.providerId)) load(c, kind, text.trim(), null, mine);
+        for (const c of readable) for (const kind of containerKinds(c)) load(c, kind, text.trim(), null, mine);
       },
       text ? 250 : 0,
     );
@@ -128,13 +131,13 @@ function PickerBody({ workspace, targets, connections, onChange }: {
 
   // cmdk highlights nothing when results arrive after it mounted; keep the first result
   // highlighted until the person moves, so Enter works straight after typing.
-  const firstKey = readable.flatMap((c) => containerKinds(c.providerId).flatMap((kind) => slots[slotKey(c.id, kind)]?.items ?? []))[0]?.key ?? "";
+  const firstKey = readable.flatMap((c) => containerKinds(c).flatMap((kind) => slots[slotKey(c.id, kind)]?.items ?? []))[0]?.key ?? "";
   const [active, setActive] = useState("");
   useEffect(() => setActive(firstKey), [firstKey]);
 
   return (
     <Command shouldFilter={false} loop value={active} onValueChange={setActive} className="min-h-0 flex-1 rounded-lg">
-      <CommandInput autoFocus value={text} onValueChange={setText} placeholder={pickerPlaceholder(readable.map((c) => c.providerId))} className="min-h-0" />
+      <CommandInput autoFocus value={text} onValueChange={setText} placeholder={pickerPlaceholder(readable)} className="min-h-0 text-base md:text-body" />
       {writeError ? (
         <div className="border-b px-3 py-2">
           <InlineError>{writeError}</InlineError>
@@ -146,7 +149,7 @@ function PickerBody({ workspace, targets, connections, onChange }: {
         ) : null}
         {connections.map((connection) => {
           const ready = readable.includes(connection);
-          const pages = Object.fromEntries(containerKinds(connection.providerId).flatMap((kind) => {
+          const pages = Object.fromEntries(containerKinds(connection).flatMap((kind) => {
             const slot = slots[slotKey(connection.id, kind)];
             return slot ? [[kind, slot]] : [];
           })) as Partial<Record<ContainerKind, PickerPage>>;
@@ -162,7 +165,7 @@ function PickerBody({ workspace, targets, connections, onChange }: {
                   {connection.health?.message ? <p className="text-label text-muted-foreground">{connection.health.message}</p> : null}
                 </div>
               ) : (
-                pickerSections(connection.providerId, pages, targets).map((section) => {
+                pickerSections(connection, pages, targets).map((section) => {
                   const slot = slots[slotKey(connection.id, section.kind)]!;
                   return (
                     <CommandGroup key={section.kind} heading={section.label ?? undefined} className="px-1 pt-0 pb-1.5 [&_[cmdk-group-heading]]:py-1 [&_[cmdk-group-heading]]:text-text-tertiary">

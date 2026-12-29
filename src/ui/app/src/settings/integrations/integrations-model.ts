@@ -51,6 +51,8 @@ export function commandIn(action: string | null): string | null {
 
 /** The one secondary line under a connection's provider name. Never an id. */
 export function connectionMeta(connection: ConnectionView): string {
+  if ("pluginId" in connection)
+    return [connection.label ?? connection.account, connection.host, connection.provider?.pluginName].filter(Boolean).join(" · ");
   if (connection.providerId === "linear")
     return [connection.health?.identity?.login ?? "Linear account", connection.health?.identity?.organization, `API key in ${connection.credentialEnv}`].filter(Boolean).join(" · ");
   if (connection.providerId === "clickup") {
@@ -131,8 +133,8 @@ export function jiraFormProblem(site: string, email: string): string | null {
 }
 
 /** The picker's search hint, naming only what the connections here can list. */
-export function pickerPlaceholder(providerIds: readonly string[]): string {
-  const nouns = [...new Set((providerIds.length ? providerIds : ["github", "linear"]).flatMap((p) => containerKinds(p)))];
+export function pickerPlaceholder(providerIds: readonly (string | ConnectionView)[]): string {
+  const nouns = [...new Set((providerIds.length ? providerIds : ["github", "linear"]).flatMap((p) => typeof p !== "string" && "pluginId" in p && p.provider ? [p.provider.containerLabel.singular.toLowerCase()] : containerKinds(p)))];
   return `Find a ${nouns.length > 1 ? `${nouns.slice(0, -1).join(", ")} or ${nouns.at(-1)}` : nouns[0]}`;
 }
 
@@ -160,7 +162,10 @@ export function azureOrganizationHint(found: readonly { name: string }[] | null,
 }
 
 /** The kinds of source a connection offers, in picker order. */
-export function containerKinds(providerId: string): ContainerKind[] {
+export function containerKinds(provider: string | ConnectionView): ContainerKind[] {
+  if (typeof provider !== "string" && "pluginId" in provider) return provider.provider ? [provider.provider.containerKind] : [];
+  const providerId = typeof provider === "string" ? provider : provider.providerId;
+  if (providerId.includes("/")) return [];
   return providerId === "linear" ? ["team", "project"] : providerId === "azure_devops" ? ["project"] : providerId === "clickup" ? ["space", "list"] : providerId === "monday" ? ["board"] : providerId === "jira" ? ["project"] : ["repository"];
 }
 
@@ -174,15 +179,16 @@ export interface PickerSection {
 
 /** One connection's group in the picker: its lists, each item marked when the workspace already has it. */
 export function pickerSections(
-  providerId: string,
+  provider: string | ConnectionView,
   pages: Partial<Record<ContainerKind, PickerPage>>,
   targets: readonly MappedTarget[],
 ): PickerSection[] {
+  const providerId = typeof provider === "string" ? provider : provider.providerId;
   const mapped = new Set(targets.map((t) => t.key));
   const kinds: Array<[ContainerKind, string | null]> =
     providerId === "linear" ? [["team", "Teams"], ["project", "Projects"]]
     : providerId === "clickup" ? [["space", "Spaces"], ["list", "Lists"]]
-    : containerKinds(providerId).map((kind) => [kind, null]);
+    : containerKinds(provider).map((kind) => [kind, typeof provider !== "string" && "pluginId" in provider ? provider.provider?.containerLabel.plural ?? null : null]);
   return kinds.flatMap(([kind, label]) => {
     const page = pages[kind];
     if (!page) return [];
