@@ -1,0 +1,25 @@
+{
+  "manifestVersion": 1,
+  "id": "example.tiny-issues",
+  "name": "Tiny Issues",
+  "version": "1.0.0",
+  "description": "Find and read issues in small projects.",
+  "license": "MIT",
+  "api": { "min": "1.0" },
+  "runtime": { "type": "node", "minVersion": "22.5.0" },
+  "entrypoint": { "type": "node", "path": "main.mjs" },
+  "capabilities": [],
+  "contributes": {
+    "providers": [{
+      "name": "issues", "label": "Tiny Issues", "itemLabel": "Issue",
+      "containerKind": "project", "containerLabel": { "singular": "Project", "plural": "Projects" },
+      "host": { "field": "host" },
+      "config": [
+        { "key": "host", "type": "string", "format": "host", "label": "Issue host", "default": "issues.example" },
+        { "key": "fixturePort", "type": "number", "integer": true, "min": 1, "max": 65535,
+          "label": "Local fixture port", "description": "For testing only. Read from 127.0.0.1 while keeping links on the issue host." }
+      ],
+      "supports": { "search": true, "resolve": true }
+    }]
+  }
+}

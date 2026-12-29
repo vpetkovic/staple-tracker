@@ -1,0 +1,21 @@
+{
+  "manifestVersion": 1,
+  "id": "example.notify-webhook",
+  "name": "Notify webhook",
+  "version": "1.0.0",
+  "description": "Send completed task events to a webhook.",
+  "license": "MIT",
+  "api": { "min": "1.0" },
+  "runtime": { "type": "node", "minVersion": "22.5.0" },
+  "entrypoint": { "type": "node", "path": "main.mjs" },
+  "capabilities": [],
+  "config": [
+    { "type": "envVar", "key": "url", "label": "Webhook URL variable", "required": true },
+    { "type": "envVar", "key": "token", "label": "Bearer token variable", "required": true }
+  ],
+  "contributes": {
+    "events": [{
+      "name": "notify", "description": "Send each completion to your webhook.", "events": ["task.completed"]
+    }]
+  }
+}
