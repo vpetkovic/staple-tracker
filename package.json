@@ -31,7 +31,7 @@
     "smoke:mcp": "tsx scripts/smoke-mcp.ts",
     "build:ui": "vite build --config src/ui/app/vite.config.ts",
     "build:views": "tsx scripts/build-views.ts",
-    "build:package": "npm run build:ui && npm run build:views && tsx scripts/build-package.ts",
+    "build:package": "node scripts/build-package-all.mjs",
     "pack:package": "npm run build:package && npm pack ./dist-package --pack-destination dist-package",
     "drill:npx": "tsx scripts/drill-npx.ts",
     "dev:ui": "vite --config src/ui/app/vite.config.ts",
