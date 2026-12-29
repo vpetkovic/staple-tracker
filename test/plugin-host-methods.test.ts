@@ -189,3 +189,14 @@ it("keeps the documents of an epic that came from an idea out of reach, plan inc
       .rejects.toMatchObject({ code: "forbidden" });
   expect(store.getDocument(epic, own).body).toBe("Kept by the person");
 });
+
+it("returns long titles in reads and pages without splitting a surrogate pair", async () => {
+  const prefix = "b".repeat(4095);
+  const title = prefix + "🚀 and beyond";
+  const task = store.createIssue({ title });
+  const handlers = createHostHandlers(context);
+  expect(await handlers["task.read"]({ invocationId, ref: task.id }, signal)).toMatchObject({ title: prefix });
+  const page = await handlers["task.list"]({ invocationId }, signal);
+  expect(page.items.map(item => item.title).sort()).toEqual(["Example", prefix]);
+  expect(store.getIssue(task.id).title).toBe(title);
+});

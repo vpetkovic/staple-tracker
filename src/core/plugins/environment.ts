@@ -6,13 +6,14 @@ import { PLUGIN_LIMITS } from "./limits.js";
 // Deliberately omit proxies (URLs can contain passwords), custom trust stores,
 // loader options and agent sockets. Nothing is inherited by spreading process.env.
 const essentials = /^(?:PATH|HOME|LANG|LANGUAGE|LC_[A-Z_]+|TZ|TMPDIR|TMP|TEMP|SYSTEMROOT|WINDIR|USERPROFILE|PATHEXT|COMSPEC)$/i;
-const reserved = /^(?:(?:GH|GITHUB)(?:_ENTERPRISE)?_TOKEN|SSH_AUTH_SOCK|SSH_AGENT_PID|.*AGENT_TOKEN)$/i;
+const reserved = /^(?:(?:GH|GITHUB)(?:_ENTERPRISE)?_TOKEN|PYTHONDONTWRITEBYTECODE|SSH_AUTH_SOCK|SSH_AGENT_PID|.*AGENT_TOKEN)$/i;
 
 export function pluginEnvironment(id: string, names: readonly string[], source = process.env) {
   const env: NodeJS.ProcessEnv = Object.create(null);
   for (const [name, value] of Object.entries(source)) {
     if (value !== undefined && essentials.test(name)) env[name] = value;
   }
+  env.PYTHONDONTWRITEBYTECODE = "1";
   const secrets: string[] = [];
   if (names.length > PLUGIN_LIMITS.fields) throw new StapleError("validation", "Plugin " + id + ": configure fewer variables.");
   for (const name of new Set(names)) {

@@ -9,7 +9,8 @@ import { StapleError } from "../types.js";
 import { checkCompatibility, HOST_METHODS, type Capability } from "./compatibility.js";
 import { describeProblems, fieldProblems, suggestedCredentials, validateConfig, type ConfigField, type ConfigValues } from "./config-schema.js";
 import { pluginEnvironment } from "./environment.js";
-import { pluginIdSchema } from "./ids.js";
+import { publicEventNames, type PublicEventName } from "./events.js";
+import { contributionNameSchema, pluginIdSchema } from "./ids.js";
 import { withInventoryLock } from "./install.js";
 import { inspectPlugin, pluginDirectory, type InstalledPlugin } from "./inventory.js";
 import { PLUGIN_LIMITS } from "./limits.js";
@@ -25,9 +26,18 @@ const schema = z.discriminatedUnion("scope", [
   z.strictObject({ ...common, scope: z.literal("machine"), config: z.strictObject({}) }),
   z.strictObject({ ...common, scope: z.literal("workspace"),
     config: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
+    subscriptions: z.array(z.strictObject({
+      name: contributionNameSchema, events: z.array(z.enum(publicEventNames)).max(publicEventNames.length),
+    })).max(PLUGIN_LIMITS.contributionsPerType).optional(),
     grants: z.array(z.enum(HOST_METHODS)).max(HOST_METHODS.length).refine(a => new Set(a).size === a.length) }),
 ]);
 export type Activation = z.infer<typeof schema>;
+
+/** Old approvals without an event list grant no delivery rights. */
+export function subscriptionApproved(record: Activation | undefined, subscription: string, event: PublicEventName): boolean {
+  return record?.scope === "workspace" && !!record.subscriptions?.some(s => s.name === subscription && s.events.includes(event));
+}
+
 interface Target {
   paths: PluginPaths;
   file: string;
@@ -230,7 +240,10 @@ export async function changeActivation(id: string, options: ChangeOptions) {
         : field.type === "boolean" && ["true", "false"].includes(value) ? value === "true" : value;
     }
     const { config } = configuration(plugin, t, input);
-    record = { ...common, scope: "workspace", config, grants: selectGrants(plugin, previous, options) };
+    const subscriptions = action === "enable"
+      ? (plugin.manifest.contributes.events ?? []).map(({ name, events }) => ({ name, events }))
+      : previous?.scope === "workspace" ? previous.subscriptions ?? [] : [];
+    record = { ...common, scope: "workspace", config, subscriptions, grants: selectGrants(plugin, previous, options) };
   } else {
     if (action !== "enable" || options.grant?.length || options.revoke?.length || options.grantRequested || options.config || options.set?.length)
       throw new StapleError("validation", "Providers have no host grants. Configure each connection separately. See staple plugins info " + id + ".");

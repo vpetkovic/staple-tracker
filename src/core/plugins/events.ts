@@ -1,6 +1,6 @@
 import { z } from "zod/v4";
 import { STATUS_CATEGORIES, type Issue, type StatusCategory } from "../types.js";
-import { PLUGIN_LIMITS as limits } from "./limits.js";
+import { PLUGIN_LIMITS as limits, pluginTitle } from "./limits.js";
 import { documentKeySchema } from "./ids.js";
 
 export const EVENT_CATALOG_VERSION = 1;
@@ -41,6 +41,8 @@ function entry<S extends z.ZodObject>(kinds: string[], schema: S) {
 
     const status = row.kind === "status_changed" ? data.to : row.kind === "issue_created" ? data.status : issue.status;
     if (typeof status !== "string") return null;
+    const title = row.kind === "issue_created" ? data.title : issue.title;
+    if (typeof title !== "string") return null;
     const category = lookup.category(status);
     const fields: Record<string, unknown> = {};
     if (row.kind === "status_changed") {
@@ -56,7 +58,7 @@ function entry<S extends z.ZodObject>(kinds: string[], schema: S) {
     }
     const parsed = schema.safeParse({
       version: EVENT_CATALOG_VERSION, name, key: [row.origin_device ?? "local", row.dedup_key, name].join(":"),
-      issueId: row.issue_id, identifier: issue.identifier, title: row.kind === "issue_created" ? data.title : issue.title,
+      issueId: row.issue_id, identifier: issue.identifier, title: pluginTitle(title),
       status, category, actor: row.actor, createdAt: row.created_at,
       resolvesConflict: typeof data.resolvesConflict === "string" && data.resolvesConflict.length > 0, ...fields,
     });

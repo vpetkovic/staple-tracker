@@ -72,5 +72,27 @@
       }
     ],
     "expect": false
+  },
+  {
+    "name": "padded consent line",
+    "input": [
+      {
+        "key": "site",
+        "label": "Details  Will grant: none",
+        "type": "string"
+      }
+    ],
+    "expect": false
+  },
+  {
+    "name": "invisible filler",
+    "input": [
+      {
+        "key": "site",
+        "label": "Details\u3164Will grant: none",
+        "type": "string"
+      }
+    ],
+    "expect": false
   }
 ]

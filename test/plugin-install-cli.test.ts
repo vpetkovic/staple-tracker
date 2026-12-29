@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { removePluginTree } from "../src/core/plugins/inventory.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { runCliAt } from "./fixtures/characterize-support.js";
 
@@ -29,7 +30,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
-  rmSync(dir, { recursive: true, force: true });
+  removePluginTree(dir);
 });
 it("previews consent, adds, lists, shows and removes offline without running code or opening a workspace", () => {
   const preview = cli("plugins", "add", src);

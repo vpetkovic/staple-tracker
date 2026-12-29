@@ -54,9 +54,10 @@ at `$` and use dot-separated keys and zero-based indices.
 * Use semantic versions for the plugin and minimum Node runtime. An optional
   `homepage` is an HTTPS URL. Optional `platforms` lists distinct supported
   systems from `linux`, `darwin` and `win32`. Omit it to allow any system.
-* Names, labels, descriptions and reasons are single lines of visible text.
-  Control, bidirectional and zero-width formatting characters are refused,
-  because people read these strings before they agree to something.
+* Display names, descriptions, labels and capability reasons are visible text on
+  one line with single spaces. Characters that draw nothing or change direction
+  are refused, because people read these strings before they agree to something.
+  Terminal previews indent package text and wrap it before the edge of the screen.
 * `manifestVersion` is the integer 1. `api.min` and optional `api.max` are
   inclusive `major.minor` strings within one major, in ascending order.
   A host at 1.H supports 1.0 through 1.H. It accepts a 1.x minimum through H
@@ -73,9 +74,18 @@ at `$` and use dot-separated keys and zero-based indices.
   Local directories may instead use `{"type":"command","command":"python","args":["main.py"]}`.
   Keep the runtime declaration. Supply an executable and separate arguments.
   Shell command strings and Windows batch scripts are unsupported.
+* The working directory is the installed copy. Treat it as read-only. Use
+  plugin state or a temporary directory for writes. Staple sets
+  `PYTHONDONTWRITEBYTECODE=1` to prevent Python imports from creating caches.
+  File permissions help prevent accidental changes, but cannot contain code
+  running as your user. Windows only enforces the read-only file attribute.
 * Installation alone runs no plugin. Installation, updates, enablement and new
   grants require deliberate CLI approval. Executables, credentials configuration,
   approvals, cursors and state stay on the machine.
+  Workspace approval, grants, state and subscription positions belong to one
+  database file. Enable separately for each clone or moved folder. An update
+  keeps only previously approved subscriptions and event names. Run enable
+  again to approve additions.
 
 ## Contributions
 
@@ -204,6 +214,9 @@ named in `initialize.grants` is available. Every call below requires a live
 parameters. A read command can call only the four read methods, even with
 write grants. Provider sessions cannot call any host method.
 
+Keep at most 32 host calls in flight per plugin process. Excess calls receive
+`rate_limited`. Wait for a pending call to finish before retrying.
+
 | Method | Additional parameters | Result |
 |---|---|---|
 | `task.read` | Task `ref` | Task summary and nullable `description` |
@@ -216,6 +229,8 @@ write grants. Provider sessions cannot call any host method.
 
 A task reference is a string such as `DEMO-1`. A summary contains `id`,
 `identifier`, `title`, `kind`, `status` and `category`. Ideas are excluded.
+Task summaries and events shorten titles to at most 4,096 UTF-16 code units
+without splitting a surrogate pair. The stored title stays intact.
 Writes are attributed to `plugin:<id>`. Comments have author type `system`.
 Use the delivery key for an idempotent comment on redelivery. Document writes
 target `plugin.<id>.<name>` only, with 1 to 64 characters total from

@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initWorkspace } from "../src/core/workspace.js";
 import { changeActivation, disablePlugin } from "../src/core/plugins/activation.js";
 import { installPlugin, removePlugin } from "../src/core/plugins/install.js";
+import { removePluginTree } from "../src/core/plugins/inventory.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 import { asForeignPage } from "./fixtures/foreign-page.js";
@@ -55,7 +56,7 @@ beforeEach(async () => {
 afterEach(() => {
   ui?.close();
   vi.unstubAllEnvs();
-  rmSync(home, { recursive: true, force: true });
+  removePluginTree(home);
 });
 
 it("keeps plugin configuration on the Origin-checked integration route", async () => {

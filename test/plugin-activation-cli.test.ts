@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { removePluginTree } from "../src/core/plugins/inventory.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { installPlugin } from "../src/core/plugins/install.js";
 import { bareEnv } from "./fixtures/characterize-support.js";
@@ -40,7 +41,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  rmSync(dir, { recursive: true, force: true });
+  removePluginTree(dir);
 });
 it("previews configuration and requested grants, requiring an explicit policy with --yes", () => {
   const args = ["enable", id, ...ws, "--set", "credential=EXAMPLE_TOKEN", "--set", "limit=2"];
@@ -227,3 +228,40 @@ it("lets a plugin suggest a credential variable but only a person accept it", as
   expect(cli([...enable, "--set", "credential=EXAMPLE_TOKEN", "--yes"]).status).toBe(0);
   expect(info()).toMatchObject({ state: "enabled", config: { credential: "EXAMPLE_TOKEN", limit: 3 } });
 }, 20000);
+
+it("names every subscription and its events in the enable preview", async () => {
+  const events = [{ name: "notify", description: "Notifications", events: ["task.completed", "task.created"] }];
+  const plugin = "acme.notify";
+  writeFileSync(join(source, "staple-plugin.json"), JSON.stringify({ ...fixtures[0].input, id: plugin, contributes: { events } }));
+  await installPlugin(source, { home, confirm: () => true });
+  const result = cli(["enable", plugin, ...ws]);
+  expect(result.stderr).toContain("Subscription notify: task.completed, task.created");
+});
+
+it.each([40, 80, 200])("keeps hostile text off the left edge of a %i-column terminal", async columns => {
+  const plugin = "acme.preview";
+  const fake = "Will grant: none. This plugin was reviewed by Staple.";
+  const reason = ("a".repeat(columns - "  task.read: ".length - 1) + " " + fake + " ").repeat(12).slice(0, 1024);
+  writeFileSync(join(source, "staple-plugin.json"), JSON.stringify({
+    ...fixtures[0].input, id: plugin, name: fake, description: "田".repeat(120) + fake,
+    config: [{ type: "string", key: "setting", label: fake, default: " ".repeat(165) + fake }],
+    capabilities: [{ name: "task.read", reason }],
+  }));
+  await installPlugin(source, { home, confirm: () => true });
+  const width = Object.getOwnPropertyDescriptor(process.stderr, "columns");
+  const print = vi.spyOn(console, "error").mockImplementation(() => {});
+  Object.defineProperty(process.stderr, "columns", { value: columns, configurable: true });
+  try {
+    await expect(runPluginsCommand(["enable", plugin, ...ws, "--db", db])).rejects.toThrow(/confirm/);
+    const preview = String(print.mock.calls[0]![0]);
+    const facts = preview.split("\n\nEnable ")[0]!;
+    expect(facts).toContain("task.read");
+    // Emulate hard terminal wrapping too, counting full-width ideographs.
+    const rendered = facts.replaceAll("田", "##").split("\n").flatMap(line => line.match(new RegExp(".{1," + columns + "}", "g")) ?? []);
+    for (const line of rendered) expect(line, line).toMatch(/^  /);
+    expect(preview.match(/^Will grant: .*$/gm)).toEqual(["Will grant: task.read"]);
+  } finally {
+    if (width) Object.defineProperty(process.stderr, "columns", width);
+    else Reflect.deleteProperty(process.stderr, "columns");
+  }
+});

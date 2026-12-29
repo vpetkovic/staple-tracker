@@ -84,7 +84,8 @@ const invocation = { invocationId: id };
 const target = { ...invocation, ref: id };
 const connection = { ...provider, config };
 const json = z.json();
-const state = json.refine(v => Buffer.byteLength(JSON.stringify(v)) <= limits.stateBytes);
+const fitsState = (v: z.infer<typeof json>) => Buffer.byteLength(JSON.stringify(v)) <= limits.stateBytes;
+const state = json.refine(fitsState);
 
 export const requestSchemas = {
   initialize,
@@ -153,19 +154,76 @@ export const resultSchema = object({ jsonrpc, id: rpcId, result: z.union(Object.
 export const messageSchema = z.union([requestSchema, resultSchema, errorSchema, cancelSchema]);
 export type RpcMessage = z.infer<typeof messageSchema>;
 
-// The transport correlates ids. Once it knows the pending method, validate its
-// exact result, since JSON-RPC responses do not repeat the method.
-export function decodeLine(input: string | Uint8Array, expectedMethod?: RpcMethod): RpcMessage {
+// The published union describes either side of the protocol. On the wire,
+// dispatch by method or pending id before validating any potentially large body.
+const requestEnvelope = object({ jsonrpc, id: rpcId, method: z.enum([...PLUGIN_METHODS, ...HOST_METHODS]), params: z.unknown() });
+const replyEnvelope = object({ jsonrpc, id: rpcId, result: z.unknown() });
+const errorEnvelope = object({ jsonrpc, id: rpcId.nullable(), error: z.unknown() });
+type PendingMethod = (id: string | number | null) => RpcMethod | undefined;
+
+// JSON.parse already established the shape of arbitrary JSON. Check numeric
+// overflow without constructing a recursive union error for every bad value.
+function finiteJson(value: unknown): boolean {
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(finiteJson);
+  if (value && typeof value === "object") {
+    for (const key in value) if (!finiteJson((value as Record<string, unknown>)[key])) return false;
+  }
+  return value !== undefined;
+}
+const wireJson = z.custom<z.infer<typeof json>>(finiteJson);
+const wireState = wireJson.refine(fitsState);
+const wireRequests = { ...requestSchemas, "state.put": requestSchemas["state.put"].extend({ value: wireState }) };
+const wireResults = {
+  ...resultSchemas,
+  "command.run": resultSchemas["command.run"].extend({ output: wireJson }),
+  "state.get": resultSchemas["state.get"].extend({ value: wireState }),
+};
+
+// Zod checks array lengths after visiting every element. Bound collections
+// before that traversal, including the two flat configuration dictionaries.
+function checkCollections(body: unknown) {
+  if (!body || typeof body !== "object") return;
+  const { items, categories, grants, input, config } = body as Record<string, unknown>;
+  if ((Array.isArray(items) && items.length > limits.page)
+    || (Array.isArray(categories) && categories.length > STATUS_CATEGORIES.length)
+    || (Array.isArray(grants) && grants.length > HOST_METHODS.length)) throw new Error();
+  for (const fields of [input, config]) {
+    if (fields && typeof fields === "object" && (Array.isArray(fields) || Object.keys(fields).length > limits.fields))
+      throw new Error();
+  }
+}
+
+function validateMessage(data: unknown, expected?: RpcMethod | PendingMethod): RpcMessage | null {
+  if (!data || typeof data !== "object") throw new Error();
+  if ("method" in data) {
+    if (typeof expected === "string") throw new Error();
+    if (data.method === "$/cancel") return cancelSchema.parse(data);
+    const { method, params } = requestEnvelope.parse(data);
+    checkCollections(params);
+    wireRequests[method].parse(params);
+  } else {
+    const envelope = "error" in data ? errorEnvelope.parse(data) : replyEnvelope.parse(data);
+    const method = typeof expected === "function" ? expected(envelope.id) : expected;
+    if (typeof expected === "function" && !method) return null;
+    if ("error" in envelope) return errorSchema.parse(data);
+    checkCollections(envelope.result);
+    // Only standalone protocol fixtures lack a pending request.
+    if (method) wireResults[method].parse(envelope.result);
+    else if (!Object.values(wireResults).some(schema => schema.safeParse(envelope.result).success)) throw new Error();
+  }
+  return data as RpcMessage;
+}
+
+export function decodeLine(input: string | Uint8Array, expectedMethod?: RpcMethod): RpcMessage;
+export function decodeLine(input: string | Uint8Array, expectedMethod: PendingMethod): RpcMessage | null;
+export function decodeLine(input: string | Uint8Array, expectedMethod?: RpcMethod | PendingMethod): RpcMessage | null {
   const size = typeof input === "string" ? Buffer.byteLength(input) : input.byteLength;
   if (size > limits.messageBytes) throw new StapleError("payload_too_large", "Keep each plugin line within 1 MiB.");
   try {
     const line = typeof input === "string" ? input : new TextDecoder("utf-8", { fatal: true }).decode(input);
     const data = line.replace(/\r?\n$/, "");
-    if (!/[\r\n]/.test(data)) {
-      const message = messageSchema.parse(parsePluginJson(data));
-      if (!expectedMethod || "error" in message ||
-        ("result" in message && resultSchemas[expectedMethod].safeParse(message.result).success)) return message;
-    }
+    if (!/[\r\n]/.test(data)) return validateMessage(parsePluginJson(data), expectedMethod);
   } catch { /* Never include raw input in diagnostics. */ }
   throw new StapleError("validation", "Send one valid JSON-RPC 2.0 plugin message per line.");
 }
