@@ -237,7 +237,7 @@ export function pastedPlace(url: string): { host: string; url?: string } {
 
 /** What the header calls a connection: its provider, and where two share one, which account or organization. */
 export function connectionLabel(connection: ConnectionView, all: readonly ConnectionView[]): string {
-  const name = providerName(connection.providerId, "pluginId" in connection ? connection.provider?.label : undefined);
+  const name = providerName(connection.providerId, "pluginId" in connection ? connection.providerLabel : undefined);
   if (all.filter((c) => c.providerId === connection.providerId).length < 2) return name;
   const place =
     "pluginId" in connection ? connection.label ?? connection.account ?? connection.host

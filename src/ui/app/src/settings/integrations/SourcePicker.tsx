@@ -53,7 +53,7 @@ export function SourcePicker({ workspace, targets, connections, onChange }: {
 
 type Slot = PickerPage & { loading: boolean; error: string | null };
 const groupName = (c: ConnectionView) =>
-  "pluginId" in c ? [providerName(c.providerId, c.provider?.label), c.label ?? c.account ?? c.host].join(" · ")
+  "pluginId" in c ? [providerName(c.providerId, c.providerLabel), c.label ?? c.account ?? c.host].join(" · ")
     : c.providerId === "linear"
     ? (c.health?.identity?.organization ?? c.health?.identity?.login ?? "Linear")
     : c.providerId === "azure_devops" ? azurePlaceName(c)

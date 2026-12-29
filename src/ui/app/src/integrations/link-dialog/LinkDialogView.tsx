@@ -506,7 +506,7 @@ function Row({
 
 function labelFor(id: string, connections: ConnectionView[]) {
   const connection = connections.find(c => c.providerId === id);
-  return connection && "pluginId" in connection ? connection.provider?.label : undefined;
+  return connection && "pluginId" in connection ? connection.providerLabel : undefined;
 }
 
 function GroupName({ group, connections }: { group: ResultGroup; connections: ConnectionView[] }) {

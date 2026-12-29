@@ -311,7 +311,7 @@ function ConnectionRow({ connection: c, checking, now, ws, refresh, reload }: {
   refresh: Connections["refresh"];
   reload: Connections["reload"];
 }) {
-  const name = providerName(c.providerId, "pluginId" in c ? c.provider?.label : undefined);
+  const name = providerName(c.providerId, "pluginId" in c ? c.providerLabel : undefined);
   const problem = pluginFix(c);
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState<"remove" | "switch" | null>(null);

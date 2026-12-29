@@ -17,16 +17,19 @@ export interface PluginCatalog {
 }
 
 export function pluginViews({ pluginProviders, pluginConnections }: PluginCatalog): ConnectionView[] {
-  return (pluginConnections ?? []).map(c => ({ ...c, provider: pluginProviders?.find(p => p.id === c.providerId) }));
+  return (pluginConnections ?? []).map(c => {
+    const provider = pluginProviders?.find(p => p.id === c.providerId);
+    return { ...c, provider, providerLabel: provider?.label ?? c.providerLabel };
+  });
 }
 
 export function pluginFix(c: ConnectionView, name?: string) {
   if (!("pluginId" in c) || c.available) return null;
   if (!c.provider && c.command === "staple plugins list") return {
-    message: name ? `The ${name} plugin is not installed, so reinstall and enable it to refresh.`
-      : "This plugin is not installed, so add it from its original source before enabling it.",
+    message: name ? `The ${name} plugin is not installed on this computer, so this saved copy cannot be refreshed.`
+      : "This plugin is not installed on this computer. Add it again from where you got it, then enable it.",
     status: "Not installed",
-    command: "staple plugins enable " + c.pluginId,
+    command: "staple plugins add <source>",
   };
   if (c.command === "staple plugins enable " + c.pluginId && c.reason.includes("not enabled"))
     return { message: name ? `This copy can’t refresh while the ${name} plugin is disabled.`

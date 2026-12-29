@@ -191,7 +191,11 @@ it("keeps links, counts, mappings and private context through disable, removal a
     expect(await command("counts")).toMatchObject({ [task.id]: { issues: 1 } });
     expect(await command("resolve", { url })).toMatchObject({ id: resourceId, body: "Card details" });
     expect(await command("mapping")).toMatchObject({ targets: [{ connectionId, name: "List one" }] });
-    expect(await command("connections")).toMatchObject({ pluginConnections: [{ id: connectionId, available: false, command: expect.stringContaining("staple plugins") }] });
+    expect(await command("connections")).toMatchObject({ pluginConnections: [{ id: connectionId, providerLabel: "Cards", available: false, command: expect.stringContaining("staple plugins") }] });
+    if (state === "removed") {
+      const other = await command("connections", {}, service(b)) as { pluginConnections: { providerLabel?: string }[] };
+      expect(other.pluginConnections[0]!.providerLabel).toBeUndefined();
+    }
     expect(await command("health", { connectionId })).toMatchObject({ health: [{ state: "unavailable", action: expect.stringContaining("staple plugins") }] });
     await expect(command("refresh", { resourceId })).rejects.toThrow("staple plugins");
     expect(await command("search")).toMatchObject({ remote: [], failures: [{ connectionId, action: expect.stringContaining("staple plugins") }] });

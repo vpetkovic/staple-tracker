@@ -1,6 +1,7 @@
 import { stapleHome } from "../../config/home.js";
 import type { ConnectionHealth, IntegrationAdapter, ProviderReadOptions } from "../integrations/contracts.js";
 import { IntegrationReader } from "../integrations/provider.js";
+import type { WorkspaceStore } from "../store.js";
 import { StapleError } from "../types.js";
 import { activationStatus, environmentNames } from "./activation.js";
 import { describeProblems, fieldProblems, validateConfig, type ConfigValues } from "./config-schema.js";
@@ -11,6 +12,7 @@ import type { ProviderContribution } from "./manifest.js";
 import { PluginPool } from "./pool.js";
 import { pluginText, type PluginMethod, type RpcParams, type RpcResult } from "./protocol.js";
 import { PluginProviderConnections, type PluginProviderConnection } from "./provider-connections.js";
+import { readPluginMapping } from "./provider-mapping.js";
 import { machineSession } from "./session.js";
 
 // Requests in the UI and MCP create fresh operations. Keep their children for
@@ -89,7 +91,7 @@ export class PluginProviders {
     this.connections = new PluginProviderConnections(home);
   }
 
-  list() {
+  list(store?: WorkspaceStore | null) {
     const { connections, problems } = this.connections.list();
     const pluginProviders = new Map<string, ProviderContribution & Availability & {
       id: string; pluginId: string; pluginName: string; pluginVersion: string;
@@ -111,7 +113,13 @@ export class PluginProviders {
     } catch {
       problems.push({ file: "installed", message: "Check the plugin directory. Run staple plugins list." });
     }
-    const pluginConnections = connections.map(c => ({ ...c, ...this.status(c, pluginProviders.get(c.providerId)) }));
+    // Only a missing manifest needs a saved label. Listing must never probe a provider.
+    const saved = store && connections.some(c => !pluginProviders.has(c.providerId)) ? readPluginMapping(store).targets : [];
+    const pluginConnections = connections.map(c => {
+      const provider = pluginProviders.get(c.providerId);
+      const providerLabel = provider?.label ?? saved.find(t => t.providerId === c.providerId && t.host === c.host && t.scopeId === c.scopeId && t.label)?.label;
+      return { ...c, providerLabel, ...this.status(c, provider) };
+    });
     return { pluginProviders: [...pluginProviders.values()], pluginConnections, pluginProblems: problems };
   }
 

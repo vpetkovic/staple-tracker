@@ -80,11 +80,11 @@ export const workspaceKey = (providerId: string, scopeId: string) => `${provider
 
 /** ClickUp workspace and monday.com account names, keyed by `workspaceKey`, from what each connection's last check read. */
 export function workspaceNames(
-  connections: ReadonlyArray<{ providerId: string; scopeId?: string; provider?: { label: string }; health?: { identity?: { organization?: string } | null } | null }>,
+  connections: ReadonlyArray<{ providerId: string; scopeId?: string; providerLabel?: string; health?: { identity?: { organization?: string } | null } | null }>,
 ): Map<string, string> {
   const names = new Map<string, string>();
   for (const c of connections) {
-    if (c.provider && c.scopeId) names.set(workspaceKey(c.providerId, c.scopeId), c.provider.label);
+    if (c.providerLabel && c.scopeId) names.set(workspaceKey(c.providerId, c.scopeId), c.providerLabel);
     const name = c.health?.identity?.organization;
     if ((c.providerId === "clickup" || c.providerId === "monday") && c.scopeId && name) names.set(workspaceKey(c.providerId, c.scopeId), name);
   }

@@ -15,6 +15,7 @@ import {
   pickerPlaceholder,
   pickerSections,
   unmappedSentence,
+  withMappedLabels,
   type MappedTarget,
   type PickerItem,
 } from "./integrations-model";
@@ -40,6 +41,18 @@ const linear = (over: Partial<ConnectionView> = {}): ConnectionView =>
 const target = (over: Partial<MappedTarget> = {}): MappedTarget => ({
   key: "github.com/123456", providerId: "github", host: "github.com", scopeId: "host", kind: "repository",
   containerId: "123456", name: "octo/app", url: null, connectionId: "c1", ...over,
+});
+
+it("uses the matching mapped label in all-workspace settings without replacing a current label", () => {
+  const providerId = "cedar.tiny-issues/issues";
+  const saved = { pluginId: "cedar.tiny-issues", providerId, host: "cards.example", scopeId: "port" };
+  const mapping = [{ workspace: "coast", targets: [
+    target({ ...saved, scopeId: "island", label: "Elsewhere" }),
+    target({ ...saved, label: "Tiny Issues" }),
+  ] }];
+  const current = { ...saved, providerLabel: "Current name" };
+  expect(withMappedLabels([saved, current] as ConnectionView[], mapping))
+    .toMatchObject([{ providerLabel: "Tiny Issues" }, { providerLabel: "Current name" }]);
 });
 
 describe("commandIn", () => {

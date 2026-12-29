@@ -13,6 +13,18 @@ export interface WorkspaceMapping {
   workspace: string;
   targets: MappedTarget[];
 }
+
+/** Hub Settings can list machine connections without a current workspace. */
+export function withMappedLabels(connections: ConnectionView[], rows: WorkspaceMapping[] | null): ConnectionView[] {
+  if (!rows || !connections.some(c => "pluginId" in c && !c.providerLabel)) return connections;
+  const targets = rows.flatMap(row => row.targets);
+  return connections.map(c => {
+    if (!("pluginId" in c) || c.providerLabel) return c;
+    const saved = targets.find(t => t.providerId === c.providerId && t.host === c.host && t.scopeId === c.scopeId && t.label);
+    return saved ? { ...c, providerLabel: saved.label } : c;
+  });
+}
+
 /** One entry of a `containers` page. `key` is the mapping key, the same as a target's. */
 export interface PickerItem {
   id: string;

@@ -81,6 +81,7 @@ describe.skipIf(Boolean(browserSkipReason("ui-plugin-providers")))("plugin provi
       const row = page.locator('[data-connection-row="' + providerId + '"]');
       const form = page.locator('[data-connection-form="' + providerId + '"]');
       await go(settings);
+      await page.getByText("Map a source below to start receiving issues.").waitFor();
       await click("Add connection");
       const menu = page.getByRole("menuitem");
       expect((await menu.allTextContents()).at(-1)).toMatch(/Cedar cards.*Tiny Issues/);
@@ -123,6 +124,7 @@ describe.skipIf(Boolean(browserSkipReason("ui-plugin-providers")))("plugin provi
       await option.click();
       await page.getByRole("option", { name: /List one.*chosen/ }).waitFor();
       await page.keyboard.press("Escape");
+      expect.soft(await page.locator("[data-incoming]").innerText()).toContain("Incoming issues come from built-in providers. Plugin sources are for search and links.");
       await go("issue=" + ticket);
       await click("Link an issue or pull request");
       const dialog = page.locator("[data-link-external]");
@@ -142,7 +144,11 @@ describe.skipIf(Boolean(browserSkipReason("ui-plugin-providers")))("plugin provi
         const notice = detail.locator("[data-plugin-notice]");
         await expect.poll(() => notice.textContent({ timeout: 1000 })).toContain(state);
         await notice.getByRole("button", { name: "Copy command" }).waitFor();
-        expect(await notice.locator("code").innerText()).toBe("staple plugins enable " + id);
+        expect.soft(await notice.locator("code").innerText()).toBe(state === "disabled" ? "staple plugins enable " + id : "staple plugins add <source>");
+        if (state === "not installed") {
+          expect.soft(await notice.innerText()).toContain("The Cedar cards plugin is not installed on this computer, so this saved copy cannot be refreshed.");
+          expect.soft(await detail.innerText()).toContain("Cedar cards");
+        }
         expect(await notice.innerText()).toContain("refresh");
         expect(await detail.getByRole("button", { name: "Refresh all" }).isDisabled()).toBe(true);
         expect(await detail.innerText()).toContain("Card first");
@@ -153,16 +159,18 @@ describe.skipIf(Boolean(browserSkipReason("ui-plugin-providers")))("plugin provi
       await page.locator('[data-link-badge="issue"]').first().tap();
       const card = page.locator('[data-link-card="list"]');
       await card.locator("[data-plugin-notice]").waitFor();
+      expect.soft(await card.innerText()).toContain("Cedar cards");
+      expect.soft(await card.locator("code").innerText()).toBe("staple plugins add <source>");
       expect(await card.innerText()).toContain("Saved copy from");
       expect(await card.innerText()).toContain("In progress");
       expect(await card.locator("a").getAttribute("href")).toBe("https://cards.example/one/first");
       await page.setViewportSize({ width: 1440, height: 900 });
       await go(settings);
-      expect(await row.innerText()).toContain("Tiny issues");
-      expect(await row.innerText()).toContain("not installed");
+      expect.soft(await row.innerText()).toContain("Cedar cards");
+      expect.soft(await row.innerText()).toContain("This plugin is not installed on this computer. Add it again from where you got it, then enable it.");
       await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
       await row.getByRole("button", { name: "Copy command" }).click();
-      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("staple plugins enable " + id);
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("staple plugins add <source>");
       // Keep the detail panel open across reinstall and exercise the two-minute poll.
       const panel = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       panel.setDefaultTimeout(5000);

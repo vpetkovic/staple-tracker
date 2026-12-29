@@ -103,7 +103,7 @@ export function SingleLinkCard({
   const plugin = item.ref.providerId.includes("/");
   const { connections } = usePluginDetails(plugin ? workspace : undefined);
   const connection = connections?.find(c => c.providerId === item.ref.providerId);
-  const provider = providerName(item.ref.providerId, connection && "pluginId" in connection ? connection.provider?.label : undefined);
+  const provider = providerName(item.ref.providerId, connection && "pluginId" in connection ? connection.providerLabel : undefined);
   const notice = plugin && connections ? connectionNotices([link], connections)[0] : null;
   const entry = item.ref.kind === "pull_request" ? linkEntry(link) : null;
   const checks = entry ? checksWords(entry) : null;

@@ -68,7 +68,7 @@ export function connectionNotices(links: readonly RefreshTarget[], connections: 
     const key = `${providerId} ${host}`;
     if (notices.has(key) || isRefreshable(link, connections)) continue;
     const held = connections.find((c) => serves(c, link));
-    const name = providerName(providerId, held && "pluginId" in held ? held.provider?.label : undefined);
+    const name = providerName(providerId, held && "pluginId" in held ? held.providerLabel : undefined);
     if (providerId.includes("/")) {
       const fix = held && pluginFix(held, name);
       if (fix || !held) {
