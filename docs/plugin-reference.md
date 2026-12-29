@@ -258,7 +258,7 @@ control characters. The [Staple error](errors.md) mappings are as follows.
 |---|---|
 | `invalid_request`, `invalid_params`, `invalid_result` | `validation` |
 | `unsupported_version`, `method_not_found` | `protocol_unsupported` |
-| `grant_denied`, `invocation_expired`, `forbidden` | `forbidden` |
+| `method_not_available`, `grant_denied`, `invocation_expired`, `forbidden` | `forbidden` |
 | `timeout`, `cancelled`, `internal_error`, `unavailable` | `unavailable` |
 | `not_found`, `conflict`, `revision_conflict`, `payload_too_large`, `auth`, `cursor_invalid`, `rate_limited`, `offline` | Same string |
 

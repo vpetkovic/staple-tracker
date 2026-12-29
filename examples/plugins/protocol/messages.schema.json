@@ -1749,6 +1749,7 @@
                     "invalid_result",
                     "unsupported_version",
                     "method_not_found",
+                    "method_not_available",
                     "grant_denied",
                     "invocation_expired",
                     "forbidden",
