@@ -54,9 +54,10 @@ at `$` and use dot-separated keys and zero-based indices.
 * Use semantic versions for the plugin and minimum Node runtime. An optional
   `homepage` is an HTTPS URL. Optional `platforms` lists distinct supported
   systems from `linux`, `darwin` and `win32`. Omit it to allow any system.
-* Names, labels, descriptions and reasons are single lines of visible text.
-  Control, bidirectional and zero-width formatting characters are refused,
-  because people read these strings before they agree to something.
+* Display names, descriptions, labels and capability reasons are visible text on
+  one line with single spaces. Characters that draw nothing or change direction
+  are refused, because people read these strings before they agree to something.
+  Terminal previews indent package text and wrap it before the edge of the screen.
 * `manifestVersion` is the integer 1. `api.min` and optional `api.max` are
   inclusive `major.minor` strings within one major, in ascending order.
   A host at 1.H supports 1.0 through 1.H. It accepts a 1.x minimum through H
@@ -81,6 +82,10 @@ at `$` and use dot-separated keys and zero-based indices.
 * Installation alone runs no plugin. Installation, updates, enablement and new
   grants require deliberate CLI approval. Executables, credentials configuration,
   approvals, cursors and state stay on the machine.
+  Workspace approval, grants, state and subscription positions belong to one
+  database file. Enable separately for each clone or moved folder. An update
+  keeps only previously approved subscriptions and event names. Run enable
+  again to approve additions.
 
 ## Contributions
 

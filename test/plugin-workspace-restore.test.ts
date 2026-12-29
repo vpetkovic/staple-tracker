@@ -1,10 +1,10 @@
 /** An offline backup carries the workspace's data. What a person approved for a plugin stays with the workspace they approved it for. */
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { removePluginTree } from "../src/core/plugins/inventory.js";
-import { activationStatus, changeActivation } from "../src/core/plugins/activation.js";
+import { activationStatus, changeActivation, disablePlugin } from "../src/core/plugins/activation.js";
 import { installPlugin } from "../src/core/plugins/install.js";
 import { workspaceSession } from "../src/core/plugins/session.js";
 import { putPluginState, readPluginState } from "../src/core/plugins/state.js";
@@ -62,4 +62,35 @@ it("keeps the approval and local data of a workspace restored in place", () => {
     expect(activationStatus(id, store, home)).toMatchObject({ state: "enabled", activation: { grants: base.capabilities.map((c: { name: string }) => c.name) } });
     expect(readPluginState(id, workspaceKey(store, home), home).value).toBe("private notes");
   } finally { store.db.close(); }
+});
+
+it("isolates grants, commands, state and revocation from a clone with the very same committed identity", async () => {
+  const dir = join(root, "other");
+  mkdirSync(join(dir, ".staple"), { recursive: true });
+  copyFileSync(join(root, "garden", ".staple", "repository.json"), join(dir, ".staple", "repository.json"));
+  const { store: clone } = initWorkspace({ dir, slug: "other" });
+  const { store: original } = openWorkspace(path);
+  try {
+    expect(readStoredRepositoryId(clone.db)).toBe(identity);
+    expect(activationStatus(id, clone, home).state).toBe("not enabled");
+    expect(() => workspaceSession(id, clone, { home })).toThrow(/not enabled/);
+    expect(readPluginState(id, workspaceKey(clone, home), home).revision).toBe(0);
+    await changeActivation(id, { home, store: clone, action: "enable", noGrants: true, confirm });
+    await disablePlugin(id, clone, home);
+    expect(workspaceSession(id, original, { home }).grants).toEqual(base.capabilities.map((c: { name: string }) => c.name));
+  } finally { original.db.close(); clone.db.close(); }
+});
+
+it("requires approval again after moving the database or replacing it at the same path", () => {
+  const moved = join(root, "moved.db");
+  renameSync(path, moved);
+  copyFileSync(moved, path);
+  for (const file of [moved, path]) {
+    const { store } = openWorkspace(file);
+    try {
+      expect(readStoredRepositoryId(store.db)).toBe(identity);
+      expect(activationStatus(id, store, home).state).toBe("not enabled");
+      expect(readPluginState(id, workspaceKey(store, home), home).revision).toBe(0);
+    } finally { store.db.close(); }
+  }
 });

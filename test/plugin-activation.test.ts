@@ -10,6 +10,7 @@ import { WorkspaceStore } from "../src/core/store.js";
 import { activationStatus, changeActivation, disablePlugin } from "../src/core/plugins/activation.js";
 import { installPlugin, withInventoryLock } from "../src/core/plugins/install.js";
 import { pluginPaths } from "../src/core/plugins/paths.js";
+import { workspaceKey } from "../src/core/plugins/workspace-key.js";
 import { PluginPool } from "../src/core/plugins/pool.js";
 import { machineSession, workspaceSession } from "../src/core/plugins/session.js";
 
@@ -26,7 +27,7 @@ beforeEach(async () => {
   const db = openDb(":memory:");
   migrateWorkspace(db);
   store = new WorkspaceStore(db, "demo", "DEMO");
-  file = join(pluginPaths(home).workspaces, "slug-demo", id + ".json");
+  file = join(pluginPaths(home).workspaces, workspaceKey(store, home), id + ".json");
   pool = new PluginPool({ home });
   const manifest = { ...base,
     config: [{ key: "credential", type: "envVar", label: "Variable" }],
@@ -174,3 +175,32 @@ it("does not reactivate a disabled plugin from a configure prompt waiting for th
   await expect(pending).rejects.toMatchObject({ code: "conflict" });
   expect(activationStatus(id, store, home).state).toBe("not enabled");
 });
+
+it("records subscription names and event names only at enable", async () => {
+  await enable();
+  const initial = JSON.parse(readFileSync(file, "utf8"));
+  expect(initial.subscriptions).toEqual([{ name: "notify", events: ["task.completed"] }]);
+  for (const action of ["configure", "grants"] as const) {
+    await changeActivation(id, { home, store, action, confirm });
+    expect(JSON.parse(readFileSync(file, "utf8")).subscriptions).toEqual(initial.subscriptions);
+  }
+});
+
+it.each([undefined, [], [{ name: "other", events: ["task.completed"] }], [{ name: "notify", events: ["task.created"] }]].map(subscriptions => ({ subscriptions })))(
+  "refuses delivery before launch when the approved list is %j", async ({ subscriptions }) => {
+    const event = JSON.parse(readFileSync("examples/plugins/protocol/fixtures/events.json", "utf8"))[0].input;
+    await enable();
+    const original = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...original, subscriptions }));
+    for (const action of ["configure", "grants"] as const) {
+      await changeActivation(id, { home, store, action, confirm });
+      const session = workspaceSession(id, store, { home });
+      await expect(session.deliverEvent(pool, "notify", event)).rejects.toMatchObject({
+        code: "forbidden", message: expect.stringContaining("staple plugins enable acme.tools --ws demo"),
+      });
+      expect(existsSync(marker)).toBe(false);
+    }
+    await enable();
+    await workspaceSession(id, store, { home }).deliverEvent(pool, "notify", event);
+    expect(existsSync(marker)).toBe(true);
+  });
