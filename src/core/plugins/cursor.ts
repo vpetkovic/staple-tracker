@@ -2,6 +2,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod/v4";
 import { writeFileAtomic } from "../../config/atomic.js";
+import { stmt } from "../db.js";
 import { acquireFileLock } from "../file-lock.js";
 import { journalFor } from "../journal.js";
 import type { WorkspaceStore } from "../store.js";
@@ -52,9 +53,10 @@ export function cursorFile(key: string, id: string, name: string) {
 }
 
 function point(store: WorkspaceStore, seq?: number) {
-  return store.db.prepare(`SELECT head, COALESCE(?, head) AS seq, (SELECT dedup_key FROM events WHERE seq = COALESCE(?, head)) AS dedupKey
-    FROM (SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS head)`)
-    .get(seq ?? null, seq ?? null) as { head: number; seq: number; dedupKey: string | null };
+  return stmt(store.db, `SELECT head, COALESCE(?, head) AS seq, e.seq AS rowSeq, e.dedup_key AS dedupKey
+    FROM (SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS head)
+    LEFT JOIN events e ON e.seq = COALESCE(?, head)`)
+    .get(seq ?? null, seq ?? null) as { head: number; seq: number; rowSeq: number | null; dedupKey: string | null };
 }
 
 export function cursorAt(store: WorkspaceStore, position?: number): Cursor {
@@ -68,14 +70,15 @@ export function mismatch(store: WorkspaceStore, cursor: Cursor): string | undefi
   if (cursor.deviceId !== journalFor(store.db).deviceIdentity()) return "The workspace device changed.";
   const current = point(store, cursor.seq);
   if (current.head < cursor.seq) return "The event sequence is behind the saved cursor.";
-  if (current.dedupKey !== null && cursor.dedupKey !== current.dedupKey) return "The event key at the saved cursor changed.";
+  if (current.rowSeq !== null && cursor.dedupKey !== current.dedupKey) return "The event key at the saved cursor changed.";
 }
 
 const pageSize = 32;
-export function nextDelivery(store: WorkspaceStore, cursor: Cursor, names: readonly PublicEventName[]):
+export function nextDelivery(store: WorkspaceStore, cursor: Cursor, names: readonly PublicEventName[], through = Number.MAX_SAFE_INTEGER):
   { event?: PublicEvent; next: Cursor; more: boolean } {
-  const rows = store.db.prepare(`SELECT seq, kind, issue_id, actor, payload, dedup_key, created_at, origin_device, origin_seq
-    FROM events WHERE seq > ? ORDER BY seq LIMIT ?`).all(cursor.seq - (cursor.after ? 1 : 0), pageSize) as unknown as EventRow[];
+  const rows = stmt(store.db, `SELECT seq, kind, issue_id, actor, payload, dedup_key, created_at, origin_device, origin_seq
+    FROM events WHERE seq > ? AND seq <= ? ORDER BY seq LIMIT ?`)
+    .all(cursor.seq - (cursor.after ? 1 : 0), through, pageSize) as unknown as EventRow[];
   let next = cursor;
   for (const row of rows) {
     const events = localEvents(store, row, cursor.deviceId).filter(event => names.includes(event.name) &&

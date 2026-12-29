@@ -134,3 +134,14 @@ it("marks a local status resolution and excludes its remote copy", async () => {
       .toEqual(machine === a ? [["task.statusChanged", true], ["task.completed", true]] : []);
   }
 });
+
+it("keeps seeded planning horizons and captured ideas out of replay", () => {
+  const prepared = fleet.prepare("planning");
+  const { store } = openWorkspace(join(prepared.dir, ".staple", "staple.db"));
+  try {
+    bindJournal(store.db, null);
+    store.plan().capture({ title: "Proposed" }, "owner", { person: { via: "plan_view" } });
+    expect(rows(store).filter(row => row.kind === "issue_created").length).toBeGreaterThanOrEqual(2);
+    expect(names(store)).toEqual([]);
+  } finally { store.db.close(); }
+});
