@@ -246,7 +246,7 @@ server {
 ### Tailscale Serve
 
 Untested on a live tailnet. On a dedicated Tailscale node with HTTPS enabled,
-use [Tailscale Serve](https://tailscale.com/kb/1247/funnel-serve-use-cases)
+use [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
 to proxy the HTTPS root to `http://127.0.0.1:8787`. Check
 `tailscale serve --help` for the syntax your version supports. Keep
 `TRUST_PROXY` off when using the direct loopback connection. Join requests
