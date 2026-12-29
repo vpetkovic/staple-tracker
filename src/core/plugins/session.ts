@@ -45,7 +45,10 @@ export function workspaceSession(id: string, store: WorkspaceStore, options: { h
     id, digest: record.digest, config, grants, isActive, envNames: environmentNames(manifest.config ?? [], config),
     scope: { type: "workspace", slug: store.slug, prefix: store.prefix, key: workspaceKey(store, home) },
   };
-  const handlers = (invocation: Invocation) => createHostHandlers({ id, home, store, grants, invocation, isActive, scope: "workspace" });
+  const handlers = (invocation: Invocation) => createHostHandlers({
+    id, home, store, grants, invocation, isActive, scope: "workspace",
+    secrets: pluginEnvironment(id, session.envNames ?? []).secrets,
+  });
   return {
     ...session, manifest,
     async runCommand(pool: PluginPool, name: string, input: unknown, options: { caller?: string; signal?: AbortSignal } = {}) {

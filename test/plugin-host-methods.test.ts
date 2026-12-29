@@ -140,3 +140,15 @@ it("isolates explicit retry keys by plugin and rejects cancelled or revoked acce
   await expect(first["comment.add"](add, AbortSignal.abort())).rejects.toThrow();
   await expect(createHostHandlers({ ...context, isActive: () => false })["comment.add"](add, signal)).rejects.toThrow();
 });
+
+it("rejects a plugin echoing configured credentials into comments, documents or state", async () => {
+  const dummy = "example-credential-only";
+  const handlers = createHostHandlers({ ...context, secrets: [dummy] });
+  for (const method of ["comment.add", "document.put", "state.put"] as const) {
+    const input = { ...params(method), [method === "state.put" ? "value" : "body"]: "example: " + dummy };
+    await expect(handlers[method](input as never, signal)).rejects.toMatchObject({ code: "forbidden" });
+  }
+  expect(store.listComments(ref)).toHaveLength(0);
+  expect(store.listDocuments(ref)).toHaveLength(0);
+  expect(await handlers["state.get"]({ invocationId }, signal)).toEqual({ revision: 0, value: null });
+});

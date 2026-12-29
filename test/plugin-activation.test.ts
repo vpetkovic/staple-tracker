@@ -153,3 +153,21 @@ it("binds declared read access and deduplicates an event redelivery in an indepe
   await disablePlugin(id, store, home);
   await expect(session.deliverEvent(pool, "notify", event)).rejects.toThrow();
 });
+it("refuses grants or configuration edits made through the wrong operation", async () => {
+  await enable();
+  const before = readFileSync(file, "utf8");
+  await expect(changeActivation(id, { home, store, action: "configure", noGrants: true, confirm })).rejects.toThrow();
+  await expect(changeActivation(id, { home, store, action: "grants", config: { credential: "HOME" }, confirm })).rejects.toThrow();
+  expect(readFileSync(file, "utf8")).toEqual(before);
+});
+it("does not reactivate a disabled plugin from a configure prompt waiting for the inventory lock", async () => {
+  await enable();
+  let pending!: Promise<boolean>;
+  await withInventoryLock(pluginPaths(home), async () => {
+    pending = changeActivation(id, { home, store, action: "configure", config: {}, confirm });
+    await disablePlugin(id, store, home);
+    expect(existsSync(file)).toBe(false);
+  });
+  await expect(pending).rejects.toMatchObject({ code: "conflict" });
+  expect(activationStatus(id, store, home).state).toBe("not enabled");
+});

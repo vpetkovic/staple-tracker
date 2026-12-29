@@ -15,6 +15,7 @@ export interface HostContext extends Authority {
   id: string;
   store: WorkspaceStore;
   home?: string;
+  secrets?: readonly string[];
 }
 
 export function createHostHandlers(context: HostContext): Required<HostHandlers> {
@@ -23,6 +24,20 @@ export function createHostHandlers(context: HostContext): Required<HostHandlers>
   const actor = "plugin:" + id;
   const guard = invocationGuard(context);
   let commentIndex = 0;
+
+  // Keep verbatim credentials out of local state and the synced write journal,
+  // including JSON keys and strings containing quotes or newlines.
+  function checkWrite(value: unknown): void {
+    if (!context.secrets?.length) return;
+    if (typeof value === "string" && context.secrets.some(secret => value.includes(secret)))
+      throw new StapleError("forbidden", "Remove credentials before writing plugin data.");
+    if (value && typeof value === "object") {
+      for (const [key, field] of Object.entries(value)) {
+        checkWrite(key);
+        checkWrite(field);
+      }
+    }
+  }
 
   function method<M extends Capability>(name: M,
     run: (params: RpcParams<M>, signal: AbortSignal) => RpcResult<M> | Promise<RpcResult<M>>) {
@@ -64,6 +79,7 @@ export function createHostHandlers(context: HostContext): Required<HostHandlers>
       return { key: doc.key, revision: doc.revision, body: doc.body };
     }),
     "comment.add": method("comment.add", ({ ref, body, idempotencyKey }) => store.journaled(() => {
+      checkWrite(body);
       const target = ordinary(ref);
       const source = idempotencyKey !== undefined ? ["explicit", idempotencyKey]
         : invocation.type === "event" ? ["event", invocation.subscription, invocation.deliveryKey, commentIndex++] : null;
@@ -72,6 +88,9 @@ export function createHostHandlers(context: HostContext): Required<HostHandlers>
       return { commentId: comment.id };
     })),
     "document.put": method("document.put", ({ ref, name, body, baseRevision }) => store.journaled(() => {
+      checkWrite(body);
+      checkWrite(name);
+      if (invocation.type === "command") checkWrite(invocation.caller);
       const target = ordinary(ref, true);
       if (name.startsWith("plugin.") || actor.length + name.length + 1 > PLUGIN_LIMITS.documentKey)
         throw new StapleError("validation", "Supply a short document suffix without the plugin namespace.");
@@ -85,8 +104,10 @@ export function createHostHandlers(context: HostContext): Required<HostHandlers>
       return { revision };
     })),
     "state.get": method("state.get", () => readPluginState(id, workspaceKey(store, home), home)),
-    "state.put": method("state.put", ({ baseRevision, value }, signal) =>
-      putPluginState(id, workspaceKey(store, home), baseRevision, value, home, () => !signal.aborted && context.isActive())),
+    "state.put": method("state.put", ({ baseRevision, value }, signal) => {
+      checkWrite(value);
+      return putPluginState(id, workspaceKey(store, home), baseRevision, value, home, () => !signal.aborted && context.isActive());
+    }),
   };
   return Object.freeze(Object.setPrototypeOf(handlers, null));
 }

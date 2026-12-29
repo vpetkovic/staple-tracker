@@ -114,3 +114,17 @@ it("names the right scope and gives providers no host methods", async () => {
   expect(cli(["grants", provider]).stdout).toContain("none");
   expect(cli(["disable", provider]).status).toBe(0);
 }, 15000);
+it("never echoes an unrecognized credential even if it resembles a variable name", () => {
+  const candidate = "ExamplePersonalValue_ABC123";
+  const result = cli(["enable", id, ...ws, "--set", "credential=" + candidate, "--no-grants", "--yes", "--json"]);
+  expect(result.status).toBe(2);
+  expect((result.stdout + result.stderr).includes(candidate)).toBe(false);
+  expect(existsSync(join(home, "plugins", "activation"))).toBe(false);
+});
+it("never reports a workspace plugin as disabled at the wrong scope", () => {
+  expect(cli(["enable", id, ...ws, "--yes", "--grant-requested"]).status).toBe(0);
+  const wrong = cli(["disable", id]);
+  expect(wrong.status).toBe(2);
+  expect(wrong.stderr).toContain("staple plugins disable acme.tools --ws");
+  expect(cli(["info", id, ...ws]).stdout).toContain("enabled");
+});

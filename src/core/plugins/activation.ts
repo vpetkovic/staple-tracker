@@ -59,10 +59,10 @@ function activation(t: Target): Activation | undefined {
   throw new StapleError("validation", "Cannot read consent. Run staple plugins disable " + t.id + t.suffix + " and enable again.");
 }
 
-function checkScope(plugin: InstalledPlugin, t: Target) {
+function checkScope(plugin: InstalledPlugin, t: Target, action = "enable") {
   const { commands, events, providers } = plugin.manifest.contributes;
   if (t.key ? !(commands || events) : !providers) {
-    const correct = "staple plugins enable " + t.id + (t.key ? "" : " --ws <slug>");
+    const correct = "staple plugins " + action + " " + t.id + (t.key ? "" : " --ws <slug>");
     throw new StapleError("validation", "Choose the scope this plugin supports. Run " + correct + ".");
   }
 }
@@ -70,13 +70,18 @@ export function environmentNames(fields: readonly ConfigField[], config: ConfigV
   return fields.flatMap(f => f.type === "envVar" && typeof config[f.key] === "string" ? [config[f.key] as string] : []);
 }
 
-function configuration(plugin: InstalledPlugin, t: Target, input: unknown) {
+function configuration(plugin: InstalledPlugin, t: Target, input: unknown, approved = false) {
   const fields = t.key ? plugin.manifest.config ?? [] : [];
   let config;
   try { config = validateConfig(fields, input); }
   catch { throw new StapleError("validation", "Check the configuration for " + t.id + ". Use variable names for credentials. See staple plugins info " + t.id + "."); }
   const envNames = environmentNames(fields, config);
-  pluginEnvironment(t.id, envNames);
+  try { pluginEnvironment(t.id, envNames); }
+  catch (e) {
+    // Until approved, a plausible variable name might itself be a pasted credential.
+    if (approved) throw e;
+    throw new StapleError("validation", "Use the name of a set, dedicated credential variable for " + t.id + ".");
+  }
   return { config, envNames };
 }
 
@@ -105,7 +110,7 @@ export function activationStatus(id: string, store?: WorkspaceStore, home?: stri
   if (record.digest !== plugin.active.digest) return { state: "content changed", command: enable };
   if (record.scope === "workspace" && record.grants.some(g => !plugin.manifest.capabilities.some(c => c.name === g)))
     return { state: "incompatible", command: enable };
-  try { configuration(plugin, t, record.config); }
+  try { configuration(plugin, t, record.config, true); }
   catch (e) {
     return { state: "needs configuration", command: "staple plugins configure " + id + t.suffix,
       reason: e instanceof StapleError ? e.message : undefined };
@@ -138,7 +143,12 @@ async function mutate<T>(t: Target, run: () => T): Promise<T> {
 export async function disablePlugin(id: string, store?: WorkspaceStore, home?: string) {
   const t = target(id, store, home);
   await mutate(t, () => {
-    if (pluginDirectory(t.paths, dirname(t.file))) rmSync(t.file, { force: true });
+    if (pluginDirectory(t.paths, dirname(t.file)) && lstatSync(t.file, { throwIfNoEntry: false })) {
+      rmSync(t.file, { force: true });
+      return;
+    }
+    const plugin = inspectPlugin(id, home, "manifest");
+    if (!("problem" in plugin)) checkScope(plugin, t, "disable");
   });
 }
 
@@ -178,6 +188,9 @@ function selectGrants(plugin: InstalledPlugin, previous: Activation | undefined,
 
 export async function changeActivation(id: string, options: ChangeOptions) {
   const { home, store, action } = options;
+  const policy = options.grant || options.revoke || options.grantRequested || options.noGrants;
+  if ((action === "configure" && policy) || (action === "grants" && (options.config || options.set)))
+    throw new StapleError("validation", "Review changes to configuration and grants separately.");
   const t = target(id, store, home);
   const plugin = inspectPlugin(id, home);
   if ("problem" in plugin) throw new StapleError("validation", plugin.problem);
