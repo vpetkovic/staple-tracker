@@ -3,8 +3,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AwsClient } from "aws4fetch";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { NodeSqlite } from "../src/adapters/node-sqlite.js";
+import { s3Config } from "../src/adapters/s3-blobs.js";
 import { acquireLock } from "../src/lock.js";
 import { migrate } from "../src/migrations.js";
 
@@ -88,12 +90,28 @@ it("refuses active or incomplete destinations", () => {
   expect(() => acquireLock(data)).toThrow(/import/i);
 });
 
+it("applies newer shipped migrations to a complete older export", () => {
+  const older = sql.replace(/^INSERT .*'0011_fleet.sql'.*$/m, "")
+    .replace(/CREATE TABLE (?:device_runtime|fleet_policy)[\s\S]*?\) STRICT;/g, "");
+  expect(older).not.toContain("fleet_policy");
+  const result = command(older);
+  expect(result.status, result.stderr).toBe(0);
+  const db = new NodeSqlite(join(data, "sync.db"));
+  try {
+    expect(db.raw.prepare("SELECT count(*) n FROM fleet_policy").get()?.n).toBe(0);
+    expect(db.raw.prepare("SELECT id FROM d1_migrations WHERE name='0011_fleet.sql'").get()?.id).toBe(48);
+  } finally {
+    db.close();
+  }
+});
+
 it("rejects unexpected SQL without executing it or printing its contents", () => {
   const file = join(root, "private.db");
   for (const statement of [
     "ATTACH DATABASE '" + file + "' AS private;", "PRAGMA writable_schema=ON;",
     "CREATE TRIGGER private AFTER INSERT ON repos BEGIN DELETE FROM devices; END;",
     "INSERT INTO sqlite_sequence VALUES('private',(SELECT 1));", "DELETE FROM devices;",
+    "INSERT INTO sqlite_sequence VALUES(replace('x','x','xx'),1);",
     "INSERT INTO sqlite_sequence VALUES('unclosed",
   ]) {
     const result = command(sql + "\n" + statement);
@@ -138,3 +156,60 @@ it("verifies every downloaded object before publishing and refuses corrupt bytes
   expect(result.status, result.stderr).toBe(0);
   expect(existsSync(join(data, "blobs", key))).toBe(true);
 });
+
+it("does not count an empty directory named after a digest as a downloaded file", () => {
+  const dir = join(root, "empty");
+  mkdirSync(join(dir, key), { recursive: true });
+  expect(command(attachment({ sha256: sha }), ["--r2", dir]).stderr).toContain(key);
+});
+
+it("blocks startup if killed between publishing the files and the database", () => {
+  writeFileSync(dump, attachment({ sha256: sha }));
+  writeFileSync(join(r2, key), content);
+  const hook = `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const rename = fs.renameSync;
+    fs.renameSync = (a, b) => {
+      rename(a, b);
+      if (b.endsWith("/blobs")) process.kill(process.pid, "SIGKILL");
+    };
+    syncBuiltinESMExports();
+  `;
+  const killed = spawnSync(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(hook),
+    entry, "import", "--d1", dump, "--r2", r2], { env: { DATA_DIR: data }, timeout: 10_000 });
+  expect(killed.signal).toBe("SIGKILL");
+  expect(existsSync(join(data, "blobs", key))).toBe(true);
+  expect(existsSync(join(data, "sync.db"))).toBe(false);
+  expect(() => acquireLock(data)).toThrow(/import/i);
+});
+
+const endpoint = process.env.STAPLE_TEST_S3_ENDPOINT;
+it.skipIf(!endpoint)("copies into MinIO and checks the reused bucket without copying", async () => {
+  const env = {
+    BLOB_STORE: "s3", S3_ENDPOINT: endpoint!, S3_BUCKET: "test-" + randomUUID(),
+    S3_REGION: "us-east-1", S3_FORCE_PATH_STYLE: "1",
+    S3_ACCESS_KEY_ID: process.env.STAPLE_TEST_S3_ACCESS_KEY_ID!,
+    S3_SECRET_ACCESS_KEY: process.env.STAPLE_TEST_S3_SECRET_ACCESS_KEY!,
+  };
+  const settings = s3Config(env);
+  const client = new AwsClient({ ...settings, service: "s3", retries: 0 });
+  const bucket = settings.bucketUrl;
+  expect((await client.fetch(bucket, { method: "PUT" })).ok).toBe(true);
+  try {
+    const source = attachment({ sha256: sha });
+    expect(command(source, [], env).stderr).toContain(key);
+    writeFileSync(join(r2, key), content);
+    const copy = command(source, ["--r2", r2], env);
+    expect(copy.status, copy.stderr).toBe(0);
+    expect(await (await client.fetch(bucket + key)).text()).toBe(content);
+    data = join(root, randomUUID());
+    const reuse = command(source, [], env);
+    expect(reuse.status, reuse.stderr).toBe(0);
+    expect(JSON.parse(reuse.stdout)).toMatchObject({ checkedByHead: 1, copied: 0, missing: 0 });
+    expect(existsSync(join(data, "blobs"))).toBe(false);
+  } finally {
+    await client.fetch(bucket + key, { method: "DELETE" });
+    expect((await client.fetch(bucket, { method: "DELETE" })).ok).toBe(true);
+  }
+}, 30_000);

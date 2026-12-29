@@ -56,7 +56,6 @@ export async function copyObjects(root: string, store: BlobStore): Promise<numbe
 }
 
 export function* attachmentKeys(db: DatabaseSync, importing = false) {
-
   // A purge can finish before the directory walk even begins. Check the
   // snapshot, including history and inline backups. Local-only files and
   // legacy payloads still carrying their bytes need no external object.
@@ -69,8 +68,8 @@ export function* attachmentKeys(db: DatabaseSync, importing = false) {
   )
   SELECT DISTINCT repo_id, json_extract(metadata, '$.sha256') AS sha,
       json_extract(metadata, '$.bytes') IS NOT NULL AS inline_bytes
-    FROM attachments WHERE json_extract(metadata, '$.byteSync') IS NOT 'local'
-      AND (json_extract(metadata, '$.bytes') IS NOT NULL OR json_extract(metadata, '$.sha256') IS NOT NULL)`);
+    FROM attachments WHERE json_extract(metadata, '$.bytes') IS NOT NULL
+      OR (json_extract(metadata, '$.byteSync') IS NOT 'local' AND json_extract(metadata, '$.sha256') IS NOT NULL)`);
   for (const row of references.iterate()) {
     if (row.inline_bytes) {
       if (importing) throw new StartupError("Run migrate:blobs on the original deployment, then export it again.");

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
@@ -34,7 +34,7 @@ async function attachments(db: DatabaseSync, config: ServerConfig, stage: string
   for (const key of attachmentKeys(db, true)) {
     referenced++;
     // One bounded HEAD at a time, only for a bucket being reused in place.
-    if (directory ? existsSync(join(directory, key)) : await s3?.exists(key)) continue;
+    if (directory ? lstatSync(join(directory, key), { throwIfNoEntry: false })?.isFile() : await s3?.exists(key)) continue;
     missing++;
     if (missing <= 10) process.stderr.write("Missing attachment " + key + "\n");
   }
@@ -69,6 +69,7 @@ export async function importDeployment(config: ServerConfig, args: string[]) {
       if (readdirSync(data).some(name => !/^(server|operator)\.lock(-journal)?$/.test(name))) {
         throw new StartupError("Import requires a new, empty DATA_DIR. Keep the existing data and choose another directory.");
       }
+      chmodSync(data, 0o700);
       mkdirSync(stage, { mode: 0o700 });
       try {
         const details = await stageImport(config, source, stage);
@@ -81,7 +82,10 @@ export async function importDeployment(config: ServerConfig, args: string[]) {
         if (error instanceof StartupError) throw error;
         throw new StartupError("Import failed. Check the export, attachment storage and available disk space.");
       } finally {
-        rmSync(stage, { recursive: true, force: true });
+        // A failed second rename must leave the same guard as a killed process.
+        if (!existsSync(join(data, "blobs")) || existsSync(join(data, "sync.db"))) {
+          rmSync(stage, { recursive: true, force: true });
+        }
       }
     } finally {
       unlock();

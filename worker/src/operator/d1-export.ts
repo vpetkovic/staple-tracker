@@ -69,19 +69,41 @@ function catalogue(directory: string) {
 // Values are literals. Wrangler additionally uses nested replace(...,char(10))
 // and char(13) for line endings. Scan strings without backtracking on long rows.
 function validateValues(sql: string, offset: number) {
-  const token = /\s+|NULL|[-+]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|X'[a-f0-9]*'|replace\(|char\((?:10|13)\)|[),]/iy;
+  const scalar = /\s*(?:NULL|[-+]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|X'[a-f0-9]*')/iy;
+  const string = /\s*(replace\()?(replace\()?'/iy;
+  const newline = /,'\\(?:r',char\(13\)|n',char\(10\))\)/iy;
+  const separator = /\s*([,)])/y;
   while (offset < sql.length) {
-    if (sql[offset] === "'") {
-      const end = sql.indexOf("'", offset + 1);
-      if (end < 0) throw new StartupError(invalid);
-      // Two adjacent string fragments cover a doubled quote.
-      offset = end + 1;
+    scalar.lastIndex = offset;
+    if (scalar.test(sql)) {
+      offset = scalar.lastIndex;
     } else {
-      token.lastIndex = offset;
-      if (!token.test(sql)) throw new StartupError(invalid);
-      offset = token.lastIndex;
+      string.lastIndex = offset;
+      const prefix = string.exec(sql);
+      if (!prefix) throw new StartupError(invalid);
+      offset = string.lastIndex;
+      for (;;) {
+        const end = sql.indexOf("'", offset);
+        if (end < 0) throw new StartupError(invalid);
+        offset = end + 1;
+        if (sql[offset] !== "'") break;
+        offset++;
+      }
+      for (const wrapper of prefix.slice(1)) {
+        if (!wrapper) continue;
+        newline.lastIndex = offset;
+        if (!newline.test(sql)) throw new StartupError(invalid);
+        offset = newline.lastIndex;
+      }
     }
+    separator.lastIndex = offset;
+    const end = separator.exec(sql);
+    if (!end) throw new StartupError(invalid);
+    offset = separator.lastIndex;
+    if (end[1] === ")" && offset === sql.length) return;
+    if (end[1] !== ",") throw new StartupError(invalid);
   }
+  throw new StartupError(invalid);
 }
 
 function load(db: DatabaseSync, sql: string, definitions: Map<string, string>) {
