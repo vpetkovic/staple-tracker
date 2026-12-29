@@ -156,6 +156,12 @@ jobs:
           npm run build:server --prefix worker
           node --import tsx --test scripts/sync-client-proof.ts
 
+      - name: Move a frozen local Worker to the bundled server
+        run: |
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          env -i PATH="$PATH" HOME="$scratch" TMPDIR="$scratch" CI=1 node worker/scripts/smoke-cutover.mjs
+
   server-image:
     name: Sync server image and TLS smoke test
     runs-on: ubuntu-latest
