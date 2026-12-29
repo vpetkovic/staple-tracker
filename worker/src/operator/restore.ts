@@ -119,6 +119,7 @@ export async function install(config: ServerConfig, directory: string, migration
     // Lock files persist, and a process killed during validation can leave
     // its private staging directory. Neither represents installed data.
     if (!current && readdirSync(dataDir).some(name =>
+      !(name === "lost+found" && lstatSync(join(dataDir, name)).isDirectory()) &&
       !/^(server|operator)\.lock(-journal)?$/.test(name) && !/^\.restore-[a-zA-Z0-9]{6}$/.test(name))) {
       throw new StartupError("This directory contains files but no sync.db. Choose an empty DATA_DIR for restore.");
     }

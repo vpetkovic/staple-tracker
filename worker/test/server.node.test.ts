@@ -136,7 +136,7 @@ it("does not let Connection hide the proxy protocol from a loopback server", asy
 });
 
 it("honors a configured freeze while serving capabilities", async () => {
-  const { origin } = await start({ READ_ONLY: "1" });
+  const { origin } = await start({ READ_ONLY: " YES " });
   expect(await status(origin, health)).toBe(200);
   expect(await status(origin, path, auth, "PUT")).toBe(503);
 });
@@ -316,4 +316,37 @@ it("logs a rejected promise without its content and exits unsuccessfully", async
   expect(await service.closed).toBe(1);
   expect(service.stdout()).toContain("server.unhandled_rejection");
   expect(service.stdout() + service.stderr()).not.toContain("private");
+});
+
+it("HEAD never writes a fold or collects a join approval on a writable server", async () => {
+  const { origin, dir } = await start();
+  provision(dir);
+  const db = new NodeSqlite(join(dir, "sync.db"));
+  const requestId = randomUUID();
+  const secret = randomUUID();
+  try {
+    db.raw.exec("UPDATE repos SET last_seq=501, backup_enabled=1, vocabulary='workspace'");
+    db.raw.prepare(`INSERT INTO ops VALUES (?, 501, 1, 'op', 'device', 'issue', 'id', 'create', NULL,
+      '{"title":"unfolded"}', 'author', 1, 1, 'now', 1)`).run(repo);
+    db.raw.prepare("INSERT INTO members VALUES (?, 'owner', 'owner', 'owner', 1, 1, NULL)").run(repo);
+    db.raw.exec("UPDATE devices SET member_id='owner'");
+    db.raw.prepare(`INSERT INTO join_requests (repo_id,request_id,code,request_secret_sha256,device_id,created_at,
+      expires_at,status,member_id,approved_by_device) VALUES (?,?,'AAAABBBB',?,'new',1,?,'approved','owner','device')`)
+      .run(repo, requestId, createHash("sha256").update(secret).digest(), Date.now() + 60_000);
+    const tables = () => db.raw.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all()
+      .map(({ name }) => [name, createHash("sha256").update(JSON.stringify(db.raw.prepare('SELECT * FROM "' + name + '"').all())).digest("hex")]);
+    const before = tables();
+    const url = "/v1/repos/" + repo + "/";
+    for (const route of ["ops", "snapshot", "members", "devices", "join-requests", "backups"]) {
+      expect(await status(origin, url + route, { ...auth, "Staple-Protocol": "5" }, "HEAD"), route).toBe(200);
+      expect(tables()).toEqual(before);
+    }
+    const headers = { Authorization: "Bearer " + secret, "Staple-Protocol": "5" };
+    expect(await status(origin, url + "join-requests/" + requestId, headers, "HEAD")).toBe(503);
+    expect(tables()).toEqual(before);
+    expect(await status(origin, url + "join-requests/" + requestId, headers)).toBe(200);
+    expect(db.raw.prepare("SELECT status FROM join_requests").get()?.status).toBe("collected");
+  } finally {
+    db.close();
+  }
 });

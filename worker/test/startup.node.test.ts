@@ -45,3 +45,15 @@ it("locks a separate private file and releases it without removing it", () => {
 it("refuses an unknown command without repeating untrusted arguments", async () => {
   await expect(runCommand(serverConfig({}), ["private"])).rejects.toThrow(/^Unknown operator command\. Run without arguments to start the sync service\.$/);
 });
+
+it("accepts the same boolean spellings for the freeze and proxy and rejects mistakes", () => {
+  for (const setting of [undefined, "", "  ", "0", " False ", "NO", "Off"]) {
+    expect(serverConfig({ READ_ONLY: setting, TRUST_PROXY: setting }).trustProxy).toBe(false);
+  }
+  for (const setting of ["1", "true", " YES ", "On"]) {
+    expect(serverConfig({ READ_ONLY: setting, TRUST_PROXY: setting }).trustProxy).toBe(true);
+  }
+  for (const name of ["READ_ONLY", "TRUST_PROXY"]) {
+    expect(() => serverConfig({ [name]: "typo" })).toThrow(new RegExp(name + ".*true.*false"));
+  }
+});
