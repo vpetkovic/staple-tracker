@@ -36,7 +36,7 @@ it("pins an annotated tag, release and exact asset id, following only checked HT
     if (url.endsWith("/releases/tags/v1")) return Response.json({ id: 2, tag_name: "v1", assets: [
       { name: "other", id: 4 }, { name: "staple-plugin.tgz", id: 5, browser_download_url: "https://bad.example/" },
     ] });
-    if (url.endsWith("/releases/assets/5")) return Response.redirect("https://release-assets.githubusercontent.com/data");
+    if (url.endsWith("/releases/assets/5") && new Headers(init.headers).get("accept") === "application/octet-stream") return Response.redirect("https://release-assets.githubusercontent.com/data");
     if (url === "https://release-assets.githubusercontent.com/data") return new Response(bytes);
     throw Error("unexpected");
   }, gh: missing });
@@ -44,10 +44,14 @@ it("pins an annotated tag, release and exact asset id, following only checked HT
   expect(result).toMatchObject({ bytes, stripRoot: false, source: { ...tag, commit: sha, releaseId: 2, assetId: 5 } });
 });
 it("uses the resolved lightweight commit without a release and refuses unverified branch refs", async () => {
-  const result = await downloadPlugin(tag, { fetcher: async url => {
+  const result = await downloadPlugin(tag, { fetcher: async (url, init) => {
     if (url.endsWith("/git/ref/tags/v1")) return Response.json({ object: { type: "commit", sha } });
     if (url.endsWith("/releases/tags/v1")) return new Response("", { status: 404 });
-    if (url.endsWith("/tarball/" + sha)) return new Response(bytes);
+    if (url.endsWith("/tarball/" + sha)) {
+      if (new Headers(init.headers).get("accept") === "application/octet-stream") return new Response(null, { status: 415 });
+      return Response.redirect("https://codeload.github.com/team/tools/legacy.tar.gz/" + sha);
+    }
+    if (url.startsWith("https://codeload.github.com/")) return new Response(bytes);
     throw Error("unexpected");
   }, gh: missing });
   expect(result).toMatchObject({ bytes, stripRoot: true, source: { commit: sha } });
@@ -91,6 +95,7 @@ it("allows binary gh reads only on exact plugin endpoints and bounds stdout", as
     writeFileSync(executable, "#!" + process.execPath + "\n" + [
       'const args = process.argv.slice(2);',
       'if (!args.includes("GET") || !args.includes("github.com") || args.includes("--include")) process.exit(1);',
+      'if (args.at(-1).includes("/releases/assets/") !== args.includes("Accept: application/octet-stream")) { console.error("HTTP 415"); process.exit(1); }',
       'process.stdout.write(Buffer.from([0,255,1]))',
     ].join("\n"), { mode: 0o700 });
     const run = createGhPluginRunner({ executable });
@@ -116,4 +121,17 @@ it("bounds metadata and rejects malformed resolutions and redirect loops", async
     .rejects.toMatchObject({ code: "payload_too_large" });
   await expect(downloadPlugin(tag, { fetcher: async () => Response.redirect("https://github.com/loop"), gh: missing }))
     .rejects.toThrow(/redirect/);
+});
+it("starts a fresh metadata budget per read and gives the archive and gh two minutes", async () => {
+  const signals: AbortSignal[] = [];
+  await downloadPlugin(tag, { fetcher: async (url, init) => {
+    signals.push(init.signal!);
+    if (url.endsWith("/git/ref/tags/v1")) return Response.json({ object: { type: "commit", sha } });
+    if (url.endsWith("/releases/tags/v1")) return Response.json({ id: 1, tag_name: "v1", assets: [] });
+    return new Response("", { status: 401 });
+  }, gh: async (_, options) => {
+    expect(options?.timeoutMs).toBe(120_000);
+    return bytes;
+  } });
+  expect(new Set(signals).size).toBe(3);
 });

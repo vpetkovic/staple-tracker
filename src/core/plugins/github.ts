@@ -18,7 +18,17 @@ function rateLimit(): never {
   throw new StapleError("rate_limited", "GitHub rate limit reached. Try again later or sign in with gh auth login.");
 }
 
-async function read(endpoint: string, binary: boolean, network: PluginNetwork, signal: AbortSignal): Promise<Buffer> {
+async function read(endpoint: string, binary: boolean, network: PluginNetwork): Promise<Buffer> {
+  const timeoutMs = network.timeoutMs ?? (binary ? 120_000 : 30_000);
+  const signal = AbortSignal.timeout(timeoutMs);
+  try { return await fetchBytes(endpoint, binary, network, signal, timeoutMs); }
+  catch (e) {
+    if (signal.aborted) throw new StapleError("unavailable", "GitHub download timed out. Try again.");
+    throw e;
+  }
+}
+
+async function fetchBytes(endpoint: string, binary: boolean, network: PluginNetwork, signal: AbortSignal, timeoutMs: number): Promise<Buffer> {
   const limit = binary ? PLUGIN_LIMITS.archiveBytes : 2 * 1024 * 1024;
   let url = new URL("https://api.github.com/" + endpoint);
   for (let hop = 0; hop <= 5; hop++) {
@@ -26,7 +36,7 @@ async function read(endpoint: string, binary: boolean, network: PluginNetwork, s
       throw new StapleError("forbidden", "GitHub redirected to an untrusted location. Check the source.");
     const response = await (network.fetcher ?? fetch)(url.href, {
       signal, redirect: "manual", credentials: "omit",
-      headers: { Accept: binary ? "application/octet-stream" : "application/vnd.github+json" },
+      headers: { Accept: binary && endpoint.includes("/releases/assets/") ? "application/octet-stream" : "application/vnd.github+json" },
     });
     if (!response.ok) {
       await response.body?.cancel();
@@ -41,7 +51,7 @@ async function read(endpoint: string, binary: boolean, network: PluginNetwork, s
       // Always retry the original fixed API endpoint. A signed redirect never goes to gh.
       try {
         const gh = network.gh ?? createGhPluginRunner({ maxBytes: limit });
-        const bytes = await gh(endpoint, { signal });
+        const bytes = await gh(endpoint, { signal, timeoutMs });
         if (bytes.length > limit) archiveLimit();
         return bytes;
       } catch (error) {
@@ -84,9 +94,8 @@ async function read(endpoint: string, binary: boolean, network: PluginNetwork, s
 export async function downloadPlugin(input: GitHubSource, network: PluginNetwork = {}) {
   const source = githubSourceSchema.parse(input);
   const base = "repos/" + source.owner + "/" + source.repo + "/";
-  const signal = AbortSignal.timeout(network.timeoutMs ?? PLUGIN_LIMITS.requestMs);
   async function metadata<T>(endpoint: string, schema: z.ZodType<T>): Promise<T> {
-    const bytes = await read(base + endpoint, false, network, signal);
+    const bytes = await read(base + endpoint, false, network);
     try { return schema.parse(JSON.parse(bytes.toString("utf8"))); }
     catch { throw new StapleError("validation", "GitHub returned invalid plugin metadata. Check the tag and release."); }
   }
@@ -117,10 +126,9 @@ export async function downloadPlugin(input: GitHubSource, network: PluginNetwork
       }
     }
     const endpoint = assetId ? "releases/assets/" + assetId : "tarball/" + commit;
-    const bytes = await read(base + endpoint, true, network, signal);
+    const bytes = await read(base + endpoint, true, network);
     return { bytes, stripRoot: !assetId, source: { ...source, commit, releaseId, assetId } };
   } catch (e) {
-    if (signal.aborted) throw new StapleError("unavailable", "GitHub download timed out. Try again.");
     if (e instanceof StapleError) throw e;
     throw new StapleError("offline", "Cannot reach GitHub. Check the network and try again.");
   }

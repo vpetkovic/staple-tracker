@@ -20,7 +20,7 @@ export function createGhRunner(settings: GhSettings = {}): GhRunner {
   };
 }
 
-export type GhPluginRunner = (endpoint: string, options?: ProviderReadOptions) => Promise<Buffer>;
+export type GhPluginRunner = (endpoint: string, options?: ProviderReadOptions & { timeoutMs?: number }) => Promise<Buffer>;
 
 /** Binary downloads cannot share the header-prefixed text response of provider reads. */
 export function createGhPluginRunner(settings: GhSettings = {}): GhPluginRunner {
@@ -31,8 +31,8 @@ export function createGhPluginRunner(settings: GhSettings = {}): GhPluginRunner 
       !/^(?:git\/tags\/[a-f0-9]{40}|(?:git\/ref|releases)\/tags\/[a-zA-Z0-9_+.-]+(?:\/[a-zA-Z0-9_+.-]+)*)$/.test(path))) {
       throw new StapleError("validation", "Unsupported GitHub plugin read.");
     }
-    const accept = binary ? "application/octet-stream" : "application/vnd.github+json";
-    return executeGh(settings, ["api", "--hostname", "github.com", "--method", "GET", "--header", "Accept: " + accept, endpoint], options);
+    const accept = path.startsWith("releases/assets/") ? "application/octet-stream" : "application/vnd.github+json";
+    return executeGh({ ...settings, timeoutMs: options?.timeoutMs ?? settings.timeoutMs }, ["api", "--hostname", "github.com", "--method", "GET", "--header", "Accept: " + accept, endpoint], options);
   };
 }
 
