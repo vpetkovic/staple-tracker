@@ -19,7 +19,8 @@ function consent(id: string, store?: WorkspaceStore, home?: string) {
     const reason = status.reason ? " " + status.reason : "";
     throw new StapleError("forbidden", "Plugin " + id + " " + problem + "." + reason + " Run " + status.command + ".");
   }
-  const plugin = inspectPlugin(id, home);
+  // launchPlugin verifies the tree before every spawn. A running child only needs fresh consent.
+  const plugin = inspectPlugin(id, home, "manifest");
   if ("problem" in plugin) throw new StapleError("validation", plugin.problem);
   const record = status.activation;
   const isActive = activationCheck(record, store, home);

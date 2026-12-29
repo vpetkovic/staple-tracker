@@ -366,3 +366,14 @@ it("starts lazily across HTTP requests and shuts down with the server", async ()
   } finally { ui.close(); }
   await vi.waitFor(() => expect(calls().at(-1)).toMatch(/ shutdown$/));
 });
+
+it("reuses a verified process without reading its tree again and verifies the next launch", async () => {
+  const { id: connectionId } = await configure();
+  const root = join(home, "plugins", "artifacts", id);
+  writeFileSync(join(root, readdirSync(root)[0]!, "main.mjs"), "process.exit(1)");
+  expect(await command("containers", { connectionId }, service())).toMatchObject({ items: [{ id: "one" }] });
+  expect(starts()).toHaveLength(1);
+  await disposeProviderPool(home);
+  await expect(command("containers", { connectionId }, service())).rejects.toThrow("files changed");
+  expect(starts()).toHaveLength(1);
+});
