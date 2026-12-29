@@ -445,8 +445,9 @@ DATA_DIR=./data node dist/server.mjs import --d1 export.sql
 
 ### Check the import
 
-The importer checks the schema and migration history, applies newer shipped
-migrations and checks SQLite integrity. Compare the totals and every repository's
+The importer checks the schema and migration history. It compares every
+imported row with the export, value by value, and stops if anything differs.
+Then it applies newer shipped migrations and checks SQLite integrity. Compare the totals and every repository's
 ID, epoch, last sequence and fencing token. `copied` counts files verified by
 SHA-256, including unreferenced uploads. `referenced` counts distinct keys
 named in the log, fold and backups. When reusing R2, `checkedByHead` counts
