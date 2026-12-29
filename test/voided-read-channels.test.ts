@@ -189,13 +189,14 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
   "the vocabulary and who holds it: a status a voided ticket is in is still held": verbs("statuses ls|add|rename|recategorize|reorder|rm", "kinds ls|add|rename|reorder|rm"),
   "this machine, its settings, its list of workspaces and its services": [
     ...["acp", "acp usage", "guide", "init", "integrations", "integrations mapping", "open", "ui", "add", "discover", "budget"],
-    ...verbs("plugins add|list|info|enable|disable|grants|configure|remove|run"),
+    "plugins run",
     ...verbs("config show|get|set|home", "settings ls|get|set", "labs ls|on|off|reset", "skill status|install|update", "install status"),
     ...verbs("update status|check|history|rollback|prune|skip|snooze|cancel", "update fleet status", "update fleet policy set"),
     ...verbs("hub unregister|prune|unlink", "hub registry status|id|identity|connect|publish|adopt|backup|restore|ignore|unignore|locate|disconnect"),
     ...verbs("budget ingest|history|forget|setup|unsetup|bind|unbind|bindings|capture|collect|live|status"),
     ...verbs("run hook status|clear|install|remove|pair|unpair|bind|unbind"),
   ],
+  "the programs a person installed and what each may ask for: what one reads is held in plugin-host-methods.test.ts": verbs("plugins add|list|info|enable|disable|configure|grants|remove"),
   "sharing: who and what is connected, by device and member": verbs(
     "cloud status|connect|sync|disconnect|join|requests|approve|deny|share|share-endpoint|restore|purge|fork-id",
     "cloud auto on|off", "cloud devices ls|revoke", "cloud members ls|rename|remove", "cloud backup enable|disable|create|ls|rm", "cloud lease status|acquire|renew|release",
