@@ -46,6 +46,8 @@ it("previews consent, adds, lists, shows and removes offline without running cod
   expect(cli("plugins", "info", base.id).stdout).toContain("main.mjs");
   const remove = cli("plugins", "remove", base.id);
   expect(remove.status).toBe(2);
+  expect(remove.stderr).not.toContain("does not sandbox");
+  expect(remove.stderr).toContain("staple plugins remove acme.tools --db " + db + " --yes");
   for (const text of ["cached links", "local state", "connections"]) expect(remove.stderr.toLowerCase()).toContain(text);
   expect(JSON.parse(cli("plugins", "remove", base.id, "--yes", "--purge-state", "--json").stdout)).toMatchObject({ status: "removed" });
   expect(cli("plugins", "list").stdout).toContain("No plugins");

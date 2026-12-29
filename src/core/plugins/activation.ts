@@ -76,13 +76,17 @@ function configuration(plugin: InstalledPlugin, t: Target, input: unknown, appro
   try { config = validateConfig(fields, input); }
   catch { throw new StapleError("validation", "Check the configuration for " + t.id + ". Use variable names for credentials. See staple plugins info " + t.id + "."); }
   const envNames = environmentNames(fields, config);
-  try { pluginEnvironment(t.id, envNames); }
+  checkCredentials(t.id, envNames, approved);
+  return { config, envNames };
+}
+
+function checkCredentials(id: string, names: string[], approved: boolean) {
+  try { pluginEnvironment(id, names); }
   catch (e) {
     // Until approved, a plausible variable name might itself be a pasted credential.
     if (approved) throw e;
-    throw new StapleError("validation", "Use the name of a set, dedicated credential variable for " + t.id + ".");
+    throw new StapleError("validation", "Use the name of a set, dedicated credential variable for " + id + ".");
   }
-  return { config, envNames };
 }
 
 export type ActivationState = "enabled" | "not enabled" | "content changed" | "incompatible" | "needs configuration";
@@ -155,6 +159,7 @@ export async function disablePlugin(id: string, store?: WorkspaceStore, home?: s
 export interface ActivationPreview {
   plugin: InstalledPlugin;
   record: Activation;
+  previous?: Activation;
 }
 interface ChangeOptions {
   home?: string;
@@ -211,6 +216,8 @@ export async function changeActivation(id: string, options: ChangeOptions) {
       const field = plugin.manifest.config?.find(f => f.key === key);
       if (index < 1 || !field) throw new StapleError("validation", "Use --set key=value with a declared configuration key.");
       const value = pair.slice(index + 1);
+      // A retry command shows every flag, even a value overridden by a later --set.
+      if (field.type === "envVar") checkCredentials(id, [value], false);
       input[key] = field.type === "number" && value.trim() ? Number(value)
         : field.type === "boolean" && ["true", "false"].includes(value) ? value === "true" : value;
     }
@@ -223,7 +230,7 @@ export async function changeActivation(id: string, options: ChangeOptions) {
   }
   const bytes = JSON.stringify(record) + "\n";
   if (Buffer.byteLength(bytes) > PLUGIN_LIMITS.messageBytes) throw new StapleError("payload_too_large", "Use a smaller configuration.");
-  if (!await options.confirm({ plugin, record })) return false;
+  if (!await options.confirm({ plugin, record, previous: structuredClone(previous) })) return false;
   return withInventoryLock(t.paths, async () => {
     const current = inspectPlugin(id, home);
     const changed = new StapleError("conflict", "Plugin or consent changed during review. Preview the change again.");
