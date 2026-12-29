@@ -33,7 +33,7 @@ import {
   entityKey,
   type SnapshotCursor,
 } from "./cursor.js";
-import type { Env } from "./env.js";
+import { type Env, isReadOnly } from "./env.js";
 import { minProtocolFor } from "./envelope.js";
 import { SyncError, json } from "./errors.js";
 import { type FieldWrite, type FoldedEntity, materializedVerb } from "./fold.js";
@@ -118,8 +118,8 @@ export async function snapshot(
     afterKey = cursor.k;
     // Normally a no-op: the first page took the checkpoint at least this far. Not for a
     // cursor an older Worker handed out, which no checkpoint has reached yet.
-    if (env.READ_ONLY !== "1") await reachFold(env, session.repoId, session.epoch, cutoff, { budget });
-  } else if (env.READ_ONLY === "1") {
+    if (!isReadOnly(env)) await reachFold(env, session.repoId, session.epoch, cutoff, { budget });
+  } else if (isReadOnly(env)) {
     // Pin the latest existing mark. The tail cursor starts there too, so pulls deliver
     // everything after it without a frozen snapshot having to advance the checkpoint.
     cutoff = (await foldProgress(env, session.repoId, session.epoch)).seq;
