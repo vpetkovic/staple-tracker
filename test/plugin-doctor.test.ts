@@ -6,7 +6,7 @@ import { moveHome } from "../src/config/move.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { activationStatus, changeActivation } from "../src/core/plugins/activation.js";
 import { installPlugin } from "../src/core/plugins/install.js";
-import { hashPluginTree, inspectPlugin } from "../src/core/plugins/inventory.js";
+import { hashPluginTree, inspectPlugin, removePluginTree } from "../src/core/plugins/inventory.js";
 import { pluginPaths } from "../src/core/plugins/paths.js";
 import { diskTree, runCliAt } from "./fixtures/characterize-support.js";
 
@@ -44,7 +44,7 @@ beforeEach(async () => {
   await changeActivation(id, { home, store: ws.store, action: "enable", grantRequested: true, confirm });
   ws.store.db.close();
 });
-afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); removePluginTree(dir); });
 
 it("compares versions, contributions, defaults and grants, then reports rollback limits and retained data", () => {
   manifest({ version: "1.1.0", contributes: { commands: [{ ...base.contributes.commands[0], name: "notes" }] },

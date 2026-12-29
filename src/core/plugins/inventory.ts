@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { z } from "zod/v4";
 import { writeFileAtomic } from "../../config/atomic.js";
@@ -36,6 +36,35 @@ export function pluginDirectory(paths: PluginPaths, directory: string, create = 
     if (!stat.isDirectory()) throw new StapleError("validation", "Use real directories for plugin storage. Check your Staple home.");
   }
   return true;
+}
+
+/** Protect the installed copy after its final rename. Finish with the root so
+ * a writer can recognize a publication interrupted before protection completed. */
+export function protectPluginTree(root: string): void {
+  const stat = lstatSync(root);
+  if (stat.isDirectory()) {
+    for (const name of readdirSync(root)) protectPluginTree(join(root, name));
+    if (process.platform !== "win32" && (stat.mode & 0o7777) !== 0o500) chmodSync(root, 0o500);
+  } else if (stat.isFile() && stat.nlink === 1) {
+    // Windows implements only the writable bit, through the read-only attribute.
+    if (process.platform === "win32" ? stat.mode & 0o200 : (stat.mode & 0o7777) !== 0o400) chmodSync(root, 0o400);
+  } else throw new StapleError("validation", "Use regular plugin files only. Remove links and special files.");
+}
+
+/** POSIX unlink needs a writable parent. Windows needs writable files.
+ * Never chmod through a link, even when cleaning up a damaged installation. */
+export function removePluginTree(root: string): void {
+  function allowRemoval(path: string) {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) {
+      if (process.platform !== "win32" && (stat.mode & 0o700) !== 0o700) chmodSync(path, 0o700);
+      for (const name of readdirSync(path)) allowRemoval(join(path, name));
+    } else if (process.platform === "win32" && stat?.isFile() && stat.nlink === 1 && !(stat.mode & 0o200)) {
+      chmodSync(path, 0o600);
+    }
+  }
+  allowRemoval(root);
+  rmSync(root, { recursive: true, force: true });
 }
 
 export function readPluginTree(root: string, local = false): PluginFile[] {
@@ -142,13 +171,15 @@ export function sweepArtifacts(paths: PluginPaths, onlyId?: string): void {
       if (!pluginDirectory(paths, root)) continue;
       const file = join(paths.installed, id + ".json");
       if (!pluginDirectory(paths, paths.installed) || !lstatSync(file, { throwIfNoEntry: false })) {
-        rmSync(root, { recursive: true, force: true });
+        removePluginTree(root);
         continue;
       }
       const { active, previous } = parseRecord(file, id);
       for (const name of readdirSync(root)) {
-        if (digest.safeParse(name).success && name !== active.digest && name !== previous?.digest)
-          rmSync(join(root, name), { recursive: true, force: true });
+        if (!digest.safeParse(name).success) continue;
+        const dir = join(root, name);
+        if (name !== active.digest && name !== previous?.digest) removePluginTree(dir);
+        else if (process.platform !== "win32" && (lstatSync(dir).mode & 0o7777) !== 0o500) protectPluginTree(dir);
       }
     } catch { /* A subsequent writer retries after open files are released. */ }
   }

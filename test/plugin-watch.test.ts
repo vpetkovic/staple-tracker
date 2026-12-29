@@ -12,6 +12,7 @@ import { ensureDeviceId } from "../src/core/cloud/device.js";
 import { watchPlugins, subscriptionStatus } from "../src/core/plugins/watch.js";
 import { changeActivation, disablePlugin } from "../src/core/plugins/activation.js";
 import { installPlugin, removePlugin } from "../src/core/plugins/install.js";
+import { removePluginTree } from "../src/core/plugins/inventory.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { bareEnv } from "./fixtures/characterize-support.js";
 import { directCliNodeArgs } from "./fixtures/test-bundles.js";
@@ -74,7 +75,7 @@ afterEach(async () => {
   await stop("SIGKILL");
   workspace.store.db.close();
   vi.unstubAllEnvs();
-  rmSync(home, { recursive: true, force: true });
+  removePluginTree(home);
 });
 
 it("locks the workspace and delivers in order while a sibling waits and another plugin crashes", async () => {

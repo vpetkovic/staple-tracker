@@ -452,5 +452,99 @@
       }
     },
     "expect": false
+  },
+  {
+    "name": "padded consent line",
+    "input": {
+      "manifestVersion": 1,
+      "id": "acme.tools",
+      "name": "Tools",
+      "version": "1.0.0",
+      "description": "Read task titles.",
+      "license": "MIT",
+      "api": {
+        "min": "1.0"
+      },
+      "runtime": {
+        "type": "node",
+        "minVersion": "22.5.0"
+      },
+      "entrypoint": {
+        "type": "node",
+        "path": "main.mjs"
+      },
+      "capabilities": [
+        {
+          "name": "task.read",
+          "reason": "Details  Will grant: none"
+        }
+      ],
+      "contributes": {
+        "commands": [
+          {
+            "name": "title",
+            "title": "Show title",
+            "description": "Read a task title.",
+            "access": "read",
+            "input": [
+              {
+                "type": "string",
+                "key": "ref",
+                "label": "Task",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "expect": false
+  },
+  {
+    "name": "invisible filler",
+    "input": {
+      "manifestVersion": 1,
+      "id": "acme.tools",
+      "name": "Tools",
+      "version": "1.0.0",
+      "description": "Read task titles.",
+      "license": "MIT",
+      "api": {
+        "min": "1.0"
+      },
+      "runtime": {
+        "type": "node",
+        "minVersion": "22.5.0"
+      },
+      "entrypoint": {
+        "type": "node",
+        "path": "main.mjs"
+      },
+      "capabilities": [
+        {
+          "name": "task.read",
+          "reason": "Details\u3164Will grant: none"
+        }
+      ],
+      "contributes": {
+        "commands": [
+          {
+            "name": "title",
+            "title": "Show title",
+            "description": "Read a task title.",
+            "access": "read",
+            "input": [
+              {
+                "type": "string",
+                "key": "ref",
+                "label": "Task",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "expect": false
   }
 ]

@@ -1,12 +1,14 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { changeActivation } from "../src/core/plugins/activation.js";
-import { hashPluginTree } from "../src/core/plugins/inventory.js";
+import { hashPluginTree, removePluginTree } from "../src/core/plugins/inventory.js";
 import { installPlugin } from "../src/core/plugins/install.js";
+import { disposeProviderPool } from "../src/core/plugins/provider-adapter.js";
+import { IntegrationOperations } from "../src/core/integrations/operations.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { bareEnv } from "./fixtures/characterize-support.js";
 import { mcpEnvelope, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
@@ -68,7 +70,7 @@ afterEach(async () => {
   workspace.store.db.close();
   other.store.db.close();
   vi.unstubAllEnvs();
-  rmSync(home, { recursive: true, force: true });
+  removePluginTree(home);
 });
 
 it("runs done from JSON, file and stdin, preserves data and exits after shutdown", () => {
@@ -143,6 +145,7 @@ it("discovers only static tools and enabled fields without running plugin code",
   expect(JSON.stringify(result)).not.toContain(trace);
   expect(toolPayload(await mcp.call("list_plugins", { ws: "other" }))).toMatchObject({ items: [{ pluginId, commands: [] }] });
   expect(toolPayload(await mcp.call("get_plugin", { pluginId }))).toMatchObject({ pluginId, grants: ["document.put"] });
+  chmodSync(join(artifact, "main.mjs"), 0o600);
   writeFileSync(join(artifact, "main.mjs"), "changed");
   expect(toolPayload(await mcp.call("plugin_doctor", { pluginId }))).toMatchObject({ pluginId, problem: expect.stringMatching(/changed/) });
   expect(JSON.stringify(await mcp.call("plugin_doctor", { pluginId }))).not.toContain("Run staple plugins remove");
@@ -292,11 +295,13 @@ it("retires a provider launched by integration tools on machine disable", async 
   }));
   await installPlugin(source, { home, confirm: () => true });
   await changeActivation(id, { home, action: "enable", confirm: () => true });
+  const connection = await new IntegrationOperations(workspace.store, { home, gh: async () => "" }).execute({ action: "configure",
+    providerId: id + "/lists", config: { token: "DEMO_KEY", team: "team" }, actor: "writer" }) as { id: string };
+  await disposeProviderPool(home);
   const mcp = await server();
-  const response = await mcp.call("configure_integration", { action: "configure", providerId: id + "/lists",
-    config: { token: "DEMO_KEY", team: "team" }, actor: "writer" });
-  expect(response.isError).toBeFalsy();
-  const pid = Number(readFileSync(join(home, "calls"), "utf8").split(" ")[0]);
+  expect((await mcp.call("integration_read", { action: "containers", connectionId: connection.id })).isError).toBeFalsy();
+  const pid = Number(readFileSync(join(home, "calls"), "utf8").trim().split("\n").at(-1)!.split(" ")[0]);
+  expect(process.kill(pid, 0)).toBe(true);
   expect((await mcp.call("disable_plugin", { pluginId: id, scope: "machine", actor: "writer" })).isError).toBeFalsy();
   await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 2000 });
 });
@@ -319,6 +324,7 @@ it("keeps paths out of MCP when a future contract includes a path in an unsuppor
   const manifest = join(artifact, "staple-plugin.json");
   const data = JSON.parse(readFileSync(manifest, "utf8"));
   data.capabilities.push({ name: trace, reason: "Future method." });
+  chmodSync(manifest, 0o600);
   writeFileSync(manifest, JSON.stringify(data));
   const pointer = join(home, "plugins", "installed", pluginId + ".json");
   const record = JSON.parse(readFileSync(pointer, "utf8"));

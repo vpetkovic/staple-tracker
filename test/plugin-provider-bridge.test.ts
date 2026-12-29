@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import { disposeProviderPool } from "../src/core/plugins/provider-adapter.js";
 import { IntegrationOperations } from "../src/core/integrations/operations.js";
 import { changeActivation, disablePlugin } from "../src/core/plugins/activation.js";
 import { installPlugin, removePlugin } from "../src/core/plugins/install.js";
+import { removePluginTree } from "../src/core/plugins/inventory.js";
 import { PluginProviderConnections, type PluginProviderConnection } from "../src/core/plugins/provider-connections.js";
 import { moveHome } from "../src/config/move.js";
 import { openWorkspace } from "../src/core/open.js";
@@ -88,7 +89,7 @@ afterEach(async () => {
   a.store.db.close();
   b.store.db.close();
   vi.unstubAllEnvs();
-  rmSync(home, { recursive: true, force: true });
+  removePluginTree(home);
 });
 
 it("lists enabled and disabled provider metadata without launching, and refuses disabled reads", async () => {
@@ -274,7 +275,7 @@ it.each(["overflow", "long"])("rejects an oversized provider page or cursor (%s)
   await expect(command("containers", { connectionId, cursor })).rejects.toMatchObject({ code: "protocol_unsupported" });
 });
 
-it("uses repeated CLI fields, shuts down and accepts the same provider through MCP", async () => {
+it("uses repeated CLI fields, shuts down, and lets an agent use but not make a plugin connection over MCP", async () => {
   const env = { STAPLE_HOME: home, STAPLE_DB: a.dbPath, [config.token]: secret };
   const result = await runCliAsync(["integrations", "configure", "--provider", providerId, "--set", "team=team",
     "--set", "token=" + config.token, "--set", "active=true", "--set", "limit=3", "--db", a.dbPath, "--json"], env);
@@ -284,8 +285,12 @@ it("uses repeated CLI fields, shuts down and accepts the same provider through M
   const saved = JSON.parse(result.stdout);
   const mcp = await startMcpClient({ home, cwd: home, env });
   try {
-    const configured = await mcp.call("configure_integration", { action: "configure", providerId, config });
-    expect(configured.structuredContent).toMatchObject({ result: { id: saved.id } });
+    const before = calls().length;
+    const configured = await mcp.call("configure_integration", { action: "configure", providerId, config: { ...config, token: "HOME" } });
+    expect(configured).toMatchObject({ isError: true });
+    expect(JSON.stringify(configured)).toContain("A person connects a plugin provider");
+    expect(calls()).toHaveLength(before);
+    expect(new PluginProviderConnections(home).list().connections.map(c => c.id)).toEqual([saved.id]);
     const mapped = await mcp.call("integration_write", { action: "map", providerId, connectionId: saved.id, containerId: "one", actor: "alex" });
     expect(mapped.structuredContent).toMatchObject({ result: { targets: [{ providerId }] } });
     const read = await mcp.call("integration_read", { action: "search", providerId });
@@ -330,6 +335,7 @@ it("uses manifest-only listings and avoids launching on incompatible or cached-o
   expect(await command("mapping", {}, service())).toMatchObject({ targets: [{ connectionId }] });
   const root = join(home, "plugins", "artifacts", id);
   const artifact = join(root, readdirSync(root)[0]!);
+  for (const name of ["main.mjs", "staple-plugin.json"]) chmodSync(join(artifact, name), 0o600);
   writeFileSync(join(artifact, "main.mjs"), "process.exit(1)");
   expect(await command("connections")).toMatchObject({ pluginConnections: [{ available: true }] });
   await expect(command("containers", { connectionId })).rejects.toThrow("files changed");
@@ -436,7 +442,7 @@ it("opens connections and reads mapped containers from a relocated home without 
   const to = join(root, "moved");
   try {
     moveHome({ from: home, to, locatorPath: join(root, "locator.json") });
-    rmSync(join(home, "plugins"), { recursive: true });
+    removePluginTree(join(home, "plugins"));
     vi.stubEnv("STAPLE_HOME", to);
     const moved = openWorkspace(join(to, "workspaces", "first.db"));
     try {
@@ -448,14 +454,16 @@ it("opens connections and reads mapped containers from a relocated home without 
     } finally { moved.store.db.close(); }
   } finally {
     await disposeProviderPool(to);
-    rmSync(root, { recursive: true, force: true });
+    removePluginTree(root);
   }
 });
 
 it("reuses a verified process without reading its tree again and verifies the next launch", async () => {
   const { id: connectionId } = await configure();
   const root = join(home, "plugins", "artifacts", id);
-  writeFileSync(join(root, readdirSync(root)[0]!, "main.mjs"), "process.exit(1)");
+  const program = join(root, readdirSync(root)[0]!, "main.mjs");
+  chmodSync(program, 0o600);
+  writeFileSync(program, "process.exit(1)");
   expect(await command("containers", { connectionId }, service())).toMatchObject({ items: [{ id: "one" }] });
   expect(starts()).toHaveLength(1);
   await disposeProviderPool(home);

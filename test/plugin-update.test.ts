@@ -8,7 +8,7 @@ import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { activationStatus, changeActivation, disablePlugin } from "../src/core/plugins/activation.js";
 import { installPlugin } from "../src/core/plugins/install.js";
-import { inspectPlugin } from "../src/core/plugins/inventory.js";
+import { inspectPlugin, removePluginTree } from "../src/core/plugins/inventory.js";
 import { pluginPaths } from "../src/core/plugins/paths.js";
 import { rollbackPlugin } from "../src/core/plugins/rollback.js";
 import { workspaceSession } from "../src/core/plugins/session.js";
@@ -43,7 +43,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   store.db.close();
-  rmSync(home, { recursive: true, force: true });
+  removePluginTree(home);
 });
 
 it("asks outside the lock, skips identical content, and rejects a disable during review", async () => {

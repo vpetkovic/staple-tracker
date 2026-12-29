@@ -8,7 +8,8 @@ import { checkCompatibility } from "./compatibility.js";
 import { downloadPlugin, type PluginNetwork } from "./github.js";
 import { pluginIdSchema } from "./ids.js";
 import {
-  contentDigest, hashPluginTree, inspectPlugin, pluginDirectory, readPluginTree, readTreeManifest, sweepArtifacts, writePluginRecord,
+  contentDigest, hashPluginTree, inspectPlugin, pluginDirectory, protectPluginTree, readPluginTree, readTreeManifest,
+  removePluginTree, sweepArtifacts, writePluginRecord,
   type InstalledPlugin, type PluginInfo, type PluginRecord,
 } from "./inventory.js";
 import { pluginPaths, type PluginPaths } from "./paths.js";
@@ -21,7 +22,7 @@ interface Consent<T> {
 }
 interface InstallOptions extends Consent<InstalledPlugin> {
   network?: PluginNetwork;
-  onStep?(step: "staged" | "hashed" | "published" | "pointer-written" | "installed"): void;
+  onStep?(step: "staged" | "hashed" | "renamed" | "published" | "pointer-written" | "installed"): void;
 }
 
 export async function withInventoryLock<T>(paths: PluginPaths, action: () => Promise<T>): Promise<T> {
@@ -33,7 +34,7 @@ export async function withInventoryLock<T>(paths: PluginPaths, action: () => Pro
     if (pluginDirectory(paths, paths.staging)) {
       for (const name of readdirSync(paths.staging)) {
         const match = /^install-(?:(\d+)-)?[A-Za-z0-9]{6}$/.exec(name);
-        if (match && (!match[1] || !pidAlive(Number(match[1])))) rmSync(join(paths.staging, name), { recursive: true, force: true });
+        if (match && (!match[1] || !pidAlive(Number(match[1])))) removePluginTree(join(paths.staging, name));
       }
     }
     if (pluginDirectory(paths, paths.installed)) {
@@ -88,10 +89,14 @@ export async function withStagedPlugin<T>(input: string, options: Pick<InstallOp
       const exists = pluginDirectory(paths, target);
       if (hashPluginTree(exists ? target : stage) !== digest)
         throw new StapleError("conflict", "Plugin files changed. Check the artifact and retry.");
-      if (!exists) renameSync(stage, target);
+      if (!exists) {
+        renameSync(stage, target);
+        options.onStep?.("renamed");
+      }
+      protectPluginTree(target);
       return target;
     });
-  } finally { rmSync(stage, { force: true, recursive: true }); }
+  } finally { removePluginTree(stage); }
 }
 
 export async function installPlugin(input: string, options: InstallOptions) {
@@ -110,7 +115,10 @@ export async function installPlugin(input: string, options: InstallOptions) {
     if (!held && !await options.confirm(plugin)) return { status: "declined" as const, plugin };
     return withInventoryLock(paths, async () => {
       const current = existing();
-      if (current) return current;
+      if (current) {
+        protectPluginTree(join(paths.artifacts, id, active.digest));
+        return current;
+      }
       if (held) throw new StapleError("conflict", "Installation changed. Review the source again.");
       publish();
       options.onStep?.("published");
