@@ -14,7 +14,7 @@ import {
   encodeCursor,
   type PullCursor,
 } from "./cursor.js";
-import type { Env } from "./env.js";
+import { type Env, isReadOnly } from "./env.js";
 import { minProtocolFor } from "./envelope.js";
 import { SyncError, json } from "./errors.js";
 import { advanceFold, foldProgress } from "./fold-store.js";
@@ -117,7 +117,7 @@ export async function pull(
 
   // What the page costs to parse and put on the wire, so the fold beside it never takes the request past its budget.
   const spent = rows.reduce((sum, row) => sum + serveWork(row.bytes, row.escapes), 0);
-  if (env.READ_ONLY !== "1") await keepFoldNearHead(env, session, spent);
+  if (!isReadOnly(env)) await keepFoldNearHead(env, session, spent);
 
   log({
     event: "pull",
