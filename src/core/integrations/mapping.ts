@@ -6,6 +6,8 @@ import { z } from "zod";
 import { writeFileAtomic } from "../../config/atomic.js";
 import { Hub } from "../hub.js";
 import type { WorkspaceStore } from "../store.js";
+import type { PluginProviderConnection } from "../plugins/provider-connections.js";
+import { pluginTargetKey, readPluginMapping, type PluginTarget } from "../plugins/provider-mapping.js";
 import type { ProviderConnection } from "./connections.js";
 import { parseLegacyMapping, parseMapping, targetKey, type StoredTarget } from "./mapping-format.js";
 
@@ -14,7 +16,8 @@ export const LEGACY_MAPPING_SETTING = "integrations.repositories";
 
 export interface MappingTarget {
   key: string;
-  providerId: StoredTarget["providerId"];
+  providerId: string;
+  label?: string;
   host: string;
   scopeId: string;
   kind: StoredTarget["kind"];
@@ -88,24 +91,36 @@ export function present(target: StoredTarget, connections: ProviderConnection[])
   return { key: targetKey(target), ...target, connectionId: servingConnection(target, connections)?.id ?? null };
 }
 
+export function presentPlugin(target: PluginTarget, connections: PluginProviderConnection[]): MappingTarget {
+  const match = connections.find(c => c.providerId === target.providerId && c.host === target.host && c.scopeId === target.scopeId);
+  return { ...target, key: pluginTargetKey(target), connectionId: match?.id ?? null };
+}
+
+/** Incoming issues and discovery keep their built-in-only storedMapping view. */
+export function mappedTargets(store: WorkspaceStore, connections: ProviderConnection[], names?: TargetNames,
+  plugins?: PluginProviderConnection[]): MappingTarget[] {
+  const targets = storedMapping(store, names).map(t => present(t, connections));
+  if (plugins) targets.push(...readPluginMapping(store).targets.map(t => presentPlugin(t, plugins)));
+  return targets;
+}
+
 /**
  * The one scope rule for search and linking. A workspace with a mapping searches exactly that;
  * one without inherits every mapping on this machine; All workspaces is that same union; and with
  * nothing mapped anywhere there is no live search (an exact pasted URL still works).
  */
 export function resolveScope(current: WorkspaceHandle | null, all: WorkspaceHandle[], allWorkspaces: boolean,
-  connections: ProviderConnection[], names?: TargetNames): SearchScope {
-  const own = current && !allWorkspaces ? storedMapping(current.store, names) : [];
+  connections: ProviderConnection[], names?: TargetNames, plugins?: PluginProviderConnection[]): SearchScope {
+  const own = current && !allWorkspaces ? mappedTargets(current.store, connections, names, plugins) : [];
   if (current && !allWorkspaces && own.length) {
-    return { mode: "workspace", workspaces: [current.slug], targets: own.map(t => present(t, connections)) };
+    return { mode: "workspace", workspaces: [current.slug], targets: own };
   }
   const byKey = new Map<string, MappingTarget>();
   const workspaces: string[] = [];
   for (const handle of all) {
-    const mapped = storedMapping(handle.store, names);
+    const mapped = mappedTargets(handle.store, connections, names, plugins);
     if (mapped.length) workspaces.push(handle.slug);
-    for (const target of mapped) {
-      const shown = present(target, connections);
+    for (const shown of mapped) {
       const seen = byKey.get(shown.key);
       if (!seen || (!seen.name && shown.name)) byKey.set(shown.key, shown);
     }
@@ -123,6 +138,7 @@ function byProject(target:{providerId:string;kind:ContainerKind}):boolean {
 export function contains(target:MappingTarget,item:ResolvedExternalItem):boolean {
   const ref=item.ref;
   if (ref.providerId!==target.providerId || ref.host!==target.host || ref.scopeId!==target.scopeId) return false;
+  if (target.providerId.includes("/")) return ref.containerId===target.containerId;
   if (target.kind==="space") return (item as ExternalItem).spaceId===target.containerId;
   if (target.kind==="list") return (item as ExternalItem).listIds?.includes(target.containerId)===true;
   if (target.kind==="board") return (item as ExternalItem).boardId===target.containerId;
@@ -132,6 +148,7 @@ export function contains(target:MappingTarget,item:ResolvedExternalItem):boolean
 /** Search and discovery must narrow the same mapped scope. */
 export function targetFilter(target: MappingTarget): Omit<ExternalSearch, "text"> {
   const id = target.containerId;
+  if (target.providerId.includes("/")) return { containerId: id };
   if (byProject(target)) return { projectId: id };
   if (target.kind === "space") return { spaceId: id };
   if (target.kind === "list") return { listId: id };
