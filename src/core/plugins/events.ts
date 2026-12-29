@@ -1,6 +1,7 @@
 import { z } from "zod/v4";
 import { STATUS_CATEGORIES, type Issue, type StatusCategory } from "../types.js";
 import { PLUGIN_LIMITS as limits } from "./limits.js";
+import { documentKeySchema } from "./ids.js";
 
 export const EVENT_CATALOG_VERSION = 1;
 export interface PluginEventRow {
@@ -76,7 +77,7 @@ export const eventCatalog = {
   "task.blockersResolved": entry(["blockers_resolved"], schema("task.blockersResolved")),
   "comment.added": entry(["comment_added"], schema("comment.added").extend({ commentId: id })),
   "document.updated": entry(["doc_updated"], schema("document.updated").extend({
-    documentKey: z.string().min(1).max(limits.documentKey).regex(/^[a-z0-9._-]+$/), revision: z.int().positive(),
+    documentKey: documentKeySchema, revision: z.int().positive(),
   })),
 };
 export type PublicEventName = keyof typeof eventCatalog;
