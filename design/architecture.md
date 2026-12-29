@@ -19,7 +19,7 @@
 | Autopilot runs | `src/core/run-store.ts`, `src/core/run-driver.ts`, `src/core/run-hook.ts` | A run over a scope, its stop rules, the headless driver and the interactive stop hooks — see [runs.md](runs.md) |
 | Execution telemetry | `src/core/telemetry/` | Execution attempts, provider budget samples and limit windows, automatic collection, timing, calibration and forecasts — see [execution-telemetry.md](execution-telemetry.md) |
 | Cloud sync client | `src/core/cloud/` | Connect, push and pull of operations, conflicts, leases, automatic sync, backups and the hub registry on the service — see [sync.md](sync.md) |
-| Sync service | `worker/` | The Cloudflare Worker and its D1 operation log (`worker/migrations/`); a separate npm package, not part of `staple-cli` — see [worker/README.md](https://github.com/vpetkovic/staple-tracker/blob/master/worker/README.md) |
+| Sync service | `worker/` | One service on Cloudflare Workers with D1 and R2 or on Node with SQLite and files or S3. Separate from `staple-cli` — see [worker/README.md](https://github.com/vpetkovic/staple-tracker/blob/master/worker/README.md) |
 | Machine configuration | `src/config/` | Home resolution, the bootstrap locator, `config.json`, home moves |
 | Installer | `src/install/` | `staple install`: versioned runtimes, the launcher, rollback, schema repair planning |
 | Setup | `src/onboarding/` | The setup service `staple init` and bare `staple` share |

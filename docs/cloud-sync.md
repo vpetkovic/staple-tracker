@@ -8,7 +8,8 @@ description: Share one workspace between machines through a sync service, with t
 Use cloud sync when the same repository's tickets need to be on more than one
 machine: your laptop and a build box, or two people's machines. Each machine keeps
 its own copy of the tickets and works offline as usual; syncing exchanges the changes
-through a sync service you run. Sync is optional and off until you turn it on.
+through a sync service. Run it yourself or choose an operator you trust.
+Sync is optional and off until you turn it on.
 A workspace that was never connected makes no network request at all.
 
 **What travels:** tickets, comments, documents, statuses and kinds, dependencies,
@@ -20,21 +21,25 @@ evidence and checkpoint revision snapshots.
 readings, autopilot runs, and file paths.
 
 > [!WARNING]
-> Synced data is not encrypted end to end. Whoever runs the sync service can read
-> it. Run it on an account you trust.
+> There is no end-to-end encryption. Whoever runs the sync service at that
+> address can read everything you sync. Check the address before connecting.
 
 ## Before you start
 
-Deploy the current sync Worker first, then upgrade all the clients that share the
-workspace. An upgraded client goes on syncing with an
-older Worker until you use a flow, then waits for the Worker to be updated. An
-older client stops syncing at the first change an upgraded computer sends, with
+Use a [self-hosted server](self-hosting.md) or a
+[Cloudflare Worker](../worker/README.md#deploying). Both use the same
+commands. The operator sets up a repository for your workspace UUID and
+gives you an HTTPS address at the root of a host. Staple drops URL paths.
+
+Upgrade the service first, then all clients that share the workspace.
+An upgraded client can sync with a compatible older service until a queued
+change needs a feature it lacks. An older client stops syncing at the first
+change an upgraded computer sends, with
 `schema_ahead`, or with `protocol_unsupported` (HTTP 426) when that change is a
 verdict or a flow. Upgrade it and sync again. Each computer still needs its own
 [local clone](configuration.md#local-clones-for-tracked-sources) to compare Git revisions.
 
-The first machine needs the service's address (the endpoint) and the repository's
-enrollment secret from whoever set the service up. Every machine after that joins by
+The first machine also needs the enrollment secret from the operator. Every machine after that joins by
 approval instead, with no secret ([step 6](#6-add-a-device)). Commit
 `.staple/repository.json` (the setup in [Install and first workspace](getting-started.md)
 does): it is how every clone recognises the same repository, and it holds no secret.
@@ -111,8 +116,10 @@ staple cloud backup create --label "before the big refactor"
 staple cloud backup ls
 ```
 
-Backups are point-in-time copies on the service, for disaster recovery. Disabling
-stops new backups and deletes none.
+These point-in-time copies live on the same service as the workspace.
+Disabling stops new backups and deletes none. For a lost server disk,
+the operator needs a [separate server backup](self-hosting.md#back-up-and-restore-the-server).
+For an offline copy of one workspace, see **Back up a workspace to a file**.
 
 **The three consents are separate and per device.** Connecting does not turn on
 automatic sync or backups, and turning either on for your laptop does not turn it
@@ -151,8 +158,8 @@ it is approved, and `staple cloud sync` fills it with the shared tickets.
 `.staple/repository.json`, so `join` needs no arguments. Working with another person
 has its own page: [Working with a teammate](working-with-a-teammate.md).
 
-This machine starts manual too: give its own consents with `cloud auto on` and
-`cloud backup enable` if you want them here.
+When you add another member, automatic sync stays on for all devices.
+Backups still need separate consent on this computer.
 
 A copy of your staple home (`~/.staple`) restored onto another machine is not a
 new device: sync refuses on it and `cloud status` says why. Join as above instead,

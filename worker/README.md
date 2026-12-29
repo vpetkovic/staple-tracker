@@ -1,28 +1,34 @@
-# staple-sync — the Cloudflare Worker and its D1 operation log
+# Staple sync service
 
-The server half of [cloud sync](../design/sync.md). It stores an ordered operation log per
-repository, assigns the total order every device replays, and arbitrates leases. It is
-trusted for exactly those two things and nothing else.
+One service assigns the order of operations for each repository and arbitrates
+leases. Both deployments speak the same [sync protocol](../design/sync.md).
+Whoever operates either service can read everything you sync.
 
-**This directory is deployed infrastructure, not shipped library code.** It is excluded
-from the published `staple-cli` package — see [Packaging](#packaging) — and it is a
-self-contained npm package with its own `package.json`, its own lockfile and its own
-test runner.
+- **Self-hosted.** Run the Node server with SQLite and local files or an
+  S3-compatible bucket. Start with the [operator guide](../docs/self-hosting.md)
+  for Docker Compose, TLS, provisioning, backup and restore.
+- **Cloudflare.** Run the Worker with D1 and R2. See [Deploying](#deploying)
+  for Wrangler configuration, migrations and provisioning on Cloudflare.
 
----
+This package is separate from the published `staple-cli` package.
+The service imports shared code from the repository root.
 
 ## Quick start
 
+For development, install both dependency sets from the repository root.
+
 ```bash
-cd worker
-npm install --legacy-peer-deps   # see "Why --legacy-peer-deps" below
-npm test                          # 309 tests, in the Workers runtime, no network
-npm run typecheck
-npm run lint:logs                 # no console.* outside src/log.ts
+npm ci
+npm ci --prefix worker
+npm run build:server --prefix worker
+npm run typecheck:worker
+npm run lint:logs --prefix worker
+npm test --prefix worker
 ```
 
-`npm test` needs no Cloudflare account, no credentials and no network. It runs inside
-`workerd` against Miniflare's D1, with the real `migrations/*.sql` applied.
+The tests use local Miniflare D1 and R2 on workerd and SQLite and temporary
+files on Node. They need no Cloudflare account. For the MinIO integration
+tests, use Docker and `bash worker/scripts/with-minio.sh npm run test:node --prefix worker`.
 
 ---
 
@@ -30,31 +36,35 @@ npm run lint:logs                 # no console.* outside src/log.ts
 
 ```
 worker/
-  migrations/          D1 migrations, numbered 0001+ (see "Migration numbering")
+  migrations/          shared SQL migrations, numbered 0001+ (see "Migration numbering")
   src/
-    index.ts           router; the order of its checks is the security design
+    index.ts           Cloudflare entry
+    node.ts            Node HTTP server and operator command entry
+    service.ts         shared router and security checks
+    adapters/          storage adapters for each deployment
+    operator/          repository, backup, restore and import commands
     http.ts            TLS, protocol negotiation, body size, rate limiting
     auth.ts            credential lookup by digest, token minting
     envelope.ts        envelope shape and scope validation
     push.ts            sequence reservation and idempotent insert
     pull.ts            cursor-paged read
     snapshot.ts        bootstrap; serves the fold at a pinned cutoff
-    blobs.ts           attachment bytes in R2: the blob routes, push offload, purge
+    blobs.ts           attachment routes, push offload and purge
     leases.ts          fenced, server-expired leases
     devices.ts         connect, list, revoke
     fleet.ts           a hub's computers: what each runs, and their one update policy
     backups.ts         backup, epoch-safe restore, purge
     vocabulary.ts      a repository holds a hub registry or a workspace, never both
     fold.ts            the fold's rule: how one operation changes the fold
-    fold-store.ts      the fold kept in D1, advanced in steps bounded by their work
+    fold-store.ts      the fold kept in SQL, advanced in steps bounded by their work
     fold-revisions.ts  placing a revision through indexes, not through its document
     fold-work.ts       what folding, paging and staging cost, estimated from sizes
-    catch-up.ts        the Cron Trigger: folds the repositories furthest behind
+    catch-up.ts        scheduled folding on both platforms
     cursor.ts          opaque cursors
     errors.ts          the error taxonomy
     limits.ts          everything /v1/capabilities advertises
-    log.ts             THE ONLY console.* in this Worker
-  test/                309 tests
+    log.ts             structured service logs
+  test/                workerd and Node projects
   scripts/lint-logs.mjs
   scripts/migrate-blobs.mjs   operator one-off: attachment bytes already in D1 -> R2
   scripts/blob-migration.js   its work, shared with test/blob-migration.test.ts
@@ -266,7 +276,12 @@ repository that was contaminated before the migration ran.
 
 ---
 
-### Attachment bytes live in R2, never in D1
+### Attachment storage
+
+Node stores the same keys in local files or S3. The following details
+describe the Cloudflare deployment and the migration of older D1 data.
+
+#### Attachment bytes live in R2, never in D1
 
 An attachment create used to carry its file, base64, inside the operation. `ops` keeps every
 operation and `fold_versions` keeps a full copy of every create, so each file was stored twice
@@ -584,7 +599,7 @@ re-measure both. Do not raise it because this table says 1,100 worked.
 
 ---
 
-## Local development
+## Local development on Cloudflare Workers
 
 ```bash
 npm run dev        # wrangler dev --local --persist-to ./.wrangler/state
@@ -606,7 +621,15 @@ id: Miniflare keys its SQLite file by that id, so local dev, the vitest integrat
 
 ---
 
-## Self-hosted server variables
+## Self-hosted Node deployment
+
+Follow the [self-hosting guide](../docs/self-hosting.md) for the full setup.
+`node dist/server.mjs` starts the service from this directory after the build.
+The Docker image wraps it as `staple-sync`. It applies migrations automatically.
+Use `repo create`, `repo ls`, `repo rotate` and `backup` while serving.
+Stop the server before `restore` or `import`.
+
+### Self-hosted server variables
 
 - `DATA_DIR` defaults to `./data`. Use a persistent local directory for the database,
   server lock and filesystem attachments. Network filesystems may not honor the OS
@@ -630,149 +653,15 @@ id: Miniflare keys its SQLite file by that id, so local dev, the vitest integrat
 
 ## Moving a Cloudflare deployment to your own server
 
-Move the whole database, including hub registries. Keep **at most one writable
-service**. Two copies can assign the same sequence to different changes, even
-when their counts match. Devices keep their IDs, credentials, cursors and queued
-work. Nobody needs to join again.
-
-Use a release with freeze support on both servers and move support on each
-device. Prepare the new HTTPS address, persistent local disk and a private
-working directory. Protect the export and objects like a backup. The examples
-use the database and bucket names from this directory and a built Node server
-with its migrations under `dist/`. In the image, `staple-sync` runs the same
-bundle. Mount the export and downloaded objects read-only and give the import
-and server the same data volume and storage settings.
-
-### Freeze and drain the old service
-
-1. Pause automatic deployments, operator jobs and client sync. Set
-   `READ_ONLY = "1"` beside `PLAN` in the Worker's variables and redeploy to
-   **all** traffic. Check the active version on every route and confirm that
-   `GET /v1/capabilities` returns `readOnly: true`. Keep the old service readable.
-2. **Wait at least 15 minutes after the last possible start of an old scheduled
-   invocation.** A cron run already folding the log can finish after deployment.
-   Also confirm that every older HTTP request has ended, then allow 30 seconds
-   for deferred work. A connected HTTP request has no fixed wall-clock limit.
-   Drain or disconnect old connections and verify completion in the deployment
-   and request logs. A timer alone cannot prove this. Do not export while an old
-   writer may still be active.
-3. If old rows still contain attachment bytes, finish the one-off blob migration
-   in [Deploying](#deploying) while clients stay frozen. It writes directly to
-   D1 and R2. Check its dry run again and stop all direct writers before copying.
-
-### Take one consistent copy
-
-These are **remote Cloudflare commands**. Use the private configuration in
-`worker/`, substitute the real database name and keep the output out of Git.
-Save both query results. Repeat the queries after copying and compare them
-with the import report. If anything changed, find the writer and repeat the
-freeze and copy into a fresh destination.
-
-```bash
-npx wrangler d1 execute staple-sync-dev --remote -c wrangler.local.toml --command \
-  'SELECT repo_id, epoch, last_seq, last_fencing_token FROM repos ORDER BY repo_id'
-npx wrangler d1 execute staple-sync-dev --remote -c wrangler.local.toml --command \
-  'SELECT (SELECT count(*) FROM repos) repositories, (SELECT count(*) FROM ops) operations, (SELECT count(*) FROM devices) devices, (SELECT count(*) FROM members) members, (SELECT count(*) FROM backups) backups, (SELECT count(*) FROM leases) leases'
-npx wrangler d1 export staple-sync-dev --remote -c wrangler.local.toml --output export.sql
-```
-
-Choose **one** of the following paths. Use a new, empty `DATA_DIR` owned by
-the service user. Stop the destination server before importing. If interrupted,
-keep the original export and retry in a new directory. The importer holds the
-server lock and publishes the database last. Uploads to a separate S3 bucket
-can survive an interrupted import.
-
-**Copy the files.** Configure an rclone S3 remote named `source` with the R2
-endpoint and read access to the bucket. Download into an empty directory.
-Keep the keys under `objects/repos/<repoId>/blobs/<sha256>`. Transfer that
-directory and the export privately to the server. Use the default filesystem
-store or set the S3 variables above for a dedicated destination bucket.
-
-```bash
-rclone copy source:staple-sync-blobs objects
-DATA_DIR=./data node dist/server.mjs import --d1 export.sql --r2 objects
-```
-
-**Reuse R2.** Set `BLOB_STORE=s3`, `S3_ENDPOINT` to the account's R2 S3
-endpoint, `S3_REGION=auto`, `S3_FORCE_PATH_STYLE=1` and `S3_BUCKET` to the
-existing bucket name. Supply the S3 key ID and secret privately. The running
-server needs permission to read, write, list and delete its objects.
-
-```bash
-DATA_DIR=./data node dist/server.mjs import --d1 export.sql
-```
-
-The importer checks the schema and migration history, applies newer shipped
-migrations and checks SQLite integrity. Compare the totals and every repository's
-ID, epoch, last sequence and fencing token. `copied` counts files verified by
-SHA-256, including unreferenced uploads. `referenced` counts distinct keys
-named in the log, fold and backups. When reusing R2, `checkedByHead` counts
-existence checks, one request at a time with a 30-second timeout per key.
-These checks cannot verify the bytes. Require `missing` to be zero. The importer
-reports up to ten missing keys and refuses to finish unless you explicitly
-accept missing files with `--allow-missing-blobs`. This flag cannot bypass a
-checksum failure.
-
-### Verify and switch one device at a time
-
-Start the new server behind the prepared TLS proxy with the same storage settings.
-
-```bash
-DATA_DIR=./data READ_ONLY=1 node dist/server.mjs
-```
-
-Confirm `readOnly: true` at both HTTPS capability endpoints. On each device,
-from each connected workspace, have a person preview the move. Replace the
-example address with the new HTTPS origin.
-
-```bash
-staple cloud move --to https://sync.example.org
-staple cloud move --to https://sync.example.org --yes
-```
-
-The preview reads public capabilities and exits with status 2. Check the
-address and who operates it **before** confirming. Confirmation sends the
-current credential to that operator. It keeps the existing choices for
-automatic sync, backups and registry publishing. It checks the repository,
-epoch and server position. If a device sees an older copy, stop and reconcile
-the source before proceeding. Never reset its cursor or discard its outbox.
-
-The connection is shared across local checkouts. If the workspace published
-its address, review and commit the change to `.staple/repository.json`.
-Check the other checkouts named in the preview for stale published addresses.
-For each connected hub registry on that device, also run the separate move.
-
-```bash
-staple cloud move --to https://sync.example.org --hub
-staple cloud move --to https://sync.example.org --hub --yes
-```
-
-After verification, remove `READ_ONLY` **only on the new server** and restart
-it. Confirm that its capabilities omit `readOnly`. Resume sync and run
-`staple cloud sync` on the moved devices. Check that queued changes arrive
-once, files open, leases work and registry publishing resumes. Keep the old
-service frozen and readable until every device has moved. Back up the new
-database and objects before retiring anything. The owner decides when to
-remove the old Worker, D1 database and any unused bucket. **Never delete a
-bucket the new service still uses.** With shared storage, a purge on the new
-service can also remove objects visible to the old one.
-
-### Going back
-
-Before opening the new server for writes, keep both frozen and repeat the
-preview and confirmation with the original address for each moved workspace
-and hub. Revert any published address, verify the connections, stop the new
-server and reopen only the original.
-
-Once the new server has accepted writes, the old copy may be stale. Freeze
-the new server too, drain it, preserve its database and objects, and repair or
-restore the latest consistent state before resuming. This importer has no
-reverse path into D1. Repointing devices to the old snapshot can lose changes
-or create conflicting histories.
+Follow [Move from Cloudflare](../docs/self-hosting.md#move-from-cloudflare)
+for the freeze, drain, export, import, device switch and recovery procedure.
+The destination must be empty. Never allow both services to accept writes.
 
 ---
 
 ## Deploying
+
+### Cloudflare Worker, D1 and R2
 
 Both stable and nightly releases run `deploy-worker` before `npm publish`.
 The [release setup](../RELEASING.md#sync-worker-release-gate) lists the
@@ -926,8 +815,10 @@ and database names do not.
 
 ### Provisioning a repository
 
-`design/sync.md` defines no provisioning route and no account model, so this Worker does
-not invent one. A repository and its first enrollment secret are created out of band:
+For Node, use [repo create](../docs/self-hosting.md#create-a-repository-and-connect).
+On Cloudflare, create the repository and its first enrollment secret out of band.
+Generate 32 random bytes for the secret and give it privately to the first user.
+Store only its SHA-256 digest in D1.
 
 ```sql
 -- enroll_sha256 is SHA-256 of the enrollment secret. Store only the hash.
@@ -950,8 +841,8 @@ Setting it explicitly is what makes a mistyped id at the first connect a refusal
 a claim. The column has a `CHECK`, so a typo such as `'Hub'` refuses the `INSERT` itself.
 
 The first device then calls `POST /v1/repos/{repoId}/connect` presenting the enrollment
-secret as its bearer, and receives a device token. Later devices may present either the
-enrollment secret or an existing device token. An unknown `repoId` fails closed with
+secret as its bearer, and receives a device token. For workspaces with members, later devices must join by approval.
+Hubs still accept the enrollment secret or an existing device token. An unknown `repoId` fails closed with
 `forbidden` and is **never** auto-created — an unknown id is far more likely to be a
 copied manifest than a new repository, and auto-creating turns that into a silently
 forked workspace.
@@ -967,7 +858,8 @@ device token. `src/members.ts` covers the routes and who may do what.
 
 ### Provisioning a HUB
 
-A hub is a repository. There is no hub table and no separate route. Provisioning one is
+On Node, follow [Hub registry](../docs/self-hosting.md#hub-registry).
+On Cloudflare, a hub uses the same repository table. Provisioning one is
 the `INSERT` above with the hub's id in place of a workspace's, and `vocabulary = 'hub'`:
 
 ```sql
@@ -1283,7 +1175,9 @@ guarantee — `REDACTED` for header names containing `auth`, `key`, `secret`, `t
 `jwt` or `cookie` — applies to Tail Worker events, not to anything you `console.log`
 yourself. So redaction here is by construction:
 
-1. `src/log.ts` is the only file that may call `console.*`. Its `LogFields` type is a
+1. Only `src/log.ts` writes service logs. The Node operator command has a single
+   exception for `printSecret` in `src/operator/repos.ts`. It prints a new enrollment
+   secret once to standard output. The logger's `LogFields` type is a
    closed record of primitives — no spread, no rest parameter, no `unknown` — so a
    credential cannot be logged because there is no parameter it would fit in.
 2. Credentials are accepted **only** from the `Authorization` header, never from a URL

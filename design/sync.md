@@ -3,12 +3,14 @@
 Optional, repository-scoped synchronization so two machines share one Staple
 workspace and coordinate agent claims. Local SQLite stays the working database:
 every read and every write a command performs still goes to `.staple/staple.db`,
-and sync moves *operations* between that file and a sync service (a Cloudflare
-Worker backed by D1, under `worker/`) out of band. Nothing on this page changes
+and sync moves *operations* between that file and a sync service out of band.
+The same code in `worker/` runs as a Cloudflare Worker with D1 and R2 or as
+a [self-hosted Node server](../docs/self-hosting.md) with SQLite and local
+files or S3. The shared protocol and fold rules below apply to both. Nothing on this page changes
 what a command does when it is not asked to sync.
 
 This page describes the shipped behaviour: the journal seam, the operation
-envelope, identity, the Worker, connect, manual and automatic sync, conflicts,
+envelope, identity, the service, connect, manual and automatic sync, conflicts,
 leases, backup and restore, and the hub registry. Most rules name the test that
 pins them.
 
@@ -39,27 +41,29 @@ pins them.
 - **Recovery.** `staple cloud backup create` and `staple cloud restore` put the
   repository back to a point in time; every device follows. `staple cloud disconnect`
   is local; `staple cloud purge` destroys the remote copy and is separately named.
-- **Not encrypted end to end.** Payloads are plaintext in D1; whoever holds the
-  Cloudflare account can read them ([Trust boundaries](#trust-boundaries)).
+- **Not encrypted end to end.** Whoever operates either service can read
+  everything you sync ([Trust boundaries](#trust-boundaries)).
 
 ## The support boundary
 
 What this page promises holds for a fleet inside these three lines, and is not promised
 outside them:
 
-- **Releases deploy and verify the Sync Worker before `npm publish`** (`worker/README.md`).
-  The Worker keeps `PROTOCOL_MIN = 1` and D1 migrations additive. Workspace sync
-  can negotiate below `CLIENT_PROTOCOL` (currently 7) when the Worker folds changes
+- **Upgrade the service first.** The release workflow verifies the configured
+  Cloudflare deployment and publishes the Node image. Operators of other
+  deployments must upgrade their own service before clients use new features.
+  Both use the same additive migrations and keep `PROTOCOL_MIN = 1`. Workspace sync
+  can negotiate below `CLIENT_PROTOCOL` (currently 7) when the service folds changes
   compatibly and every pending operation fits. See [Protocol evolution](#protocol-evolution).
 - **Every device runs a build that understands workspace schema 40.** The rules on this page
   that name an older build describe what the current build does when it meets data one
   wrote, and are kept and tested as they stand; nothing further is promised for a fleet that
   still runs one.
 - **A backup whose entities carry no place in the log is not guaranteed to restore
-  identically.** It restores, but a Worker that did not record each entity's place in the log
+  identically.** It restores, but a service that did not record each entity's place in the log
   (`claimSeq`) nor its create's time and actor could not put them in the backup, so what a
   restore of it stages can differ from what the devices that followed the old log held, in
-  the order of claims and vocabulary entries above all. A backup captured by a Worker that
+  the order of claims and vocabulary entries above all. A backup captured by a service that
   records them restores as this page describes.
 
 Inside those lines, every synchronized value a device holds is a function of the log, and of
@@ -1424,7 +1428,7 @@ envelope time and attributed to its actor, when that create is a genuine device 
 Every device converges on those, the one that wrote it included: that build's store dated
 the row, then journaled the operation with a second reading of the clock a millisecond
 later, and the applier catch-up re-dates the
-writer's row once. A restore is not a genuine create. A backup captured by a Worker that
+writer's row once. A restore is not a genuine create. A backup captured by a service that
 did not record create time or actor keeps neither, so restoring it — by either Worker — stages
 every entity as a `create` by `restore:<id>` at the moment it ran; the fold emits no
 `createdAt` or `createdBy` for such a create, and a device that already holds the row
@@ -2665,7 +2669,7 @@ What a surface may do at each stage:
   ls` on a disconnected one, and that is a tested assertion, not an intention.
 - **After automatic** — bounded triggers only: startup, post-write and
   long-running session. Coalesced, jittered backoff, cancellable, bounded
-  timeout. **A tracker command never blocks indefinitely on Cloudflare**; sync
+  timeout. **A tracker command never blocks indefinitely on the sync service**; sync
   failure degrades to manual and reports, it does not hang `staple checkout`.
 
   **There is deliberately no pre-checkout trigger.** It is refused, and the
@@ -2905,12 +2909,14 @@ nothing else. Content it returns is schema-validated on arrival like any other
 input, and a client never executes, resolves or path-joins anything it received.
 
 **The server is not trusted for confidentiality against its own operator.**
-Operation payloads are stored in plaintext in D1. Issue titles,
-descriptions, comment bodies and document revisions are readable by whoever holds
-the Cloudflare account. There is no client-side encryption, and pretending
-otherwise would be the worst thing this page could do. **If you would not paste an
-issue body into a hosted database, do not connect that repository.** End-to-end
-encryption is a named limit below, not a silent omission.
+Both deployments store operation payloads in plaintext. Whoever runs the
+sync service at that address can read everything you sync, including issue
+titles, descriptions, comments, documents and attachments. On Cloudflare,
+that includes people with access to D1 and R2. On Node, protect the
+TLS proxy, local data directory, any S3 bucket and every backup. Trust
+forwarded headers only from a proxy that replaces them and prevents direct
+access to the backend. **If you cannot trust the operator with the content,
+do not connect that repository.**
 
 **Credentials are repository-scoped bearer tokens.** Possession is membership, so
 compromise is bounded to one repository — a token for one repository is rejected
@@ -3505,10 +3511,13 @@ them either.
 
 Honest gaps, so nobody discovers them the hard way.
 
-- **No end-to-end encryption.** Payloads are plaintext in D1. The account
-  operator can read every issue body. Stated in
+- **No end-to-end encryption.** The Cloudflare or self-hosted operator
+  can read every issue body and attachment. Stated in
   [Trust boundaries](#trust-boundaries) and repeated here because it is the single
   most important thing to know before connecting.
+- **One Node process per local data directory.** SQLite locking requires a
+  local filesystem. A large push can briefly block the event loop. Cloudflare
+  instead enforces platform limits on Worker invocations, D1 and R2.
 - **The hub does not synchronize by itself.** Cross-workspace `blocks` edges and the
   identifier-prefix registry are machine-local until a person publishes them with
   `staple hub registry publish` and another machine adopts them with

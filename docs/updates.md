@@ -53,11 +53,11 @@ If you sync workspaces, **Install when idle** waits until your sync service
 supports the release's required features and protocol. Staple remembers the
 last capabilities it saw during normal sync and uses them for every workspace
 on that service. Reviewing an update makes no request to the service. After
-your operator upgrades a self-hosted Worker, choose **Sync now** to refresh
+your operator upgrades the sync service, choose **Sync now** to refresh
 what this computer knows.
 
-You can keep syncing with an older Worker while it understands all your
-queued changes. If a change needs a newer Worker, Staple keeps the queue
+You can keep syncing with an older service while it understands all your
+queued changes. If a change needs a newer service, Staple keeps the queue
 on this computer until the operator deploys it. If the service requires a
 newer client, upgrade Staple on this computer.
 
