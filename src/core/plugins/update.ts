@@ -76,7 +76,7 @@ export async function updatePlugin(id: string, options: { home?: string; to?: st
   const { home, to } = options;
   const paths = pluginPaths(home);
   const before = inspectPlugin(id, home);
-  if ("problem" in before) throw new StapleError("validation", before.problem);
+  if ("problem" in before) throw new StapleError(before.incompatible ? "protocol_unsupported" : "validation", before.problem);
   recoverInterrupted(paths, id);
   const source = before.active.source;
   const input = source.kind === "github" ? "github:" + source.owner + "/" + source.repo + "@" + (to ?? source.ref)

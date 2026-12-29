@@ -77,7 +77,7 @@ export function launchPlugin(id: string, digest: string, init: Omit<RpcParams<"i
   environment: ReturnType<typeof pluginEnvironment>, options: ProcessOptions, onCrash: () => void) {
   const plugin = inspectPlugin(id, options.home);
   const prefix = "Plugin " + id + ": ";
-  if ("problem" in plugin) throw new StapleError("validation", prefix + plugin.problem);
+  if ("problem" in plugin) throw new StapleError(plugin.incompatible ? "protocol_unsupported" : "validation", prefix + plugin.problem);
   if (plugin.active.digest !== digest)
     throw new StapleError("forbidden", prefix + "content changed. Review staple plugins enable " + id + ".");
   return start(plugin, init, environment, options, onCrash);

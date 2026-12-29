@@ -198,7 +198,7 @@ export async function changeActivation(id: string, options: ChangeOptions) {
     throw new StapleError("validation", "Review changes to configuration and grants separately.");
   const t = target(id, store, home);
   const plugin = inspectPlugin(id, home);
-  if ("problem" in plugin) throw new StapleError("validation", plugin.problem);
+  if ("problem" in plugin) throw new StapleError(plugin.incompatible ? "protocol_unsupported" : "validation", plugin.problem);
   checkScope(plugin, t);
   const compatibility = checkCompatibility(plugin.manifest, { platform: process.platform, nodeVersion: process.versions.node });
   if (!compatibility.compatible) throw new StapleError("protocol_unsupported", compatibility.reasons.join(" "));
