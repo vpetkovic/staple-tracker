@@ -189,6 +189,7 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
   "the vocabulary and who holds it: a status a voided ticket is in is still held": verbs("statuses ls|add|rename|recategorize|reorder|rm", "kinds ls|add|rename|reorder|rm"),
   "this machine, its settings, its list of workspaces and its services": [
     ...["acp", "acp usage", "guide", "init", "integrations", "integrations mapping", "open", "ui", "add", "discover", "budget"],
+    ...verbs("plugins add|list|info|enable|disable|grants|configure|remove|run"),
     ...verbs("config show|get|set|home", "settings ls|get|set", "labs ls|on|off|reset", "skill status|install|update", "install status"),
     ...verbs("update status|check|history|rollback|prune|skip|snooze|cancel", "update fleet status", "update fleet policy set"),
     ...verbs("hub unregister|prune|unlink", "hub registry status|id|identity|connect|publish|adopt|backup|restore|ignore|unignore|locate|disconnect"),
@@ -218,6 +219,7 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
   "labs.ts": { commands: ["labs"] },
   "milestone.ts": { commands: ["milestone"] },
   "plan.ts": { commands: ["plan", "idea", "horizon"] },
+  "plugins.ts": { commands: ["plugins"], not: ["declined", "unchanged", "installed", "removed"] },
   "queue.ts": { commands: ["queue"] },
   "run.ts": { commands: ["run"], not: ["take", "wait"] },
   "run-hook.ts": { commands: ["run hook"] },
@@ -227,7 +229,7 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
 };
 /** Command modules with no verb of their own, and what they compare that looks like one. */
 const VERBLESS: Record<string, readonly string[]> = Object.fromEntries(
-  ["attempts", "branch", "calibrate", "catchup", "checkpoint", "compare", "doctor", "exit-codes", "flow-records", "forecast", "guide", "open", "retract-actor", "timing", "discover"].map((name) => [`${name}.ts`, []]),
+  ["attempts", "branch", "calibrate", "catchup", "checkpoint", "compare", "doctor", "exit-codes", "flow-records", "forecast", "guide", "open", "plugins-run", "retract-actor", "timing", "discover"].map((name) => [`${name}.ts`, []]),
 );
 Object.assign(VERBLESS, { "add.ts": ["adopt", "blocked", "create", "migrate", "open", "resume"], "bare.ts": ["blocked", "create"], "init.ts": ["blocked"], "run-drive.ts": ["attached", "stop", "take", "wait"] });
 
@@ -304,6 +306,7 @@ const TOOLS_ELSEWHERE: Record<string, readonly string[]> = {
   ],
   "a void's preview, an undone scaffold's or a taken back actor's, which names what it would take": ["void_issue", "unscaffold_idea", "retract_actor"],
   "the vocabulary and the settings": ["list_statuses", "list_kinds", "list_settings", "get_setting"],
+  "plugin metadata, local consent and explicit invocations": ["list_plugins", "get_plugin", "plugin_doctor", "disable_plugin", "run_plugin_read_command", "run_plugin_write_command"],
   "this machine, its accounts and services": ["integration_read", "check_guide", "cloud_status", "get_budget", "list_budget_samples", "list_acp_usage"],
   "what two devices disagree on, a void among it, which a person must see to settle": ["conflict_list"],
   "a comparison with another revision of a source": ["source_change"],

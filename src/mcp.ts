@@ -81,6 +81,7 @@ import {
   withAttemptResult,
 } from "./mcp-attempts.js";
 import { listConflicts, resolveConflict } from "./core/cloud/conflicts.js";
+import { registerPluginTools } from "./mcp-plugins.js";
 import { registerFlowTools } from "./mcp-flows.js";
 import { LAB_KEY_PREFIX, flagStates, labFlag } from "./core/labs-registry.js";
 import { personOnlyRefusal } from "./core/settings-registry.js";
@@ -326,7 +327,7 @@ const autoSync = new SurfaceAutoSync({
 // `start_run` is not here: a goal run gates its milestone at start, a write that replicates.
 // Following and unfollowing write a conversation's selection in hub.db, never the workspace; so does
 // marking it read.
-const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sample", "stop_run", "pause_run", "resume_run", "follow_items", "unfollow_items", "mark_thread_read"]);
+const MACHINE_LOCAL_WRITES = new Set(["disable_plugin", "configure_integration","record_budget_sample", "stop_run", "pause_run", "resume_run", "follow_items", "unfollow_items", "mark_thread_read"]);
 {
   type ToolConfig = {
     description?: string;
@@ -6771,6 +6772,8 @@ registerTelemetryReadTools(server, { run, storeFor, wsSchema, refSchema });
 registerThreadSnapshotTools(server, { storeFor, wsSchema, fail, destinationsShape: openDestinationsShape });
 registerPlanViewActions(server, { storeFor, wsSchema, refSchema, run, runTracked });
 registerFlowTools(server, { storeFor, requireActor, run, wsSchema, actorSchema });
+
+registerPluginTools(server, { storeFor, requireActor, runAsync, wsSchema, actorSchema });
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

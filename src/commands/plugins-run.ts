@@ -1,7 +1,7 @@
 import { readInputFile } from "../core/input-file.js";
 import { PLUGIN_LIMITS } from "../core/plugins/limits.js";
 import { parsePluginJson } from "../core/plugins/manifest.js";
-import { runPluginCommand } from "../core/plugins/operations.js";
+import { escapePluginControls, runPluginCommand } from "../core/plugins/operations.js";
 import { PluginPool } from "../core/plugins/pool.js";
 import { StapleError } from "../core/types.js";
 import { resolveWorkspace } from "../core/workspace.js";
@@ -20,8 +20,7 @@ function readInput(arg?: string, file?: string) {
 // JSON already escapes C0 characters. Escape the remaining controls and line
 // separators too, including in keys, while keeping the JSON round-trippable.
 function printable(value: unknown) {
-  return JSON.stringify(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c =>
-    c.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
+  return escapePluginControls(JSON.stringify(value));
 }
 
 export async function runPluginAction(positionals: string[], values: {

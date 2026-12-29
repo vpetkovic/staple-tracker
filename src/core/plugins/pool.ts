@@ -13,6 +13,7 @@ type Work = Exclude<PluginMethod, "initialize" | "shutdown">;
 export interface PluginSession {
   id: string;
   digest: string;
+  consent?: string;
   scope: { type: "machine" } | { type: "workspace"; key: string; slug: string; prefix: string };
   config?: Initialize["config"];
   grants?: Initialize["grants"];
@@ -45,6 +46,12 @@ export class PluginPool {
     if (slot.child) void slot.child.stop(force);
   }
 
+  revoke(id: string, workspaceKey?: string) {
+    const key = JSON.stringify([id, workspaceKey ?? null]);
+    const slot = this.slots.get(key);
+    if (slot) this.retire(key, slot, true);
+  }
+
   async dispose() {
     this.disposed = true;
     for (const [key, slot] of this.slots) this.retire(key, slot);
@@ -71,7 +78,7 @@ export class PluginPool {
     const names = [...new Set(session.envNames)].sort();
     const environment = pluginEnvironment(id, names);
     const fingerprint = createHash("sha256").update(JSON.stringify([
-      digest, scope, Object.entries(config).sort(([a], [b]) => a.localeCompare(b)), [...grants].sort(), names, environment.secrets,
+      digest, session.consent, scope, Object.entries(config).sort(([a], [b]) => a.localeCompare(b)), [...grants].sort(), names, environment.secrets,
     ])).digest("hex");
     const existing = this.slots.get(key);
     if (existing && existing.fingerprint !== fingerprint) this.retire(key, existing, true);

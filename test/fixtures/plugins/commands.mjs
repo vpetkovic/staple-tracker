@@ -17,7 +17,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   } });
   else if (params.name === "wait") continue;
   else if (params.name === "error") send({ id, error: {
-    code: -32000, message: "No\naccess.\u001b[2J", data: { code: "forbidden" },
+    code: -32000, message: "No\naccess.\u001b[2J\u2028Retry later.", data: { code: "forbidden" },
   } });
   else if (params.name === "large") send({ id, result: { output: "x".repeat(300000) } });
   else if (params.name === "credential") send({ id, result: { output: [{ [process.env.DEMO_KEY]: true }] } });

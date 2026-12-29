@@ -180,8 +180,12 @@ export function inspectPlugin(id: string, home?: string, mode: Inspection = "ver
   return { id, problem: "Cannot read this plugin. Check its installed record and artifact." + recover };
 }
 
-export function listPlugins(home?: string, mode: Inspection = "manifest"): PluginInfo[] {
+export function listPluginIds(home?: string): string[] {
   const paths = pluginPaths(home);
   if (!pluginDirectory(paths, paths.installed)) return [];
-  return readdirSync(paths.installed).filter(f => f.endsWith(".json")).sort().map(f => inspectPlugin(f.slice(0, -5), home, mode));
+  return readdirSync(paths.installed).filter(f => f.endsWith(".json")).sort().map(f => f.slice(0, -5));
+}
+
+export function listPlugins(home?: string, mode: Inspection = "manifest"): PluginInfo[] {
+  return listPluginIds(home).map(id => inspectPlugin(id, home, mode));
 }
