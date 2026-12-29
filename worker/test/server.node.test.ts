@@ -212,6 +212,19 @@ it("cleans an interrupted upload and drains an active one on SIGTERM", async () 
   for (const line of service.stdout().trim().split("\n")) expect(JSON.parse(line)).toHaveProperty("event");
 }, 15_000);
 
+// The shared suite calls the core directly. Only a socket shows what a request without a body becomes.
+it("answers a purge sent without a body as the Worker does, with the upgrade advice", async () => {
+  const service = await start();
+  provision(service.dir);
+  const req = request(service.origin + "/v1/repos/" + repo, { method: "DELETE", headers: auth, agent: false });
+  req.end();
+  const [response] = await once(req, "response");
+  let body = "";
+  for await (const chunk of response) body += chunk;
+  expect(response.statusCode).toBe(400);
+  expect(JSON.parse(body)).toMatchObject({ code: "validation", confirmation: "missing" });
+});
+
 it("round trips 32 MiB with backpressure and closes file descriptors for HEAD and aborted GET", async () => {
   // Measure live buffers at two points where a stalled peer could force the entire
   // object into memory. The instrumentation lives only in this child process.
