@@ -15,7 +15,7 @@ import { workspaceKey } from "../src/core/plugins/workspace-key.js";
 
 let home: string;
 const id = "demo.tools";
-const key = "slug-demo";
+const key = "slug-demo-0123456789ab";
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), "state-")); });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
@@ -24,7 +24,8 @@ it("adopts slug activation, state and cursors by rename only after a stored iden
   migrateWorkspace(db);
   try {
     const store = new WorkspaceStore(db, "demo", "DEMO");
-    expect(workspaceKey(store, home)).toBe(key);
+    const key = workspaceKey(store, home);
+    expect(key).toMatch(/^slug-demo-[0-9a-f]{12}$/);
     expect(readStoredRepositoryId(db)).toBeNull();
     expect(existsSync(pluginPaths(home).root)).toBe(false);
     const paths = pluginPaths(home);
@@ -35,10 +36,11 @@ it("adopts slug activation, state and cursors by rename only after a stored iden
     }
     const repo = randomUUID();
     writeStoredRepositoryId(db, repo);
-    for (let i = 0; i < 2; i++) expect(workspaceKey(store, home)).toBe("repo-" + repo);
+    const adopted = "repo-" + repo + key.slice(-13);
+    for (let i = 0; i < 2; i++) expect(workspaceKey(store, home)).toBe(adopted);
     for (const root of roots) {
       expect(existsSync(join(root, key))).toBe(false);
-      expect(readFileSync(join(root, "repo-" + repo, "sample"), "utf8")).toBe("local");
+      expect(readFileSync(join(root, adopted, "sample"), "utf8")).toBe("local");
     }
     writeStoredRepositoryId(db, "../../elsewhere");
     expect(() => workspaceKey(store, home)).toThrow();
@@ -93,8 +95,8 @@ it("recovers a killed state writer and preserves every concurrent process increm
     'import { readPluginState, putPluginState } from "./src/core/plugins/state.ts";',
     'const home = process.argv[1];',
     'for (let i = 0; i < 10;) {',
-    'const { revision, value } = readPluginState("demo.tools", "slug-demo", home);',
-    'try { await putPluginState("demo.tools", "slug-demo", revision, (value ?? 0) + 1, home, () => ' +
+    'const { revision, value } = readPluginState("demo.tools", "slug-demo-0123456789ab", home);',
+    'try { await putPluginState("demo.tools", "slug-demo-0123456789ab", revision, (value ?? 0) + 1, home, () => ' +
       (kill ? 'process.kill(process.pid, "SIGKILL")' : 'true') + '); i++; }',
     'catch (e) { if (e.code !== "revision_conflict") throw e; }',
     '}',

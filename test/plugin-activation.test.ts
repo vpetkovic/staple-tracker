@@ -9,6 +9,7 @@ import { WorkspaceStore } from "../src/core/store.js";
 import { activationStatus, changeActivation, disablePlugin } from "../src/core/plugins/activation.js";
 import { installPlugin, withInventoryLock } from "../src/core/plugins/install.js";
 import { pluginPaths } from "../src/core/plugins/paths.js";
+import { workspaceKey } from "../src/core/plugins/workspace-key.js";
 import { PluginPool } from "../src/core/plugins/pool.js";
 import { machineSession, workspaceSession } from "../src/core/plugins/session.js";
 
@@ -25,7 +26,7 @@ beforeEach(async () => {
   const db = openDb(":memory:");
   migrateWorkspace(db);
   store = new WorkspaceStore(db, "demo", "DEMO");
-  file = join(pluginPaths(home).workspaces, "slug-demo", id + ".json");
+  file = join(pluginPaths(home).workspaces, workspaceKey(store, home), id + ".json");
   pool = new PluginPool({ home });
   const manifest = { ...base,
     config: [{ key: "credential", type: "envVar", label: "Variable" }],
