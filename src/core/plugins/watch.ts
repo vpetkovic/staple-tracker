@@ -39,16 +39,23 @@ function validate(store: WorkspaceStore, sub: Subscription, cursor: Cursor) {
     sub.subscription + " --ws " + store.slug + ".");
 }
 
+// Lock files can outlive their writers. Never print a path or a control
+// sequence from one in place of a hostname.
+function hostName(host: string) {
+  return /^[\p{L}\p{N}_.-]{1,255}$/u.test(host) ? host : "unknown";
+}
+
 export function subscriptionStatus(store: WorkspaceStore) {
   const head = cursorAt(store);
   return subscriptions(store, workspaceKey(store)).map(sub => {
     const saved = sub.file.read();
     const cursor = saved ?? head;
     const reason = mismatch(store, cursor);
+    const lock = sub.file.inspectLock();
     const state = reason ? "mismatch" : !sub.consent ? sub.state : !sub.events.length ? "not approved" : !saved ? "new" :
       cursor.paused ? "paused" : cursor.nextAttempt > Date.now() ? "waiting" : "ready";
     return { subscription: sub.subscription, position: cursor.seq, after: cursor.after, state, reason,
-      unapproved: sub.unapproved, command: sub.command,
+      unapproved: sub.unapproved, command: sub.command, lock: lock && { ...lock, host: hostName(lock.host) },
       lag: Math.max(0, head.seq - cursor.seq) + (cursor.after ? 1 : 0), failures: cursor.failures, nextAttempt: cursor.nextAttempt || null };
   });
 }
@@ -86,12 +93,14 @@ export function changeSubscription(store: WorkspaceStore, subscription: string, 
 }
 
 export interface WatchNotice {
-  type: "unapproved" | "started" | "stopped" | "active" | "inactive" | "replay" | "delivered" | "failed" | "paused";
+  type: "held" | "unapproved" | "started" | "stopped" | "active" | "inactive" | "replay" | "delivered" | "failed" | "paused";
   subscription?: string;
   seq?: number;
   event?: string;
   unapproved?: string[];
   command?: string;
+  pid?: number;
+  host?: string;
   identifier?: string;
   failures?: number;
   nextAttempt?: number;
@@ -106,7 +115,8 @@ interface WatchOptions {
 }
 
 const interval = 500;
-type Active = Subscription & { version?: number; saved?: Cursor };
+type Holder = { pid: number; host: string };
+type Active = Subscription & { version?: number; saved?: Cursor; holder?: Holder };
 
 /** No iterator or transaction lives across a plugin call. Each subscription
  * drains independently, retaining just one invocation until its reply. */
@@ -116,7 +126,7 @@ export async function watchPlugins(store: WorkspaceStore, options: WatchOptions)
   pluginDirectory(paths, paths.locks, true);
   const lock = acquireFileLock(join(paths.locks, "watch-" + key + ".lock"));
   if ("heldBy" in lock) throw new StapleError("conflict", "A watcher already owns " + store.slug + " (PID " + lock.heldBy.pid +
-    " on " + lock.heldBy.host + "). Stop it before starting another.");
+    " on " + hostName(lock.heldBy.host) + "). Stop it before starting another.");
   const pool = new PluginPool();
   const active = new Map<string, Active>();
   const pending = new Map<string, Promise<void>>();
@@ -138,10 +148,22 @@ export async function watchPlugins(store: WorkspaceStore, options: WatchOptions)
   };
   let inventory: string | undefined;
   let warned = new Map<string, string>();
+  function held(sub: Active, owner: Holder) {
+    if (sub.holder?.pid === owner.pid && sub.holder.host === owner.host) return;
+    sub.holder = owner;
+    report({ type: "held", subscription: sub.subscription, pid: owner.pid, host: hostName(owner.host) });
+  }
+
   function refresh() {
     for (const sub of active.values()) {
       // A separate CLI can retry, skip or reset while this watcher is idle.
       if (pending.has(sub.subscription)) continue;
+      const owner = sub.file.inspectLock();
+      if (owner && !owner.stale) held(sub, owner);
+      else if (sub.holder || owner?.stale) {
+        sub.holder = undefined;
+        sub.version = undefined;
+      }
       const saved = sub.file.read();
       if (JSON.stringify(sub.saved) !== JSON.stringify(saved)) sub.version = undefined;
       sub.saved = saved;
@@ -204,7 +226,8 @@ export async function watchPlugins(store: WorkspaceStore, options: WatchOptions)
     if (sub.saved && (sub.saved.paused || sub.saved.nextAttempt > Date.now())) return;
     if (pool.retryAt(sub.id, key) > Date.now()) return;
     const guard = sub.file.lock();
-    if ("heldBy" in guard) return;
+    if ("heldBy" in guard) return held(sub, guard.heldBy);
+    sub.holder = undefined;
     let handedOff = false;
     try {
       const saved = sub.file.read();

@@ -960,6 +960,11 @@ Choose one of the first two commands. The first watches every enabled
 subscription. The second limits delivery to one plugin and prints one JSON
 object per line. Both report identifiers and delivery progress without ticket
 titles or bodies. A second watcher reports the process and host to stop.
+If another process holds a subscription lock, the watcher reports its PID
+and host once. Other subscriptions continue. The watcher takes over when
+the holder exits or releases the lock. `subscriptions` distinguishes held
+and stale locks. Its JSON includes `lock.pid`, `lock.host` and `lock.stale`
+when a lock exists.
 
 A new subscription starts at the end of the log when the watcher first sees
 it enabled. If a plugin adds a subscription or an event name, the watcher

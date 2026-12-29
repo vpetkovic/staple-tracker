@@ -1,7 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cursorFile } from "../src/core/plugins/cursor.js";
@@ -356,4 +356,49 @@ it("names the enable command once for a declared subscription with no activation
   await wait(() => expect(output).toContain("Active demo.other/other"));
   expect(output.split(command)).toHaveLength(2);
   expect(log()).toBe("");
+}, 10000);
+
+it("reports held and stale subscription locks, keeps watching siblings and takes over after owner exit", async () => {
+  await install(["notify", "other"]);
+  await start();
+  await stop();
+  const owner = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  const path = join(pluginPaths().locks, "cursor-" + workspaceKey(workspace.store) + "." + id + ".notify.lock");
+  const holder = { pid: owner.pid, host: hostname() };
+  writeFileSync(path, JSON.stringify(holder));
+  try {
+    expect(status()[0].lock).toEqual({ ...holder, stale: false });
+    expect(cli("subscriptions").stdout).toContain("held by PID " + owner.pid + " on " + hostname());
+    await start();
+    const issue = workspace.store.createIssue({ title: "Held" });
+    await wait(() => expect(log()).toContain("other task.created " + issue.identifier));
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    expect(log()).not.toContain("notify task.created");
+    expect(output.split("held by PID " + owner.pid + " on " + hostname())).toHaveLength(2);
+    expect(output).not.toContain(home);
+    const exit = once(owner, "exit");
+    owner.kill();
+    await exit;
+    await wait(() => expect(log()).toContain("notify task.created " + issue.identifier));
+    await stop();
+    writeFileSync(path, JSON.stringify(holder));
+    expect(status()[0].lock).toEqual({ ...holder, stale: true });
+    expect(cli("subscriptions").stdout).toContain("stale lock");
+    expect(existsSync(path)).toBe(true);
+  } finally { if (!owner.killed) owner.kill(); }
+}, 15000);
+
+it("reports a new lock once on an idle subscription in JSON without leaking its path", async () => {
+  await install(["notify"]);
+  await start("--json");
+  const file = cursorFile(workspaceKey(workspace.store), id, "notify");
+  const owner = file.lock();
+  if (!("release" in owner)) throw Error("Cursor busy");
+  try {
+    await wait(() => expect(output).toContain('"held"'));
+    await new Promise(resolve => setTimeout(resolve, 1150));
+    const held = output.trim().split("\n").map(line => JSON.parse(line)).filter(n => n.type === "held");
+    expect(held).toMatchObject([{ subscription: id + "/notify", pid: process.pid, host: hostname() }]);
+    expect(output).not.toContain(home);
+  } finally { owner.release(); }
 }, 10000);

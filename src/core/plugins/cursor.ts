@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { z } from "zod/v4";
 import { writeFileAtomic } from "../../config/atomic.js";
 import { stmt } from "../db.js";
-import { acquireFileLock } from "../file-lock.js";
+import { acquireFileLock, inspectFileLock } from "../file-lock.js";
 import { journalFor } from "../journal.js";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError } from "../types.js";
@@ -33,11 +33,16 @@ export function cursorFile(key: string, id: string, name: string) {
   const paths = pluginPaths();
   const dir = join(paths.cursors, key, id);
   const path = join(dir, name + ".json");
+  const lockPath = join(paths.locks, "cursor-" + key + "." + id + "." + name + ".lock");
   return {
     path,
     lock() {
       pluginDirectory(paths, paths.locks, true);
-      return acquireFileLock(join(paths.locks, "cursor-" + key + "." + id + "." + name + ".lock"));
+      return acquireFileLock(lockPath);
+    },
+    inspectLock() {
+      if (pluginDirectory(paths, paths.locks) && lstatSync(lockPath, { throwIfNoEntry: false })?.isFile())
+        return inspectFileLock(lockPath);
     },
     read(): Cursor | undefined {
       const stat = pluginDirectory(paths, dir) && lstatSync(path, { throwIfNoEntry: false });
