@@ -102,3 +102,5 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
     throw new StapleError("unavailable", "Cannot access plugin files. Check the source and permissions in your Staple home.");
   }
 }
+
+export { PluginPool } from "../core/plugins/pool.js";
