@@ -477,6 +477,15 @@ export interface ForkResult {
   readonly manifestPath: string;
 }
 
+/** Drop positions and permissions that only made sense in the old log. Called inside a transaction. */
+export function clearRepositoryLog(db: DatabaseSync): void {
+  // A reader was authorized for the original membership only. Never seed its feed into the fork.
+  db.exec("DELETE FROM meta WHERE key GLOB 'setting:incoming.*' OR key GLOB 'local:incoming.*'");
+  for (const table of ["sync_state", "sync_outbox", "sync_applied", "sync_leases", "sync_devices"]) {
+    db.exec(`DELETE FROM ${table}`);
+  }
+}
+
 /**
  * Mint a new identity for this workspace — the operation behind
  * `staple cloud fork-id`.
@@ -524,11 +533,7 @@ export function forkRepositoryId(db: DatabaseSync, workspaceDir: string): ForkRe
   // One transaction with the manifest written last: a refused or failed row changes neither, and
   // a manifest that cannot be written rolls the rows back.
   tx(db, () => {
-    // A reader was authorized for the original membership only. Never seed its feed into the fork.
-    db.exec("DELETE FROM meta WHERE key GLOB 'setting:incoming.*' OR key GLOB 'local:incoming.*'");
-    for (const table of ["sync_state", "sync_outbox", "sync_applied", "sync_leases", "sync_devices"]) {
-      db.exec(`DELETE FROM ${table}`);
-    }
+    clearRepositoryLog(db);
     writeStoredRepositoryId(db, repositoryId);
     writeFileSync(
       path,

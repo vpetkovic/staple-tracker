@@ -65,6 +65,7 @@ const COMMANDS: ReadonlyArray<{
   // `--ws` are still deliberately absent; see the KNOWN test below.
   { name: "init", strings: ["slug", "global", "dir"], booleans: ["yes", "json", "no-gitignore"], shorts: [] },
   { name: "guide", strings: ["export"], booleans: ["json"], shorts: [] },
+  { name: "backup", strings: ["db", "ws", "into"], booleans: ["yes", "force", "json"], shorts: [] },
   // STA-81 added `--estimate` (a duration) and `--no-estimate` (the explicit
   // clear). Both are hand-added here because this inventory never goes red on
   // its own — a flag that exists in src/cli.ts and not in this table is exactly
@@ -233,7 +234,7 @@ const COMMAND_NAMES = COMMANDS.map((c) => c.name);
 describe("command inventory", () => {
   it("pins the exact set of command tokens the dispatcher answers to", () => {
     expect(COMMAND_NAMES).toEqual([
-      "init", "guide", "new", "ls", "explain", "show", "checkout", "start", "done", "cancel",
+      "init", "guide", "backup", "new", "ls", "explain", "show", "checkout", "start", "done", "cancel",
       "status", "estimate", "release", "block", "blocked-by", "wait", "link", "comment",
       "tree", "board", "inbox", "doc", "events", "hub", "ui", "open", "config",
       "migrate", "install", "doctor", "add", "discover", "milestone", "settings", "labs",
@@ -259,7 +260,7 @@ describe("command inventory", () => {
     // 39 with `calibrate`, the calibration cohorts read. 40 with `forecast`. 41 with
     // `run`, autopilot runs. 42 with `labs`, the person's experiments. 44 with `skill`,
     // the bundled agent skill.
-    expect(COMMAND_NAMES).toHaveLength(46);
+    expect(COMMAND_NAMES).toHaveLength(47);
   });
 
   it.each(COMMANDS.map((c) => c.name))(
