@@ -679,6 +679,51 @@ it("continues publishing a registry with the same prefix and no repeat creates",
   }
 });
 
+/** Another device's change lands on a service while this device is reading its log. */
+function growWhileRead(target: typeof destination) {
+  const { hooks, env } = target;
+  let grown = false;
+  hooks.respond = async request => {
+    if (!grown && request.url.includes("limit=500")) {
+      grown = true;
+      const db = env.DB.raw;
+      const { seq, ...last } = db.prepare("SELECT * FROM ops WHERE repo_id=? ORDER BY seq DESC LIMIT 1").get(id)!;
+      const row = { ...last, seq: Number(seq) + 1, op_id: "another-device" };
+      db.prepare(`INSERT INTO ops (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`).run(...Object.values(row));
+      db.prepare("UPDATE repos SET last_seq = last_seq + 1 WHERE repo_id=?").run(id);
+    }
+    return undefined;
+  };
+  return () => grown;
+}
+
+it("moves while devices that moved earlier are already working on the new service", async () => {
+  workspace.store.createIssue({ title: "Matcha" });
+  await sync();
+  await copyService();
+  const grown = growWhileRead(destination);
+  const result = await move("--yes");
+  expect(grown()).toBe(true);
+  expect(result.status, result.stderr).toBe(0);
+});
+
+it("refuses while the old service still accepts changes, and names it", async () => {
+  workspace.store.createIssue({ title: "Matcha" });
+  await sync();
+  const db = workspace.store.db;
+  db.exec("DELETE FROM sync_outbox");
+  beginBootstrap(db, 1);
+  await sync();
+  await copyService();
+  const grown = growWhileRead(source);
+  const before = files();
+  const result = await move("--yes");
+  expect(grown()).toBe(true);
+  expect(result.status).toBe(4);
+  expect(result.stderr).toMatch(/old service is still accepting changes.*Freeze it/i);
+  expect(files()).toEqual(before);
+});
+
 it("waits out a rate limit on a later page without restarting the log check", async () => {
   workspace.store.createIssue({ title: "Matcha" });
   await sync();

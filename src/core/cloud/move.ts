@@ -191,6 +191,7 @@ function checkPosition(page: z.infer<typeof logPage>, epoch: number, head: numbe
 
 // Cursors are opaque and exclusive. Follow only the service's own pages.
 // Gaps are legal, even between the final operation and the high-water mark.
+// The new service may grow meanwhile: devices that moved earlier already work there.
 async function* operations(service: Service, call: RepoCall, first: z.infer<typeof logPage>) {
   let page = first;
   let through = 0;
@@ -202,24 +203,26 @@ async function* operations(service: Service, call: RepoCall, first: z.infer<type
     }
     if (!page.hasMore) return;
     page = await pull(service, call, page.nextCursor, Math.min(500, service.capabilities.maxPullLimit));
-    if (page.epoch !== first.epoch || page.serverHighWatermark !== first.serverHighWatermark) {
-      throw new StapleError("conflict", "The history changed during the check. Freeze both services and try again.");
-    }
+    checkPosition(page, first.epoch, first.serverHighWatermark);
   }
 }
 
 async function sourceHistory(target: Target, call: RepoCall, home: string) {
+  let first: z.infer<typeof logPage>, after: typeof first, last: (typeof first.ops)[number] | undefined;
   try {
     const old = await discover(parseEndpoint(target.connection.endpoint), !target.path, home);
-    const first = await pull(old, call);
-    let last: (typeof first.ops)[number] | undefined;
+    first = await pull(old, call);
     for await (const op of operations(old, call, first)) last = op;
-    return { epoch: first.epoch, head: first.serverHighWatermark, last };
+    after = await pull(old, call);
   } catch (error) {
     throw new StapleError(error instanceof StapleError ? error.code : "offline",
       "Could not read the old service. This device has no operation ID to check the copy against. " +
       "Keep the old service readable until every device has moved. Otherwise, disconnect and join again on the new service.");
   }
+  if (after.epoch !== first.epoch || after.serverHighWatermark !== first.serverHighWatermark) {
+    throw new StapleError("conflict", "The old service is still accepting changes. Freeze it, copy it again and then move.");
+  }
+  return { epoch: first.epoch, head: first.serverHighWatermark, last };
 }
 
 async function verify(target: Target, service: Service, home: string, positions: ReturnType<typeof position>[]) {
