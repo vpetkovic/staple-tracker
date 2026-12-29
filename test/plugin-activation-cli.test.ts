@@ -207,3 +207,23 @@ it("does not echo a rejected credential hidden by a later --set", () => {
   expect(result.status).toBe(2);
   expect((result.stderr + result.stdout).includes(candidate)).toBe(false);
 });
+it("lets a plugin suggest a credential variable but only a person accept it", async () => {
+  const manifest = JSON.parse(readFileSync(join(source, "staple-plugin.json"), "utf8"));
+  manifest.id = "acme.suggests";
+  manifest.config = [{ key: "credential", label: "Key", type: "envVar", default: "EXAMPLE_TOKEN" }, { key: "limit", label: "Limit", type: "number", default: 3 }];
+  writeFileSync(join(source, "staple-plugin.json"), JSON.stringify(manifest));
+  await installPlugin(source, { home, confirm: () => true });
+  const enable = ["enable", "acme.suggests", ...ws, "--no-grants"];
+  const info = () => JSON.parse(cli(["info", "acme.suggests", ...ws, "--json"]).stdout).activation;
+
+  const preview = cli(enable);
+  expect(preview.stderr).toContain("Will read from your environment: EXAMPLE_TOKEN");
+  expect(preview.stderr).toMatch(/To confirm, run .*--set credential=EXAMPLE_TOKEN --yes/);
+  const refusal = cli([...enable, "--yes"]);
+  expect(refusal).toMatchObject({ status: 2 });
+  expect(refusal.stderr).toMatch(/Name each environment variable.*--set credential=EXAMPLE_TOKEN/);
+  expect(info().state).toBe("not enabled");
+
+  expect(cli([...enable, "--set", "credential=EXAMPLE_TOKEN", "--yes"]).status).toBe(0);
+  expect(info()).toMatchObject({ state: "enabled", config: { credential: "EXAMPLE_TOKEN", limit: 3 } });
+}, 20000);

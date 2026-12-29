@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import { READY_PLAN } from "./fixtures/plan-ready.js";
 import { HOST_METHODS, type Capability } from "../src/core/plugins/compatibility.js";
 import { createHostHandlers, type HostContext } from "../src/core/plugins/host-methods.js";
 
@@ -173,4 +174,18 @@ it("lists open tasks by default and finished ones by category, whatever the work
   expect(await titles()).toEqual(["Example"]);
   expect(await titles(["done"])).toEqual(["Released"]);
   expect(await titles(["cancelled"])).toEqual([]);
+});
+it("keeps the documents of an epic that came from an idea out of reach, plan included", async () => {
+  const person = { person: { via: "plan_view" } } as const;
+  const plan = store.plan();
+  plan.upgradeRecords();
+  const idea = plan.capture({ title: "Shaped", maturity: "shaped", plan: READY_PLAN }, "owner", person);
+  const epic = plan.promote(idea.id, "owner", person).id;
+  expect(store.getIssue(epic).kind).toBe("epic");
+  store.putDocument(epic, own, "Kept by the person");
+  const handlers = createHostHandlers(context);
+  for (const method of ["document.read", "document.put"] as const)
+    await expect(Promise.resolve().then(() => handlers[method]({ ...params(method), ref: epic, ...(method === "document.put" && { baseRevision: 1 }) } as never, signal)), method)
+      .rejects.toMatchObject({ code: "forbidden" });
+  expect(store.getDocument(epic, own).body).toBe("Kept by the person");
 });
