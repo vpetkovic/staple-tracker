@@ -745,8 +745,8 @@ async function beginRestore(
   }
 
   /**
-   * A backup that still holds attachment bytes in D1 is not staged while this Worker keeps them
-   * in R2 (`blobs.ts`): staging writes its states straight into `ops`, past the push's offload,
+   * A backup that still holds attachment bytes in the database is not staged while the service keeps them
+   * in a blob store (`blobs.ts`): staging writes its states straight into `ops`, past the push's offload,
    * and would put back what the blob migration took out. One statement, before anything else.
    */
   if (env.BLOBS && (await holdsAttachmentBytes(env, session.repoId, source))) {

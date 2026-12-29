@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { coreEnv as env } from "./helpers.js";
 import { describe, expect, it } from "vitest";
 import { catchUpFolds } from "../src/catch-up.js";
 import { bodyKey, RevisionPlacer, type PlacementEntry } from "../src/fold-revisions.js";

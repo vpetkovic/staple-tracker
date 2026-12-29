@@ -3,7 +3,7 @@
  * binding resolved at runtime and `PLAN` is a plain string.
  */
 
-import type { SqlDatabase } from "./ports.js";
+import type { BlobStore, SqlDatabase } from "./ports.js";
 
 export type Plan = "free" | "paid";
 
@@ -39,7 +39,7 @@ export interface Env {
    * its bucket exists still serves sync: without it the Worker advertises no blob store and
    * stores an older client's inline bytes as it always did.
    */
-  BLOBS?: R2Bucket;
+  BLOBS?: BlobStore;
 
   /**
    * Test-only escape for the TLS requirement. Absent in every committed

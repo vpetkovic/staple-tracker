@@ -7,7 +7,8 @@
  * at (`fold-work.ts`), and what a request folds when its budget is spent. Each fails when the bound
  * it pins is taken away.
  */
-import { env } from "cloudflare:test";
+import { env as bindings } from "cloudflare:test";
+import { coreEnv as env } from "./helpers.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index.js";
 import { encodeCursor } from "../src/cursor.js";
@@ -150,7 +151,7 @@ async function send(path: string, db: D1Database, method = "GET", body?: unknown
   }
   const response = await worker.fetch(
     new Request(`${ORIGIN}/v1/repos/${REPO}${path}`, { method, headers, body: text }),
-    { ...env, DB: db, SYNC_LIMITER: undefined } as never,
+    { ...bindings, DB: db, SYNC_LIMITER: undefined } as never,
   );
   return { status: response.status, json: await response.json() };
 }
