@@ -169,10 +169,10 @@ it("advertises the freeze only while it is active", async () => {
 });
 
 it("only allows writes when READ_ONLY is unset, empty or explicitly disabled", async () => {
-  const connect = (READ_ONLY?: string) =>
+  const connect = (READ_ONLY?: string | boolean | number) =>
     worker.fetch(request(root + "/connect", undefined, "POST"), { ...env, READ_ONLY });
-  for (const value of [undefined, "", "  ", " 0 ", "false", " FaLsE ", " No ", "OFF"]) {
+  for (const value of [undefined, false, 0, "", "  ", " 0 ", "false", " FaLsE ", " No ", "OFF"]) {
     expect((await connect(value)).status, String(value)).toBe(400);
   }
-  for (const value of ["1", "true", " YES ", "On", "typo"]) await refused(await connect(value));
+  for (const value of [true, 1, 2, "1", "true", " YES ", "On", "typo"]) await refused(await connect(value));
 });

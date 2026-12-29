@@ -32,7 +32,7 @@ export interface Env {
    */
   PLAN?: string;
   /** Freeze writes while the operator exports the service. */
-  READ_ONLY?: string;
+  READ_ONLY?: string | boolean | number;
   WORKER_COMMIT?: string;
 
   SYNC_LIMITER?: RateLimiter;
@@ -53,10 +53,10 @@ export interface Env {
   ALLOW_INSECURE?: string;
 }
 
-export function switchValue(value?: string): boolean | undefined {
-  switch (value?.trim().toLowerCase()) {
-    case undefined: case "": case "0": case "false": case "no": case "off": return false;
-    case "1": case "true": case "yes": case "on": return true;
+export function switchValue(value?: string | boolean | number): boolean | undefined {
+  switch (typeof value === "string" ? value.trim().toLowerCase() : value) {
+    case undefined: case false: case 0: case "": case "0": case "false": case "no": case "off": return false;
+    case true: case 1: case "1": case "true": case "yes": case "on": return true;
     default: return undefined;
   }
 }
