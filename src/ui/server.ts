@@ -59,7 +59,7 @@ import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:z
 import { Hub, describeAbsentRow, isAbsentRow, notifyHubResolvedSafe, type WorkspaceEntry } from "../core/hub.js";
 import { readAnalytics, readFlowFigure, readFlowInsights, readRoi, readRoiTickets, readWrapped, readWrappedYears, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
-import type { CostModelWrite } from "../core/analytics/contract.js";
+import type { CostModelWrite, LocalBillingAccount } from "../core/analytics/contract.js";
 import { withRenumberAcknowledged } from "../core/identifier-moves.js";
 import { openWorkspace, resolveWorkspace } from "../core/workspace.js";
 import {
@@ -3548,7 +3548,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         return;
       }
       if (url.pathname === ACCOUNT_MAPPINGS_ROUTE && !fromThisComputer(req)) {
-        deny(res, 403, "forbidden", "Account mappings are only available on this computer.");
+        const message = "Account mappings are only available on this computer.";
+        json(res, 403, { error: message, message, code: "forbidden", detail: { reason: "local_only" }, retryable: false });
         return;
       }
       if ((url.pathname === ACCOUNT_MAPPINGS_ROUTE && req.method === "POST") ||
@@ -3582,7 +3583,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           if (remove === true) deleteAccountMapping(db, identity);
           else upsertAccountMapping(db, budgetBody);
         }
-        json(res, 200, { accounts: readUsageAccountsWithMappings(db) });
+        json(res, 200, { accounts: readUsageAccountsWithMappings(db) satisfies LocalBillingAccount[] });
         return;
       }
       if (BUDGET_CONFIG_WRITES.has(url.pathname)) {
@@ -6258,7 +6259,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             scope,
             hub,
             query: { year: Number(year), edition, tz, now },
-            hubDb: scope.kind === "hub" ? sharedHub().db : undefined,
+            hubDb: sharedHub().db,
             model,
           }));
         } catch (error) {
@@ -6315,7 +6316,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       if (url.pathname === "/api/analytics/roi") {
         const scope = analyticsScope(url.searchParams.get("scope"));
         const hub = scope.kind === "hub" || !options.hub ? scope : analyticsScope("hub");
-        json(res, 200, readRoi({ scope, hub, query: analyticsQuery(url.searchParams), model: costModelFor(scope) }));
+        json(res, 200, readRoi({ scope, hub, hubDb: sharedHub().db, query: analyticsQuery(url.searchParams), model: costModelFor(scope) }));
         return;
       }
 

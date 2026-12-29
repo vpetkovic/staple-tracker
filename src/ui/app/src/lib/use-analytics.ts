@@ -17,6 +17,8 @@ import { useSession } from "./session";
 import { useResource, type Resource } from "./useStaple";
 import {
   fetchAnalytics,
+  postBillingAccount,
+  type LocalBillingAccount,
   fetchCostModel,
   fetchFlowInsights,
   fetchRoi,
@@ -132,6 +134,12 @@ export function useCostModel(scope: string | undefined, onAuthError: (error: Aut
  */
 export async function saveCostModel(write: CostModelWrite, scope?: string): Promise<CostModelResponse> {
   const answer = await postCostModel(write, scope);
+  for (const notify of saved) notify();
+  return answer;
+}
+
+export async function saveBillingAccount(account: LocalBillingAccount) {
+  const answer = await postBillingAccount(account);
   for (const notify of saved) notify();
   return answer;
 }

@@ -29,6 +29,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestProject } from "vitest/node";
 import { openSqlite } from "../../src/core/sqlite.js";
+import { fileNeedsPackagePayload, selectedTestFiles } from "./run-scope.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -59,6 +60,10 @@ export const PAYLOAD_PREFIX = "staple-test-package-";
 
 export default async function setup(project: TestProject): Promise<() => void> {
   if (process.env.STAPLE_TEST_SKIP_PACKAGE_PAYLOAD === "1") {
+    return () => {};
+  }
+  const selected = await selectedTestFiles(project);
+  if (selected !== null && !selected.some(fileNeedsPackagePayload)) {
     return () => {};
   }
   const { buildPackage, removeStaleScratch } = await import("../../scripts/build-package.js");

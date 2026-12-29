@@ -152,7 +152,7 @@ export function KpiRow({ report, roi, onOpenReturn, className }: Pick<OverviewPr
                 ? "Hiring value from completed-ticket estimates, divided by total cost."
                 : "Agent-time equivalent per unit of total cost."
         }
-        note={roi?.measured.spendStatus === "assumed" ? "Includes assumed AI spend" : ret?.assumed ? "Default rates until you set yours" : undefined}
+        note={ret?.localOnly ? "This computer · Local charges" : ret?.invoice ? "Includes reconciled invoices" : roi?.measured.spendStatus === "assumed" ? "Includes assumed AI spend" : ret?.assumed ? "Default rates until you set yours" : undefined}
         onOpen={onOpenReturn}
         openLabel="Open the return on total cost"
         emptyText={roi === null ? "Could not be worked out" : roi?.measured.spendStatus === "unknown" ? "Confirm AI spend in Cost setup" : "No priced work in this period"}

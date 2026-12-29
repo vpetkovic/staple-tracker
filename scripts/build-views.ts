@@ -12,7 +12,8 @@
  * `src/mcp-views.ts` names the views the server serves; every one of them must be built.
  * `scripts/build-package.ts` copies the output into the package as `views/`.
  */
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -136,26 +137,80 @@ function writeReplacing(file: string, text: string): void {
 
 /** Beside the views: the npm packages compiled into them, for the package's notices. */
 export const VIEW_PACKAGES_FILE = "packages.json";
+const VIEW_STAMP_FILE = ".build-stamp";
+
+function collectSourceFiles(dir: string, out: string[]): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "dist" || entry.name === "node_modules") continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) collectSourceFiles(full, out);
+    else if (entry.isFile()) out.push(full);
+  }
+}
+
+export function computeViewsFingerprint(): string {
+  const files: string[] = [
+    join(repoRoot, "src", "mcp-views.ts"),
+    join(repoRoot, "scripts", "build-views.ts"),
+    join(repoRoot, "package-lock.json"),
+  ];
+  collectSourceFiles(VIEWS_SOURCE_DIR, files);
+  const hash = createHash("sha256");
+  for (const file of files.sort()) {
+    hash.update(relative(repoRoot, file));
+    hash.update("\0");
+    if (existsSync(file)) hash.update(readFileSync(file));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+function readCachedViews(outDir: string, fingerprint: string): { files: string[]; packages: string[] } | null {
+  const stampPath = join(outDir, VIEW_STAMP_FILE);
+  const packagesPath = join(outDir, VIEW_PACKAGES_FILE);
+  if (!existsSync(stampPath) || !existsSync(packagesPath)) return null;
+  try {
+    if (readFileSync(stampPath, "utf8").trim() !== fingerprint) return null;
+    const files = VIEWS.map((view) => join(outDir, `${view.name}.html`));
+    if (files.some((file) => !existsSync(file))) return null;
+    const packages = JSON.parse(readFileSync(packagesPath, "utf8")) as string[];
+    if (!Array.isArray(packages)) return null;
+    return { files, packages };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Build every view `src/mcp-views.ts` names into `outDir` (default `src/views/dist/`), and
  * record the npm packages compiled into them in `packages.json` beside them.
  */
-export async function buildViews(options: { outDir?: string } = {}): Promise<{ files: string[]; packages: string[] }> {
+export async function buildViews(
+  options: { outDir?: string; force?: boolean } = {},
+): Promise<{ files: string[]; packages: string[]; cached?: boolean }> {
   const outDir = resolve(options.outDir ?? VIEWS_DIST_DIR);
   mkdirSync(outDir, { recursive: true });
+  const fingerprint = computeViewsFingerprint();
+  if (!options.force) {
+    const cached = readCachedViews(outDir, fingerprint);
+    if (cached) return { ...cached, cached: true };
+  }
   const packages = new Set<string>();
   // The views share nothing but the package list, so they build at once; `files` keeps their order.
   const files = await Promise.all(VIEWS.map((view) => buildView(view.name, outDir, packages)));
   const sorted = [...packages].sort();
   writeReplacing(join(outDir, VIEW_PACKAGES_FILE), `${JSON.stringify(sorted, null, 2)}\n`);
-  return { files, packages: sorted };
+  writeReplacing(join(outDir, VIEW_STAMP_FILE), `${fingerprint}\n`);
+  return { files, packages: sorted, cached: false };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { out: { type: "string" } } });
-  const { files, packages } = await buildViews(values.out === undefined ? {} : { outDir: values.out });
-  console.log(`bundled ${packages.length} packages: ${packages.join(", ")}`);
+  const { values } = parseArgs({ options: { out: { type: "string" }, force: { type: "boolean" } } });
+  const { files, packages, cached } = await buildViews({
+    ...(values.out === undefined ? {} : { outDir: values.out }),
+    ...(values.force ? { force: true } : {}),
+  });
+  console.log(`bundled ${packages.length} packages${cached ? " (cached)" : ""}: ${packages.join(", ")}`);
   for (const file of files) {
     console.log(`built ${relative(repoRoot, file)} (${Math.round(Buffer.byteLength(readFileSync(file)) / 1024)} KB)`);
   }

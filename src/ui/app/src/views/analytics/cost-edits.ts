@@ -32,16 +32,8 @@ export interface CostEdit {
   field: string;
 }
 
-const entryWrite = (entry: AiSpendEntryValue): AiSpendEntryWrite => ({
-  id: entry.id,
-  label: entry.label,
-  kind: entry.kind,
-  monthlyAmount: entry.monthlyAmount,
-  ...(entry.kind === "subscription" ? { quantity: entry.quantity ?? 1 } : {}),
-  roleId: entry.roleId,
-  from: entry.from,
-  to: entry.to,
-});
+const entryWrite = ({ quantity, ...entry }: AiSpendEntryValue): AiSpendEntryWrite =>
+  entry.kind === "subscription" ? { ...entry, quantity: quantity ?? 1 } : entry;
 
 export const profileWrite = (profile: CostProfileValue): CostProfileWrite => ({
   director: { ...profile.director },
@@ -104,14 +96,22 @@ export const costEdits = {
     inProfile(model, "spendConfirmedFree", () => ({ spendConfirmedFree })),
 
   /** Editing a date, label or quantity does not confirm an assumed price. */
-  entry: (model: CostModelValue, id: string, patch: Partial<Pick<AiSpendEntryValue, "label" | "monthlyAmount" | "quantity" | "from" | "to">>): CostEdit => {
+  entry: (model: CostModelValue, id: string, patch: Partial<Pick<AiSpendEntryValue, "label" | "monthlyAmount" | "quantity" | "from" | "to" | "costSource" | "allocation" | "accountIds" | "invoices">>): CostEdit => {
     const key = Object.keys(patch)[0];
     return inProfile(
       model,
       `entries.${id}.${key}`,
-      (profile) => ({ entries: profile.entries.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)) }),
+      (profile) => ({
+        entries: profile.entries.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)),
+        ...(patch.to === null && profile.spendConfirmedFree ? { spendConfirmedFree: false } : {}),
+      }),
       ...("monthlyAmount" in patch ? [`entries.${id}.monthlyAmount`] : []),
     );
+  },
+  invoice: (model: CostModelValue, entry: AiSpendEntryValue, month: string, amount: number | null): CostEdit => {
+    const invoices = (entry.invoices ?? []).filter(invoice => invoice.month !== month);
+    if (amount !== null) invoices.push({ month, amount });
+    return costEdits.entry(model, entry.id, { invoices });
   },
   /** A new entry for a role, or with null shared by the whole team. It starts in the month the selected period ends. */
   entryAdd: (model: CostModelValue, roleId: string | null, kind: SpendKind, id: string, from: string): CostEdit => {
@@ -178,6 +178,21 @@ export const costEdits = {
     withMapping(model, { types: model.roleMapping.types, rules: model.roleMapping.rules.filter((rule) => !(isChip(rule, roleId) && rule[field] === stored)) }, `rules.${roleId}.${field}`),
 };
 
+/** The same local account may pay for different plans in successive months
+ * or across profiles. Preserve its identity unless another live bill owns it. */
+export function linkBill(model: CostModelValue, entry: AiSpendEntryValue, previous: string | null) {
+  const existing = entry.accountIds?.[0];
+  if (existing) return { costAccountId: existing, edit: null };
+  const overlap = previous && activeProfile(model).entries.some(other => other.accountIds?.includes(previous)
+    && (!entry.to || entry.to >= other.from) && (!other.to || other.to >= entry.from));
+  const costAccountId = previous && !overlap ? previous : newId("account");
+  const edit = costEdits.entry(model, entry.id, {
+    accountIds: [costAccountId],
+    ...(entry.kind === "api" && !entry.monthlyAmount && !entry.costSource ? { costSource: "automatic" } : {}),
+  });
+  return { costAccountId, edit };
+}
+
 /**
  * The write as sent: with nothing saved yet, the first save goes to the suggested workspace
  * without a prompt (the server needs a home to save in).
@@ -192,7 +207,7 @@ export const resetProfiles = (): CostModelWrite => ({ reset: ["solo", "company"]
 export const moveHome = (slug: string): CostModelWrite => ({ home: slug });
 
 /** A new id for an entry or a role, unique enough for one person's model. */
-export const newId = (prefix: "entry" | "role"): string => `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+export const newId = (prefix: "entry" | "role" | "account"): string => `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
 
 /**
  * The server's refusal, as the sentence a field shows. A part the store refuses comes back as

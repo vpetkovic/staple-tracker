@@ -36,6 +36,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildMetadata, buildPackage, promote, resolveBuildIdentity } from "../scripts/build-package.js";
+import { buildViews } from "../scripts/build-views.js";
 import { REPO_ROOT, removeDir, runCliAt, tempDir } from "./fixtures/characterize-support.js";
 
 const TSX_LOADER = join(REPO_ROOT, "node_modules", "tsx", "dist", "loader.mjs");
@@ -394,6 +395,25 @@ describe("release metadata", () => {
           summary: "Build metadata carries validated structured highlights into the manifest.",
         },
       ]);
+    },
+    BUILD_TIMEOUT,
+  );
+
+  it(
+    "reuses cached MCP views when sources are unchanged and rebuilds when forced or missing",
+    async () => {
+      const dir = (root = tempDir("views-cache"));
+      const first = await buildViews({ outDir: dir });
+      expect(first.cached).toBe(false);
+      expect(first.files.length).toBeGreaterThan(0);
+
+      const second = await buildViews({ outDir: dir });
+      expect(second.cached).toBe(true);
+      expect(second.files).toEqual(first.files);
+      expect(second.packages).toEqual(first.packages);
+
+      const forced = await buildViews({ outDir: dir, force: true });
+      expect(forced.cached).toBe(false);
     },
     BUILD_TIMEOUT,
   );
