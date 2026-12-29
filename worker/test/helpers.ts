@@ -6,7 +6,11 @@
  */
 import { SELF, env } from "cloudflare:test";
 import { expect } from "vitest";
+import { r2Blobs } from "../src/adapters/r2-blobs.js";
 import { SyncError } from "../src/errors.js";
+
+/** Direct calls into the core need a BlobStore. Worker entry tests use the raw bindings. */
+export const coreEnv = { ...env, BLOBS: r2Blobs(env.BLOBS) };
 
 export const REPO = "11111111-1111-4111-8111-111111111111";
 export const OTHER_REPO = "22222222-2222-4222-8222-222222222222";

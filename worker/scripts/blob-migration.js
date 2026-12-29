@@ -1,4 +1,6 @@
 /**
+ * Cloudflare-only. This migration reads D1 rows and writes R2 objects.
+ *
  * Move the attachment bytes a sync database already holds into the blob store.
  *
  * A Worker that has its bucket never stores attachment bytes again (`src/blobs.ts`, README.md

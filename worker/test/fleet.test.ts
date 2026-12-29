@@ -3,7 +3,8 @@
  * say about itself, who is listed, and that two computers saving the policy at once cannot
  * overwrite each other.
  */
-import { env } from "cloudflare:test";
+import { env as bindings } from "cloudflare:test";
+import { coreEnv as env } from "./helpers.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { authenticate } from "../src/auth.js";
 import type { SyncError } from "../src/errors.js";
@@ -504,6 +505,6 @@ async function statements(request: Request): Promise<{ status: number; statement
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
-  const response = await worker.fetch(request, { ...env, DB: db });
+  const response = await worker.fetch(request, { ...bindings, DB: db });
   return { status: response.status, statements: count };
 }

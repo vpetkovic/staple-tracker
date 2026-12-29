@@ -1,5 +1,7 @@
 import type { D1Migration } from "@cloudflare/vitest-plugin";
 import { applyD1Migrations, env } from "cloudflare:test";
+import { r2Blobs } from "../src/adapters/r2-blobs.js";
+import type { BlobStore } from "../src/ports.js";
 import { beforeAll, beforeEach } from "vitest";
 
 /**
@@ -55,10 +57,11 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM devices"),
     env.DB.prepare("DELETE FROM repos"),
   ]);
-  // And the blob store, which no table truncation reaches.
-  for (;;) {
-    const listed = await env.BLOBS.list({ limit: 1000 });
-    if (listed.objects.length > 0) await env.BLOBS.delete(listed.objects.map((o) => o.key));
-    if (!listed.truncated) break;
-  }
+  await clearBlobs(r2Blobs(env.BLOBS));
 });
+
+async function clearBlobs(store: BlobStore): Promise<void> {
+  while (!(await store.deletePrefix("", { maxRounds: 5 }))) {
+    // A large fixture can take more than one purge.
+  }
+}

@@ -1,4 +1,6 @@
 /**
+ * Cloudflare-only. This migration reads D1 rows and writes R2 objects.
+ *
  * The operator's migration (`scripts/blob-migration.js`), against this suite's D1 and R2.
  *
  * The database is put in the state production is in before the migration: attachment creates
