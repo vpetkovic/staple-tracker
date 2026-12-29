@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -402,3 +402,18 @@ it("reports a new lock once on an idle subscription in JSON without leaking its 
     expect(output).not.toContain(home);
   } finally { owner.release(); }
 }, 10000);
+
+it.each(["moved", "replaced"])("stops an idle watcher when the database is %s without a version change", async action => {
+  await install(["notify"]);
+  const replacement = initWorkspace({ global: true, slug: "replacement" });
+  replacement.store.createIssue({ title: "Never deliver" });
+  replacement.store.db.close();
+  await start();
+  renameSync(workspace.dbPath, workspace.dbPath + ".old");
+  if (action === "replaced") renameSync(replacement.dbPath, workspace.dbPath);
+  await vi.waitFor(() => expect(child!.exitCode).not.toBeNull(), { interval: 50, timeout: 2200 });
+  expect(child!.exitCode).not.toBe(0);
+  expect(output).toContain("The workspace or device changed. Check staple plugins subscriptions --ws orchard.");
+  expect(output).not.toContain(home);
+  expect(log()).toBe("");
+}, 8000);

@@ -1005,6 +1005,9 @@ head. Replay starts at the requested sequence, inclusive, for the named
 subscription. Stop the other watcher before replaying. A reset after a
 restore or a replay can deliver an event twice.
 
+The watcher checks the database file every second. Moving or replacing it
+stops the watcher. Check the workspace before restarting.
+
 If the device changes, including its first connection, or the log no longer
 matches a saved position, check the workspace and the subscription status
 before choosing reset or replay. Pruning old events alone requires no reset.

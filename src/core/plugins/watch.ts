@@ -5,6 +5,7 @@ import { dataVersion } from "../db.js";
 import { acquireFileLock } from "../file-lock.js";
 import { resolveDeviceId } from "../journal.js";
 import { readWithRetry, tolerateLock } from "../poll.js";
+import { databaseFile } from "../run-attachment.js";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError } from "../types.js";
 import { activationStatus, subscriptionApproved } from "./activation.js";
@@ -15,7 +16,7 @@ import { PLUGIN_LIMITS } from "./limits.js";
 import { pluginPaths } from "./paths.js";
 import { PluginPool } from "./pool.js";
 import { workspaceSession } from "./session.js";
-import { workspaceKey } from "./workspace-key.js";
+import { databaseKeyHash, workspaceKey } from "./workspace-key.js";
 
 function subscriptions(store: WorkspaceStore, key: string) {
   return listPlugins().flatMap(plugin => {
@@ -122,6 +123,18 @@ type Active = Subscription & { version?: number; saved?: Cursor; holder?: Holder
  * drains independently, retaining just one invocation until its reply. */
 export async function watchPlugins(store: WorkspaceStore, options: WatchOptions) {
   const key = readWithRetry(() => workspaceKey(store), interval);
+  const path = databaseFile(store.db);
+  const changed = () => new StapleError("conflict", "The workspace or device changed. Check staple plugins subscriptions --ws " + store.slug + ".");
+  // SQLite keeps the old file open after a rename. Its data_version can
+  // stay unchanged forever, so check the file part of the key independently.
+  function checkWorkspace(fileOnly = false) {
+    try {
+      if (fileOnly ? path === null || key.endsWith("-" + databaseKeyHash(path)) : workspaceKey(store) === key) return;
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+    throw changed();
+  }
   const paths = pluginPaths();
   pluginDirectory(paths, paths.locks, true);
   const lock = acquireFileLock(join(paths.locks, "watch-" + key + ".lock"));
@@ -202,7 +215,7 @@ export async function watchPlugins(store: WorkspaceStore, options: WatchOptions)
     } catch { failed = true; }
     if (signal.aborted) return;
     const activeConsent = readWithRetry(() => {
-      if (workspaceKey(store) !== key) throw new StapleError("conflict", "The workspace changed. Restart the watcher.");
+      checkWorkspace();
       return activationStatus(sub.id, store).activation?.consent;
     }, interval);
     if (activeConsent !== sub.consent) { inventory = undefined; return; }
@@ -269,13 +282,18 @@ export async function watchPlugins(store: WorkspaceStore, options: WatchOptions)
     }
     let refreshAt = 0;
     let checkedVersion = -1;
+    let checkAt = performance.now() + 1000;
     let started = false;
     const initialDevice = resolveDeviceId();
     while (!signal.aborted && !options.signal.aborted) {
+      if (performance.now() >= checkAt) {
+        checkWorkspace(true);
+        checkAt = performance.now() + 1000;
+      }
       const more = tolerateLock(() => {
         const version = dataVersion(store.db);
-        if ((version !== checkedVersion && workspaceKey(store) !== key) || initialDevice !== resolveDeviceId())
-          throw new StapleError("conflict", "The workspace or device changed. Check staple plugins subscriptions --ws " + store.slug + ".");
+        if (version !== checkedVersion) checkWorkspace();
+        if (initialDevice !== resolveDeviceId()) throw changed();
         checkedVersion = version;
         if (inventory === undefined || Date.now() >= refreshAt) {
           refresh();
@@ -291,7 +309,7 @@ export async function watchPlugins(store: WorkspaceStore, options: WatchOptions)
       });
       if (signal.aborted) break;
       await new Promise<void>(resolve => {
-        const timer = setTimeout(resolve, more ? 0 : interval);
+        const timer = setTimeout(resolve, more ? 0 : Math.min(interval, Math.ceil(checkAt - performance.now())));
         wake = () => { clearTimeout(timer); resolve(); };
       });
       wake = undefined;
