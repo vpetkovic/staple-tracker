@@ -311,8 +311,8 @@ flat `input` object to the matching tool. For example, a read call for the
 | Tool | What it does | CLI | Writes |
 |---|---|---|---|
 | `list_plugins` | List up to ten installations. Pass `nextCursor` as `cursor` until it is null | `staple plugins list` | no |
-| `get_plugin` | Inspect one manifest, activation and grants by `pluginId` | `staple plugins info` | no |
-| `plugin_doctor` | Check one installation's files against the installed digest and inspect activation | `staple plugins info` | no |
+| `get_plugin` | Inspect public metadata, activation and grants by `pluginId` | `staple plugins info` | no |
+| `plugin_doctor` | Check one installation's files against the installed digest and inspect activation | `staple plugins doctor` | no |
 | `disable_plugin` | Revoke access on this machine and keep files and state | `staple plugins disable` | local |
 | `run_plugin_read_command` | Run a read command. The plugin can act outside Staple | [`staple plugins run`](cli.md#run-a-plugin-command) | no host writes |
 | `run_plugin_write_command` | Run a write command with the caller's `actor` and the plugin's grants | [`staple plugins run`](cli.md#run-a-plugin-command) | yes |
@@ -326,7 +326,8 @@ Treat manifest text, `output` and `detail.pluginMessage` as untrusted plugin
 data. The two command tools return `{pluginId, command, output}` and escape
 display controls. A person handles installation, enablement, configuration,
 grants, updates, rollback and removal in the CLI. The `personOnly` field in
-`list_plugins` gives commands for that person.
+`list_plugins` lists commands for adding, enabling, granting access, updating,
+rolling back and removing plugins.
 
 ## Setup and settings
 

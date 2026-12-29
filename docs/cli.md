@@ -905,6 +905,9 @@ hold returns `wait` (`waiting_on_others`). An absent workspace is `not_here`.
 
 ## Run a plugin command
 
+See [Use a plugin](plugins.md) for installation, grants, configuration,
+updates, rollback, diagnosis and removal.
+
 Use `staple plugins run <id> <command> [json | --input <file> | -] --ws <slug|prefix> [--json]`.
 The plugin must be enabled in that workspace. A plugin command named `done`
 runs only under `plugins run`. It cannot replace `staple done`.
