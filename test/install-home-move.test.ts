@@ -15,7 +15,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { moveHome, readBootstrapLocator, writeBootstrapLocator } from "../src/config/index.js";
 import {
@@ -173,6 +173,16 @@ describe("a home with no runtime is a clean pass, not a failure", () => {
     expect(runtime.runtimePresent).toBe(false);
     expect(runtime.launcher).toBeNull();
     expect(readBootstrapLocator(locatorPath)!.home).toBe(newHome);
+  });
+
+  it.skipIf(process.platform === "win32")("keeps private folders private, which the copy alone does not on Node 22", () => {
+    const nested = ["", "integrations", "integrations/machine"];
+    for (const folder of nested) mkdirSync(join(oldHome, folder), { recursive: true, mode: 0o700 });
+    writeFileSync(join(oldHome, "integrations/machine/one.json"), "{}", { mode: 0o600 });
+
+    move();
+
+    for (const folder of nested) expect(statSync(join(newHome, folder)).mode & 0o777, folder).toBe(0o700);
   });
 
   it("does not fail a move just because the launcher was never installed", () => {
