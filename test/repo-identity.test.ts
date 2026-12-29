@@ -591,6 +591,7 @@ describe("what identity does NOT do", () => {
       "../config/home.js",
       "./checkout.js",
       "./cloud/endpoint.js",
+      "./coordination/overlap-key.js",
       "./db.js",
       "./host-id.js",
       "./types.js",

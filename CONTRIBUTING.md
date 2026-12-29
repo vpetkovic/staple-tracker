@@ -132,6 +132,12 @@ no build tools — available to the installed binary.
 real artifact get a payload the test run builds for itself, from the current
 source, before any test file loads (`test/setup/package-payload.ts`).
 
+Outside CI a run sizes its worker pool from the cores and memory that are free when it
+starts, so several checkouts can test on one machine (`test/setup/pool-size.ts`).
+`--maxWorkers=N` or `STAPLE_TEST_WORKERS=N` overrides that. For a change that touches a
+few files, run their tests locally and let the pull request's CI run the whole suite: it
+uses seven runners and takes about eight minutes.
+
 `npm test` is safe to start from an agent shell. The run removes every inherited
 `STAPLE_*` variable (`STAPLE_DB`, `STAPLE_WS`, `STAPLE_AGENT`, `STAPLE_RUN*`,
 integration tokens) before any test loads, and gives itself a private `HOME` and
