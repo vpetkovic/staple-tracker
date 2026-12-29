@@ -292,7 +292,7 @@ describe("secret redaction in the join flow", () => {
       const text = JSON.stringify(rows.results, (_key, value) =>
         // BLOBs come back as arrays of bytes; render them as text too, so a plaintext
         // stored as a BLOB would still be caught.
-        value instanceof ArrayBuffer
+        value instanceof ArrayBuffer || value instanceof Uint8Array
           ? new TextDecoder().decode(new Uint8Array(value))
           : Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === "number")
             ? new TextDecoder().decode(new Uint8Array(value))

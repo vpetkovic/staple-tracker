@@ -21,7 +21,7 @@ import path from "node:path";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
-export default defineConfig({
+const workerd = defineConfig({
   plugins: [
     cloudflareTest(async () => {
       // The real migration files, read from disk and applied to a fresh in-memory D1
@@ -44,6 +44,24 @@ export default defineConfig({
     }),
   ],
   test: {
+    name: "workerd",
+    alias: { "./harness.js": path.resolve(import.meta.dirname, "test/harness.workerd.ts") },
+    exclude: ["**/node_modules/**", "**/*.node.test.ts"],
     setupFiles: ["./test/setup.ts"],
+  },
+});
+
+export default defineConfig({
+  test: {
+    projects: [
+      workerd,
+      {
+        test: {
+          name: "node",
+          alias: { "./harness.js": path.resolve(import.meta.dirname, "test/harness.node.ts") },
+          include: ["test/sql.test.ts", "test/*.node.test.ts"],
+        },
+      },
+    ],
   },
 });
