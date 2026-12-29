@@ -71,3 +71,10 @@ it("rejects machine grants and non-JSON numbers without changing them to null", 
   expect(requestSchemas.initialize.safeParse(params).success).toBe(false);
   expect(() => encodeLine({ jsonrpc: "2.0", id: 1, result: { output: NaN } })).toThrow();
 });
+it("lets a new connection learn its tenant from the first health check", () => {
+  const connection = { providerId: "acme.tools/cards", host: "cards.example", config: {} };
+  expect(requestSchemas["provider.health"].safeParse(connection).success).toBe(true);
+  expect(requestSchemas["provider.search"].safeParse({ ...connection, text: "" }).success).toBe(false);
+  expect(resultSchemas["provider.health"].safeParse({ state: "ready" }).success).toBe(false);
+  expect(resultSchemas["provider.health"].parse({ state: "ready", scopeId: "team" })).toEqual({ state: "ready", scopeId: "team" });
+});

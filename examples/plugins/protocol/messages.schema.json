@@ -737,7 +737,6 @@
               "required": [
                 "providerId",
                 "host",
-                "scopeId",
                 "config"
               ],
               "additionalProperties": false
@@ -1397,6 +1396,9 @@
                       "type": "string",
                       "const": "ready"
                     },
+                    "scopeId": {
+                      "$ref": "#/$defs/__schema2"
+                    },
                     "identity": {
                       "anyOf": [
                         {
@@ -1409,7 +1411,8 @@
                     }
                   },
                   "required": [
-                    "state"
+                    "state",
+                    "scopeId"
                   ],
                   "additionalProperties": false
                 },
@@ -1846,8 +1849,7 @@
     "__schema3": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 128,
-      "pattern": "\\S"
+      "maxLength": 128
     },
     "__schema4": {
       "type": "object",

@@ -59,7 +59,8 @@
       "jsonrpc": "2.0",
       "id": 1,
       "result": {
-        "state": "ready"
+        "state": "ready",
+        "scopeId": "team"
       }
     },
     "expect": true
@@ -532,6 +533,31 @@
         "body": null,
         "fetchedAt": "2026-01-01T12:00:00Z",
         "projectId": "p"
+      }
+    },
+    "expect": false
+  },
+  {
+    "name": "first health check without a tenant",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "method": "provider.health",
+      "params": {
+        "providerId": "acme.tools/cards",
+        "host": "cards.example",
+        "config": {}
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "ready health without a tenant",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "result": {
+        "state": "ready"
       }
     },
     "expect": false

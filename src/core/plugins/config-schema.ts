@@ -4,8 +4,11 @@ import { PLUGIN_LIMITS as limits } from "./limits.js";
 
 export const fieldKeySchema = z.string().max(limits.fieldKey).regex(/^[A-Za-z][A-Za-z0-9_-]*$/)
   .refine(key => !Object.hasOwn(Object.prototype, key) && key !== "prototype", "Choose a non-reserved field key.");
-export const labelSchema = z.string().min(1).max(limits.label).regex(/\S/);
-export const descriptionSchema = z.string().min(1).max(limits.description).regex(/\S/);
+// These strings are printed in consent prompts. Control, bidirectional and invisible characters
+// could redraw or reorder what the person is agreeing to.
+const visible = /^(?=.*\S)[^\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]*$/;
+export const labelSchema = z.string().min(1).max(limits.label).regex(visible, "Use visible text on one line.");
+export const descriptionSchema = z.string().min(1).max(limits.description).regex(visible, "Use visible text on one line.");
 export const envVarSchema = z.string().max(limits.envVar).regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
   .refine(name => !/^(?:STAPLE_|NODE_|LD_|DYLD_|PATH$|gh[pousr]_|github_pat_|glpat_|sk_|AKIA|ASIA|[a-z0-9]{32,}$)/i.test(name),
     "Supply a credential environment variable name only.");

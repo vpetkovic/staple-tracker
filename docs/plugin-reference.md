@@ -54,6 +54,9 @@ at `$` and use dot-separated keys and zero-based indices.
 * Use semantic versions for the plugin and minimum Node runtime. An optional
   `homepage` is an HTTPS URL. Optional `platforms` lists distinct supported
   systems from `linux`, `darwin` and `win32`. Omit it to allow any system.
+* Names, labels, descriptions and reasons are single lines of visible text.
+  Control, bidirectional and zero-width formatting characters are refused,
+  because people read these strings before they agree to something.
 * `manifestVersion` is the integer 1. `api.min` and optional `api.max` are
   inclusive `major.minor` strings within one major, in ascending order.
   A host at 1.H supports 1.0 through 1.H. It accepts a 1.x minimum through H
@@ -150,7 +153,9 @@ Machine sessions have empty grants. Workspace sessions are pinned to one
 workspace. A cancellation ends the corresponding invocation.
 
 Every provider request carries `providerId`, `host`, stable tenant `scopeId`
-and connection `config`. The table lists its additional parameters.
+and connection `config`. A new connection has no tenant yet, so its first
+`provider.health` omits `scopeId`. Answer with the tenant the credentials belong
+to. Staple saves it, sends it from then on and refuses a different answer. The table lists its additional parameters.
 
 | Method | Additional parameters | Result |
 |---|---|---|
@@ -171,7 +176,7 @@ Only `ref.containerId` establishes membership. An item adds `title`, nullable
 and optionally `category` from `triage`, `backlog`, `unstarted`, `started`,
 `completed` or `canceled`.
 
-Health has `state: "ready"` and optional nullable `identity` with `login` and
+Health has `state: "ready"`, `scopeId` and optional nullable `identity` with `login` and
 optional `organization`. Failures require a `message` and allow `identity`
 and nonnegative integer `retryAfterSeconds`. Failure states are `missing_cli`,
 `unsupported_version`, `unauthenticated`, `account_mismatch`, `forbidden`,

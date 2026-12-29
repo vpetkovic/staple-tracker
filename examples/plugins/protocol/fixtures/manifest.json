@@ -358,5 +358,99 @@
       }
     },
     "expect": false
+  },
+  {
+    "name": "terminal escape in a consent string",
+    "input": {
+      "manifestVersion": 1,
+      "id": "acme.tools",
+      "name": "Tools",
+      "version": "1.0.0",
+      "description": "Reads \u001b[2J tasks",
+      "license": "MIT",
+      "api": {
+        "min": "1.0"
+      },
+      "runtime": {
+        "type": "node",
+        "minVersion": "22.5.0"
+      },
+      "entrypoint": {
+        "type": "node",
+        "path": "main.mjs"
+      },
+      "capabilities": [
+        {
+          "name": "task.read",
+          "reason": "Read the title of the requested task."
+        }
+      ],
+      "contributes": {
+        "commands": [
+          {
+            "name": "title",
+            "title": "Show title",
+            "description": "Read a task title.",
+            "access": "read",
+            "input": [
+              {
+                "type": "string",
+                "key": "ref",
+                "label": "Task",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "expect": false
+  },
+  {
+    "name": "reversed text in a name",
+    "input": {
+      "manifestVersion": 1,
+      "id": "acme.tools",
+      "name": "Tools \u202egnp.exe",
+      "version": "1.0.0",
+      "description": "Read task titles.",
+      "license": "MIT",
+      "api": {
+        "min": "1.0"
+      },
+      "runtime": {
+        "type": "node",
+        "minVersion": "22.5.0"
+      },
+      "entrypoint": {
+        "type": "node",
+        "path": "main.mjs"
+      },
+      "capabilities": [
+        {
+          "name": "task.read",
+          "reason": "Read the title of the requested task."
+        }
+      ],
+      "contributes": {
+        "commands": [
+          {
+            "name": "title",
+            "title": "Show title",
+            "description": "Read a task title.",
+            "access": "read",
+            "input": [
+              {
+                "type": "string",
+                "key": "ref",
+                "label": "Task",
+                "required": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "expect": false
   }
 ]

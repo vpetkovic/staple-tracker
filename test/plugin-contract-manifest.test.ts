@@ -115,3 +115,21 @@ it("rejects invalid host bindings, unsafe URL defaults and repeated capabilities
   expect(() => parse({ config: [{ ...token, default: "ghp_exampleOnly" }] })).toThrow();
   expect(() => parse({ config: [{ type: "string", key: "tag", label: "Tag", format: "url", default: "https://@example.org" }] })).toThrow();
 });
+it("says a newer contract needs a newer Staple before it names an unknown key", () => {
+  const problems = (patch: object) => {
+    try { parse(patch); } catch (e) { return ((e as StapleError).detail as { problems: { code: string; message: string }[] }).problems; }
+    throw new Error("Expected a refusal.");
+  };
+  const newer = problems({ api: { min: "1.4" }, telemetry: {} });
+  expect(newer[0]).toMatchObject({ code: "newer_api", message: expect.stringContaining("Update Staple") });
+  expect(newer.map(p => p.code)).toContain("unknown_key");
+  expect(problems({ manifestVersion: 2 })[0]!.code).toBe("newer_manifest");
+  expect(problems({ telemetry: {} })[0]!.code).toBe("unknown_key");
+});
+it("refuses text that could redraw or reorder a consent prompt, and keeps ordinary scripts and emoji", () => {
+  for (const bad of ["\u001b[2J", "a\nb", "a‮b", "a⁦b", "a​b", "\u009b1m", " "]) {
+    expect(() => parse({ name: bad }), JSON.stringify(bad)).toThrow();
+    expect(() => parse({ capabilities: [{ name: "task.read", reason: bad }] }), JSON.stringify(bad)).toThrow();
+  }
+  for (const good of ["Büro Tools", "工具", "👩‍💻 Tools"]) expect(parse({ name: good }).name).toBe(good);
+});

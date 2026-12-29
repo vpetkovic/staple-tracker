@@ -2,7 +2,7 @@ import { z } from "zod/v4";
 import { StapleError, STATUS_CATEGORIES, type StapleErrorCode } from "../types.js";
 import { EXTERNAL_STATUS_CATEGORIES } from "../integrations/contracts.js";
 import { HOST_METHODS, PROTOCOL_VERSION, type Capability } from "./compatibility.js";
-import { fieldKeySchema, hostSchema, httpsUrlSchema, labelSchema } from "./config-schema.js";
+import { fieldKeySchema, hostSchema, httpsUrlSchema } from "./config-schema.js";
 import { publicEventSchema } from "./events.js";
 import { contributionNameSchema, documentKeySchema, pluginIdSchema, providerIdSchema } from "./ids.js";
 import { PLUGIN_LIMITS as limits } from "./limits.js";
@@ -35,6 +35,7 @@ export function pluginText(pluginId: string, message: string): string {
 const object = z.strictObject;
 const id = z.string().min(1).max(limits.id).refine(s => s.trim() === s);
 const text = z.string().max(limits.text);
+const label = z.string().min(1).max(limits.label);
 const body = z.string().max(limits.body);
 const cursor = z.string().min(1).max(limits.cursor);
 const revision = z.int().nonnegative();
@@ -42,7 +43,7 @@ const config = z.record(fieldKeySchema, z.union([text, z.number(), z.boolean()])
   .refine(values => Object.keys(values).length <= limits.fields);
 const grants = z.array(z.enum(HOST_METHODS)).max(HOST_METHODS.length).refine(a => new Set(a).size === a.length);
 const initialize = object({
-  version: z.literal(PROTOCOL_VERSION), host: object({ name: labelSchema, version: labelSchema }),
+  version: z.literal(PROTOCOL_VERSION), host: object({ name: label, version: label }),
   scope: z.discriminatedUnion("type", [
     object({ type: z.literal("machine") }),
     object({ type: z.literal("workspace"), slug: id, prefix: id }),
@@ -61,12 +62,12 @@ function sameHost(item: { ref: { host: string }; url: string }): boolean {
 }
 const item = object({
   ...resolved, title: text, body: body.nullable(), fetchedAt: z.iso.datetime(),
-  status: object({ id, name: labelSchema, category: z.enum(EXTERNAL_STATUS_CATEGORIES).optional() }).nullable(),
+  status: object({ id, name: label, category: z.enum(EXTERNAL_STATUS_CATEGORIES).optional() }).nullable(),
 }).refine(sameHost, "Use the host in the item reference.");
 const container = object({ id, name: text, url: httpsUrlSchema });
 const identity = object({ login: id, organization: id.optional() });
 const health = z.union([
-  object({ state: z.literal("ready"), identity: identity.nullish() }),
+  object({ state: z.literal("ready"), scopeId: id, identity: identity.nullish() }),
   object({
     state: z.enum(["missing_cli", "unsupported_version", "unauthenticated", "account_mismatch",
       "forbidden", "rate_limited", "offline", "unavailable"]),
@@ -90,7 +91,8 @@ export const requestSchemas = {
   shutdown: object({}),
   "command.run": object({ ...invocation, name: contributionNameSchema, input: config }),
   "event.deliver": object({ ...invocation, name: contributionNameSchema, event: publicEventSchema }),
-  "provider.health": object(connection),
+  // The provider names its own tenant: a new connection asks without one and keeps the answer.
+  "provider.health": object({ ...connection, scopeId: id.optional() }),
   "provider.listContainers": object({ ...connection, cursor: cursor.optional() }),
   "provider.readContainer": object({ ...connection, id, kind: containerKindSchema }),
   "provider.search": object({ ...connection, text, containerId: id.optional(), cursor: cursor.optional() }),

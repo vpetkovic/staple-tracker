@@ -2,7 +2,7 @@ import { satisfies } from "semver";
 import { z } from "zod/v4";
 import { StapleError } from "../types.js";
 import type { ContainerKind } from "../integrations/contracts.js";
-import { HOST_METHODS, protocolVersionSchema } from "./compatibility.js";
+import { HOST_METHODS, PROTOCOL_MAJOR, PROTOCOL_MINOR, PROTOCOL_VERSION, protocolVersionSchema } from "./compatibility.js";
 import { configSchema, descriptionSchema, fieldKeySchema, hostSchema, httpsUrlSchema, labelSchema } from "./config-schema.js";
 import { publicEventNames } from "./events.js";
 import { contributionNameSchema, pluginIdSchema } from "./ids.js";
@@ -105,6 +105,20 @@ export function parsePluginJson(text: string): unknown {
   return data;
 }
 
+/** A manifest written for a later contract fails on what it added. Say that first, not only which key. */
+function newerContract(data: unknown): ManifestProblem[] {
+  const { manifestVersion, api } = (data ?? {}) as { manifestVersion?: unknown; api?: { min?: unknown } };
+  if (typeof manifestVersion === "number" && manifestVersion > 1)
+    return [{ path: "$.manifestVersion", code: "newer_manifest", message: "This plugin uses manifest version " + manifestVersion
+      + " and this Staple reads version 1. Update Staple, or choose an earlier version of the plugin." }];
+  const min = protocolVersionSchema.safeParse(api?.min);
+  if (!min.success) return [];
+  const [major, minor] = min.data.split(".").map(Number);
+  return major! > PROTOCOL_MAJOR || (major === PROTOCOL_MAJOR && minor! > PROTOCOL_MINOR)
+    ? [{ path: "$.api.min", code: "newer_api", message: "This plugin needs plugin API " + min.data + " and this Staple supports up to "
+      + PROTOCOL_VERSION + ". Update Staple, or choose an earlier version of the plugin." }] : [];
+}
+
 function freeze<T>(value: T): T {
   if (value && typeof value === "object") {
     for (const child of Object.values(value)) freeze(child);
@@ -126,6 +140,7 @@ export function parseManifest(input: Uint8Array | string, options: { source: "gi
   const result = manifestSchema.safeParse(data);
   const problems: ManifestProblem[] = [];
   if (!result.success) {
+    problems.push(...newerContract(data));
     for (const issue of result.error.issues) {
       const path = ["$", ...issue.path].join(".");
       if (issue.code === "unrecognized_keys") {
