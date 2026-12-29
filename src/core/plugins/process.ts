@@ -122,16 +122,17 @@ export function launchPlugin(id: string, digest: string, init: Omit<RpcParams<"i
       resolve();
     });
   });
+  let initialized = false;
   const ready = peer.request("initialize", {
     ...init, version: compatibility.version, host: { name: "Staple", version: runningBuild().version },
   }, { timeoutMs: Math.min(options.startupMs ?? limits.startupMs, limits.startupMs) })
-    .catch(error => { peer.close(); throw error; });
+    .then(() => { initialized = true; }, error => { peer.close(); throw error; });
 
   function stop(force = false) {
     if (stopping || exited) return closed;
     stopping = true;
     child.ref();
-    if (force) {
+    if (force || !initialized) {
       peer.close();
       killTree(child);
     } else {
@@ -142,5 +143,5 @@ export function launchPlugin(id: string, digest: string, init: Omit<RpcParams<"i
     }
     return closed;
   }
-  return { peer, ready, stop, closed };
+  return { peer, ready, isReady: () => initialized, stop, closed };
 }

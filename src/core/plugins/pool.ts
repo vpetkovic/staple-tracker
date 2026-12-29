@@ -107,8 +107,10 @@ export class PluginPool {
       slot.failures = 0;
       return result;
     } finally {
-      if (--slot.busy === 0 && slot.child && this.slots.get(key) === slot)
-        slot.idle = setTimeout(() => this.retire(key, slot), this.options.idleMs ?? 60_000).unref();
+      if (--slot.busy === 0 && slot.child && this.slots.get(key) === slot) {
+        if (!slot.child.isReady()) this.retire(key, slot, true);
+        else slot.idle = setTimeout(() => this.retire(key, slot), this.options.idleMs ?? 60_000).unref();
+      }
     }
   }
 }

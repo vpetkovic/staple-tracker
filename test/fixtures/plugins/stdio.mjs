@@ -33,6 +33,7 @@ reader.on("line", async line => {
   }
   trace({ method, id: id ?? params.id });
   if (method === "$/cancel") return;
+  if (method === "event.deliver") { await delay(50); return answer(null); }
   if (method === "shutdown") {
     if (config.mode === "ignore") return;
     answer(null);

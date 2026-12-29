@@ -18,6 +18,7 @@ export interface RequestOptions {
 interface Pending {
   method: PluginMethod;
   invocationId?: string;
+  subscription?: string;
   handlers?: HostHandlers;
   lifetime: AbortController;
   finish(error?: StapleError, result?: unknown): void;
@@ -88,6 +89,9 @@ export class RpcPeer {
     if (this.pending.size >= maxPending) throw this.error("the plugin is busy");
     if (invocationId && [...this.pending.values()].some(p => p.invocationId === invocationId))
       throw this.error("duplicate invocation", "conflict");
+    const subscription = method === "event.deliver" && "name" in params ? params.name : undefined;
+    if (subscription && [...this.pending.values()].some(p => p.subscription === subscription))
+      throw this.error("a delivery to this subscription is still pending", "conflict");
     const id = ++this.next;
     let bytes: Buffer;
     try { bytes = Buffer.from(encodeLine({ jsonrpc: "2.0", id, method, params })); }
@@ -115,7 +119,7 @@ export class RpcPeer {
       const abort = () => cancel("the request was cancelled");
       const timer = setTimeout(() => cancel("the request timed out"), Math.min(options.timeoutMs ?? limits.requestMs, limits.requestMs));
       signal?.addEventListener("abort", abort, { once: true });
-      this.pending.set(id, { method, invocationId, handlers, lifetime, finish });
+      this.pending.set(id, { method, invocationId, subscription, handlers, lifetime, finish });
       if (!this.send(bytes)) finish(this.error("the plugin is busy"));
     });
   }

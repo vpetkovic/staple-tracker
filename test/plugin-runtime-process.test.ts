@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,6 +9,7 @@ import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { installPlugin, withInventoryLock } from "../src/core/plugins/install.js";
+import { hashPluginTree } from "../src/core/plugins/inventory.js";
 import { pluginPaths } from "../src/core/plugins/paths.js";
 import { PluginPool, type PluginSession } from "../src/core/plugins/pool.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
@@ -232,4 +233,46 @@ it("cancels a waiting caller immediately while another shares its handshake", as
   await second;
   expect(quick).toMatch(/cancelled/);
   expect(entries().filter(e => e.method === "command.run")).toHaveLength(1);
+});
+
+it("stops an abandoned startup immediately and unregisters the host hooks", async () => {
+  const hooks = () => ["exit", "SIGINT", "SIGTERM", "SIGHUP"].map(name => process.listenerCount(name));
+  const before = hooks();
+  session.config = { trace, mode: "never" };
+  const ctrl = new AbortController();
+  const pending = run("good", { signal: ctrl.signal });
+  await vi.waitFor(() => expect(entries()[0]?.method).toBe("initialize"));
+  const child = entries()[0].pid;
+  ctrl.abort();
+  await expect(pending).rejects.toThrow(/cancelled/);
+  await vi.waitFor(() => expect(gone(child)).toBe(true), { timeout: 350 });
+  expect(hooks()).toEqual(before);
+  expect(entries().map(e => e.method)).toEqual(["initialize"]);
+});
+it("rechecks compatibility when a different host opens an installed tree", async () => {
+  writeFileSync(join(artifact, "staple-plugin.json"), JSON.stringify({ ...manifest, api: { min: "2.0" } }));
+  const digest = hashPluginTree(artifact);
+  const paths = pluginPaths(home);
+  renameSync(artifact, join(paths.artifacts, id, digest));
+  const file = join(paths.installed, id + ".json");
+  const pointer = JSON.parse(readFileSync(file, "utf8"));
+  pointer.active.digest = session.digest = digest;
+  writeFileSync(file, JSON.stringify(pointer));
+  await expect(run()).rejects.toMatchObject({ code: "protocol_unsupported", message: expect.stringMatching(/acme.tools.*2.0/) });
+  expect(entries()).toHaveLength(0);
+});
+it.each(["tool.cmd", "TOOL.BAT"])("refuses a Windows batch entrypoint %s before execution", async command => {
+  await expect(install({ type: "command", command, args: [] })).rejects.toThrow(/executable/);
+  expect(entries()).toHaveLength(0);
+});
+it("allows one delivery at a time per subscription while independent subscriptions proceed", async () => {
+  const event = JSON.parse(readFileSync("examples/plugins/protocol/fixtures/events.json", "utf8"))[0].input;
+  const deliver = (name: string) => pool.request(session, "event.deliver", { name, event, invocationId: String(++sequence) });
+  const first = deliver("notify");
+  const second = deliver("notify");
+  const other = deliver("independent");
+  const result = await Promise.allSettled([first, second, other]);
+  expect(result).toMatchObject([{ status: "fulfilled" }, { status: "rejected", reason: { code: "conflict" } }, { status: "fulfilled" }]);
+  expect(entries().filter(e => e.method === "event.deliver")).toHaveLength(2);
+  await deliver("notify");
 });
