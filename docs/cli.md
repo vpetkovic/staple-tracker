@@ -945,6 +945,62 @@ With `--json`, `detail.fields` identifies each invalid field and its expected
 value type without echoing the input. A plugin error uses the
 [protocol mapping](plugin-reference.md#errors-and-limits).
 
+## Watch plugin events
+
+Run one watcher per workspace on this computer. It stays in the foreground
+until you press Ctrl-C or send SIGTERM. Start it again to resume.
+
+```bash
+staple plugins watch --ws demo
+staple plugins watch --ws demo --plugin acme.tools --json
+staple plugins subscriptions --ws demo
+```
+
+Choose one of the first two commands. The first watches every enabled
+subscription. The second limits delivery to one plugin and prints one JSON
+object per line. Both report identifiers and delivery progress without ticket
+titles or bodies. A second watcher reports the process and host to stop.
+
+A new subscription starts at the end of the log when the watcher first sees
+it enabled. Each subscription receives [public events](plugin-reference.md#event-catalog-1)
+from this device in order. Plugin actions, remote changes, ideas and
+planning horizons are excluded. A local conflict decision carries `resolvesConflict: true`.
+A slow subscription can fall behind while others continue.
+
+`subscriptions --ws demo --json` lists positions, failures and state.
+Lag measures the distance to the end of the local log in sequence numbers,
+including a partially delivered row. Some rows produce no matching event.
+A status change can produce two. The `after` field names the first when the
+second is still pending. Positions and pauses survive updates and rollbacks.
+
+A delivery advances the position on acknowledgment. A crash can repeat an
+effect. Use the event key to deduplicate external actions. Staple derives
+retry keys for comments and limits each delivery to five host writes.
+Failed deliveries back off. Repeated crashes can delay retries for five
+minutes. After five failed attempts the subscription pauses.
+
+```bash
+staple plugins subscriptions retry acme.tools/notify --ws demo
+staple plugins subscriptions skip acme.tools/notify --ws demo
+staple plugins subscriptions reset acme.tools/notify --ws demo
+staple plugins watch --ws demo --subscription acme.tools/notify --replay-from 42
+```
+
+Choose one recovery action. Retry clears the failure count. Skip discards
+one pending delivery. Reset discards the backlog and resumes at the current
+head. Replay starts at the requested sequence, inclusive, for the named
+subscription. Stop the other watcher before replaying. A reset after a
+restore or a replay can deliver an event twice.
+
+If the device changes, including its first connection, or the log no longer
+matches a saved position, check the workspace and the subscription status
+before choosing reset or replay. Pruning old events alone requires no reset.
+
+For a shell hook, `staple events --follow --exec CMD` still runs the command
+for each log event, including changes received from other devices. It passes
+the event as the last argument and in `STAPLE_EVENT`. Use `--since N` to
+resume that stream after sequence N. Plugin cursors apply only to the watcher.
+
 ## Agent hooks
 
 Follow [Agent hooks](agent-hooks.md) for client names, trust and recovery.

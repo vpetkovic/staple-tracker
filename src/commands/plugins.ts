@@ -10,6 +10,7 @@ import { StapleError } from "../core/types.js";
 import { installPlugin, removePlugin } from "../core/plugins/install.js";
 import type { InstalledPlugin, PluginInfo } from "../core/plugins/inventory.js";
 import { activationStatus, disablePlugin, inspectPlugin, listPlugins } from "../core/plugins/operations.js";
+import { runPluginWatch } from "./plugins-watch.js";
 import { runPluginAction } from "./plugins-run.js";
 import { PLUGIN_LIMITS } from "../core/plugins/limits.js";
 
@@ -139,6 +140,7 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
     yes: { type: "boolean" }, "purge-state": { type: "boolean" },
     grant: { type: "string", multiple: true }, revoke: { type: "string", multiple: true },
     "grant-requested": { type: "boolean" }, "no-grants": { type: "boolean" },
+    plugin: { type: "string" }, subscription: { type: "string" }, "replay-from": { type: "string" },
     input: { type: "string", multiple: true },
     set: { type: "string", multiple: true }, config: { type: "string" },
   } });
@@ -148,6 +150,8 @@ export async function runPluginsCommand(args: string[]): Promise<void> {
   const noGrants = values["no-grants"];
   const policy = grantRequested || noGrants || values.grant || values.revoke;
   const configure = values.config !== undefined || values.set;
+  if (action === "watch" || action === "subscriptions") return runPluginWatch(positionals, values);
+  if (values.plugin !== undefined || values.subscription !== undefined || values["replay-from"] !== undefined) throw new StapleError("validation", usage);
   if (action === "run") return runPluginAction(positionals, values);
   const doctor = action === "doctor";
   if ((values.to !== undefined && action !== "update") || (values.probe && !doctor) ||
