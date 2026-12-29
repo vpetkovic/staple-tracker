@@ -258,6 +258,8 @@ it("checks host, secret-bearing replies, cancellation and the absence of a PR re
   expect(reader.capabilities.readPullRequests).toBe(false);
   await expect(reader.resolve({ url: "https://other.example/one/42" })).rejects.toMatchObject({ code: "validation" });
   await expect(command("resolve", { connectionId, key: "leak", containerId: "one" })).rejects.toMatchObject({
+    code: "unavailable", message: expect.stringContaining("returned a credential") });
+  await expect(command("resolve", { connectionId, key: "leak", containerId: "one" })).rejects.toMatchObject({
     message: expect.not.stringContaining(secret) });
   const controller = new AbortController();
   const pending = reader.search("issue", { text: "slow", containerId: "one" }, { signal: controller.signal });

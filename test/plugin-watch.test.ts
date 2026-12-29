@@ -114,6 +114,18 @@ it("survives SIGKILL after comment.add, takes over and acknowledges without dupl
   expect(output).toContain("Stopped");
 }, 15000);
 
+it("does not count a delivery cut short by disabling the plugin as a failure", async () => {
+  await install(["comment"]);
+  await start("--json");
+  workspace.store.createIssue({ title: "Interrupted" });
+  await wait(() => expect(log()).toContain("written"));
+  await disablePlugin(id, workspace.store, home);
+  await wait(() => expect(output).toContain('"inactive"'));
+  await stop();
+  expect(output).not.toMatch(/"failed"|"delivered"/);
+  expect(cursorFile(workspaceKey(workspace.store), id, "comment").read()).toMatchObject({ failures: 0, paused: false });
+});
+
 it("limits a delivery to five writes and suppresses plugin comments across plugins", async () => {
   await install(["budget"]);
   await install(["notify"], "demo.observer");

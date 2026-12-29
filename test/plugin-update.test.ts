@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -160,4 +160,32 @@ it("isolates unreadable foreign connections and binds the undo record to the pre
   await expect(rollbackPlugin(id, { home, confirm })).rejects.toThrow(/snapshot/);
   expect(workspaceSession(id, store, { home }).manifest.version).toBe("2.0.0");
   expect(readFileSync(foreign, "utf8")).toBe("{");
+});
+
+it("refuses a source that turns out to be another plugin", async () => {
+  const before = inspectPlugin(id, home);
+  change({ id: "someone.else" });
+  await expect(updatePlugin(id, { home, confirm: () => { throw Error("unexpected"); } })).rejects.toThrow("Choose a release of " + id);
+  expect(inspectPlugin(id, home)).toEqual(before);
+});
+it("refuses an answer given about a version that was replaced while the question was open", async () => {
+  const other = join(home, "other");
+  cpSync(source, other, { recursive: true });
+  writeFileSync(join(other, "staple-plugin.json"), JSON.stringify({ ...base, version: "3.0.0" }));
+  await expect(updatePlugin(id, { home, confirm: async () => {
+    // The approval stays exactly as it was: only the installed program changed.
+    const kept = readFileSync(join(pluginPaths(home).workspaces, key, id + ".json"));
+    expect((await updatePlugin(id, { home, to: other, confirm })).status).toBe("updated");
+    writeFileSync(join(pluginPaths(home).workspaces, key, id + ".json"), kept);
+    return true;
+  } })).rejects.toMatchObject({ code: "conflict" });
+  expect(inspectPlugin(id, home)).toMatchObject({ manifest: { version: "3.0.0" } });
+});
+it("does not roll back to files that were changed since they were installed", async () => {
+  await updatePlugin(id, { home, confirm });
+  const current = inspectPlugin(id, home);
+  if ("problem" in current) throw Error(current.problem);
+  writeFileSync(join(pluginPaths(home).artifacts, id, current.previous!.digest, "main.mjs"), "// replaced");
+  await expect(rollbackPlugin(id, { home, confirm: () => { throw Error("unexpected"); } })).rejects.toThrow("Previous plugin files changed");
+  expect(inspectPlugin(id, home)).toEqual(current);
 });
