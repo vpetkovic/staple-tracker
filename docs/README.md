@@ -74,6 +74,7 @@ the reference pages at the end are for looking things up.
 | Page | What it is for |
 |---|---|
 | [Provider integrations](integrations.md) | Link provider issues and PR references to local work |
+| [Back up a workspace to a file](workspace-backup.md) | Save, restore or move a workspace offline |
 | [Cloud sync](cloud-sync.md) | Share one workspace between two machines |
 | [Working with a teammate](working-with-a-teammate.md) | Let another person join a workspace by approving a short code |
 | [Several repositories](hub.md) | Work across several repositories from one machine |

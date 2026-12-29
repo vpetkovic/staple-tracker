@@ -22,7 +22,7 @@ export function savedActivation(id: string, file: LocalFile) {
 }
 
 export function workspaceSlug(record: Activation, key: string) {
-  return record.scope === "machine" ? undefined : record.workspace?.slug ?? (key.startsWith("slug-") ? key.slice(5) : undefined);
+  return record.scope === "machine" ? undefined : record.workspace?.slug ?? /^slug-(.+?)(?:-[0-9a-f]{12})?$/.exec(key)?.[1];
 }
 
 export async function probeScope(plugin: InstalledPlugin, record: Activation, key: string, home?: string) {

@@ -1284,6 +1284,11 @@ Workspace
   flow move <ref> --to-version V [--stage S] [--flow F] --person
               what agents follow is a person's to decide
 
+Local workspace backups (offline, person only)
+  backup export <file> [--force]        save a private copy including local attachments
+  backup restore <file> [--into <dir>] [--yes]
+              preview and exit 2. Add --yes to restore, or --into for a new workspace
+
 Cloud (optional, off until you turn it on — see staple cloud --help)
   cloud [status] [--refresh]            this machine's relationship to a sync service.
               Local and silent: it reads files and makes NO request. --refresh is
@@ -2083,6 +2088,11 @@ async function main() {
     case "guide": {
       const { runGuideCommand } = await import("./commands/guide.js");
       runGuideCommand(rest);
+      break;
+    }
+    case "backup": {
+      const { runBackupCommand } = await import("./commands/backup.js");
+      runBackupCommand(rest);
       break;
     }
     case "init": {

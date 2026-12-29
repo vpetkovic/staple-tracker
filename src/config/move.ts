@@ -18,8 +18,8 @@
  *    repair, which A7 owns; rewriting paths here would collide with it. The
  *    move reports the count so the user is not left to discover it.
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
-import { relative, resolve, sep } from "node:path";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
 import { verifyPluginHomeMove } from "../install/plugin-home-move.js";
 import { openSqlite } from "../core/sqlite.js";
 import { StapleError } from "../core/types.js";
@@ -43,6 +43,14 @@ export interface HomeMoveResult {
 function isWithin(parent: string, child: string): boolean {
   const rel = relative(parent, child);
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !rel.startsWith(".."));
+}
+
+/** Node 22 creates copied folders with the default mode, which opens a private one to other users. */
+function keepDirectoryModes(from: string, to: string): void {
+  chmodSync(to, statSync(from).mode & 0o777);
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    if (entry.isDirectory()) keepDirectoryModes(join(from, entry.name), join(to, entry.name));
+  }
 }
 
 /** Force WAL frames back into the main database so a plain file copy is complete. */
@@ -146,7 +154,10 @@ export function moveHome(options: { from: string; to: string; locatorPath?: stri
   const createdDestination = !existsSync(to);
   try {
     mkdirSync(to, { recursive: true, mode: 0o700 });
-    if (sourceExists) cpSync(from, to, { recursive: true, preserveTimestamps: true });
+    if (sourceExists) {
+      cpSync(from, to, { recursive: true, preserveTimestamps: true });
+      keepDirectoryModes(from, to);
+    }
 
     // Verify BEFORE the locator moves: every top-level entry arrived, and any
     // database that came along still opens.
