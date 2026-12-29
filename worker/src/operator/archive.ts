@@ -106,7 +106,7 @@ export async function save(config: ServerConfig, db: DatabaseSync, destination: 
   while (!existsSync(ancestor)) ancestor = dirname(ancestor);
   const target = join(realpathSync(ancestor), relative(ancestor, out));
   const first = relative(data, target).split(sep)[0];
-  if (first === ".restoring" || first?.startsWith("sync.db-")) {
+  if (first === ".restoring" || first === ".importing" || first?.startsWith("sync.db-")) {
     throw new StartupError("This name is reserved by the server. Choose another backup directory.");
   }
   if (first === "blobs") {

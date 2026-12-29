@@ -66,7 +66,7 @@ function device(name) {
   const db = join(cwd, ".staple/staple.db");
   const manifest = join(cwd, ".staple/repository.json");
   const cli = (args, status) => {
-    const local = args[0] === "init" || (args[0] === "hub" && args[1] === "registry");
+    const local = args[0] === "init" || (args[0] === "hub" && args[1] === "registry") || args.includes("--hub");
     return run(name + " " + args.slice(0, 2).join(" "), [
       "--import", join(repo, "node_modules/tsx/dist/loader.mjs"), join(repo, "src/cli.ts"),
       ...args, ...(local ? [] : ["--db", db]),

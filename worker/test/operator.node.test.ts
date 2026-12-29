@@ -484,9 +484,9 @@ it("rotates hub enrollment without losing a device or admitting the retired secr
   }
 });
 
-it("cannot mistake a backup destination for the restore journal or a SQLite sidecar", () => {
+it("cannot mistake a backup destination for the restore or import marker or a SQLite sidecar", () => {
   command([...create, "hub"]);
-  for (const name of [".restoring", "sync.db-journal"]) {
+  for (const name of [".restoring", ".importing", "sync.db-journal"]) {
     command(["backup", join(data, name)], /reserved/i);
     expect(existsSync(join(data, name))).toBe(false);
   }

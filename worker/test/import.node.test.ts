@@ -185,6 +185,9 @@ it("blocks startup if killed between publishing the files and the database", () 
 });
 
 const endpoint = process.env.STAPLE_TEST_S3_ENDPOINT;
+if (!endpoint && process.env.CI_REQUIRE_S3 === "1") {
+  throw new Error("The import's bucket test requires STAPLE_TEST_S3_ENDPOINT. Run bash scripts/with-minio.sh npm test.");
+}
 it.skipIf(!endpoint)("copies into MinIO and checks the reused bucket without copying", async () => {
   const env = {
     BLOB_STORE: "s3", S3_ENDPOINT: endpoint!, S3_BUCKET: "test-" + randomUUID(),

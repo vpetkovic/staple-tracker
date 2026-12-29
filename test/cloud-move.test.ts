@@ -97,7 +97,9 @@ afterEach(() => {
 });
 
 function move(...args: string[]) {
-  return runCliAtAsync(dir, ["cloud", "move", "--db", workspace.dbPath, "--to", destination.origin, ...args], { STAPLE_HOME: home });
+  // The hub's registry belongs to the scratch home, not to a workspace.
+  const target = args.includes("--hub") ? [] : ["--db", workspace.dbPath];
+  return runCliAtAsync(dir, ["cloud", "move", ...target, "--to", destination.origin, ...args], { STAPLE_HOME: home });
 }
 
 function files() {
@@ -162,6 +164,13 @@ it("moves a frozen copy and resumes incremental push and pull with the same cons
   expect(report.pulled.operations).toBeGreaterThan(0);
   expect(report.pending).toBe(0);
   expect(destination.requests.some(r => /connect|join|snapshot/.test(r.path))).toBe(false);
+});
+
+it.each([["--ws", "garden"], ["--db", "garden.db"]])("refuses --hub together with %s before contacting anything", async (flag, value) => {
+  const result = await move("--hub", flag, value, "--yes");
+  expect(result.status).toBe(2);
+  expect(result.stderr).toMatch(/--hub.*cannot be combined with/);
+  expect(result.stderr).toContain(flag);
 });
 
 it("refuses an agent before discovery", async () => {

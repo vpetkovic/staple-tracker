@@ -564,6 +564,15 @@ function runMove(argv: string[]): void {
     ...common, to: { type: "string" }, hub: { type: "boolean" }, yes: { type: "boolean" },
   } });
   if (!values.to) throw new StapleError("validation", "Use staple cloud move --to <url> [--hub] [--yes].");
+  // Two subjects in one sentence, as in `refuseTargeted`: moving the hub while a workspace was
+  // named would send the wrong credential.
+  if (values.hub && (values.db !== undefined || values.ws !== undefined)) {
+    throw new StapleError(
+      "validation",
+      `--hub moves this computer's list of workspaces, so it cannot be combined with ` +
+        `${values.db !== undefined ? "--db" : "--ws"}, which names one. Drop one of them.`,
+    );
+  }
   settle(moveConnection({ ...values, to: values.to, home: stapleHome() }).then(result => {
     console.log(values.json ? JSON.stringify(result) : result.lines.join("\n"));
     if (result.preview) process.exitCode = 2;
