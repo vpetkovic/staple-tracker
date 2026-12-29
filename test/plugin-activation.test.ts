@@ -108,7 +108,7 @@ it("refuses undeclared grants, altered pointers and untrusted activation links",
   const record = JSON.parse(readFileSync(file, "utf8"));
   writeFileSync(file, JSON.stringify({ ...record, digest: "f".repeat(64) }));
   expect(activationStatus(id, store, home).state).toBe("content changed");
-  expect(() => workspaceSession(id, store, { home })).toThrow(/enable/);
+  expect(() => workspaceSession(id, store, { home })).toThrow(/Plugin acme.tools changed.*staple plugins enable acme.tools --ws demo/);
   writeFileSync(file, JSON.stringify({ ...record, grants: ["state.put"] }));
   expect(() => workspaceSession(id, store, { home })).toThrow();
   rmSync(file);
@@ -135,7 +135,7 @@ it("checks credentials without copying their values into activation or exposing 
   expect(readFileSync(file, "utf8")).toBe(before);
   vi.stubEnv("EXAMPLE_TOKEN", undefined);
   expect(activationStatus(id, store, home)).toMatchObject({ state: "needs configuration", command: "staple plugins configure acme.tools --ws demo" });
-  expect(() => workspaceSession(id, store, { home })).toThrow(/EXAMPLE_TOKEN/);
+  expect(() => workspaceSession(id, store, { home })).toThrow(/Plugin acme.tools needs configuration.*EXAMPLE_TOKEN.*staple plugins configure acme.tools --ws demo/);
 });
 it("binds declared read access and deduplicates an event redelivery in an independent plugin", async () => {
   const ref = store.createIssue({ title: "Example" }).identifier;

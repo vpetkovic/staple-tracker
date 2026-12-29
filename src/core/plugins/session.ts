@@ -13,8 +13,12 @@ import { workspaceKey } from "./workspace-key.js";
 
 function consent(id: string, store?: WorkspaceStore, home?: string) {
   const status = activationStatus(id, store, home);
-  if (!status.activation)
-    throw new StapleError("forbidden", "Plugin " + id + " is " + status.state + ". " + (status.reason ? status.reason + " " : "") + "Run " + status.command + ".");
+  if (!status.activation) {
+    const problem = status.state === "content changed" ? "changed since approval"
+      : status.state === "needs configuration" ? status.state : "is " + status.state;
+    const reason = status.reason ? " " + status.reason : "";
+    throw new StapleError("forbidden", "Plugin " + id + " " + problem + "." + reason + " Run " + status.command + ".");
+  }
   const plugin = inspectPlugin(id, home);
   if ("problem" in plugin) throw new StapleError("validation", plugin.problem);
   const record = status.activation;
