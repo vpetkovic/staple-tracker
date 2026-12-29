@@ -72,6 +72,8 @@ function otherConnections(target: Target, home: string, destination: string): st
   return lines.length ? ["Other connections at " + target.connection.endpoint + " need separate moves:", ...lines] : [];
 }
 
+type Operation = { opId: string; seq: number };
+
 // A snapshot's ledger entries describe entities, not operations. Their ids
 // include the snapshot cutoff, which can be higher than every entity's seq.
 function position(path: string, repositoryId: string) {
@@ -86,16 +88,23 @@ function position(path: string, repositoryId: string) {
     const applied = db.prepare(`SELECT max(seq) AS seq,
       max(CASE WHEN instr(op_id, ':') > 0 THEN CAST(substr(op_id, instr(op_id, ':') + 1) AS INTEGER) END) AS cutoff
       FROM sync_applied`).get()!;
-    // A reload replaces the applied ledger but keeps acknowledgements, even
-    // for operations a restore discarded. The snapshot supersedes those rows.
-    const cutoff = Number(applied.cutoff);
-    const recent = db.prepare(`SELECT op_id AS opId, seq FROM (
-        SELECT op_id, seq FROM sync_applied WHERE instr(op_id, ':') = 0
-        UNION ALL SELECT op_id, acknowledged_seq FROM sync_outbox WHERE acknowledged_seq > ?
-      ) ORDER BY seq DESC LIMIT 1`).get(cutoff) as { opId: string; seq: number } | undefined;
+    const ledger = Math.max(Number(applied.seq), Number(applied.cutoff));
+    const head = Math.max(state.headSeq, ledger);
+    // A push records its watermark with the acknowledgement. Until the next
+    // pull, its ID can be newer than the ledger. At a tie trust the ledger:
+    // an acknowledgement has no epoch and can survive a restore.
+    // If two pushes occupied the same slot across a restore, client_seq
+    // still increases across epochs and identifies the later push.
+    const pushed = head > ledger ? db.prepare(`SELECT op_id AS opId, acknowledged_seq AS seq FROM sync_outbox
+      WHERE acknowledged_seq > ? AND acknowledged_seq <= ? ORDER BY acknowledged_seq DESC, client_seq DESC LIMIT 1`)
+      .get(ledger, head) as Operation | undefined : undefined;
+    const recent = pushed ?? db.prepare(`SELECT op_id AS opId, seq FROM sync_applied
+      WHERE instr(op_id, ':') = 0 ORDER BY seq DESC LIMIT 1`).get() as Operation | undefined;
+    const uncertain = db.prepare(`SELECT op_id AS opId, acknowledged_seq AS seq FROM sync_outbox
+      WHERE acknowledged_seq > ? ORDER BY acknowledged_seq DESC`).all(head) as Operation[];
     return {
-      epoch: state.epoch, head: Math.max(state.headSeq, Number(applied.seq), cutoff, recent?.seq ?? 0),
-      cursor: state.cursor ?? state.bootstrap?.tail ?? null, recent,
+      epoch: state.epoch, head, recent, uncertain,
+      cursor: state.cursor ?? state.bootstrap?.tail ?? null,
     };
   } finally {
     db.close();
@@ -207,22 +216,27 @@ async function* operations(service: Service, call: RepoCall, first: z.infer<type
   }
 }
 
-async function sourceHistory(target: Target, call: RepoCall, home: string) {
+async function sourceHistory(target: Target, call: RepoCall, home: string, uncertain: Operation[]) {
+  const wanted = new Set(uncertain.map(op => op.seq));
+  const found = new Map<number, string>();
   let first: z.infer<typeof logPage>, after: typeof first, last: (typeof first.ops)[number] | undefined;
   try {
     const old = await discover(parseEndpoint(target.connection.endpoint), !target.path, home);
     first = await pull(old, call);
-    for await (const op of operations(old, call, first)) last = op;
+    for await (const op of operations(old, call, first)) {
+      if (wanted.has(op.seq)) found.set(op.seq, op.opId);
+      last = op;
+    }
     after = await pull(old, call);
   } catch (error) {
     throw new StapleError(error instanceof StapleError ? error.code : "offline",
-      "Could not read the old service. This device has no operation ID to check the copy against. " +
+      "Could not read the old service. This device needs its operation log to verify the copy. " +
       "Keep the old service readable until every device has moved. Otherwise, disconnect and join again on the new service.");
   }
   if (after.epoch !== first.epoch || after.serverHighWatermark !== first.serverHighWatermark) {
     throw new StapleError("conflict", "The old service is still accepting changes. Freeze it, copy it again and then move.");
   }
-  return { epoch: first.epoch, head: first.serverHighWatermark, last };
+  return { epoch: first.epoch, head: first.serverHighWatermark, last, found };
 }
 
 async function verify(target: Target, service: Service, home: string, positions: ReturnType<typeof position>[]) {
@@ -233,16 +247,24 @@ async function verify(target: Target, service: Service, home: string, positions:
   const page = await pull(service, call);
   let head = Math.max(0, ...positions.map(p => p.head));
   for (const p of positions) checkPosition(page, p.epoch, head);
+  // A snapshot or hub registry can have no operation ID. After a restore
+  // onto an empty disk, the outbox can also be ahead of the new history.
+  // Only the frozen source can confirm which of those operations survived.
+  const uncertain = positions.flatMap(p => p.uncertain);
   const expected = positions.flatMap(p => p.recent ? [p.recent] : []);
-  // A hub registry and a device that has only read a snapshot have no local
-  // operation ID. The epoch and length alone cannot identify their history.
-  if (!expected.length) {
-    const source = await sourceHistory(target, call, home);
+  if (!expected.length || uncertain.length) {
+    const source = await sourceHistory(target, call, home, uncertain);
     head = Math.max(head, source.head);
     checkPosition(page, source.epoch, head);
-    if (source.last) expected.push(source.last);
-    else if (page.ops.length) {
-      throw new StapleError("conflict", "The histories diverged. Only the old service has an empty log. Check the copy.");
+    for (const p of positions) {
+      const confirmed = p.uncertain.find(op => source.found.get(op.seq) === op.opId);
+      if (confirmed) expected.push(confirmed);
+    }
+    if (!expected.length) {
+      if (source.last) expected.push(source.last);
+      else if (page.ops.length) {
+        throw new StapleError("conflict", "The histories diverged. Only the old service has an empty log. Check the copy.");
+      }
     }
   }
   for (const cursor of new Set(positions.map(p => p.cursor))) {

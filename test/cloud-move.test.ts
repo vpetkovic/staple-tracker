@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,6 +18,8 @@ import { autoSyncStatePath, EMPTY_AUTO_SYNC_STATE, writeAutoSyncState } from "..
 import { readWorkerStatus } from "../src/core/cloud/worker-status.js";
 import { Hub } from "../src/core/hub.js";
 import { initWorkspace } from "../src/core/workspace.js";
+import { openSqlite } from "../src/core/sqlite.js";
+import { WorkspaceStore } from "../src/core/store.js";
 import { bindJournal } from "../src/core/journal.js";
 import { readWorkspaceManifest, writeRepositoryEndpoint } from "../src/core/repo-identity.js";
 import { deleteConnection, readConnection, writeConnection } from "../src/core/cloud/connection.js";
@@ -74,9 +76,14 @@ async function service(dataDir: string) {
         await import(`${root}/operator/restore.ts`);
       const archive = join(dir, "archive");
       await save(config, env.DB.raw, archive);
-      return async () => {
+      return async (disk: "empty" | "damaged" | "original" = "original") => {
         env.DB.close();
         try {
+          if (disk === "empty") {
+            renameSync(dataDir, dataDir + "-previous");
+            mkdirSync(dataDir);
+          }
+          if (disk === "damaged") writeFileSync(join(dataDir, "sync.db"), "unreadable database");
           await install(config, archive, migrationsDir);
         } finally {
           Object.assign(env, createNodeEnv({ dataDir, migrationsDir }));
@@ -379,6 +386,114 @@ it.each(["operator restore", "cloud restore", "same epoch"])("moves an exact cop
   expect(result.stdout).toMatch(/matched/);
   expect(source.requests.some(r => r.auth)).toBe(true);
   expect(acknowledgements()).toEqual(before);
+});
+
+async function pushFromAnotherDevice() {
+  const other = randomUUID(), secret = randomUUID(), otherHome = join(dir, "other");
+  source.env.DB.raw.prepare("INSERT INTO devices (repo_id,device_id,token_sha256,created_at) VALUES (?,?,?,1)")
+    .run(id, other, createHash("sha256").update(secret).digest());
+  writeConnection(otherHome, { ...readConnection(home, id)!, deviceId: other });
+  credentialStoreFor(otherHome, "file").write(id, secret);
+  const path = join(otherHome, "other.db");
+  workspace.store.db.prepare("VACUUM INTO ?").run(path);
+  const db = openSqlite(path);
+  try {
+    bindJournal(db, other);
+    new WorkspaceStore(db, "", "").createIssue({ title: "Another device" });
+    await syncRepository(db, id, { home: otherHome, attempts: 1 });
+  } finally {
+    db.close();
+  }
+}
+
+async function interruptAfterPush() {
+  source.hooks.respond = async req => req.method === "GET" && req.url.includes("/ops?")
+    ? Response.json({ code: "unavailable" }, { status: 503 }) : undefined;
+  try {
+    await expect(sync()).rejects.toThrow();
+  } finally {
+    delete source.hooks.respond;
+  }
+}
+
+it.each(["empty", "damaged", "reused sequence", "pulled replacement", "pushed replacement"])(
+  "moves an exact copy when an operator restore rewinds the counter (%s)", async lane => {
+    const { store } = workspace;
+    store.createIssue({ title: "Kept" });
+    await sync();
+    const restore = await source.operatorBackup();
+    store.createIssue({ title: "Discarded" });
+    await sync();
+    const ack = store.db.prepare("SELECT op_id, acknowledged_seq AS seq FROM sync_outbox ORDER BY seq DESC LIMIT 1").get()!;
+    await restore(lane === "damaged" ? "damaged" : "empty");
+    const report = await sync();
+    expect(report.bootstrap?.cutoffSeq).toBe(Number(ack.seq) - 1);
+    expect(report.headSeq).toBe(report.bootstrap?.cutoffSeq);
+    if (lane === "reused sequence" || lane === "pulled replacement") {
+      await pushFromAnotherDevice();
+      const op = source.env.DB.raw.prepare("SELECT op_id FROM ops WHERE repo_id=? AND seq=?").get(id, ack.seq!);
+      expect(op).toBeDefined();
+      expect(op?.op_id).not.toBe(ack.op_id);
+      if (lane === "pulled replacement") await sync();
+    } else if (lane === "pushed replacement") {
+      store.createIssue({ title: "Pushed after restore" });
+      await interruptAfterPush();
+      expect(store.db.prepare("SELECT op_id FROM sync_outbox WHERE acknowledged_seq=?").all(ack.seq!)).toHaveLength(2);
+    }
+    await copyService();
+    source.requests.length = 0;
+    const result = await move("--yes");
+    expect(result.status, result.stderr).toBe(0);
+    expect(source.requests.some(r => r.auth)).toBe(!lane.endsWith("replacement"));
+    expect(store.db.prepare("SELECT acknowledged_seq FROM sync_outbox WHERE op_id=?").get(ack.op_id!)?.acknowledged_seq)
+      .toBe(ack.seq);
+  },
+);
+
+it.each(["before", "after", "unreadable source", "diverged copy", "confirmed above head"])(
+  "checks an acknowledged push interrupted before pull (%s)", async when => {
+    workspace.store.createIssue({ title: "First" });
+    await sync();
+    if (when === "before") {
+      await copyService();
+      source.env.READ_ONLY = "0";
+    }
+    workspace.store.createIssue({ title: "Just pushed" });
+    await interruptAfterPush();
+    const ack = workspace.store.db.prepare("SELECT op_id, acknowledged_seq AS seq FROM sync_outbox ORDER BY seq DESC LIMIT 1").get()!;
+    expect(workspace.store.db.prepare("SELECT seq FROM sync_applied WHERE op_id=?").get(ack.op_id!)).toBeUndefined();
+    expect(source.env.DB.raw.prepare("SELECT op_id FROM ops WHERE repo_id=? AND seq=?").get(id, ack.seq!)?.op_id).toBe(ack.op_id);
+    if (when !== "before") await copyService();
+    // Push normally records the acknowledgement and watermark atomically.
+    // Also exercise a device with an acknowledgement ahead of its saved head.
+    const ahead = when !== "before" && when !== "after";
+    if (ahead) workspace.store.db.exec("UPDATE sync_state SET head_seq = head_seq - 1");
+    if (when === "unreadable source") source.hooks.respond = async () => new Response(null, { status: 503 });
+    if (when === "diverged copy") destination.env.DB.raw.prepare("UPDATE ops SET op_id='different' WHERE seq=?").run(ack.seq!);
+    source.requests.length = 0;
+    const result = await move("--yes");
+    expect(source.requests.length > 0).toBe(ahead);
+    if (when === "before" || when === "unreadable source" || when === "diverged copy") {
+      expect(result.stderr).toMatch(when === "before" ? /behind/ : when === "unreadable source" ? /old service/ : /diverged/);
+      expect(readConnection(home, id)?.endpoint).toBe(source.origin);
+    } else {
+      expect(result.status, result.stderr).toBe(0);
+      expect(readConnection(home, id)?.endpoint).toBe(destination.origin);
+    }
+  },
+);
+
+it("moves a fully pulled workspace even when the old service is unreachable", async () => {
+  workspace.store.createIssue({ title: "Pulled" });
+  await sync();
+  workspace.store.createIssue({ title: "Pulled again" });
+  await sync();
+  await copyService();
+  source.requests.length = 0;
+  source.hooks.respond = async () => new Response(null, { status: 503 });
+  const result = await move("--yes");
+  expect(result.status, result.stderr).toBe(0);
+  expect(source.requests).toEqual([]);
 });
 
 it("moves only the registry against its frozen source and names the remaining workspace", async () => {
