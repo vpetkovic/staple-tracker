@@ -12,6 +12,7 @@ const ZERO = { done: 0, open: 0, planned: 0, total: 0 };
 
 function idea(id: string, title: string, extra: Partial<IdeaData> = {}): IdeaData {
   return {
+    underway: false, activeWork: null, moving: false, lastActivityAt: "2026-01-01T00:00:00.000Z",
     id,
     identifier: null,
     number: null,

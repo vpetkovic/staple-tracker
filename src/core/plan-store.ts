@@ -59,6 +59,7 @@ import {
   readMaturity,
   steeringRefusal,
   utcDay,
+  addDays,
   type ActualWindow,
   type Maturity,
   type Stage,
@@ -66,9 +67,10 @@ import {
 } from "./plan.js";
 import {
   HORIZON_ACTIONS,
-  HORIZON_LIFECYCLE,
   IDEA_ACTIONS,
+  archiveHeldBack,
   assertHorizonAction,
+  horizonOffered,
   assertIdeaAction,
   horizonState,
   ideaOffered,
@@ -224,6 +226,20 @@ export interface HorizonView {
   planSteps: PlanStep[];
   /** How many of those steps wait on the person (`who` is person): the "Needs you" its header prints. */
   needsYou: number;
+  /** Members it holds that are not resolved: what makes it active. */
+  openWork: number;
+  /** Records it carries that keep it from shipping (`holdOf`). */
+  held: number;
+  /** It sits in the queue. */
+  queued: boolean;
+  /** The person archived it (migration 041). Stored; derivation never writes it. */
+  archived: boolean;
+  /** Archived and finished with: no open work, no hold, no approval waiting, not queued. Drawn in History and offered as no move target. */
+  effectivelyArchived: boolean;
+  /** Archived, and work or a hold came back to it since (a member reopened, a record scheduled offline): drawn on the Roadmap again until the person restores or re-archives it. */
+  reopened: boolean;
+  /** When its milestone closed, while it is shipped; null otherwise. */
+  shippedAt: string | null;
 }
 
 /**
@@ -269,7 +285,7 @@ export interface PlanWindow {
   target: string | null;
 }
 
-export interface IdeaView {
+export interface IdeaView extends FeatureActivity {
   id: string;
   /** The ticket number once promoted; null while it is an idea, which has none to show. */
   identifier: string | null;
@@ -483,8 +499,8 @@ interface PlanFacts {
   steps: { today: string; byRecord: Map<string, PlanStep> } | null;
   /** Each horizon's accounting, filled on first read in this state (its tickets cost a read). */
   accounting: Map<string, HorizonAccounting>;
-  /** The plain epics as features, derived on the first read that asks in this state (`plainEpics`). */
-  plainEpics: PlainEpicFeature[] | null;
+  /** The plain epics as features, derived on the first read that asks in this state on this day (`plainEpics`): whether one is moving reads the day. */
+  plainEpics: { today: string; list: PlainEpicFeature[] } | null;
 }
 
 export interface PlanView {
@@ -499,6 +515,40 @@ export interface PlanView {
  * and while open `started` once work under it has begun (`plainEpicStateOf`), else `not_started`.
  */
 export type PlainEpicState = "not_started" | "started" | "shipped" | "dropped";
+
+/** One ref a batch write refused, and why: the refusal it would have answered alone. */
+export interface BatchRefusal {
+  ref: string;
+  message: string;
+}
+
+/** What a batch write did: the ids it wrote, in order, and the refs it refused. */
+export interface BatchResult {
+  done: string[];
+  refused: BatchRefusal[];
+}
+
+/** The ticket a feature's work is moving on: its number, who holds or is assigned it, and its status. */
+export interface ActiveWork {
+  ref: string;
+  agent: string | null;
+  status: string;
+}
+
+/**
+ * Where a feature's work stands right now, read from its tickets (a plan record's rolled-up work,
+ * or a plain epic and everything beneath it). Derived on every read and written nowhere.
+ */
+export interface FeatureActivity {
+  /** An open ticket under it is in progress, in review or awaiting approval, or checked out: work is being done now. Never an edit alone. */
+  underway: boolean;
+  /** The ticket that makes it underway (checked out first, then the most recently changed); null while it is not. */
+  activeWork: ActiveWork | null;
+  /** The rail's sense of moving: underway, or anything under it changed in the last `RAIL_ACTIVITY_DAYS` days. */
+  moving: boolean;
+  /** The newest change to it or anything beneath it. */
+  lastActivityAt: string;
+}
 
 /**
  * A plain epic as a feature (design/plan.md): an epic created directly, with no plan record behind
@@ -538,6 +588,16 @@ export interface PlainEpicFeature {
   updatedAt: string;
   /** Present on one voided on another device while it was worked on here: listed all the same, and nothing may be written to it. */
   voided?: VoidMark;
+  /** Is work under it being done now, by whom, and when it last changed (`FeatureActivity`). */
+  underway: boolean;
+  activeWork: ActiveWork | null;
+  moving: boolean;
+  /** What may be done with it from a feature list: Schedule on a horizon (the person's), held back with the reason once it is finished. */
+  actions: OfferedAction[];
+  /** The plain milestone it is in (by hand, itself or the nearest ancestor), apart from any horizon; null for none. */
+  milestone: { id: string; identifier: string; title: string } | null;
+  /** Linked to an idea only as research or a proof of concept (itself or an epic above it): no delivery of its own to schedule. */
+  researchOnly: boolean;
 }
 
 /** A voided plain epic, as `PlanStore.voidedEpics` lists it: it stands nowhere, so it has no state or progress to say. */
@@ -577,6 +637,15 @@ export const RAIL_FEATURE_LIMIT = 50;
 
 /** How far back a change under a started feature still counts as its work moving, for the rail. */
 export const RAIL_ACTIVITY_DAYS = 7;
+
+/**
+ * Since when a change still counts as a feature's work moving, for a feature list: the start of
+ * the day `RAIL_ACTIVITY_DAYS` days before `today`. By the day, so a list derived once a day reads
+ * the same all day.
+ */
+function activitySince(today: string): string {
+  return `${addDays(today, -RAIL_ACTIVITY_DAYS)}T00:00:00.000Z`;
+}
 
 /** Categories that mean work has begun on an issue, short of it being done: in progress, in review, awaiting approval. */
 const UNDERWAY_CATEGORIES: ReadonlySet<StatusCategory> = new Set(["active", "review", "gated"]);
@@ -805,6 +874,8 @@ interface PlanRow {
   plan_idea_number: string | null;
   /** 1 once a write made it more complete while raw (migration 029); `plan_maturity` already reads it (`MATURITY_READ`). */
   plan_explored: number | null;
+  /** 1 while the person has a horizon archived (migration 041); a presentation flag, never a reason it stops being a horizon. */
+  plan_archived: number | null;
   /** When it was voided (`void-store.ts`): its state then offers nothing but a restore, which is no plan action. */
   voided_at: string | null;
   voided_by: string | null;
@@ -818,6 +889,8 @@ interface PlanRow {
 
 interface HorizonRow extends PlanRow {
   target_date: string | null;
+  /** When its milestone last closed; what `shippedAt` reads while it is shipped. */
+  completed_at: string | null;
 }
 
 interface WorkRow {
@@ -836,6 +909,8 @@ interface WorkRow {
   plan_horizon_id: string | null;
   /** Who holds it checked out, or null: a claimed ticket is work moving (`allStartedFeatures`). */
   checkout_agent: string | null;
+  /** Who it is assigned to: who a row names on its underway work when nobody holds it checked out. */
+  assignee: string | null;
   /** Where it came from: a task a scaffold made names its idea there (`plan-provenance.ts`). */
   origin_kind: string;
   origin_id: string | null;
@@ -848,7 +923,7 @@ interface WorkRow {
 const RANK_STEP = 1024;
 // `plan_maturity` is read as every surface sees it: a raw record made more complete reads exploring.
 const PLAN_COLUMNS = `id, identifier, title, description, kind, status, parent_id, depth, created_at, updated_at,
-  ${MATURITY_READ} AS plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start, plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, plan_idea_number, plan_explored,
+  ${MATURITY_READ} AS plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start, plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, plan_idea_number, plan_explored, plan_archived,
   voided_at, voided_by, void_reason, void_root, scaffold_generation, scaffold_promoted`;
 
 /** Column name to the payload field the issue entity carries it as. */
@@ -863,6 +938,7 @@ const FIELD_OF: Record<string, string> = {
   plan_run_mode: "planRunMode",
   plan_delivered_on: "planDeliveredOn",
   plan_explored: "planExplored",
+  plan_archived: "planArchived",
   parent_id: "parentId",
 };
 
@@ -1119,7 +1195,7 @@ export class PlanStore {
 
   /** Refuse a horizon action its state does not offer. Every horizon write but queueing is the person's, checked first by the caller. */
   private allowHorizon(row: PlanRow, action: HorizonAction): void {
-    assertHorizonAction(`"${row.title}"`, this.horizonStateOf(row.id), action);
+    assertHorizonAction(`"${row.title}"`, this.horizonStateOf(row.id), action, row.plan_archived === 1);
   }
 
   /** Whether a queue may take this milestone: any milestone that is not a horizon, or a horizon whose state offers queueing. */
@@ -1156,6 +1232,23 @@ export class PlanStore {
     }
     if (!this.db.prepare(`SELECT 1 AS hit FROM issues WHERE id = ? AND ${LISTED_HORIZON}`).get(row.id)) {
       throw new StapleError("validation", `${row.title} (${row.identifier}) was removed from the plan; it is a cancelled milestone now.`, { horizon: row.identifier });
+    }
+    return row;
+  }
+
+  /**
+   * A horizon work is moved onto. An archived one is refused, naming the way back: it is History,
+   * and no place to move work to until the person restores it to the Roadmap. A record already on
+   * it may stay (`current`), so a write that does not move it is no refusal.
+   */
+  private scheduleTargetRow(ref: string, current: string | null = null): PlanRow {
+    const row = this.horizonRow(ref);
+    if (row.plan_archived === 1 && row.id !== current) {
+      throw new StapleError(
+        "validation",
+        `${row.title} (${row.identifier}) is archived. Unarchive the horizon first (Restore to the Roadmap, or staple horizon unarchive ${row.identifier} --person), then move work onto it.`,
+        { horizon: row.identifier, archived: true },
+      );
     }
     return row;
   }
@@ -1373,7 +1466,7 @@ export class PlanStore {
     return (
       this.db
         .prepare(
-          `SELECT ${PLAN_COLUMNS}, (SELECT target_date FROM milestone_meta m WHERE m.issue_id = issues.id) AS target_date
+          `SELECT ${PLAN_COLUMNS}, completed_at, (SELECT target_date FROM milestone_meta m WHERE m.issue_id = issues.id) AS target_date
              FROM issues WHERE ${LISTED_HORIZON}`,
         )
         .all() as unknown as HorizonRow[]
@@ -1478,7 +1571,9 @@ export class PlanStore {
     return this.store.readScope(() => {
       if (!this.enabled()) return [];
       const facts = this.facts();
-      return (facts.plainEpics ??= this.buildPlainEpics(facts));
+      const today = this.today();
+      if (facts.plainEpics?.today !== today) facts.plainEpics = { today, list: this.buildPlainEpics(facts, today) };
+      return facts.plainEpics.list;
     });
   }
 
@@ -1523,7 +1618,7 @@ export class PlanStore {
     });
   }
 
-  private buildPlainEpics(facts: PlanFacts): PlainEpicFeature[] {
+  private buildPlainEpics(facts: PlanFacts, today: string): PlainEpicFeature[] {
     const { work, records, byId, categoryOf, horizonDates } = facts;
     // What the plan records already stand for: their own work and everything beneath it. A voided one stands for none.
     const planWork = new Set<string>();
@@ -1544,9 +1639,26 @@ export class PlanStore {
       }
       return null;
     };
+    const since = activitySince(today);
+    const research = new Set<string>();
+    for (const [recordId, ids] of facts.explorations) if (!records.get(recordId)?.voided) for (const id of ids) research.add(id);
+    const milestones = this.plainMilestones();
+    /** The nearest of it and its ancestors that `test` holds, through whatever lies between. */
+    const nearest = <T>(row: WorkRow, test: (id: string) => T | undefined): T | undefined => {
+      const seen = new Set<string>();
+      for (let cursor: string | null = row.id; cursor !== null && !seen.has(cursor); cursor = work.rows.get(cursor)?.parent_id ?? null) {
+        const hit = test(cursor);
+        if (hit !== undefined) return hit;
+        seen.add(cursor);
+      }
+      return undefined;
+    };
     return plain.map((row) => {
       const measured = this.measure([row.id], work, categoryOf);
       const scheduled = row.plan_horizon_id !== null && horizonDates.has(row.plan_horizon_id) ? row.plan_horizon_id : null;
+      const category = categoryOf(row.status);
+      const finished = category === "done" || category === "cancelled";
+      const activity = this.activityOf([row.id], work, categoryOf, row.updated_at, since);
       return {
         id: row.id,
         identifier: row.identifier,
@@ -1562,12 +1674,79 @@ export class PlanStore {
         progress: measured.progress ?? 0,
         percent: measured.leaves > 0 ? (unitPercent({ done: measured.done, total: measured.leaves }) ?? 0) : measured.progress === 1 ? 100 : 0,
         actual: { start: measured.start, end: measured.end },
-        lastActivityAt: this.lastActivity([row.id], work, row.updated_at),
+        lastActivityAt: activity.lastActivityAt,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         ...voidMark(row),
+        underway: activity.underway,
+        activeWork: activity.activeWork,
+        moving: activity.moving,
+        actions:
+          row.voided_at !== null
+            ? []
+            : [
+                {
+                  id: "schedule",
+                  label: IDEA_ACTIONS.schedule.label,
+                  who: IDEA_ACTIONS.schedule.who,
+                  ...(finished ? { disabledReason: `${row.identifier} is ${row.status}: a finished epic keeps the horizon it finished on.` } : {}),
+                },
+              ],
+        milestone: nearest(row, (id) => milestones.get(id)) ?? null,
+        researchOnly: nearest(row, (id) => (research.has(id) ? true : undefined)) ?? false,
       };
     });
+  }
+
+  /**
+   * Each issue put in a plain milestone by hand (a milestone that is not a horizon, and not
+   * cancelled), to the milestone: the other axis a feature list names beside its horizon.
+   */
+  private plainMilestones(): Map<string, { id: string; identifier: string; title: string }> {
+    const rows = this.store
+      .stmt(
+        `SELECT m.issue_id, i.id, i.identifier, i.title FROM milestone_members m JOIN issues i ON i.id = m.milestone_id
+          WHERE i.kind = '${MILESTONE_KIND}' AND i.plan_rank IS NULL AND ${visibleSql(this.db, "i")}
+            AND i.status NOT IN (SELECT id FROM workspace_statuses WHERE category = 'cancelled')`,
+      )
+      .all() as Array<{ issue_id: string; id: string; identifier: string; title: string }>;
+    return new Map(rows.map((row) => [row.issue_id, { id: row.id, identifier: row.identifier, title: row.title }]));
+  }
+
+  /**
+   * Where the work under `roots` stands (`FeatureActivity`): underway while an open leaf under them
+   * is in progress, in review or awaiting approval, or checked out; the ticket that makes it so,
+   * a checked-out one first, then the most recently changed; and the newest change, no older than `floor`.
+   */
+  private activityOf(roots: Iterable<string>, work: PlanFacts["work"], categoryOf: (status: string) => StatusCategory | null, floor: string, since: string): FeatureActivity {
+    let lastActivityAt = floor;
+    let active: WorkRow | null = null;
+    const seen = new Set<string>();
+    for (const root of roots) {
+      if (!work.rows.has(root)) continue;
+      for (const id of this.subtree(root, work.children)) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const row = work.rows.get(id)!;
+        if (row.updated_at > lastActivityAt) lastActivityAt = row.updated_at;
+        if ((work.children.get(id) ?? []).length > 0) continue;
+        const category = categoryOf(row.status);
+        if (category === "done" || category === "cancelled") continue;
+        if (!((category !== null && UNDERWAY_CATEGORIES.has(category)) || row.checkout_agent !== null)) continue;
+        const better =
+          active === null ||
+          (row.checkout_agent !== null && active.checkout_agent === null) ||
+          ((row.checkout_agent !== null) === (active.checkout_agent !== null) && (row.updated_at > active.updated_at || (row.updated_at === active.updated_at && row.id < active.id)));
+        if (better) active = row;
+      }
+    }
+    const underway = active !== null;
+    return {
+      underway,
+      activeWork: active === null ? null : { ref: active.identifier, agent: active.checkout_agent ?? active.assignee, status: active.status },
+      moving: underway || lastActivityAt >= since,
+      lastActivityAt,
+    };
   }
 
   /** The newest `updated_at` among the roots and everything beneath them, no older than `floor`. */
@@ -1675,6 +1854,11 @@ export class PlanStore {
     // Its status never derives done while a record it carries holds it (`heldByPlan`).
     const shipped = this.store.categoryOf(row.status) === "done";
     const planSteps = this.stepsIn(facts, row.id);
+    const held = (facts.carried.get(row.id) ?? []).filter((record) => record.holds).length;
+    const queued = this.isQueued(row.id);
+    const awaitingApproval = own.gate_state === "pending";
+    const archived = row.plan_archived === 1;
+    const settled = open === 0 && held === 0 && !awaitingApproval && !queued;
     return {
       id: row.id,
       identifier: row.identifier,
@@ -1696,11 +1880,18 @@ export class PlanStore {
       complete: accounting.complete,
       runMode: isRunMode(row.plan_run_mode) ? row.plan_run_mode : null,
       goal: own.acceptance_criteria ? (JSON.parse(own.acceptance_criteria) as string[]) : [],
-      awaitingApproval: own.gate_state === "pending",
+      awaitingApproval,
       late: lateCount > 0,
-      ...horizonLifecycle(shipped, open, this.isQueued(row.id)),
+      ...horizonLifecycle({ shipped, openWork: open, queued, held, awaitingApproval, archived }),
       planSteps,
       needsYou: planSteps.filter((step) => step.who === "person").length,
+      openWork: open,
+      held,
+      queued,
+      archived,
+      effectivelyArchived: archived && settled,
+      reopened: archived && !settled && (open > 0 || held > 0 || awaitingApproval),
+      shippedAt: shipped ? row.completed_at : null,
     };
   }
 
@@ -1807,7 +1998,7 @@ export class PlanStore {
    * that sits there all the same names the nearest ancestor that stands as its parent.
    */
   private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]>; voided: Map<string, string | null> } {
-    const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent, origin_kind, origin_id, voided_at, voided_by, void_reason, void_root, ${voidedSql(this.db)} AS hidden FROM issues`)
+    const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent, assignee, origin_kind, origin_id, voided_at, voided_by, void_reason, void_root, ${voidedSql(this.db)} AS hidden FROM issues`)
       .all() as unknown as Array<WorkRow & { hidden: number }>;
     const rows = new Map<string, WorkRow>();
     const children = new Map<string, string[]>();
@@ -2236,6 +2427,7 @@ export class PlanStore {
     );
     const steps = this.stepsOn(facts, today);
     const scaffoldFacts = this.scaffoldFacts(facts, (id) => sectionsOf.get(id)?.breakdown ?? []);
+    const since = activitySince(today);
     return rows.map((row) => {
       const { promoted, voided, ownLinks, ownWork, maturity, horizonId, stage, state } = records.get(row.id)!;
       const sized = sizes.get(row.id)!;
@@ -2247,6 +2439,7 @@ export class PlanStore {
       const present = workIds.filter((id) => work.rows.has(id));
       const measured = this.measure(present, work, categoryOf);
       const rolled = units(measured.done + rolledDelivered(row.id), measured.leaves - measured.done, rolledPlanned(row.id));
+      const activity = this.activityOf(present, work, categoryOf, row.updated_at, since);
       const rolledShipped = present.length > 0 && measured.resolved >= present.length;
       // Delivered outside the tracker with no work present: the delivery day is its actual end,
       // and nothing is forecast. Once work is linked, the window is that work's, as for any
@@ -2348,6 +2541,7 @@ export class PlanStore {
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         ...voidMark(row),
+        ...activity,
       };
     });
   }
@@ -2601,7 +2795,7 @@ export class PlanStore {
       // A retry of a committed capture (the same idempotency key) is answered with that idea, as it stands.
       if (issue.id !== ideaId) return issue.id;
       const columns: Record<string, unknown> = { plan_maturity: maturity, plan_rank: this.nextRecordRank() };
-      if (input.horizon) columns.plan_horizon_id = this.horizonRow(input.horizon).id;
+      if (input.horizon) columns.plan_horizon_id = this.scheduleTargetRow(input.horizon).id;
       const window = {
         start: input.plannedStart ? parsePlanDate(input.plannedStart) : null,
         target: input.plannedTarget ? parsePlanDate(input.plannedTarget) : null,
@@ -2706,7 +2900,7 @@ export class PlanStore {
       const enriched = planPatch ? this.writeSections(row.id, current, sections, planPatch, actor) : false;
       const columns: Record<string, unknown> = {};
       if (moves) columns.plan_maturity = maturity;
-      if (patch.horizon !== undefined) columns.plan_horizon_id = patch.horizon === null ? null : this.horizonRow(patch.horizon).id;
+      if (patch.horizon !== undefined) columns.plan_horizon_id = patch.horizon === null ? null : this.scheduleTargetRow(patch.horizon, row.plan_horizon_id).id;
       if (patch.plannedStart !== undefined || patch.plannedTarget !== undefined) {
         const window = {
           start: patch.plannedStart === undefined ? row.plan_start : patch.plannedStart === null ? null : parsePlanDate(patch.plannedStart),
@@ -2768,7 +2962,7 @@ export class PlanStore {
     // A horizon kept from before the epic became a record's work, or finished: the person may still take it off.
     const leftover = horizon === null && row.plan_horizon_id !== null && refusal?.detail?.kind === undefined;
     if (refusal !== null && !leftover) throw refusal;
-    const target = horizon === null ? null : this.horizonRow(horizon);
+    const target = horizon === null ? null : this.scheduleTargetRow(horizon, row.plan_horizon_id);
     this.steer("horizon", row.identifier, options);
     if ((target?.id ?? null) !== row.plan_horizon_id) {
       this.store.journaled(() => {
@@ -2805,7 +2999,8 @@ export class PlanStore {
 
   /** The horizons in the plan's order, as a picker lists them. */
   horizonChoices(): Array<{ id: string; identifier: string; name: string; date: string | null }> {
-    return this.horizonRows().map((h) => ({ id: h.id, identifier: h.identifier, name: h.title, date: h.target_date }));
+    // An archived horizon is no place to move work to: restore it to the Roadmap first.
+    return this.horizonRows().filter((h) => h.plan_archived !== 1).map((h) => ({ id: h.id, identifier: h.identifier, name: h.title, date: h.target_date }));
   }
 
   /** A plain epic's horizon as `scheduleEpic` answers it; a horizon the plan no longer lists reads as none. */
@@ -3984,8 +4179,82 @@ export class PlanStore {
   }
 
   /**
-   * Remove a horizon: the milestone is cancelled (issues are never deleted) and its unstarted
-   * ideas become unscheduled. Refused while it holds open work or sits in the queue: cancelling
+   * Archive a horizon the person is done with (design/plan.md, "Archiving a horizon"): it moves to
+   * History and out of every place work is moved to. Nothing else changes: it stays a listed
+   * horizon, so what it carries stays carried, its members stay its members and its accounting is
+   * unchanged; nothing it delivered lands in Not scheduled. The person's, offered while its state
+   * does (planned or shipped, never active) and refused, with the reason, while an idea on it is
+   * not shipped, its close waits for approval or it is in the queue (`archiveHeldBack`).
+   */
+  archiveHorizon(ref: string, actor: string | null, options: PlanWriteOptions = {}): HorizonView {
+    this.assertEnabled();
+    const row = this.horizonRow(ref);
+    this.steer("horizons", row.identifier, options);
+    this.allowHorizon(row, "archive");
+    const view = this.horizonOf(row.id);
+    const held = archiveHeldBack(view);
+    if (held !== null) throw new StapleError("validation", `${row.title} (${row.identifier}) cannot be archived yet. ${held}`, { horizon: row.identifier, held: view.held, queued: view.queued, awaitingApproval: view.awaitingApproval });
+    this.store.journaled(() => this.write(row.id, { plan_archived: 1 }, actor, "horizon_archived", { fields: ["plan_archived"] }));
+    return this.horizonOf(row.id);
+  }
+
+  /**
+   * Archive each horizon named, as `archiveHorizon` does one: the visible ones the page offers an
+   * Archive all over, never every horizon in the workspace. Each is its own write, and one that is
+   * refused (held back, active, archived already) leaves the rest to go ahead; the answer says which.
+   */
+  archiveHorizons(refs: readonly string[], actor: string | null, options: PlanWriteOptions = {}): BatchResult {
+    return this.batch(refs, "Archiving needs the horizons to archive: ref, or refs.", (ref) => this.archiveHorizon(ref, actor, options).id);
+  }
+
+  /**
+   * Move each record or plain epic named onto `horizon`, or off every horizon (null), as `update`
+   * and `scheduleEpic` do one: the person's, and held to each one's own state. One that is refused
+   * (its state does not offer a move, a finished epic, a record's work) leaves the rest to move,
+   * and the answer names each with why, so a bulk triage or a Finish horizon says what it left.
+   */
+  bulkSchedule(refs: readonly string[], horizon: string | null, actor: string | null, options: PlanWriteOptions = {}): BatchResult {
+    this.assertEnabled();
+    this.steer("horizon", null, options);
+    if (horizon !== null) this.scheduleTargetRow(horizon);
+    return this.batch(refs, "Moving needs the ideas or epics to move: refs.", (ref) => {
+      if (this.isPlainEpic(ref)) return this.scheduleEpic(ref, horizon, actor, options).id;
+      return this.update(ref, { horizon }, actor, options).id;
+    });
+  }
+
+  /** Run `one` for each ref named once, in order: what it did, and what it refused with why. */
+  private batch(refs: readonly string[], none: string, one: (ref: string) => string): BatchResult {
+    const named = [...new Set(refs.map((ref) => (typeof ref === "string" ? ref.trim() : "")).filter((ref) => ref !== ""))];
+    if (named.length === 0) throw new StapleError("validation", none);
+    const done: string[] = [];
+    const refused: BatchRefusal[] = [];
+    for (const ref of named) {
+      try {
+        done.push(one(ref));
+      } catch (error) {
+        if (!(error instanceof StapleError)) throw error;
+        refused.push({ ref, message: error.message });
+      }
+    }
+    return { done, refused };
+  }
+
+  /** Restore an archived horizon to the Roadmap: the person's, whatever its state. Nothing else changes. */
+  unarchiveHorizon(ref: string, actor: string | null, options: PlanWriteOptions = {}): HorizonView {
+    this.assertEnabled();
+    const row = this.horizonRow(ref);
+    this.steer("horizons", row.identifier, options);
+    this.allowHorizon(row, "unarchive");
+    this.store.journaled(() => this.write(row.id, { plan_archived: null }, actor, "horizon_unarchived", { fields: ["plan_archived"] }));
+    return this.horizonOf(row.id);
+  }
+
+  /**
+   * Remove a horizon: the milestone is cancelled (issues are never deleted) and the records and
+   * plain epics on it that are still to be delivered become unscheduled. What it delivered keeps
+   * the horizon it shipped on: a shipped or dropped record, and a finished plain epic, which no
+   * one may schedule again. Refused while it holds open work or sits in the queue: cancelling
    * it then would leave that work inside a cancelled milestone, or take the horizon off the queue
    * without anyone deciding to, so the refusal names what to move first. A voided record that
    * still names it is written to by nothing but a restore, which finds the horizon gone.
@@ -3998,8 +4267,17 @@ export class PlanStore {
     // open work, and this refuses exactly that, and a queued one; planned and done ones may go.
     this.assertRemovable(row);
     this.store.journaled(() => {
-      const on = this.store.stmt(`SELECT id, plan_maturity FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ? AND ${visibleSql(this.db)}`).all(row.id) as Array<{ id: string; plan_maturity: string | null }>;
-      for (const idea of on) this.write(idea.id, { plan_horizon_id: null }, actor, idea.plan_maturity === null ? "epic_scheduled" : "idea_updated", { fields: ["plan_horizon_id"] });
+      const on = this.store.stmt(`SELECT id, plan_maturity, status FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ? AND ${visibleSql(this.db)}`).all(row.id) as Array<{ id: string; plan_maturity: string | null; status: string }>;
+      const records = this.facts().records;
+      const delivered = (item: { id: string; plan_maturity: string | null; status: string }): boolean => {
+        if (item.plan_maturity === null) {
+          const category = this.store.categoryOf(item.status);
+          return category === "done" || category === "cancelled";
+        }
+        const state = records.get(item.id)?.state;
+        return state === "shipped" || state === "dropped";
+      };
+      for (const idea of on.filter((item) => !delivered(item))) this.write(idea.id, { plan_horizon_id: null }, actor, idea.plan_maturity === null ? "epic_scheduled" : "idea_updated", { fields: ["plan_horizon_id"] });
       this.settleMembership(actor);
       this.store.updateIssue(row.id, { status: this.store.primaryStatusFor("cancelled") }, actor, undefined, { plan: true });
     });
@@ -4129,17 +4407,23 @@ function ideaLifecycle(input: {
   return { state: input.state, actions };
 }
 
-/** A horizon's state and offers. Removing it is held back while it sits in the queue: take it off first. */
-function horizonLifecycle(shipped: boolean, openWork: number, queued: boolean): { state: HorizonState; actions: OfferedAction[] } {
-  const state = horizonState({ shipped, openWork });
+/**
+ * A horizon's state and offers (`horizonOffered`). Removing it is held back while it sits in the
+ * queue: take it off first. Archiving is held back, with the reason, while anything keeps it from
+ * being finished with (`archiveHeldBack`).
+ */
+function horizonLifecycle(input: { shipped: boolean; openWork: number; queued: boolean; held: number; awaitingApproval: boolean; archived: boolean }): { state: HorizonState; actions: OfferedAction[] } {
+  const state = horizonState(input);
+  const archiveHeld = archiveHeldBack(input);
   return {
     state,
-    actions: HORIZON_LIFECYCLE[state].map((id) => ({
+    actions: horizonOffered(state, input.archived).map((id) => ({
       id,
       label: HORIZON_ACTIONS[id].label,
       who: HORIZON_ACTIONS[id].who,
-      ...(id === "remove" && queued ? { disabledReason: "It is in the queue; take it off first." } : {}),
-      ...(id === "queue" && queued ? { disabledReason: "It is in the queue already." } : {}),
+      ...(id === "remove" && input.queued ? { disabledReason: "It is in the queue; take it off first." } : {}),
+      ...(id === "queue" && input.queued ? { disabledReason: "It is in the queue already." } : {}),
+      ...(id === "archive" && archiveHeld !== null ? { disabledReason: archiveHeld } : {}),
     })),
   };
 }

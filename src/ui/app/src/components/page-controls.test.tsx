@@ -25,6 +25,8 @@ const ON = { labs: { computer: { unifiedWorkflow: true }, workspaces: {} } } as 
 const draw = (node: React.ReactNode) => renderToStaticMarkup(<SessionContext.Provider value={fakeSession({ ws: "acme", ...ON })}>{node}</SessionContext.Provider>);
 
 const HORIZON = {
+
+  openWork: 0, held: 0, queued: false, archived: false, effectivelyArchived: false, reopened: false, shippedAt: null,
   id: "now", identifier: "APP-1", name: "Now", date: "2027-03-05", rank: 1, status: "todo", shipped: false, memberCount: 0, ideaCount: 0,
   lateCount: 0, notStartedCount: 0, shippedCount: 0, units: { done: 0, open: 0, planned: 0, total: 0 }, unsizedCount: 0,
   records: { leaves: 0, shipped: 0, started: 0, shaped: 0, exploring: 0, raw: 0, parentCount: 0 }, progress: 0, percent: 0, complete: false,

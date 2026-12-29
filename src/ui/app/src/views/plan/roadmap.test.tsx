@@ -22,6 +22,7 @@ const noop = () => {};
 
 function idea(id: string, extra: Partial<IdeaData> = {}): IdeaData {
   return {
+    underway: false, activeWork: null, moving: false, lastActivityAt: "2026-01-01T00:00:00.000Z",
     id, identifier: null, number: `I-ACM-${id}`, promoted: false, kind: "idea", title: `Idea ${id}`, description: null, briefLine: null,
     maturity: "shaped", stage: "scheduled", parentId: null, horizonId: "now", planned: { start: null, target: null }, baseline: null, rank: 0,
     links: [], explorations: [], shapeProposal: null, missingLinks: [], linkCount: 0, resolvedLinks: 0, units: ZERO, unsized: false, own: ZERO,
@@ -35,6 +36,7 @@ function idea(id: string, extra: Partial<IdeaData> = {}): IdeaData {
 
 function horizon(id: string, extra: Partial<HorizonData> = {}): HorizonData {
   return {
+    openWork: 0, held: 0, queued: false, archived: false, effectivelyArchived: false, reopened: false, shippedAt: null,
     id, identifier: `ACM-${id}`, name: id === "now" ? "Now" : "Next", date: "2026-12-31", rank: 1, status: "in_progress", shipped: false,
     memberCount: 4, ideaCount: 1, lateCount: 0, notStartedCount: 0, shippedCount: 0, units: ZERO, unsizedCount: 0,
     records: { leaves: 1, shipped: 0, started: 0, shaped: 1, exploring: 0, raw: 0, parentCount: 0 }, progress: null, percent: null,
@@ -45,6 +47,7 @@ function horizon(id: string, extra: Partial<HorizonData> = {}): HorizonData {
 
 function feature(id: string, extra: Partial<PlainEpicFeatureData> = {}): PlainEpicFeatureData {
   return {
+    underway: false, activeWork: null, moving: false, actions: [], milestone: null, researchOnly: false,
     id, identifier: `ACM-${id.toUpperCase()}`, title: `Epic ${id}`, kind: "epic", status: "in_progress", plan: null, state: "started",
     parentId: null, horizonId: "now", leaves: 11, doneLeaves: 4, progress: 4 / 11, percent: 36,
     actual: { start: "2026-12-01T10:00:00.000Z", end: null }, lastActivityAt: "2026-12-10T00:00:00.000Z",

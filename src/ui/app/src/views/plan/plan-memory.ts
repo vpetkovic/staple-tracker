@@ -34,6 +34,23 @@ export function loadPlanMemory(workspace: string, storage = browserStorage()): P
     return result;
   } catch { return defaults(); }
 }
+/**
+ * The fold keys, by surface, so the classic Horizons lens and Features › Roadmap never share one:
+ * the Horizons lens keys Not scheduled `none` and a horizon by its id, as it always has; the Roadmap
+ * keys Not scheduled `roadmap:none`, a horizon `roadmap:<id>`, and each History section `history:<section>`.
+ */
+export const ROADMAP_NONE = "roadmap:none";
+export const roadmapFoldKey = (horizonId: string | null): string => (horizonId === null ? ROADMAP_NONE : `roadmap:${horizonId}`);
+export const historyFoldKey = (section: string): string => `history:${section}`;
+
+/** History's sections on the Roadmap: finished horizons, archived ones, unused ones, and work shipped without a horizon. */
+export const HISTORY_SECTIONS = ["finished", "archived", "unused", "shipped-without-horizon"] as const;
+
+/** Every fold key the Roadmap keeps for a plan: Not scheduled, each horizon, and History's sections and archived horizons. */
+export function roadmapFoldKeys(horizonIds: readonly string[]): string[] {
+  return [ROADMAP_NONE, ...horizonIds.map((id) => roadmapFoldKey(id)), ...HISTORY_SECTIONS.map(historyFoldKey), ...horizonIds.map((id) => historyFoldKey(id))];
+}
+
 /** The folds to save: the remembered ones with the new choices over them, only for sections the plan still has. */
 export function keepFolds(folded: Record<string, boolean>, changes: Record<string, boolean>, sections: readonly string[]): Record<string, boolean> {
   const next = { ...folded, ...changes };

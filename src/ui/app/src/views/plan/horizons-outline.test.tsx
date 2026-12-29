@@ -19,6 +19,7 @@ const noop = () => {};
 
 function idea(id: string, extra: Partial<IdeaData> = {}): IdeaData {
   return {
+    underway: false, activeWork: null, moving: false, lastActivityAt: "2026-01-01T00:00:00.000Z",
     id,
     identifier: null,
     number: null,
@@ -67,6 +68,7 @@ function idea(id: string, extra: Partial<IdeaData> = {}): IdeaData {
 
 function horizon(id: string, extra: Partial<HorizonData> = {}): HorizonData {
   return {
+    openWork: 0, held: 0, queued: false, archived: false, effectivelyArchived: false, reopened: false, shippedAt: null,
     id,
     identifier: `LAR-${id}`,
     name: id === "now" ? "Now" : "Later",

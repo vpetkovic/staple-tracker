@@ -131,21 +131,53 @@ export const HORIZON_ACTIONS = {
   queue: { label: "Queue the horizon", verb: "queued", who: "anyone" },
   /** How far agents take the horizon when they pick its work up, and its goal: a setting, the person's. Nothing runs from it. */
   run: { label: "Set how agents run it", verb: "set to run", who: "person" },
+  /**
+   * The person is done with it: it moves to History and out of every place work is moved to. It
+   * stays a horizon: what it carries stays on it, its members stay its members, nothing is unscheduled.
+   */
+  archive: { label: "Archive", verb: "archived", who: "person" },
+  /** Back on the Roadmap. Offered only while it is archived (`ARCHIVED_HORIZON`), whatever its state. */
+  unarchive: { label: "Restore to the Roadmap", verb: "restored to the Roadmap", who: "person" },
 } as const satisfies Record<string, ActionRule>;
 export type HorizonAction = keyof typeof HORIZON_ACTIONS;
 export const HORIZON_ACTION_IDS = Object.keys(HORIZON_ACTIONS) as HorizonAction[];
 
 /**
  * The horizon table. Planned holds no open work: it is defined and may be removed (a person's
- * removal is the only way a horizon is cancelled), but there is nothing to queue. Active holds
- * open work: it is queued, and it stays while it holds that work. Shipped (its milestone is
- * done) is only removed, by a person, once nothing is left to do in it.
+ * removal is the only way a horizon is cancelled) or archived, but there is nothing to queue.
+ * Active holds open work: it is queued, and it stays while it holds that work; it is never
+ * archived. Shipped (its milestone is done) is archived or removed, by a person, once nothing is
+ * left to do in it. Archiving is held back, with the reason, while an idea on it is not shipped,
+ * its close waits for approval or it is in the queue (`archiveHeldBack`).
  */
 export const HORIZON_LIFECYCLE: Readonly<Record<HorizonState, readonly HorizonAction[]>> = {
-  planned: ["rename", "date", "reorder", "run", "remove"],
+  planned: ["rename", "date", "reorder", "run", "remove", "archive"],
   active: ["rename", "date", "reorder", "queue", "run"],
-  shipped: ["remove"],
+  shipped: ["remove", "archive"],
 };
+
+/**
+ * What an archived horizon offers on top of its state's row, which loses Archive: Restore to the
+ * Roadmap, whatever its state, and Rename, so a name it holds can be freed for a new horizon. An
+ * archived horizon that took open work again (reopened) is in the state that work puts it in.
+ */
+export const ARCHIVED_HORIZON: readonly HorizonAction[] = ["rename", "unarchive"];
+
+/** What a horizon offers: its state's row, and while it is archived, `ARCHIVED_HORIZON` in place of Archive. */
+export function horizonOffered(state: HorizonState, archived = false): readonly HorizonAction[] {
+  const row = HORIZON_LIFECYCLE[state];
+  if (!archived) return row;
+  const kept: HorizonAction[] = row.filter((id) => id !== "archive");
+  return [...kept, ...ARCHIVED_HORIZON.filter((id) => !kept.includes(id))];
+}
+
+/** What keeps a horizon whose state offers Archive from being archived yet: the reason, or null when nothing does. */
+export function archiveHeldBack(facts: { held: number; awaitingApproval: boolean; queued: boolean }): string | null {
+  if (facts.queued) return "It is in the queue; take it off the queue before archiving.";
+  if (facts.awaitingApproval) return "Its close waits for the person's approval; approve or reopen it first.";
+  if (facts.held > 0) return `${facts.held === 1 ? "An idea on it is" : `${facts.held} ideas on it are`} not shipped yet; ship, move or drop ${facts.held === 1 ? "it" : "them"} first.`;
+  return null;
+}
 
 /** A record's state from its derived stage: a scheduled idea is in the state of its maturity. */
 export function ideaState(view: { stage: string; maturity: string }): IdeaState {
@@ -205,7 +237,7 @@ export function ideaOffers(state: IdeaState, action: IdeaAction, promoted = fals
   return ideaOffered(state, promoted, maturity, delivered).includes(action);
 }
 
-export function horizonOffers(state: HorizonState, action: HorizonAction): boolean {
-  return HORIZON_LIFECYCLE[state].includes(action);
+export function horizonOffers(state: HorizonState, action: HorizonAction, archived = false): boolean {
+  return horizonOffered(state, archived).includes(action);
 }
 

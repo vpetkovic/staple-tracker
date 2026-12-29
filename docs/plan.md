@@ -750,7 +750,7 @@ what it offers.
 |---|---|---|
 | `staple idea ls`, `staple plan show` | `list_ideas` | Horizons and ideas with state and flags |
 | `staple idea show <ref>` | `get_idea` | One idea, by its idea number (`I-STA-12`), ticket number once promoted, or id: plan, questions, decisions, links and what it offers |
-| `staple horizon ls` | `list_horizons` | Horizons in order, with their run setting and plan steps |
+| `staple horizon ls` | `list_horizons` | Horizons in order, with their run setting and plan steps. The CLI leaves archived ones out unless `--archived`; `list_horizons` lists every horizon with `archived`, `effectivelyArchived` and `reopened` |
 | `staple idea new` | `capture_idea` | Capture a raw idea |
 | `staple idea set`, `ask`, `resolve`, `defer`, `decide` | `update_idea` | Edit an idea and its questions |
 | `staple idea propose [--note T]` | `update_idea` (`propose_shaped`) | Propose an idea shaped for the person to accept |

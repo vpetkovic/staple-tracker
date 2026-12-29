@@ -101,7 +101,9 @@ milestone's target date, so everything a milestone has (progress, state, the que
 the goal check) a horizon has too.
 
 **Only the person removes a horizon.** Issues are never deleted: removing a horizon cancels the
-milestone and unschedules its unstarted ideas. It is refused while the horizon holds open work
+milestone and unschedules what it had not delivered. What it delivered keeps the horizon it
+shipped on: a shipped or dropped record, and a finished plain epic (which no one may schedule
+again), keep their value, and the plan reads each as on no horizon. It is refused while the horizon holds open work
 (planned or placed by hand) or sits in the queue, naming what to move first, and an edit of a
 removed horizon is refused before anything is written. A horizon is listed by its flag
 (`LISTED_HORIZON`): a milestone with a plan rank, unless a person cancelled it. Its derived status
@@ -112,6 +114,30 @@ carries is not** (`PlanStore.heldByPlan`, [Accounting](#accounting)): work that 
 or no work at all, leaves it in the unstarted band while a record on it is still to be built.
 Membership is rebuilt over the same listed horizons, so no rebuild drops a horizon's rows for its
 status, and the outcome does not depend on when rebuilds run.
+
+### Archiving a horizon
+
+**The person archives a horizon they are done with** (migration 041, `plan_archived`), and
+restores it to the Roadmap the same way (`staple horizon archive|unarchive <ref> --person`, the
+page's Archive and Restore to the Roadmap). Archiving changes where a horizon is drawn and nothing
+else: it stays a listed horizon (`LISTED_HORIZON` never reads the flag), so the records it carries
+stay carried, its members stay its members and its accounting is unchanged, and nothing it
+delivered lands in Not scheduled. The page draws it in History; `staple horizon ls` leaves it out
+unless asked (`--archived`). No work is moved onto an archived horizon: the move menus, the drop
+rail, the epic's horizon picker (`horizonChoices`) and bulk moves leave it out, and the plan refuses
+a schedule onto it, naming the way back; a record already on it may stay.
+
+Archive is offered on a planned or shipped horizon, never an active one, and held back with the
+reason while an idea on it is not shipped (`held`), its close waits for the person's approval, or it
+sits in the queue (`archiveHeldBack`), so an empty horizon nobody used is archived as readily as one
+that shipped. The flag is a constant, 1 or null, so two devices archiving offline write the same
+value and converge with no conflict; archive against restore is a difference for the person.
+Derivation never writes it. An archived horizon that work comes back to (a member reopened, a
+record another device scheduled offline) reads `reopened` and is drawn on the Roadmap again until
+the person restores or re-archives it; `effectivelyArchived` is archived with no open work, no hold,
+no approval waiting and no queue entry. An archived horizon offers its state's row without Archive,
+plus Rename (so its name can be freed for a new horizon: names stay unique across archived ones)
+and Restore to the Roadmap (`ARCHIVED_HORIZON`).
 
 ### Unscheduled and optional dates
 
@@ -666,9 +692,10 @@ only a person's removal cancels one.
 | started | edit, ask, decide, schedule, plan dates, reorder, scaffold (only if it was scaffolded), adopt, unlink, reset baseline, open the epic; shape, propose shaped and dismiss the proposal while its maturity is exploring |
 | shipped | adopt (linking more work: landed work keeps it shipped, open work reopens it), open the epic; a promoted record adds edit, ask, decide; a record marked delivered outside the tracker adds edit, ask, decide and clear the mark |
 | dropped | restore |
-| horizon planned | rename, date, reorder, run setting, remove (held back while it is queued) |
+| horizon planned | rename, date, reorder, run setting, remove (held back while it is queued), archive (held back while an idea on it is not shipped, its close waits for approval, or it is queued) |
 | horizon active | rename, date, reorder, queue (held back once it is queued), run setting |
-| horizon shipped | remove |
+| horizon shipped | remove, archive (held back as on planned) |
+| horizon archived | its state's row without archive, plus rename and restore to the Roadmap |
 
 So raw is never scheduled, promoted or linked to work, a started or promoted idea never offers promotion again, an
 unpromoted shipped idea offers no edits (only linking more work) unless the person marked it delivered outside the tracker, and a horizon is removed only

@@ -4,7 +4,7 @@
  * kept on a shelf until asked for, and the counts a section and a workspace print with the plain
  * epics in them. Pure, and it computes no percent: every one is the server's.
  */
-import type { FeatureState, HorizonData, IdeaData, PlainEpicFeatureData, PlanData } from "../../lib/plan-types.js";
+import type { ActiveWorkData, FeatureState, HorizonData, IdeaData, PlainEpicFeatureData, PlanData } from "../../lib/plan-types.js";
 import { planTree, type TreeRow } from "./plan-tree";
 
 /** A plain epic as a Roadmap row, with the plain epics under it on the same section. */
@@ -123,4 +123,364 @@ export function featureWindow(feature: Pick<PlainEpicFeatureData, "actual" | "st
   if (start && end && feature.state === "shipped") return `${day(start)} → ${day(end)}`;
   if (start) return `from ${day(start)}`;
   return "";
+}
+
+// ---------- the Roadmap's sections, phases and History (pure selectors the page draws from) ----------
+
+/** One feature as the Roadmap lists it: an idea (a plan record) or a plain epic (no plan). */
+export type RoadmapItem = { kind: "idea"; idea: IdeaData } | { kind: "epic"; feature: PlainEpicFeatureData };
+
+/**
+ * A feature row the Roadmap draws, an idea's and a plain epic's alike: what it is, where it stands
+ * now (the server's `FeatureActivity`), the rows under it on the same section, and the parent it is
+ * part of when that parent is not drawn above it (`Part of <parent>`). `tree` and `featureRow` are
+ * the rows the existing outline renderers take (`PlanTree`, `FeatureRows`), for the one it is.
+ */
+export interface UnifiedRow {
+  /** `idea:<id>` or `epic:<id>`: unique across both kinds. */
+  key: string;
+  item: RoadmapItem;
+  id: string;
+  /** Its ticket number, else its idea number; null for an idea an earlier build left unnumbered. */
+  ref: string | null;
+  title: string;
+  state: FeatureState;
+  underway: boolean;
+  activeWork: ActiveWorkData | null;
+  moving: boolean;
+  lastActivityAt: string;
+  createdAt: string;
+  /** When it shipped: its actual end; null while it has not. */
+  shippedAt: string | null;
+  /** The parent it is part of, when that one is not the row above it here. */
+  parentTitle: string | null;
+  /** Still being thought (raw or exploring): a reserved row, never a delivery card. */
+  reserved: boolean;
+  /** Not carried by this section (`on <horizon>`, `unscheduled`): drawn dimmed; null when it is. */
+  where: string | null;
+  children: UnifiedRow[];
+  tree: TreeRow | null;
+  featureRow: FeatureRow | null;
+}
+
+const THINKING_STATES: ReadonlySet<FeatureState> = new Set(["raw", "exploring"]);
+
+function ideaRow(row: TreeRow, parentTitle: string | null = row.parentTitle): UnifiedRow {
+  const { idea } = row;
+  return {
+    key: `idea:${idea.id}`,
+    item: { kind: "idea", idea },
+    id: idea.id,
+    ref: idea.identifier ?? idea.number,
+    title: idea.title,
+    state: idea.state,
+    underway: idea.underway,
+    activeWork: idea.activeWork,
+    moving: idea.moving,
+    lastActivityAt: idea.lastActivityAt,
+    createdAt: idea.createdAt,
+    shippedAt: idea.state === "shipped" ? idea.actual.end : null,
+    parentTitle,
+    reserved: row.reserved,
+    where: row.where,
+    children: row.children.map((child) => ideaRow(child, null)),
+    tree: row,
+    featureRow: null,
+  };
+}
+
+function epicRow(row: FeatureRow, parentTitle: string | null = null): UnifiedRow {
+  const { feature } = row;
+  return {
+    key: `epic:${feature.id}`,
+    item: { kind: "epic", feature },
+    id: feature.id,
+    ref: feature.identifier,
+    title: feature.title,
+    state: feature.state,
+    underway: feature.underway,
+    activeWork: feature.activeWork,
+    moving: feature.moving,
+    lastActivityAt: feature.lastActivityAt,
+    createdAt: feature.createdAt,
+    shippedAt: feature.state === "shipped" ? feature.actual.end : null,
+    parentTitle,
+    reserved: false,
+    where: null,
+    children: row.children.map((child) => epicRow(child)),
+    tree: null,
+    featureRow: row,
+  };
+}
+
+/** A section's rows as unified rows: its ideas' outline, then its plain epics, each in the payload's order. */
+export function unifiedSection(plan: Pick<PlanData, "ideas" | "horizons" | "features">, horizonId: string | null): UnifiedRow[] {
+  const { ideas, features } = sectionRows(plan, horizonId);
+  return [...ideas.map((row) => ideaRow(row)), ...features.map((row) => epicRow(row))];
+}
+
+const isShipped = (row: UnifiedRow) => row.state === "shipped";
+
+/**
+ * Split top rows into the live ones and the shipped ones, subtree-aware: a shipped row keeps its
+ * shipped rows under it, and every row under it that is not shipped (and is carried here) is lifted
+ * out as a live top row, `Part of <the shipped parent>`, so a green shipped row never stands among
+ * live work and no open work hides inside a shipped one.
+ */
+export function liftOpenFromShipped(rows: readonly UnifiedRow[]): { live: UnifiedRow[]; shipped: UnifiedRow[] } {
+  const live: UnifiedRow[] = [];
+  const shipped: UnifiedRow[] = [];
+  const split = (row: UnifiedRow, liftedFrom: string | null) => {
+    if (!isShipped(row)) {
+      live.push(liftedFrom === null ? row : { ...row, parentTitle: liftedFrom });
+      return null;
+    }
+    const kept: UnifiedRow[] = [];
+    for (const child of row.children) {
+      if (child.where !== null) continue;
+      if (isShipped(child)) {
+        const inner = split(child, row.title);
+        if (inner !== null) kept.push(inner);
+      } else live.push({ ...child, parentTitle: row.title });
+    }
+    return { ...row, children: kept };
+  };
+  for (const row of rows) {
+    const done = split(row, null);
+    if (done !== null) shipped.push(done);
+  }
+  return { live, shipped };
+}
+
+/** A horizon's rows by phase: what is moving, what is next, what is still being thought, and what shipped. */
+export interface HorizonPhases {
+  inProgress: UnifiedRow[];
+  upNext: UnifiedRow[];
+  exploring: UnifiedRow[];
+  shipped: UnifiedRow[];
+  /** More than one of the four holds rows: the page draws phase headings only then. */
+  hasMultiplePhases: boolean;
+}
+
+/** The phase a live row is in: started or underway is in progress, raw and exploring are exploring, the rest is up next. */
+function phaseOf(row: UnifiedRow): "inProgress" | "upNext" | "exploring" {
+  if (row.underway || row.state === "started") return "inProgress";
+  if (THINKING_STATES.has(row.state)) return "exploring";
+  return "upNext";
+}
+
+/**
+ * A horizon's rows split by phase, in plan order within each (ideas, then plain epics), with
+ * shipped work subtree-aware (`liftOpenFromShipped`). Rows carried elsewhere stay where the tree
+ * puts them, dimmed under their parent.
+ */
+export function horizonPhases(plan: Pick<PlanData, "ideas" | "horizons" | "features">, horizonId: string): HorizonPhases {
+  const { live, shipped } = liftOpenFromShipped(unifiedSection(plan, horizonId));
+  const phases: HorizonPhases = { inProgress: [], upNext: [], exploring: [], shipped, hasMultiplePhases: false };
+  for (const row of live) phases[phaseOf(row)].push(row);
+  phases.hasMultiplePhases = [phases.inProgress, phases.upNext, phases.exploring, phases.shipped].filter((list) => list.length > 0).length > 1;
+  return phases;
+}
+
+/** A section's counts, from its top rows: the same numbers on one workspace's Roadmap and on All workspaces. */
+export interface SectionCounts {
+  /** Top rows that have not shipped: what the section's header says it holds. */
+  open: number;
+  inProgress: number;
+  upNext: number;
+  exploring: number;
+  shipped: number;
+}
+
+export function horizonCounts(plan: Pick<PlanData, "ideas" | "horizons" | "features">, horizonId: string): SectionCounts {
+  const phases = horizonPhases(plan, horizonId);
+  return {
+    open: phases.inProgress.length + phases.upNext.length + phases.exploring.length,
+    inProgress: phases.inProgress.length,
+    upNext: phases.upNext.length,
+    exploring: phases.exploring.length,
+    shipped: phases.shipped.length,
+  };
+}
+
+/** The Roadmap's horizons, grouped as the page draws them. */
+export interface RoadmapHorizons {
+  /** On the Roadmap: planned, active, waiting for approval, all landed but held, and archived ones that reopened. */
+  open: HorizonData[];
+  /** Shipped and not archived: done, waiting for the person to archive them. */
+  finished: HorizonData[];
+  /** Archived and finished with, holding what they delivered: History. */
+  archived: HorizonData[];
+  /** Archived and finished with, holding nothing: History's unused ones. */
+  unused: HorizonData[];
+}
+
+/** Whether a horizon holds anything: members, ideas it carries, or plain epics on it. */
+function holdsAnything(plan: Pick<PlanData, "ideas" | "horizons" | "features">, horizon: HorizonData): boolean {
+  return horizon.memberCount > 0 || horizon.ideaCount > 0 || sectionHolds(plan, horizon.id);
+}
+
+export function roadmapHorizons(plan: Pick<PlanData, "ideas" | "horizons" | "features">): RoadmapHorizons {
+  const groups: RoadmapHorizons = { open: [], finished: [], archived: [], unused: [] };
+  for (const horizon of plan.horizons) {
+    if (horizon.effectivelyArchived) (holdsAnything(plan, horizon) ? groups.archived : groups.unused).push(horizon);
+    else if (!horizon.awaitingApproval && horizon.shipped) groups.finished.push(horizon);
+    else groups.open.push(horizon);
+  }
+  return groups;
+}
+
+/** The horizons work may be moved onto from a move menu, a drop or a bulk move: none archived, none shipped. */
+export function moveTargetHorizons(plan: Pick<PlanData, "horizons">): HorizonData[] {
+  return plan.horizons.filter((horizon) => !horizon.archived && !(horizon.shipped && !horizon.awaitingApproval));
+}
+
+/** How long nothing may change under an open feature before Not scheduled calls it quiet. */
+export const QUIET_DAYS = 30;
+
+/** Whole days from `iso` to `today` (YYYY-MM-DD), never negative. */
+export function daysSince(iso: string, today: string): number {
+  const from = Date.parse(`${iso.slice(0, 10)}T00:00:00.000Z`);
+  const to = Date.parse(`${today}T00:00:00.000Z`);
+  return Number.isNaN(from) || Number.isNaN(to) ? 0 : Math.max(0, Math.round((to - from) / 86_400_000));
+}
+
+export interface NotScheduledOptions {
+  /** Ideas, plain epics or both (the default). */
+  origin?: "all" | "ideas" | "epics";
+  /** Plain epics linked to an idea only as research: left out unless asked for. */
+  includeResearch?: boolean;
+  /** Leave out the plain epics a plain milestone holds (else they are their own bucket). */
+  withoutMilestone?: boolean;
+  /** Newest activity first (the default), oldest created first, or by title. */
+  sort?: "activity" | "oldest" | "title";
+  /** A title holding it, or a ticket or idea number; a whole number's match leads. */
+  query?: string;
+}
+
+/** Not scheduled, open work only, in the buckets the page draws. Nothing shipped or dropped is in any. */
+export interface NotScheduledBuckets {
+  /** Work under it is being done now, or it is started and moving. */
+  inProgress: UnifiedRow[];
+  /** Shaped ideas, ready for a horizon. */
+  shaped: UnifiedRow[];
+  /** Plain epics nothing under has begun. */
+  notStarted: UnifiedRow[];
+  /** Open, nothing underway, and nothing changed for `QUIET_DAYS` days. */
+  quiet: UnifiedRow[];
+  /** Plain epics a plain milestone holds: grouped elsewhere already. */
+  inMilestone: UnifiedRow[];
+  /** Every open top row the options keep, the query aside: the one count Not scheduled's header prints on both pages. */
+  totalOpen: number;
+  /** Research-only plain epics left out (`includeResearch` false). */
+  researchHiddenCount: number;
+}
+
+/** Whether a row matches a query: a whole ticket or idea number (2), a title holding it (1), or neither (0). */
+function matchRank(row: UnifiedRow, query: string): 0 | 1 | 2 {
+  const q = query.trim().toLowerCase();
+  if (q === "") return 1;
+  const refs = row.item.kind === "idea" ? [row.item.idea.identifier, row.item.idea.number] : [row.item.feature.identifier];
+  if (refs.some((ref) => ref?.toLowerCase() === q)) return 2;
+  return row.title.toLowerCase().includes(q) ? 1 : 0;
+}
+
+function sortRows(rows: UnifiedRow[], sort: NonNullable<NotScheduledOptions["sort"]>, query: string): UnifiedRow[] {
+  const by =
+    sort === "title"
+      ? (a: UnifiedRow, b: UnifiedRow) => a.title.localeCompare(b.title)
+      : sort === "oldest"
+        ? (a: UnifiedRow, b: UnifiedRow) => a.createdAt.localeCompare(b.createdAt)
+        : (a: UnifiedRow, b: UnifiedRow) => b.lastActivityAt.localeCompare(a.lastActivityAt);
+  return [...rows].sort((a, b) => matchRank(b, query) - matchRank(a, query) || by(a, b) || a.key.localeCompare(b.key));
+}
+
+/** Strip what a Not scheduled row should not drag in: rows carried on another horizon, and shipped or dropped ones under it. */
+function openOnly(row: UnifiedRow): UnifiedRow {
+  return { ...row, children: row.children.filter((child) => child.where === null && child.state !== "shipped" && child.state !== "dropped").map(openOnly) };
+}
+
+/**
+ * Not scheduled as open work: ideas no horizon carries that delivery tracks (shaped, started) and
+ * plain epics on no horizon, never anything shipped (that is History's, `shippedWithoutHorizon`)
+ * or dropped; open work inside a shipped parent is lifted out (`liftOpenFromShipped`). Research-only
+ * plain epics are left out unless asked for, and those a plain milestone holds are their own bucket
+ * (or left out with `withoutMilestone`). Each bucket newest activity first by default.
+ */
+export function notScheduledBuckets(plan: Pick<PlanData, "ideas" | "horizons" | "features" | "today">, options: NotScheduledOptions = {}): NotScheduledBuckets {
+  const origin = options.origin ?? "all";
+  const query = options.query ?? "";
+  const { live } = liftOpenFromShipped(unifiedSection(plan, null));
+  const out: NotScheduledBuckets = { inProgress: [], shaped: [], notStarted: [], quiet: [], inMilestone: [], totalOpen: 0, researchHiddenCount: 0 };
+  for (const raw of live) {
+    if (raw.state === "dropped") continue;
+    const row = openOnly(raw);
+    if (origin !== "all" && (origin === "ideas") !== (row.item.kind === "idea")) continue;
+    const epic = row.item.kind === "epic" ? row.item.feature : null;
+    if (epic?.researchOnly && options.includeResearch !== true) {
+      out.researchHiddenCount += 1;
+      continue;
+    }
+    if (epic?.milestone && options.withoutMilestone === true) continue;
+    out.totalOpen += 1;
+    if (matchRank(row, query) === 0) continue;
+    if (epic?.milestone) out.inMilestone.push(row);
+    else if (row.underway) out.inProgress.push(row);
+    else if (daysSince(row.lastActivityAt, plan.today) >= QUIET_DAYS) out.quiet.push(row);
+    else if (row.state === "started") out.inProgress.push(row);
+    else if (row.state === "shaped") out.shaped.push(row);
+    else out.notStarted.push(row);
+  }
+  const sort = options.sort ?? "activity";
+  for (const bucket of ["inProgress", "shaped", "notStarted", "quiet", "inMilestone"] as const) out[bucket] = sortRows(out[bucket], sort, query);
+  return out;
+}
+
+/**
+ * History's *Shipped without a horizon*: the shipped ideas no horizon carries and the shipped plain
+ * epics on none, each with its shipped rows under it as the tree has them, newest shipped first.
+ */
+export function shippedWithoutHorizon(plan: Pick<PlanData, "ideas" | "horizons" | "features">): UnifiedRow[] {
+  const { shipped } = liftOpenFromShipped(unifiedSection(plan, null));
+  return [...shipped].sort((a, b) => (b.shippedAt ?? "").localeCompare(a.shippedAt ?? "") || a.key.localeCompare(b.key));
+}
+
+/** What History's search finds: archived horizons by name or number, and features in them or shipped without one. */
+export interface ArchivedMatches {
+  horizons: HorizonData[];
+  features: Array<{ horizon: HorizonData | null; row: UnifiedRow }>;
+}
+
+/** Every row of a tree, top rows and the rows under them. */
+function everyRow(rows: readonly UnifiedRow[]): UnifiedRow[] {
+  return rows.flatMap((row) => [row, ...everyRow(row.children)]);
+}
+
+/**
+ * Search History: archived horizons whose name holds the query or whose number it is, and the
+ * features inside archived horizons or shipped without a horizon whose title holds it or whose
+ * ticket or idea number it is. A whole number's match leads; nothing for an empty query.
+ */
+export function searchArchivedMatches(plan: Pick<PlanData, "ideas" | "horizons" | "features">, query: string): ArchivedMatches {
+  const q = query.trim().toLowerCase();
+  if (q === "") return { horizons: [], features: [] };
+  const archived = plan.horizons.filter((horizon) => horizon.effectivelyArchived);
+  const horizonRank = (horizon: HorizonData) => (horizon.identifier.toLowerCase() === q ? 2 : horizon.name.toLowerCase().includes(q) ? 1 : 0);
+  const horizons = archived.filter((horizon) => horizonRank(horizon) > 0).sort((a, b) => horizonRank(b) - horizonRank(a));
+  const found: Array<{ horizon: HorizonData | null; row: UnifiedRow; rank: number }> = [];
+  const take = (horizon: HorizonData | null, rows: readonly UnifiedRow[]) => {
+    for (const row of everyRow(rows)) {
+      if (row.where !== null) continue;
+      const rank = matchRank(row, q);
+      if (rank > 0) found.push({ horizon, row, rank });
+    }
+  };
+  for (const horizon of archived) take(horizon, unifiedSection(plan, horizon.id));
+  take(null, shippedWithoutHorizon(plan));
+  const seen = new Set<string>();
+  const features = found
+    .sort((a, b) => b.rank - a.rank)
+    .filter(({ row }) => (seen.has(row.key) ? false : (seen.add(row.key), true)))
+    .map(({ horizon, row }) => ({ horizon, row }));
+  return { horizons, features };
 }

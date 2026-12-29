@@ -135,6 +135,15 @@ export function horizonsColumns(plan: PlanData): BoardColumn[] {
 }
 
 /**
+ * The columns work may be moved to from a move menu, a drop or the drop rail: Not scheduled and
+ * every horizon that is neither archived (the server refuses moving work onto one) nor shipped
+ * (moving work onto it would reopen what the person sees as done). The lens still draws them all.
+ */
+export function moveColumns(columns: readonly BoardColumn[]): BoardColumn[] {
+  return columns.filter((column) => !column.horizon || (!column.horizon.archived && !horizonDone(column.horizon)));
+}
+
+/**
  * A horizon the server reads as shipped: its milestone is done. Never read from the cards, nor
  * from its progress: a member reopened or held for review, a record still being explored, or an
  * idea whose work sits on another horizon can leave every counted unit landed while it is open.

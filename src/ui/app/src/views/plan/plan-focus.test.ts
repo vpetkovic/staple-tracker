@@ -8,6 +8,7 @@ import { focusCounts, focusPlan } from "./plan-focus";
 
 function idea(id: string, extra: Partial<IdeaData> = {}): IdeaData {
   return {
+    underway: false, activeWork: null, moving: false, lastActivityAt: "2026-01-01T00:00:00.000Z",
     id,
     identifier: null,
     number: null,
