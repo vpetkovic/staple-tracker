@@ -10,7 +10,8 @@ const ref = z.string().max(256).regex(/^[a-z0-9_+.-]+(?:\/[a-z0-9_+.-]+)*$/i)
   .refine(r => !r.startsWith("refs/") && !r.includes("..") && !r.split("/").includes(".") &&
     !(/^[a-f0-9]{4,}$/i.test(r) && !commitPattern.test(r)));
 export const githubSourceSchema = z.strictObject({ kind: z.literal("github"), owner, repo, ref });
-export const localSourceSchema = z.strictObject({ kind: z.literal("local"), path: z.string().refine(isAbsolute) });
+export const localSourceSchema = z.strictObject({ kind: z.literal("local"), path: z.string().refine(path =>
+  isAbsolute(path) || (path.startsWith("@home/") && path.slice(6).split("/").every(p => p && p !== "." && p !== ".." && !p.includes("\\")))) });
 export type GitHubSource = z.infer<typeof githubSourceSchema>;
 export type PluginSource = GitHubSource | z.infer<typeof localSourceSchema>;
 

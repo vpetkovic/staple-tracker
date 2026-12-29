@@ -222,3 +222,24 @@ it("lists by manifest only and marks the verification mode", async () => {
   expect(inspectPlugin(plugin.id, home, "manifest")).toMatchObject({ verification: "manifest" });
   expect(inspectPlugin(plugin.id, home)).toMatchObject({ problem: expect.stringContaining("staple plugins remove demo.tools") });
 });
+
+it("keeps prompts outside the inventory lock and rechecks a replacement before removal", async () => {
+  const paths = pluginPaths(home);
+  const unlocked = () => {
+    expect(existsSync(join(paths.locks, "inventory.lock"))).toBe(false);
+    return true;
+  };
+  await installPlugin(src, { home, confirm: unlocked });
+  await expect(removePlugin("demo.tools", { home, confirm: async () => {
+    unlocked();
+    await removePlugin("demo.tools", { home, confirm: yes });
+    writeFileSync(join(src, "main.mjs"), "replacement");
+    await installPlugin(src, { home, confirm: yes });
+    return true;
+  } })).rejects.toMatchObject({ code: "conflict" });
+  expect(listPlugins(home)).toHaveLength(1);
+});
+it("keeps sources inside a relocated home portable", async () => {
+  const { plugin } = await installPlugin(src, { home: dir, confirm: yes });
+  expect(JSON.stringify(plugin.active)).not.toContain(dir);
+});
