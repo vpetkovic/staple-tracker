@@ -62,12 +62,24 @@ export function serve(handlers: Handlers): void {
     resolve(value: unknown): void;
     reject(error: PluginError): void;
   }>();
+  // Staple refuses more than 32 host calls at once, so later ones wait here for a reply.
+  const waiting: { id: Id; message: object }[] = [];
+  const inFlight = new Set<Id>();
   let sequence = 0;
   let session: Session | undefined;
   let stopping = false;
 
   function send(message: object, flushed?: () => void) {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n", flushed);
+  }
+
+  function sendWaiting() {
+    while (inFlight.size < 32 && waiting.length) {
+      const { id, message } = waiting.shift()!;
+      if (!pending.has(id)) continue; // Its invocation ended first.
+      inFlight.add(id);
+      send(message);
+    }
   }
 
   function fail(id: Id | null, reason: unknown) {
@@ -104,7 +116,8 @@ export function serve(handlers: Handlers): void {
       const key = "call-" + ++sequence;
       return new Promise((resolve, reject) => {
         pending.set(key, { owner: controller, resolve, reject });
-        send({ id: key, method, params: { ...args, invocationId: params.invocationId } });
+        waiting.push({ id: key, message: { id: key, method, params: { ...args, invocationId: params.invocationId } } });
+        sendWaiting();
       });
     }
 
@@ -123,6 +136,8 @@ export function serve(handlers: Handlers): void {
   function receive(message: Message) {
     if (!("method" in message)) {
       const { id, error, result } = message;
+      inFlight.delete(id);
+      sendWaiting();
       const call = pending.get(id);
       if (!call) return; // Late reply to a cancelled invocation.
       pending.delete(id);

@@ -2,8 +2,10 @@ import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_pr
 import { once } from "node:events";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
+import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
 import type { Context, Handlers, PluginError } from "../examples/plugins/sdk/index.js";
@@ -69,6 +71,43 @@ it("keeps the optional SDK types aligned with protocol 1.0", () => {
   expectTypeOf<Context["grants"]>().toEqualTypeOf<Capability[]>();
   type ParametersByMethod = { [M in Method]: Parameters<NonNullable<Handlers[M]>>[0] };
   expectTypeOf<{ [M in Method]: RpcParams<M> }>().toMatchTypeOf<ParametersByMethod>();
+});
+
+it("lets a plugin start many host calls at once without passing the limit of 32 in flight", async () => {
+  const main = join(root, "many.mjs");
+  writeFileSync(main, stripTypeScriptTypes(readFileSync("examples/plugins/sdk/index.ts", "utf8")) + `
+    serve({ "command.run": async ({ name }, { call }) => {
+      const answers = await Promise.all(Array.from({ length: 80 }, (_, n) => call("task.read", { ref: name + n })));
+      return answers.length;
+    } });`);
+  const child = spawn(process.execPath, [main], { stdio: ["pipe", "pipe", "inherit"] });
+  onTestFinished(() => { child.kill(); });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const next = async () => JSON.parse((await lines.next()).value);
+  const send = (message: object) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+  const take = async (count: number) => { const calls = []; while (calls.length < count) calls.push(await next()); return calls; };
+  // Requests are handled in order, so an answer to this one proves nothing more was waiting to be written.
+  const quiet = async () => { send({ id: "check", method: "initialize", params: {} }); expect((await next()).id).toBe("check"); };
+  const run = (id: number, name: string) => send({ id, method: "command.run", params: { invocationId: "run" + id, name, input: {} } });
+
+  send({ id: 0, method: "initialize", params: { version: "1.0", scope: { type: "workspace", slug: "demo", prefix: "DEMO" }, grants: ["task.read"], config: {} } });
+  await next();
+  run(1, "old");
+  const cancelled = await take(32);
+  await quiet();
+  send({ method: "$/cancel", params: { id: 1 } });
+  run(2, "new");
+  await quiet();
+  // The host still answers what it started, which frees places for the next command only.
+  for (const call of cancelled) send({ id: call.id, result: null });
+  let answered = 0;
+  for (let waiting = await take(32); waiting.length; waiting = await take(Math.min(32, 80 - answered))) {
+    expect(waiting.every(call => call.params.ref.startsWith("new"))).toBe(true);
+    await quiet();
+    for (const call of waiting) send({ id: call.id, result: null });
+    answered += waiting.length;
+  }
+  expect(await next()).toMatchObject({ id: 2, result: 80 });
 });
 
 function packed({ home, dbPath }: { home: string; dbPath: string }, entry = bin) {

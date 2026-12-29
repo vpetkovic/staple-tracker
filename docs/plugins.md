@@ -91,6 +91,11 @@ In **Settings → Integrations → Add connection**, choose the provider and fil
 in the requested fields. Under **Workspaces**, choose **Add** to select
 a project. Search for an issue and link it to a task. Providers can read
 their service. Staple gives them no host methods.
+
+Once a provider is enabled and connected, Staple starts it whenever it needs
+the service: when you open **Settings → Integrations**, when you open a task
+that has a link to the service, and when you search. Disable the plugin to
+stop that. Saved link details stay readable.
 See [Provider integrations](integrations.md) for connection and link details.
 
 ## Update or remove a plugin

@@ -9,6 +9,8 @@ here support the examples during development.
 - The second argument provides the session configuration, grants, scope,
   an abort signal and `call(method, params)`. Await host calls inside the
   handler. The helper supplies the invocation ID and expires it on return.
+  You can start many calls at once. The helper keeps 32 with Staple and
+  sends the rest as replies arrive.
   Provider connection fields arrive in the request's own `config`.
 - Throw `new PluginError(code, safeMessage)` for a deliberate failure.
   Unexpected exceptions use a generic message. Keep credentials out of both
