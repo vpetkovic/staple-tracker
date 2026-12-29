@@ -79,6 +79,7 @@ describe("priceUsageTokens", () => {
 
   it.each([
     [" OPENAI/GPT-5-mini-2025-08-07 ", "gpt-5-mini"],
+    ["openai:gpt-5", "gpt-5"],
     ["openai/gpt-5.2-codex", "gpt-5.2-codex"],
     ["codex-mini", "codex-mini-latest"],
     ["ANTHROPIC/claude-opus-4-1-20250805", "claude-opus-4-1"],
@@ -102,6 +103,11 @@ describe("priceUsageTokens", () => {
 
   it.each(["", "2026-02-30", "2026-02-01T12:00:00", "2026-02-01garbage"])("rejects ambiguous date %s", observedAt => {
     expect(priceUsageTokens({ ...usage, observedAt })).toBeNull();
+  });
+
+  it("rejects included reasoning counts that exceed output tokens", () => {
+    expect(priceUsageTokens({ ...usage, model: "gpt-5", outputTokens: 5, reasoningTokens: 10 })).toBeNull();
+    expect(priceUsageTokens({ ...usage, model: "google/gemini-3-pro-high", outputTokens: 5, reasoningTokens: 10, totalTokens: 17 })).toBeNull();
   });
 
   it("distinguishes explicit zero from absent input or output", () => {

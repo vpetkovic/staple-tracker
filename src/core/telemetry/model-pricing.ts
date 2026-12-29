@@ -181,7 +181,7 @@ export function priceUsageTokens(usage: ModelPricingUsage) {
   // total proves inclusion. Otherwise require the separate native count.
   const baseTokens = prompt + outputTokens;
   const separate = entry.reasoningIncludedInOutput || totalTokens === baseTokens ? 0 : reasoningTokens;
-  if (separate == null || (totalTokens != null && totalTokens !== baseTokens + separate)) return null;
+  if (separate == null || (separate === 0 && (reasoningTokens ?? 0) > outputTokens) || (totalTokens != null && totalTokens !== baseTokens + separate)) return null;
   const outputCost = outputTokens * entry.outputPerMillion +
     separate * (entry.reasoningPerMillion ?? entry.outputPerMillion);
   const amount = (inputCost * (long?.inputMultiplier ?? 1) + outputCost * (long?.outputMultiplier ?? 1)) / 1_000_000;
