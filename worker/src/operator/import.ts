@@ -66,7 +66,9 @@ export async function importDeployment(config: ServerConfig, args: string[]) {
   try {
     const unlock = acquireOperatorLock(data, true);
     try {
-      if (readdirSync(data).some(name => !/^(server|operator)\.lock(-journal)?$/.test(name))) {
+      if (readdirSync(data).some(name =>
+        !(name === "lost+found" && lstatSync(join(data, name)).isDirectory()) &&
+        !/^(server|operator)\.lock(-journal)?$/.test(name))) {
         throw new StartupError("Import requires a new, empty DATA_DIR. Keep the existing data and choose another directory.");
       }
       chmodSync(data, 0o700);

@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { createInterface } from "node:readline";
+import { verifyRows } from "./verify-export.js";
 import type { DatabaseSync } from "node:sqlite";
 import { NodeSqlite } from "../adapters/node-sqlite.js";
 import { StartupError } from "../config.js";
@@ -9,14 +9,36 @@ import { history } from "./archive.js";
 const invalid = "Unexpected statement in the D1 export. Use a complete wrangler d1 export file.";
 const drift = "The exported schema or migration history is missing, different or newer. Use a matching server version.";
 
+// Split on LF bytes only. In particular, a raw CR and Unicode line separators
+// inside SQL strings are data. Decode only complete lines, even across chunks.
+async function* lines(file: string) {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const parts: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of createReadStream(file)) {
+    let start = 0;
+    for (;;) {
+      const end = chunk.indexOf(10, start);
+      const part = chunk.subarray(start, end < 0 ? chunk.length : end);
+      length += part.length;
+      if (length > 32 * 1024 * 1024) throw new StartupError(invalid);
+      parts.push(part);
+      if (end < 0) break;
+      yield decoder.decode(parts.length === 1 ? part : Buffer.concat(parts));
+      parts.length = length = 0;
+      start = end + 1;
+    }
+  }
+  if (length) yield decoder.decode(Buffer.concat(parts));
+}
+
 // D1 emits a single INSERT per row. A string can contain semicolons, doubled
 // quotes and newlines. Keep at most one statement, including multi-line DDL.
 async function* statements(file: string) {
-  const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
   let pending = "";
   let quoted = false;
-  for await (const line of lines) {
-    if (line.includes("\0")) throw new StartupError(invalid);
+  for await (const line of lines(file)) {
+    if (line.includes("\0")) throw new StartupError("The export contains a raw NUL byte. Remove it at the source and export again.");
     let start = 0;
     for (const match of line.matchAll(/'|;|--/g)) {
       if (match[0] === "'") quoted = !quoted;
@@ -133,6 +155,7 @@ export async function loadExport(db: DatabaseSync, file: string, directory: stri
     const expected = versions[applied.length - 1];
     if (!expected || applied.some((name, i) => name !== files[i]) ||
         JSON.stringify(schema(db).map(shape)) !== JSON.stringify(expected)) throw new StartupError(drift);
+    await verifyRows(db, file, validateValues);
     db.exec("DELETE FROM sqlite_sequence WHERE lower(name) GLOB '_cf_*'; COMMIT");
     migrate(db, directory);
     if (db.prepare("PRAGMA integrity_check").get()?.integrity_check !== "ok" ||

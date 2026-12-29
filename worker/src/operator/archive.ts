@@ -42,13 +42,17 @@ export async function copyObjects(root: string, store: BlobStore): Promise<numbe
     const sha256 = /^repos\/[^/]+\/blobs\/([a-f0-9]{64})$/.exec(key)?.[1];
     if (!stat.isFile() || !sha256) throw new StartupError("Expected regular blob files named by SHA-256.");
     const body = Readable.toWeb(createReadStream(path), { strategy: { highWaterMark: 1 } });
-    await store.put(key, body as ReadableStream<Uint8Array>, { sha256, size: stat.size });
+    try {
+      await store.put(key, body as ReadableStream<Uint8Array>, { sha256, size: stat.size });
+    } catch (err) {
+      if (err instanceof BlobHashMismatchError) throw new StartupError("A blob does not match its SHA-256 filename " + sha256 + ".");
+      throw err;
+    }
     count++;
   }
   try {
     if (existsSync(root)) await visit(root, "");
   } catch (err) {
-    if (err instanceof BlobHashMismatchError) throw new StartupError("A blob does not match its SHA-256 filename.");
     if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new StartupError(incomplete);
     throw err;
   }
