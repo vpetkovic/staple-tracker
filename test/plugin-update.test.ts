@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, statSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -9,12 +9,14 @@ import { WorkspaceStore } from "../src/core/store.js";
 import { activationStatus, changeActivation, disablePlugin } from "../src/core/plugins/activation.js";
 import { installPlugin } from "../src/core/plugins/install.js";
 import { inspectPlugin, removePluginTree } from "../src/core/plugins/inventory.js";
+import { PluginProviders } from "../src/core/plugins/provider-adapter.js";
 import { pluginPaths } from "../src/core/plugins/paths.js";
 import { rollbackPlugin } from "../src/core/plugins/rollback.js";
 import { workspaceSession } from "../src/core/plugins/session.js";
 import { putPluginState, readPluginState } from "../src/core/plugins/state.js";
 import { updatePlugin } from "../src/core/plugins/update.js";
 import { workspaceKey } from "../src/core/plugins/workspace-key.js";
+import { writeStoredRepositoryId } from "../src/core/repo-identity.js";
 
 const base = JSON.parse(readFileSync("examples/plugins/protocol/fixtures/manifest.json", "utf8"))[1].input;
 const id = base.id, confirm = () => true;
@@ -118,9 +120,7 @@ it("restores activation, configuration, connections and state, keeping newer dat
   if (result.status !== "restored") throw Error("rollback declined");
   expect(readFileSync(result.saved, "utf8")).toContain("after");
 });
-it.each(["snapshot", "activation", "pointer-written", "committed"])("recovers after SIGKILL at %s", async step => {
-  const old = workspaceSession(id, store, { home });
-  await putPluginState(id, key, 0, "old", home);
+function killUpdate(step: string) {
   const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", [
     'import { updatePlugin } from "./src/core/plugins/update.ts";',
     'const [home, id, kill] = process.argv.slice(1);',
@@ -128,6 +128,11 @@ it.each(["snapshot", "activation", "pointer-written", "committed"])("recovers af
     'if (step === kill) process.kill(process.pid, "SIGKILL"); } });',
   ].join("\n"), home, id, step], { encoding: "utf8", timeout: 15000 });
   expect(child.signal, child.stderr).toBe("SIGKILL");
+}
+it.each(["snapshot", "activation", "pointer-written", "committed"])("recovers after SIGKILL at %s", async step => {
+  const old = workspaceSession(id, store, { home });
+  await putPluginState(id, key, 0, "old", home);
+  killUpdate(step);
   expect(old.isActive()).toBe(step !== "committed");
   expect(workspaceSession(id, store, { home }).manifest.version).toBe(step === "committed" ? "2.0.0" : "1.0.0");
   expect(readPluginState(id, key, home)).toEqual({ revision: 1, value: "old" });
@@ -253,4 +258,59 @@ it("keeps legacy approvals without subscriptions off after an update", async () 
   writeFileSync(file, JSON.stringify(record));
   await updatePlugin(id, { home, confirm });
   expect(JSON.parse(readFileSync(file, "utf8")).subscriptions).toEqual([]);
+});
+
+it("rolls a slug snapshot forward to the adopted key by database identity only", async () => {
+  const db = openDb(":memory:");
+  migrateWorkspace(db);
+  const other = new WorkspaceStore(db, "demo", "DEMO");
+  try {
+    await changeActivation(id, { home, store: other, action: "enable", noGrants: true, confirm });
+    const otherKey = workspaceKey(other, home);
+    await putPluginState(id, key, 0, "first", home);
+    await putPluginState(id, otherKey, 0, "second", home);
+    await updatePlugin(id, { home, confirm });
+    writeStoredRepositoryId(store.db, "45218cf7-60a2-4efa-b0e2-b84833436fe8");
+    const adopted = workspaceKey(store, home);
+    await putPluginState(id, adopted, 1, "new", home);
+    await rollbackPlugin(id, { home, confirm });
+    expect(readPluginState(id, adopted, home).value).toBe("first");
+    expect(readPluginState(id, key, home).revision).toBe(0);
+    expect(readPluginState(id, otherKey, home).value).toBe("second");
+    expect(workspaceSession(id, store, { home }).grants).toEqual(["task.read"]);
+    expect(workspaceSession(id, other, { home }).grants).toEqual([]);
+  } finally { db.close(); }
+});
+
+it("protects the candidate and restores protection on rollback", async () => {
+  await updatePlugin(id, { home, confirm });
+  const current = inspectPlugin(id, home);
+  if ("problem" in current) throw Error(current.problem);
+  const file = (digest: string) => join(pluginPaths(home).artifacts, id, digest, "main.mjs");
+  expect(statSync(file(current.active.digest)).mode & 0o777).toBe(0o400);
+  const old = file(current.previous!.digest);
+  chmodSync(old, 0o600);
+  await rollbackPlugin(id, { home, confirm });
+  expect(statSync(old).mode & 0o777).toBe(0o400);
+});
+
+it("repairs the active artifact when recovering an interrupted update", () => {
+  const file = join(pluginPaths(home).artifacts, id, workspaceSession(id, store, { home }).digest, "main.mjs");
+  killUpdate("activation");
+  chmodSync(file, 0o600);
+  expect(activationStatus(id, store, home).state).toBe("enabled");
+  expect(statSync(file).mode & 0o777).toBe(0o400);
+});
+
+it.each(["add", "edit", "remove"])("recovers before connection %s so a later read cannot undo it", action => {
+  const connections = new PluginProviders(home).connections;
+  const binding = { pluginId: id, providerId: id + "/cards", host: "cards.example", scopeId: "team", config: {} };
+  const saved = connections.save(binding, []);
+  killUpdate("activation");
+  if (action === "remove") connections.remove(saved.id);
+  else connections.save({ ...binding, scopeId: action === "add" ? "another" : "team", label: "Updated" }, []);
+  expect(activationStatus(id, store, home).state).toBe("enabled");
+  const result = connections.list().connections;
+  expect(result).toHaveLength(action === "add" ? 2 : action === "edit" ? 1 : 0);
+  if (action !== "remove") expect(result.some(c => c.label === "Updated")).toBe(true);
 });

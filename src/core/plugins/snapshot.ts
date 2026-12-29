@@ -5,7 +5,7 @@ import { z } from "zod/v4";
 import { writeFileAtomic } from "../../config/atomic.js";
 import { acquireFileLock, waitForFileLock } from "../file-lock.js";
 import { StapleError } from "../types.js";
-import { pluginDirectory, readPluginRecord, writePluginRecord, type PluginRecord } from "./inventory.js";
+import { pluginDirectory, protectPluginTree, readPluginRecord, writePluginRecord, type PluginRecord } from "./inventory.js";
 import { PLUGIN_LIMITS } from "./limits.js";
 import { parsePluginJson } from "./manifest.js";
 import type { PluginPaths } from "./paths.js";
@@ -102,15 +102,22 @@ function recover(paths: PluginPaths, id: string) {
   const active = readPluginRecord(paths, id).active.digest;
   if (active === from) replace(paths, id, localFiles(paths, id), readSnapshot(paths, id, from, backup));
   else if (active !== to) throw invalid();
+  const root = join(paths.artifacts, id, active);
+  if (pluginDirectory(paths, root)) protectPluginTree(root);
   rmSync(pending(paths, id));
 }
 
 export function recoverInterrupted(paths: PluginPaths, id: string) {
-  if (!interrupted(paths, id)) return;
+  if (interrupted(paths, id)) withLocalLockSync(paths, id, () => {});
+}
+
+// Synchronous connections cannot wait on a writer. Check recovery and mutate
+// under one lock so a competing version switch cannot journal old data.
+export function withLocalLockSync<T>(paths: PluginPaths, id: string, run: () => T): T {
   pluginDirectory(paths, paths.locks, true);
   const lock = acquireFileLock(lockPath(paths, id));
   if ("heldBy" in lock) throw new StapleError("conflict", "Plugin activation is changing. Try again shortly.");
-  try { recover(paths, id); } finally { lock.release(); }
+  try { recover(paths, id); return run(); } finally { lock.release(); }
 }
 
 // Only synchronous local writes share this lock. Disable never waits on a

@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { StapleError } from "../types.js";
 import { checkCompatibility } from "./compatibility.js";
 import { withInventoryLock } from "./install.js";
-import { contentDigest, pluginDirectory, readPluginRecord, readPluginTree, readTreeManifest, sweepArtifacts } from "./inventory.js";
-import { pluginPaths } from "./paths.js";
+import { contentDigest, pluginDirectory, protectPluginTree, readPluginRecord, readPluginTree, readTreeManifest, sweepArtifacts } from "./inventory.js";
+import { pluginPaths, type PluginPaths } from "./paths.js";
 import { localFiles, readSnapshot, recoverInterrupted, switchPlugin, withLocalLock, type SwitchStep } from "./snapshot.js";
+import { assertWorkspaceKey } from "./workspace-key.js";
 import { savedActivation, workspaceSlug } from "./update.js";
 
 export interface RollbackPreview {
@@ -13,6 +15,24 @@ export interface RollbackPreview {
   version: string;
   digest: string;
   scopes: { name: string; grants: string[] }[];
+}
+
+// A workspace may have adopted a repository id after the snapshot. Only
+// the database suffix survives adoption. Two clones may have the same slug.
+function adoptedKeys(paths: PluginPaths, suffixes: Set<string>) {
+  const keys = new Map<string, string>();
+  for (const root of [paths.workspaces, paths.state, paths.cursors]) {
+    if (!pluginDirectory(paths, root)) continue;
+    for (const key of readdirSync(root)) {
+      const suffix = key.slice(-13);
+      if (!key.startsWith("repo-") || !suffixes.has(suffix) || !pluginDirectory(paths, join(root, key))) continue;
+      assertWorkspaceKey(key);
+      if (keys.has(suffix) && keys.get(suffix) !== key)
+        throw new StapleError("conflict", "More than one repository matches this database. Check the workspace before rollback.");
+      keys.set(suffix, key);
+    }
+  }
+  return keys;
 }
 
 export async function rollbackPlugin(id: string, options: { home?: string; confirm(preview: RollbackPreview): boolean | Promise<boolean>;
@@ -48,7 +68,13 @@ export async function rollbackPlugin(id: string, options: { home?: string; confi
       JSON.stringify(localFiles(paths, id, true)) !== JSON.stringify(initial))
       throw new StapleError("conflict", "Plugin or consent changed. Review the rollback again.");
     verify();
-    const saved = switchPlugin(paths, before, previous, files, true, options.onStep);
+    protectPluginTree(join(paths.artifacts, id, previous.digest));
+    const adopted = adoptedKeys(paths, new Set(files.filter(f => f.key.startsWith("slug-")).map(f => f.key.slice(-13))));
+    const mapped = files.map(file => {
+      const key = file.key.startsWith("slug-") && adopted.get(file.key.slice(-13));
+      return key ? { ...file, key } : file;
+    });
+    const saved = switchPlugin(paths, before, previous, mapped, true, options.onStep);
     sweepArtifacts(paths, id);
     return { status: "restored" as const, version, saved };
   }));
