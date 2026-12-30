@@ -22,5 +22,6 @@
     "allowJs": true,
     "noEmit": true
   },
+  "exclude": ["src/node.ts", "src/http-server.ts", "test/*.node.test.ts"],
   "include": ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts", "worker-configuration.d.ts"]
 }

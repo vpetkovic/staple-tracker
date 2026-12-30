@@ -14,7 +14,13 @@ const only = {
   ],
   node: [
     "test/fs-blobs.node.test.ts", // Filesystem durability and crash recovery.
+    "test/operator.node.test.ts", // Operator child processes and local files.
+    "test/server-lock.node.test.ts", // Kernel lock release after SIGKILL.
     "test/sqlite.node.test.ts", // SQLite files, PRAGMAs and process locks.
+    "test/s3-blobs.node.test.ts", // Local S3 servers and MinIO.
+    "test/startup.node.test.ts", // Node configuration and advisory locks.
+    "test/runtime.node.test.ts", // Node timer and request limiter.
+    "test/server.node.test.ts", // Real Node server process and sockets.
   ],
 };
 
