@@ -176,8 +176,11 @@ interface TransitionRow {
   concurrency: string;
 }
 
+const EMPTY_OBJ: Readonly<Record<string, unknown>> = Object.freeze({});
+
 function parsed<T>(raw: string | null, fallback: T): T {
   if (raw === null) return fallback;
+  if (raw === "{}") return EMPTY_OBJ as T;
   try {
     return JSON.parse(raw) as T;
   } catch {
@@ -264,6 +267,31 @@ export function attemptsOfIssues(db: DatabaseSync, issues: string): { attempts: 
   const attempts = stmt(db, `SELECT * FROM attempts WHERE issue_id IN (${issues}) ORDER BY started_at, id`).all() as unknown as AttemptRow[];
   const transitions = stmt(db, `SELECT * FROM attempt_transitions WHERE attempt_id IN (SELECT id FROM attempts WHERE issue_id IN (${issues})) ORDER BY at, id`).all() as unknown as TransitionRow[];
   return { attempts: attempts.map(toRecord), transitions: transitions.map(toTransition) };
+}
+
+/** Every attempt on `issueIds` (any count, via `json_each`) and every transition of each, in per-issue {@link attemptsOfIssue} and per-attempt {@link transitionsOf} order. */
+export function attemptsOfIssueIds(db: DatabaseSync, issueIds: readonly string[]): { attempts: AttemptRecord[]; transitions: AttemptTransition[] } {
+  if (issueIds.length === 0) return { attempts: [], transitions: [] };
+  const attempts = (
+    stmt(db, "SELECT * FROM attempts WHERE issue_id IN (SELECT value FROM json_each(?)) ORDER BY issue_id, started_at, id").all(JSON.stringify(issueIds)) as unknown as AttemptRow[]
+  ).map(toRecord);
+  if (attempts.length === 0) return { attempts, transitions: [] };
+  const transitions = (
+    stmt(db, "SELECT * FROM attempt_transitions WHERE attempt_id IN (SELECT value FROM json_each(?)) ORDER BY attempt_id, at, id").all(
+      JSON.stringify(attempts.map((attempt) => attempt.id)),
+    ) as unknown as TransitionRow[]
+  ).map(toTransition);
+  return { attempts, transitions };
+}
+
+/** Every attempt matching a fixed SQL predicate `whereSql` and every transition of each, in per-issue {@link attemptsOfIssue} and per-attempt {@link transitionsOf} order. */
+export function attemptsWhere(db: DatabaseSync, whereSql: string): { attempts: AttemptRecord[]; transitions: AttemptTransition[] } {
+  const attempts = (stmt(db, `SELECT * FROM attempts WHERE ${whereSql} ORDER BY issue_id, started_at, id`).all() as unknown as AttemptRow[]).map(toRecord);
+  if (attempts.length === 0) return { attempts, transitions: [] };
+  const transitions = (
+    stmt(db, `SELECT * FROM attempt_transitions WHERE attempt_id IN (SELECT id FROM attempts WHERE ${whereSql}) ORDER BY attempt_id, at, id`).all() as unknown as TransitionRow[]
+  ).map(toTransition);
+  return { attempts, transitions };
 }
 
 /** The session an attempt runs in now: the one named last, by a later re-claim or attachment, else at checkout. */

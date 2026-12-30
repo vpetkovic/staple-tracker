@@ -32,6 +32,7 @@ export function usageBindings(db: DatabaseSync, refs?: readonly string[]) {
 /** Keep only facts the overlapping bindings agree on. A partial host identity
  * cannot acquire the missing half from a different provider or account. */
 export function attributeRequest<T extends UsageAttribution & { observedAt: string }>(row: T, bindings: readonly Binding[]): T {
+  if (bindings.length === 0) return row;
   const active = bindings.filter(b => b.startedAt <= row.observedAt && (!b.endedAt || row.observedAt <= b.endedAt));
   const first = active[0];
   if (!first) return row;
