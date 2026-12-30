@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build, type Plugin } from "esbuild";
-import { CLI_ENTRY, REPO_ROOT, cleanEnv, type CliResult } from "./contract-support.js";
+import { REPO_ROOT, cleanEnv, type CliResult } from "./contract-support.js";
 import { spawnAsync } from "./spawn-async.js";
 
 let built: Promise<string> | null = null;
@@ -40,13 +40,16 @@ export function bundledCli(): Promise<string> {
   const prebuilt = process.env.STAPLE_TEST_CLI_BUNDLE;
   if (prebuilt && existsSync(prebuilt)) return Promise.resolve(prebuilt);
   built ??= (async () => {
-    const dir = join(REPO_ROOT, ".cache", "test-cli");
-    mkdirSync(dir, { recursive: true });
-    const out = join(dir, `cli-${process.pid}-${Date.now()}.mjs`);
+    const outDir = join(REPO_ROOT, ".cache", "test-cli", `cli-${process.pid}-${Date.now()}`);
+    mkdirSync(outDir, { recursive: true });
     await build({
-      entryPoints: [CLI_ENTRY],
-      outfile: out,
+      entryPoints: { cli: join(REPO_ROOT, "test", "setup", "test-cli-entry.ts") },
+      outdir: outDir,
+      chunkNames: "chunks/[name]-[hash]",
+      outExtension: { ".js": ".mjs" },
       bundle: true,
+      splitting: true,
+      minify: true,
       platform: "node",
       format: "esm",
       target: "node22",
@@ -54,8 +57,8 @@ export function bundledCli(): Promise<string> {
       logLevel: "silent",
       plugins: [ownMetaUrl],
     });
-    process.once("exit", () => rmSync(out, { force: true }));
-    return out;
+    process.once("exit", () => rmSync(outDir, { recursive: true, force: true }));
+    return join(outDir, "cli.mjs");
   })();
   return built;
 }

@@ -11,6 +11,8 @@
  * exactly what an entry in `SETTING_DEFINITIONS` does for every process that
  * starts — the registration simply happens at import, everywhere.
  */
+import { existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import {
   registerSettingCategory,
   registerSettingDefinition,
@@ -53,8 +55,12 @@ export const FIXTURE_DEFINITION: SettingDefinition = {
  * out its CLI entry.
  */
 const TSX_LOADER = new URL("../../node_modules/tsx/dist/loader.mjs", import.meta.url);
+const PREBUILT = process.env.STAPLE_TEST_PRELOAD_VERIFICATION_SETTING;
 
-export const REGISTER_FIXTURE_NODE_OPTIONS = `--import ${TSX_LOADER.href} --import ${import.meta.url}`;
+export const REGISTER_FIXTURE_NODE_OPTIONS =
+  PREBUILT && existsSync(PREBUILT)
+    ? `--import ${pathToFileURL(PREBUILT).href}`
+    : `--import ${TSX_LOADER.href} --import ${import.meta.url}`;
 
 registerSettingCategory(FIXTURE_CATEGORY);
 registerSettingDefinition(FIXTURE_DEFINITION);

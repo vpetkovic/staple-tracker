@@ -38,6 +38,7 @@ import {
   TSX_CLI,
 } from "./fixtures/characterize-support.js";
 import { checkpointArgs } from "./fixtures/contract-support.js";
+import { bundleEntryNodeArgs } from "./fixtures/test-bundles.js";
 import {
   ENV_COMPUTER_FLAG,
   ENV_GRADUATED_FLAG,
@@ -347,7 +348,7 @@ describe("STAPLE_LABS", () => {
 
   /** A child with the fixture experiments registered, as staple would start under STAPLE_LABS. */
   const child = (args: string[], labs?: string) => {
-    const result = spawnSync(process.execPath, [TSX_CLI, ENTRY, ...args], {
+    const result = spawnSync(process.execPath, bundleEntryNodeArgs("STAPLE_TEST_LABS_ENV_ENTRY", ENTRY, args), {
       cwd: repo,
       env: bareEnv({ STAPLE_HOME: labsHome, STAPLE_AGENT: "char-env", NODE_ENV: "test", ...(labs === undefined ? {} : { STAPLE_LABS: labs }) }),
       encoding: "utf8",
@@ -421,7 +422,7 @@ describe("STAPLE_LABS", () => {
 
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [TSX_CLI, ENTRY, "mcp"],
+      args: bundleEntryNodeArgs("STAPLE_TEST_LABS_ENV_ENTRY", ENTRY, ["mcp"]),
       cwd: repo,
       env: bareEnv({ STAPLE_HOME: labsHome, STAPLE_AGENT: "char-env", STAPLE_DB: labsDb, NODE_ENV: "test", STAPLE_LABS: labs }),
       stderr: "ignore",

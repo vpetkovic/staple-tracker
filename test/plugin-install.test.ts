@@ -2,13 +2,17 @@ import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { installPlugin, removePlugin } from "../src/core/plugins/install.js";
 import { listPlugins, inspectPlugin, hashPluginTree, removePluginTree } from "../src/core/plugins/inventory.js";
 import { pluginPaths } from "../src/core/plugins/paths.js";
+import { bundleEntryNodeArgs } from "./fixtures/test-bundles.js";
+
+const PLUGIN_WORKER = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "plugin-lifecycle-worker.ts");
 
 let dir: string, home: string, src: string, marker: string;
 const base = JSON.parse(readFileSync("examples/plugins/protocol/fixtures/manifest.json", "utf8"))[0].input;
@@ -140,13 +144,7 @@ it("pins archive and content digests independently for an exact GitHub commit", 
 });
 
 function worker(source: string, kill = "") {
-  return ["--import", "tsx", "--input-type=module", "-e", [
-    'import { installPlugin } from "./src/core/plugins/install.ts";',
-    'const [home, source, kill] = process.argv.slice(1);',
-    'const result = await installPlugin(source, { home, confirm: () => true, onStep: step => {',
-    'if (step === kill) process.kill(process.pid, "SIGKILL"); } });',
-    'console.log(result.status);',
-  ].join("\n"), home, source, kill];
+  return bundleEntryNodeArgs("STAPLE_TEST_PLUGIN_LIFECYCLE_WORKER", PLUGIN_WORKER, ["install", home, source, kill]);
 }
 it.each(["staged", "hashed", "renamed", "published", "pointer-written", "installed"])("recovers after SIGKILL at %s with the previous inventory intact", async step => {
   const options = { home, confirm: yes };

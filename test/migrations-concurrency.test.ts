@@ -11,6 +11,7 @@ import { migrateHub, migrateWorkspace } from "../src/core/schema.js";
 import { FIXTURES, fixturePath, schemaObjects } from "./fixtures/schema/support.js";
 import { WORKSPACE_LATEST_VERSION } from "../src/core/migrations/workspace/index.js";
 import { HUB_LATEST_VERSION } from "../src/core/migrations/hub/index.js";
+import { bundleEntryNodeArgs, hasPrebuiltBundle } from "./fixtures/test-bundles.js";
 
 /**
  * Several real processes racing the first open of an old database.
@@ -37,10 +38,6 @@ const HOLD_WORKER = join(
   dirname(fileURLToPath(import.meta.url)),
   "fixtures/schema/wal-hold-worker.ts",
 );
-const TSX_CLI = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "../node_modules/tsx/dist/cli.mjs",
-);
 
 interface WorkerResult {
   ok: boolean;
@@ -52,11 +49,11 @@ interface WorkerResult {
 
 /** Launch `count` workers that all begin migrating at the same instant. */
 async function race(kind: "workspace" | "hub", path: string, count: number): Promise<WorkerResult[]> {
-  // Enough runway for tsx to boot every child before any of them starts.
-  const startAt = Date.now() + 2_500;
+  // Enough runway for every child to boot before any of them starts.
+  const startAt = Date.now() + (hasPrebuiltBundle("STAPLE_TEST_MIGRATE_WORKER") ? 500 : 2_500);
   const runs = Array.from({ length: count }, () => {
     return new Promise<WorkerResult>((resolve, reject) => {
-      const child = spawn(process.execPath, [TSX_CLI, WORKER, kind, path, String(startAt)], {
+      const child = spawn(process.execPath, bundleEntryNodeArgs("STAPLE_TEST_MIGRATE_WORKER", WORKER, [kind, path, String(startAt)]), {
         stdio: ["ignore", "pipe", "pipe"],
       });
       let stdout = "";
@@ -205,7 +202,7 @@ describe("openDb survives a concurrent writer on a not-yet-WAL database", () => 
     const dir = mkdtempSync(join(tmpdir(), "staple-wal-"));
     const path = join(dir, "held.db");
     try {
-      const holder = spawn(process.execPath, [TSX_CLI, HOLD_WORKER, path, "1500"], {
+      const holder = spawn(process.execPath, bundleEntryNodeArgs("STAPLE_TEST_WAL_HOLD_WORKER", HOLD_WORKER, [path, "1500"]), {
         stdio: ["ignore", "pipe", "inherit"],
       });
       // Attach the exit listener BEFORE awaiting anything: the holder can exit

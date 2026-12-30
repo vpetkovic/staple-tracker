@@ -23,6 +23,7 @@ import {
   type ThreadScope,
 } from "../src/core/thread-selections.js";
 import { initWorkspace } from "../src/core/workspace.js";
+import { bundleEntryNodeArgs, hasPrebuiltBundle } from "./fixtures/test-bundles.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet } from "./fixtures/sync-machines.js";
 
@@ -421,7 +422,7 @@ describe("concurrent servers", () => {
     // The hub exists and is migrated before the race, as it is under a running server.
     selections(scope(store.slug)).close();
     // Each process opens the hub first, then all of them bind and add at the same moment.
-    const startAt = String(Date.now() + 2_500);
+    const startAt = String(Date.now() + (hasPrebuiltBundle("STAPLE_TEST_THREAD_SELECTIONS_CHILD") ? 500 : 2_500));
     const runs = await Promise.all(
       Array.from({ length: 6 }, (_, n) => child(["add", home, store.slug, "ada", "host-1", "conversation-one", a.id, n % 2 === 0 ? b.id : a.id], { STAPLE_THREADS_START_AT: startAt })),
     );
@@ -534,12 +535,11 @@ describe("machine-local state", () => {
   }, 60_000);
 });
 
-const TSX_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "node_modules", "tsx", "dist", "cli.mjs");
 const CHILD = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "thread-selections-child.ts");
 
 function child(args: string[], env: Record<string, string> = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    const proc = spawn(process.execPath, [TSX_CLI, CHILD, ...args], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env, STAPLE_HOME: home } });
+    const proc = spawn(process.execPath, bundleEntryNodeArgs("STAPLE_TEST_THREAD_SELECTIONS_CHILD", CHILD, args), { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env, STAPLE_HOME: home } });
     let out = "";
     let err = "";
     proc.stdout.on("data", (chunk) => (out += String(chunk)));

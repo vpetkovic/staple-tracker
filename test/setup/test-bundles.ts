@@ -37,9 +37,22 @@ const RUN_PREFIX = "run-";
 
 export interface TestBundles {
   readonly cli: string;
+  readonly preloadedCli: string;
   readonly mcp: string;
   readonly migrateChild: string;
   readonly packageEntry: string;
+  readonly preloadLabsSurface: string;
+  readonly preloadLabsPerson: string;
+  readonly preloadVerificationSetting: string;
+  readonly preloadRelatePostWrite: string;
+  readonly labsGateEntry: string;
+  readonly labsEnvEntry: string;
+  readonly checkoutWorker: string;
+  readonly enqueueWorker: string;
+  readonly migrateWorker: string;
+  readonly walHoldWorker: string;
+  readonly threadSelectionsChild: string;
+  readonly pluginLifecycleWorker: string;
   readonly compileCache: string;
   readonly chromiumAvailable: boolean | undefined;
 }
@@ -77,6 +90,19 @@ async function probeChromiumOnce(): Promise<boolean> {
   }
   try {
     const { chromium } = await import("playwright-core");
+    // In CI the workflow installs Chromium (`--only-shell --with-deps`) before browser shards
+    // start. Checking the installed binary or headless-shell stamp on disk avoids paying a
+    // headless Chromium launch on every shard; if neither is found we fall back to the real
+    // launch probe so Playwright layout changes never cause false negatives.
+    if (process.env.CI) {
+      const exe = chromium.executablePath();
+      if (exe) {
+        if (existsSync(exe)) return true;
+        const revDir = dirname(dirname(exe));
+        const shellDir = revDir.replace(/([/\\])chromium-(\d+)$/, "$1chromium_headless_shell-$2");
+        if (shellDir !== revDir && existsSync(join(shellDir, "INSTALLATION_COMPLETE"))) return true;
+      }
+    }
     const probe = await chromium.launch();
     await probe.close();
     return true;
@@ -87,36 +113,104 @@ async function probeChromiumOnce(): Promise<boolean> {
 
 async function buildAll(dir: string, chromiumAvailable: boolean | undefined): Promise<TestBundles> {
   const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as { version: string };
-  const cli = join(dir, "cli.mjs");
-  const mcp = join(dir, "mcp.mjs");
-  const migrateChild = join(dir, "migrate-child.mjs");
-  const packageEntry = join(dir, "package-staple.mjs");
+  const cliDir = join(dir, "cli");
+  const preloadedDir = join(dir, "preloaded");
+  const workersDir = join(dir, "workers");
+  const packageDir = join(dir, "package");
   const compileCache = join(dir, "compile-cache");
-  mkdirSync(compileCache, { recursive: true });
+  for (const d of [cliDir, preloadedDir, workersDir, packageDir, compileCache]) {
+    mkdirSync(d, { recursive: true });
+  }
 
   const common = {
     bundle: true,
+    splitting: true,
+    minify: true,
     platform: "node" as const,
     format: "esm" as const,
     target: "node22",
     packages: "external" as const,
+    chunkNames: "chunks/[name]-[hash]",
+    outExtension: { ".js": ".mjs" },
     logLevel: "silent" as const,
     plugins: [ownMetaUrl],
   };
 
+  // Four isolated splitting graphs built in parallel:
+  //   1. `cli/`: standalone `cli.mjs` with zero extra entrypoints so standard CLI spawns
+  //      avoid unnecessary cross-entry chunk fragmentation.
+  //   2. `preloaded/`: `cli.mjs`, `mcp.mjs`, and `--import` registry preloads + gate/env
+  //      entries in ONE splitting graph so process-local registries (`labs-registry`,
+  //      `settings-registry`, `auto-triggers`) resolve to the exact same chunk instance.
+  //   3. `workers/`: standalone concurrency/lifecycle worker helpers.
+  //   4. `package/`: `package-staple.mjs` with `__STAPLE_VERSION__` defined so the version
+  //      constant never leaks into source-mode `cli.mjs` chunks.
   await Promise.all([
-    build({ ...common, entryPoints: [join(repoRoot, "src", "cli.ts")], outfile: cli }),
-    build({ ...common, entryPoints: [join(repoRoot, "src", "mcp.ts")], outfile: mcp }),
-    build({ ...common, entryPoints: [join(repoRoot, "test", "fixtures", "migrate-child.ts")], outfile: migrateChild }),
     build({
       ...common,
-      entryPoints: [join(repoRoot, "src", "package", "staple.ts")],
-      outfile: packageEntry,
+      outdir: cliDir,
+      entryPoints: {
+        cli: join(repoRoot, "test", "setup", "test-cli-entry.ts"),
+      },
+    }),
+    build({
+      ...common,
+      outdir: preloadedDir,
+      entryPoints: {
+        cli: join(repoRoot, "test", "setup", "test-cli-entry.ts"),
+        mcp: join(repoRoot, "src", "mcp.ts"),
+        "preload-labs-surface": join(repoRoot, "test", "fixtures", "labs-surface-flags.ts"),
+        "preload-labs-person": join(repoRoot, "test", "fixtures", "labs-person-flags.ts"),
+        "preload-verification-setting": join(repoRoot, "test", "fixtures", "verification-setting.ts"),
+        "preload-relate-post-write": join(repoRoot, "test", "fixtures", "relate-post-write.ts"),
+        "labs-gate-entry": join(repoRoot, "test", "fixtures", "labs-gate-entry.ts"),
+        "labs-env-entry": join(repoRoot, "test", "fixtures", "labs-env-entry.ts"),
+      },
+    }),
+    build({
+      ...common,
+      outdir: workersDir,
+      entryPoints: {
+        "migrate-child": join(repoRoot, "test", "fixtures", "migrate-child.ts"),
+        "checkout-worker": join(repoRoot, "test", "fixtures", "queue", "checkout-worker.ts"),
+        "enqueue-worker": join(repoRoot, "test", "fixtures", "queue", "enqueue-worker.ts"),
+        "migrate-worker": join(repoRoot, "test", "fixtures", "schema", "migrate-worker.ts"),
+        "wal-hold-worker": join(repoRoot, "test", "fixtures", "schema", "wal-hold-worker.ts"),
+        "thread-selections-child": join(repoRoot, "test", "fixtures", "thread-selections-child.ts"),
+        "plugin-lifecycle-worker": join(repoRoot, "test", "fixtures", "plugin-lifecycle-worker.ts"),
+      },
+    }),
+    build({
+      ...common,
+      outdir: packageDir,
+      entryPoints: {
+        "package-staple": join(repoRoot, "src", "package", "staple.ts"),
+      },
       define: { __STAPLE_VERSION__: JSON.stringify(pkg.version) },
     }),
   ]);
 
-  return { cli, mcp, migrateChild, packageEntry, compileCache, chromiumAvailable };
+  return {
+    cli: join(cliDir, "cli.mjs"),
+    preloadedCli: join(preloadedDir, "cli.mjs"),
+    mcp: join(preloadedDir, "mcp.mjs"),
+    migrateChild: join(workersDir, "migrate-child.mjs"),
+    packageEntry: join(packageDir, "package-staple.mjs"),
+    preloadLabsSurface: join(preloadedDir, "preload-labs-surface.mjs"),
+    preloadLabsPerson: join(preloadedDir, "preload-labs-person.mjs"),
+    preloadVerificationSetting: join(preloadedDir, "preload-verification-setting.mjs"),
+    preloadRelatePostWrite: join(preloadedDir, "preload-relate-post-write.mjs"),
+    labsGateEntry: join(preloadedDir, "labs-gate-entry.mjs"),
+    labsEnvEntry: join(preloadedDir, "labs-env-entry.mjs"),
+    checkoutWorker: join(workersDir, "checkout-worker.mjs"),
+    enqueueWorker: join(workersDir, "enqueue-worker.mjs"),
+    migrateWorker: join(workersDir, "migrate-worker.mjs"),
+    walHoldWorker: join(workersDir, "wal-hold-worker.mjs"),
+    threadSelectionsChild: join(workersDir, "thread-selections-child.mjs"),
+    pluginLifecycleWorker: join(workersDir, "plugin-lifecycle-worker.mjs"),
+    compileCache,
+    chromiumAvailable,
+  };
 }
 
 export default async function setup(project: TestProject): Promise<() => void> {
@@ -133,9 +227,22 @@ export default async function setup(project: TestProject): Promise<() => void> {
   ]);
   const full: TestBundles = { ...bundles, chromiumAvailable };
   process.env.STAPLE_TEST_CLI_BUNDLE = full.cli;
+  process.env.STAPLE_TEST_PRELOADED_CLI_BUNDLE = full.preloadedCli;
   process.env.STAPLE_TEST_MCP_BUNDLE = full.mcp;
   process.env.STAPLE_TEST_MIGRATE_BUNDLE = full.migrateChild;
   process.env.STAPLE_TEST_PACKAGE_ENTRY_BUNDLE = full.packageEntry;
+  process.env.STAPLE_TEST_PRELOAD_LABS_SURFACE = full.preloadLabsSurface;
+  process.env.STAPLE_TEST_PRELOAD_LABS_PERSON = full.preloadLabsPerson;
+  process.env.STAPLE_TEST_PRELOAD_VERIFICATION_SETTING = full.preloadVerificationSetting;
+  process.env.STAPLE_TEST_PRELOAD_RELATE_POST_WRITE = full.preloadRelatePostWrite;
+  process.env.STAPLE_TEST_LABS_GATE_ENTRY = full.labsGateEntry;
+  process.env.STAPLE_TEST_LABS_ENV_ENTRY = full.labsEnvEntry;
+  process.env.STAPLE_TEST_CHECKOUT_WORKER = full.checkoutWorker;
+  process.env.STAPLE_TEST_ENQUEUE_WORKER = full.enqueueWorker;
+  process.env.STAPLE_TEST_MIGRATE_WORKER = full.migrateWorker;
+  process.env.STAPLE_TEST_WAL_HOLD_WORKER = full.walHoldWorker;
+  process.env.STAPLE_TEST_THREAD_SELECTIONS_CHILD = full.threadSelectionsChild;
+  process.env.STAPLE_TEST_PLUGIN_LIFECYCLE_WORKER = full.pluginLifecycleWorker;
   if (full.chromiumAvailable !== undefined) {
     process.env.STAPLE_TEST_CHROMIUM_AVAILABLE = full.chromiumAvailable ? "1" : "0";
   } else {

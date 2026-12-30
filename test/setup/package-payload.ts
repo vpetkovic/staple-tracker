@@ -29,9 +29,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestProject } from "vitest/node";
 import { openSqlite } from "../../src/core/sqlite.js";
+import { spawnAsync } from "../fixtures/spawn-async.js";
 import { fileNeedsPackagePayload, selectedTestFiles } from "./run-scope.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
 
 export function ensureUiBundle(root = repoRoot): void {
   // Two cold starts would both let Vite empty the shared output. Check for
@@ -44,9 +46,28 @@ export function ensureUiBundle(root = repoRoot): void {
     guard.exec(`PRAGMA busy_timeout = ${timeout}; BEGIN IMMEDIATE`);
     const index = join(root, "src", "ui", "app", "dist", "index.html");
     if (existsSync(index)) return;
-    const built = spawnSync("npm", ["run", "build:ui"], { cwd: root, encoding: "utf8", timeout });
+    const built = spawnSync(npmCmd, ["run", "build:ui"], { cwd: root, encoding: "utf8", timeout });
     if (built.status !== 0) {
       // A waiting suite must rebuild if Vite wrote the index before failing.
+      rmSync(index, { force: true });
+      throw new Error(`npm run build:ui failed (exit ${built.status}):\n${built.stderr}`);
+    }
+  } finally {
+    guard.close();
+  }
+}
+
+export async function ensureUiBundleAsync(root = repoRoot): Promise<void> {
+  const cache = join(root, ".cache");
+  mkdirSync(cache, { recursive: true });
+  const guard = openSqlite(join(cache, "test-ui-build.guard"));
+  const timeout = 180_000;
+  try {
+    guard.exec(`PRAGMA busy_timeout = ${timeout}; BEGIN IMMEDIATE`);
+    const index = join(root, "src", "ui", "app", "dist", "index.html");
+    if (existsSync(index)) return;
+    const built = await spawnAsync(npmCmd, ["run", "build:ui"], { cwd: root, encoding: "utf8", timeout });
+    if (built.status !== 0) {
       rmSync(index, { force: true });
       throw new Error(`npm run build:ui failed (exit ${built.status}):\n${built.stderr}`);
     }
@@ -66,10 +87,12 @@ export default async function setup(project: TestProject): Promise<() => void> {
   if (selected !== null && !selected.some(fileNeedsPackagePayload)) {
     return () => {};
   }
-  const { buildPackage, removeStaleScratch } = await import("../../scripts/build-package.js");
-  const { buildViews } = await import("../../scripts/build-views.js");
-  ensureUiBundle();
-  await buildViews();
+  const [{ buildPackage, removeStaleScratch }, { buildViews }] = await Promise.all([
+    import("../../scripts/build-package.js"),
+    import("../../scripts/build-views.js"),
+  ]);
+  // UI and MCP views have disjoint inputs and outputs (matching scripts/build-package-all.mjs).
+  await Promise.all([ensureUiBundleAsync(), buildViews()]);
   // A run stopped by Ctrl-C (or killed) never reaches its teardown, and its
   // payload stays in the temp directory. Remove the ones whose run is gone; a
   // run that is still going, in this checkout or another, keeps its own.
@@ -81,8 +104,7 @@ export default async function setup(project: TestProject): Promise<() => void> {
   // Watch mode: a rerun tests the source as it is now, not as it was when the
   // watcher started. buildPackage() swaps the new tree in whole.
   project.onTestsRerun(async () => {
-    ensureUiBundle();
-    await buildViews();
+    await Promise.all([ensureUiBundleAsync(), buildViews()]);
     await buildPackage({ outDir });
   });
 

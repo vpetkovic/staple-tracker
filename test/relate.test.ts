@@ -9,6 +9,7 @@ import { ticketConnections } from "../src/core/coordination/connections.js";
 import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
 import { startUiServer } from "../src/ui/server.js";
 import { cliEnvelope, mcpEnvelope, runCliAsync, startMcpClient, toolPayload } from "./fixtures/contract-support.js";
+import { preloadRelatePostWriteNodeOptions } from "./fixtures/test-bundles.js";
 
 let home: string;
 beforeEach(() => { home = process.env.STAPLE_HOME = mkdtempSync(join(tmpdir(), "relate-")); });
@@ -135,10 +136,8 @@ it("refuses stale producer identities and checkpoint IDs without changing either
 
 it("previews a link over MCP without triggering a post-write sync and syncs actual edits", async () => {
   const { ticket, api, app, close } = setup();
-  const loader = new URL("../node_modules/tsx/dist/loader.mjs", import.meta.url);
-  const spy = new URL("./fixtures/relate-post-write.ts", import.meta.url);
   const client = await startMcpClient({ home, cwd: home, agent: "sam", env: {
-    NODE_OPTIONS: `--import ${loader.href} --import ${spy.href}`,
+    NODE_OPTIONS: preloadRelatePostWriteNodeOptions(),
   } });
   try {
     const link = { producer: api.identifier, consumer: ticket.id, type: "contract" };

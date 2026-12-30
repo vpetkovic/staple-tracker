@@ -3,6 +3,8 @@
  * import. Registration is process-local, so the same module is the suite's fixture and the
  * `--import` preload of the real CLI and MCP children it drives.
  */
+import { existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { labFlag, registerFeatureFlag, type LabFlagDefinition } from "../../src/core/labs-registry.js";
 
 function flag(over: Partial<LabFlagDefinition> & { id: string; title: string }): LabFlagDefinition {
@@ -35,9 +37,13 @@ export const WS_RESTART_FLAG = "surfaceWsRestart";
 export const GRADUATED_FLAG = "surfaceGraduated";
 
 const TSX_LOADER = new URL("../../node_modules/tsx/dist/loader.mjs", import.meta.url);
+const PREBUILT = process.env.STAPLE_TEST_PRELOAD_LABS_SURFACE;
 
 /** `NODE_OPTIONS` for a child that must know these flags. */
-export const REGISTER_SURFACE_FLAGS_NODE_OPTIONS = `--import ${TSX_LOADER.href} --import ${import.meta.url}`;
+export const REGISTER_SURFACE_FLAGS_NODE_OPTIONS =
+  PREBUILT && existsSync(PREBUILT)
+    ? `--import ${pathToFileURL(PREBUILT).href}`
+    : `--import ${TSX_LOADER.href} --import ${import.meta.url}`;
 
 if (!labFlag(RESTART_FLAG)) {
   registerFeatureFlag(flag({ id: RESTART_FLAG, title: "Fixture restart", scope: "computer", takesEffect: "next-start", ideaRef: "I-APP-12" }));

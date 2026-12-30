@@ -52,8 +52,6 @@ import type { ErrorCode } from "../worker/src/errors.js";
 import { SyncError, statusFor } from "../worker/src/errors.js";
 
 const REPO_ROOT = process.cwd();
-const TSX = join(REPO_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
-const CLI = join(REPO_ROOT, "src", "cli.ts");
 const DEVICE = "device-a";
 const TOKEN = "token-a";
 

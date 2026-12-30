@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, statSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
@@ -17,6 +18,9 @@ import { putPluginState, readPluginState } from "../src/core/plugins/state.js";
 import { updatePlugin } from "../src/core/plugins/update.js";
 import { workspaceKey } from "../src/core/plugins/workspace-key.js";
 import { writeStoredRepositoryId } from "../src/core/repo-identity.js";
+import { bundleEntryNodeArgs } from "./fixtures/test-bundles.js";
+
+const PLUGIN_WORKER = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "plugin-lifecycle-worker.ts");
 
 const base = JSON.parse(readFileSync("examples/plugins/protocol/fixtures/manifest.json", "utf8"))[1].input;
 const id = base.id, confirm = () => true;
@@ -121,12 +125,11 @@ it("restores activation, configuration, connections and state, keeping newer dat
   expect(readFileSync(result.saved, "utf8")).toContain("after");
 });
 function killUpdate(step: string) {
-  const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", [
-    'import { updatePlugin } from "./src/core/plugins/update.ts";',
-    'const [home, id, kill] = process.argv.slice(1);',
-    'await updatePlugin(id, { home, confirm: () => true, onStep: step => {',
-    'if (step === kill) process.kill(process.pid, "SIGKILL"); } });',
-  ].join("\n"), home, id, step], { encoding: "utf8", timeout: 15000 });
+  const child = spawnSync(
+    process.execPath,
+    bundleEntryNodeArgs("STAPLE_TEST_PLUGIN_LIFECYCLE_WORKER", PLUGIN_WORKER, ["update", home, id, step]),
+    { encoding: "utf8", timeout: 15000 },
+  );
   expect(child.signal, child.stderr).toBe("SIGKILL");
 }
 it.each(["snapshot", "activation", "pointer-written", "committed"])("recovers after SIGKILL at %s", async step => {
@@ -143,12 +146,11 @@ it("restores the current state if rollback is killed before publication", async 
   await putPluginState(id, key, 0, "original", home);
   await updatePlugin(id, { home, confirm });
   await putPluginState(id, key, 1, "latest", home);
-  const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", [
-    'import { rollbackPlugin } from "./src/core/plugins/rollback.ts";',
-    'const [home, id] = process.argv.slice(1);',
-    'await rollbackPlugin(id, { home, confirm: () => true, onStep: step => {',
-    'if (step === "pointer-written") process.kill(process.pid, "SIGKILL"); } });',
-  ].join("\n"), home, id], { encoding: "utf8", timeout: 15000 });
+  const child = spawnSync(
+    process.execPath,
+    bundleEntryNodeArgs("STAPLE_TEST_PLUGIN_LIFECYCLE_WORKER", PLUGIN_WORKER, ["rollback", home, id, "pointer-written"]),
+    { encoding: "utf8", timeout: 15000 },
+  );
   expect(child.signal, child.stderr).toBe("SIGKILL");
   expect(readPluginState(id, key, home).value).toBe("latest");
   expect(workspaceSession(id, store, { home }).manifest.version).toBe("2.0.0");

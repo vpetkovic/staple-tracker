@@ -9,6 +9,7 @@ import { migrateWorkspace } from "../src/core/schema.js";
 import type { QueueStore } from "../src/core/queue-store.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { StapleError } from "../src/core/types.js";
+import { bundleEntryNodeArgs, hasPrebuiltBundle } from "./fixtures/test-bundles.js";
 
 /**
  * STA-167 — the pickup queue in the store, the storage half of design/queue.md.
@@ -225,13 +226,12 @@ describe("rank encoding", () => {
 });
 
 const RACE_WORKER = join(dirname(fileURLToPath(import.meta.url)), "fixtures/queue/enqueue-worker.ts");
-const TSX_CLI = join(dirname(fileURLToPath(import.meta.url)), "../node_modules/tsx/dist/cli.mjs");
 
 /** One process that enqueues `refs` at the head of the plan, starting with the other one. */
 function raceWorker(path: string, refs: readonly string[]): Promise<{ ok: boolean; message?: string }> {
-  const startAt = Date.now() + 2_500;
+  const startAt = Date.now() + (hasPrebuiltBundle("STAPLE_TEST_ENQUEUE_WORKER") ? 500 : 2_500);
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [TSX_CLI, RACE_WORKER, path, String(startAt), refs.join(",")], {
+    const child = spawn(process.execPath, bundleEntryNodeArgs("STAPLE_TEST_ENQUEUE_WORKER", RACE_WORKER, [path, String(startAt), refs.join(",")]), {
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

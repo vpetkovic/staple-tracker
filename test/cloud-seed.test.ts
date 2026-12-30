@@ -37,9 +37,6 @@ import { readSyncState } from "../src/core/cloud/sync-state.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
-const REPO_ROOT = process.cwd();
-const TSX = join(REPO_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
-const CLI = join(REPO_ROOT, "src", "cli.ts");
 const ENDPOINT = "https://sync.test.example";
 
 let hubHome: string;
