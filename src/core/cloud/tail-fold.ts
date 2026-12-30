@@ -59,16 +59,45 @@ function otherSpelling(key: string): string {
  * (`sync.ts`, the tail survey), and the next resumes from the page it stopped at instead
  * of from the start of the log.
  */
+function revisionDocPrefix(entityId: string): string {
+  const slash = entityId.lastIndexOf("/");
+  return slash >= 0 ? entityId.slice(0, slash + 1) : "";
+}
+
+function isSeqSorted(ops: readonly RemoteOperation[]): boolean {
+  for (let i = 1; i < ops.length; i += 1) {
+    if (ops[i]!.seq < ops[i - 1]!.seq) return false;
+  }
+  return true;
+}
+
 export class TailFold {
   private readonly entries: Map<string, Entry>;
+  /** Document revisions indexed by `<issue>/<key>/` prefix so `settleRevision` is O(revs of doc) instead of O(all entries). */
+  private readonly revisionsByDoc = new Map<string, Entry[]>();
 
   constructor(saved: readonly Entry[] = []) {
     this.entries = new Map(saved.map((entry) => [`${entry.entity} ${entry.entityId}`, entry]));
+    for (const entry of saved) {
+      if (entry.entity !== "documentRevision") continue;
+      this.indexRevision(entry);
+    }
+  }
+
+  private indexRevision(entry: Entry): void {
+    const prefix = revisionDocPrefix(entry.entityId);
+    let bucket = this.revisionsByDoc.get(prefix);
+    if (bucket === undefined) {
+      bucket = [];
+      this.revisionsByDoc.set(prefix, bucket);
+    }
+    bucket.push(entry);
   }
 
   /** Fold operations that come after everything folded so far. */
   add(ops: readonly RemoteOperation[]): void {
-    for (const sent of [...ops].sort((a, b) => a.seq - b.seq)) {
+    const ordered = isSeqSorted(ops) ? ops : [...ops].sort((a, b) => a.seq - b.seq);
+    for (const sent of ordered) {
       // Two revisions written as one number: each takes the first free number from its own up, in log order.
       const op = sent.entity === "documentRevision" && sent.verb === "create" ? this.settleRevision(sent) : sent;
       // The same revision, held under the number it was moved to: nothing new.
@@ -90,6 +119,7 @@ export class TailFold {
           createdBy: null,
         };
         this.entries.set(key, entry);
+        if (op.entity === "documentRevision") this.indexRevision(entry);
       }
       entry.version += 1;
       entry.lastSeq = op.seq;
@@ -147,7 +177,8 @@ export class TailFold {
   /** The one placement every reader of the log uses (`settleRevisionCreate`, `revision-placement.ts`). */
   private settleRevision(op: RemoteOperation): RemoteOperation | null {
     const payload = op.payload as Record<string, unknown>;
-    const settled = settleRevisionCreate(this.entries.values(), op.entityId, payload);
+    const bucket = this.revisionsByDoc.get(revisionDocPrefix(op.entityId));
+    const settled = settleRevisionCreate(bucket ?? [], op.entityId, payload);
     if (settled === null) return null;
     if (settled.entityId === op.entityId && settled.payload === payload) return op;
     return { ...op, entityId: settled.entityId, payload: settled.payload };

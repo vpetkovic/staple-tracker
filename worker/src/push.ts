@@ -25,10 +25,10 @@ import type { Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
 import { REGISTRY_ENTITIES, type Envelope, assertFlowVersions, validateEnvelope } from "./envelope.js";
 import { offloadAttachmentBytes } from "./blobs.js";
-import { advanceFold } from "./fold-store.js";
+import { type Mark, type MarkRow, advanceFold, markAtOrBelowStatement, parseMarkRow, utf8Bytes } from "./fold-store.js";
 import { serveWork } from "./fold-work.js";
 import { readJson } from "./http.js";
-import { maxBatchSize, planOf, remainingFoldBudget } from "./limits.js";
+import { FOLD_WRITE_BYTES, maxBatchSize, planOf, remainingFoldBudget } from "./limits.js";
 import { errorKind, log, tokenFingerprint } from "./log.js";
 import type { SqlResult, SqlStatement } from "./ports.js";
 import {
@@ -104,9 +104,11 @@ export async function push(
   const stored = await offloadAttachmentBytes(env, session.repoId, ops);
 
   const now = Date.now();
-  const results = await applyBatch(env, session, stored, vocabulary, now);
-  const response = await describe(env, session, ops, results);
-  await foldWhatWasWritten(env, session, request, response.serverHighWatermark);
+  const outcome = await applyBatch(env, session, stored, vocabulary, now);
+  const { response, appliedCount } = buildResponse(ops, outcome);
+  if (appliedCount > 0) {
+    await foldWhatWasWritten(env, session, request, response.serverHighWatermark, outcome.mark);
+  }
 
   log({
     event: "push",
@@ -117,8 +119,8 @@ export async function push(
     protocol,
     epoch: response.epoch,
     op_count: ops.length,
-    applied_count: response.results.filter((r) => r.status === "applied").length,
-    duplicate_count: response.results.filter((r) => r.status === "duplicate").length,
+    applied_count: appliedCount,
+    duplicate_count: ops.length - appliedCount,
     seq_to: response.serverHighWatermark,
     duration_ms: Date.now() - startedAt,
   });
@@ -133,19 +135,28 @@ export async function push(
  * being read (`keepFoldNearHead`, `pull.ts`), but a device writing hard pushes far more than it
  * pulls, and measured on workerd a 100,000-operation run left the checkpoint 30,000 operations
  * behind: the next device to join then waited on a fold nobody was paying for. A push folds ONE
- * step, so the statements it adds — the progress read and the step — sit inside the free plan's
- * fifty beside the batch's own N + 4.
+ * step, so the statements it adds sit inside the free plan's fifty beside the push batch.
+ *
+ * Skipped when `appliedCount === 0` (a 100% duplicate retry after a dropped connection wrote no
+ * new operations and must not emit an empty `fold_marks` row).
  *
  * What the request already spent is estimated from the body it parsed and validated, with half of
  * it assumed to be escapes: overestimating what a push cost only means folding less
  * (`fold-work.ts`). A push never fails because of this: its own answer is already decided, a
  * failed step writes nothing, and the next request tries again.
  */
-async function foldWhatWasWritten(env: Env, session: Session, request: Request, head: number): Promise<void> {
+async function foldWhatWasWritten(
+  env: Env,
+  session: Session,
+  request: Request,
+  head: number,
+  initialMark: Mark,
+): Promise<void> {
   try {
     const bytes = Number(request.headers.get("content-length") ?? 0);
     const spent = serveWork(bytes, Number.isFinite(bytes) ? bytes / 2 : 0);
     await advanceFold(env, session.repoId, session.epoch, head, {
+      initialMark,
       budget: remainingFoldBudget(planOf(env), spent, 1),
     });
   } catch (err) {
@@ -243,13 +254,21 @@ function parseBatch(
  * are read afterwards from `[0]`: the repository row as it stood before this batch, read
  * inside the same transaction and therefore exactly what `[1]` tested.
  */
+/** Payloads larger than this go in a single direct INSERT to avoid double-escaping inside a packed JSON array. */
+const ALONE_PAYLOAD_CHARS = 64 * 1024;
+
+/**
+ * The atomic batch: reserves slots, writes packed inserts, resolves every op's assigned or
+ * original `seq` via the covering `ops_op_id` index, and reads the current fold mark — all in
+ * ONE transaction and ONE database round trip.
+ */
 async function applyBatch(
   env: Env,
   session: Session,
   ops: Envelope[],
   vocabulary: Vocabulary,
   now: number,
-): Promise<{ priorHigh: number; epoch: number; applied: boolean[] }> {
+): Promise<{ priorHigh: number; epoch: number; seqByOpId: Map<string, number>; mark: Mark }> {
   const n = ops.length;
 
   const statements: SqlStatement[] = [
@@ -271,14 +290,10 @@ async function applyBatch(
     ).bind(session.repoId, n, session.epoch, vocabulary),
   ];
 
-  // [2..N+1] One insert per operation, each computing its own slot from the reserved
-  //          window as (window_end - N) + j. `j` is a bound literal, so no statement
-  //          depends on a value that passed through JavaScript. 19 bound parameters,
-  //          against D1's cap of 100 per statement.
-  // A reader can be replaced while offline. Consume its sequence number so an obsolete
-  // outbox cannot wedge unrelated work, but never put its private payload in the log.
-  // Test the latest owner policy inside the batch, including changes earlier in this push.
-  const insert = env.DB.prepare(
+  // Single-row statement for large payloads (avoids double-escaping against D1's 2 MB bound cap)
+  // and `incoming.feed.*` ops (whose policy subquery must observe any `incoming.config.*` op
+  // earlier in the same push).
+  const singleInsert = env.DB.prepare(
     `INSERT INTO ops (repo_id, seq, epoch, op_id, device_id, entity, entity_id, verb,
                       base_version, payload, actor, client_seq, schema_version,
                       created_at, server_ts)
@@ -287,7 +302,8 @@ async function applyBatch(
             WHEN (SELECT json_extract(payload,'$.value.reader')=?5
                      AND json_extract(payload,'$.value.generation')=?19
                      AND json_extract(payload,'$.value.mode') IN ('show','auto')
-                    FROM ops WHERE repo_id=?1 AND epoch=?16 AND entity='setting'
+                    FROM ops INDEXED BY ops_incoming_policy
+                   WHERE repo_id=?1 AND epoch=?16 AND entity='setting'
                      AND entity_id GLOB 'incoming.config.*' AND entity_id=?18 ORDER BY seq DESC LIMIT 1)
             THEN ?10 ELSE '{}' END,
        ?11, ?12, ?13, ?14, ?15
@@ -302,44 +318,120 @@ async function applyBatch(
                  AND o.op_id   = ?4)`,
   );
 
-  for (const [index, op] of ops.entries()) {
-    const feed = op.entity === "setting" && op.entityId.startsWith("incoming.feed.") ? op.entityId.split(".") : null;
+  // Packed insert for ordinary ops: one statement per ~900 KB instead of one per operation.
+  let packed: string[] = [];
+  let packedBytes = 0;
+  const flush = () => {
+    if (packed.length === 0) return;
     statements.push(
-      insert.bind(
-        session.repoId, // ?1  from the SESSION, never from the envelope
-        n, // ?2
-        index + 1, // ?3
-        op.opId, // ?4
-        session.deviceId, // ?5  likewise
-        op.entity,
-        op.entityId,
-        op.verb,
-        op.baseVersion,
-        JSON.stringify(op.payload),
-        op.actor,
-        op.clientSeq,
-        op.schema,
-        op.createdAt,
-        now,
-        session.epoch, // ?16 the epoch `[1]` reserved in
-        vocabulary, // ?17 the vocabulary `[1]` claimed or found
-        feed ? "incoming.config." + feed[3] : null,
-        feed?.[4] ?? null,
-      ),
+      env.DB.prepare(
+        `INSERT INTO ops (repo_id, seq, epoch, op_id, device_id, entity, entity_id, verb,
+                          base_version, payload, actor, client_seq, schema_version,
+                          created_at, server_ts)
+         SELECT ?1, r.last_seq - ?2 + json_extract(j.value, '$.j'), r.epoch,
+                json_extract(j.value, '$.o'), ?3,
+                json_extract(j.value, '$.e'), json_extract(j.value, '$.i'),
+                json_extract(j.value, '$.v'), json_extract(j.value, '$.b'),
+                json_extract(j.value, '$.p'), json_extract(j.value, '$.a'),
+                json_extract(j.value, '$.c'), json_extract(j.value, '$.s'),
+                json_extract(j.value, '$.t'), ?4
+           FROM repos r, json_each(?7) j
+          WHERE r.repo_id = ?1
+            AND r.epoch = ?5
+            AND r.vocabulary = ?6
+            AND NOT EXISTS (
+                  SELECT 1 FROM ops o
+                   WHERE o.repo_id = ?1
+                     AND o.epoch   = r.epoch
+                     AND o.op_id   = json_extract(j.value, '$.o'))`,
+      ).bind(session.repoId, n, session.deviceId, now, session.epoch, vocabulary, `[${packed.join(",")}]`),
     );
+    packed = [];
+    packedBytes = 0;
+  };
+
+  for (const [index, op] of ops.entries()) {
+    const payloadJson = op.payloadJson ?? JSON.stringify(op.payload);
+    const feed = op.entity === "setting" && op.entityId.startsWith("incoming.feed.") ? op.entityId.split(".") : null;
+    if (feed !== null || payloadJson.length > ALONE_PAYLOAD_CHARS) {
+      // Flush preceding ops first so an `incoming.config.*` earlier in this push is visible.
+      flush();
+      statements.push(
+        singleInsert.bind(
+          session.repoId, // ?1  from the SESSION, never from the envelope
+          n, // ?2
+          index + 1, // ?3
+          op.opId, // ?4
+          session.deviceId, // ?5  likewise
+          op.entity,
+          op.entityId,
+          op.verb,
+          op.baseVersion,
+          payloadJson,
+          op.actor,
+          op.clientSeq,
+          op.schema,
+          op.createdAt,
+          now,
+          session.epoch, // ?16 the epoch `[1]` reserved in
+          vocabulary, // ?17 the vocabulary `[1]` claimed or found
+          feed ? "incoming.config." + feed[3] : null,
+          feed?.[4] ?? null,
+        ),
+      );
+      continue;
+    }
+    const item = JSON.stringify({
+      j: index + 1,
+      o: op.opId,
+      e: op.entity,
+      i: op.entityId,
+      v: op.verb,
+      b: op.baseVersion,
+      p: payloadJson,
+      a: op.actor,
+      c: op.clientSeq,
+      s: op.schema,
+      t: op.createdAt,
+    });
+    const size = utf8Bytes(item);
+    if (size > FOLD_WRITE_BYTES) {
+      flush();
+      statements.push(
+        singleInsert.bind(
+          session.repoId,
+          n,
+          index + 1,
+          op.opId,
+          session.deviceId,
+          op.entity,
+          op.entityId,
+          op.verb,
+          op.baseVersion,
+          payloadJson,
+          op.actor,
+          op.clientSeq,
+          op.schema,
+          op.createdAt,
+          now,
+          session.epoch,
+          vocabulary,
+          null,
+          null,
+        ),
+      );
+      continue;
+    }
+    if (packedBytes > 0 && packedBytes + size > FOLD_WRITE_BYTES) flush();
+    packed.push(item);
+    packedBytes += size;
   }
+  flush();
 
   /**
-   * [N+2..N+4] Members never bind on a hub. A repository whose vocabulary was unclaimed got
-   * an owner member at its first connect (devices.ts), as a workspace must; when this batch
-   * claims it as a HUB, that membership is dropped here, in the same transaction as the
-   * claim: the members, every device's member, and any join request. Each statement acts
-   * only when the repository now holds `hub`, so a claim `[1]` refused writes nothing.
-   *
-   * Only on a batch that may be the claiming one — the session saw the vocabulary unset —
-   * so every later push still costs exactly the N + 4 the limits advertise, and the first
-   * one costs three statements more, well inside the free plan's fifty. Appended last, so
-   * the per-operation results keep their positions.
+   * Members never bind on a hub. A repository whose vocabulary was unclaimed got an owner
+   * member at its first connect (devices.ts), as a workspace must; when this batch claims it
+   * as a HUB, that membership is dropped here, in the same transaction as the claim.
    */
   if (session.vocabulary === null && vocabulary === "hub") {
     const isHub = `(SELECT vocabulary FROM repos WHERE repo_id = ?1) = 'hub'`;
@@ -352,14 +444,26 @@ async function applyBatch(
     );
   }
 
+  // Resolve every op's seq (both newly applied > prior_high and deduplicated <= prior_high)
+  // via the covering `ops_op_id` index, and read the latest fold mark for `foldWhatWasWritten`
+  // — all inside this same batch with 0 extra round trips.
+  const lookupIndex = statements.length;
+  statements.push(
+    env.DB.prepare(
+      `SELECT op_id, seq FROM ops
+        WHERE repo_id = ?1 AND epoch = ?2
+          AND op_id IN (SELECT value FROM json_each(?3))`,
+    ).bind(session.repoId, session.epoch, JSON.stringify(ops.map((op) => op.opId))),
+  );
+  const markIndex = statements.length;
+  statements.push(markAtOrBelowStatement(env, session.repoId, session.epoch, Number.MAX_SAFE_INTEGER));
+
   let batch: SqlResult[];
   try {
     batch = await env.DB.batch(statements);
   } catch (err) {
     // The batch rolled back entirely — `repos.last_seq` is unchanged and no row was
-    // written, so the client may retry the identical batch safely. An epoch that moved
-    // under the reservation no longer surfaces here (see above), but one that moved
-    // after this batch failed for another reason is still worth naming as what it is.
+    // written, so the client may retry the identical batch safely.
     const current = await env.DB.prepare(`SELECT epoch FROM repos WHERE repo_id = ?1`)
       .bind(session.repoId)
       .first<{ epoch: number }>();
@@ -380,10 +484,8 @@ async function applyBatch(
     throw new SyncError("not_found", "repository is not known to this server");
   }
 
-  // `[1]`'s predicate, read back from the row it tested. When either half fails, `[1]`
-  // matched nothing and neither did any insert, so nothing was reserved, claimed or
-  // written, and the refusal says which half. Vocabulary first: it is permanent, while an
-  // epoch change is answered by a re-bootstrap that would only reach the same refusal.
+  // `[1]`'s predicate, read back from the row it tested. Vocabulary first: it is permanent,
+  // while an epoch change is answered by a re-bootstrap that would only reach the same refusal.
   const held = storedVocabulary(head.vocabulary);
   if (held !== null && held !== vocabulary) {
     throw vocabularyRefusal(held, vocabulary);
@@ -395,89 +497,61 @@ async function applyBatch(
     });
   }
 
+  const seqByOpId = new Map<string, number>();
+  for (const row of (batch[lookupIndex]?.results ?? []) as Array<{ op_id: string; seq: number }>) {
+    seqByOpId.set(row.op_id, row.seq);
+  }
+  const mark = parseMarkRow(batch[markIndex]?.results?.[0] as MarkRow | undefined);
+
   return {
     priorHigh: head.prior_high,
     epoch: head.epoch,
-    // `meta.changes` is 1 for an applied insert and 0 for one the NOT EXISTS guard
-    // skipped, per element, in the array position of its own prepared statement. That
-    // is the per-operation status, for free.
-    applied: ops.map((_, index) => (batch[index + 2]?.meta.changes ?? 0) > 0),
+    seqByOpId,
+    mark,
   };
 }
 
 /**
- * Turn the batch outcome into the per-operation response.
+ * Turn the in-batch lookup outcome into the per-operation response.
  *
- * Never `WHERE op_id IN (...)` with one bound parameter per id: D1 caps bound
- * parameters at 100 per query — not SQLite's usual 999 — and that lookup breaks at the
- * batch sizes this service advertises. Newly applied operations come from a range
- * select over the reserved window, which costs zero parameters per operation, and the
- * duplicates come from a single `json_each` lookup that binds the whole id list as ONE
- * parameter.
+ * Inside the transaction `[0]` read `priorHigh` before `[1]` reserved slots `(priorHigh, priorHigh + N]`.
+ * Every newly applied operation therefore has `seq > priorHigh`, and every deduplicated operation
+ * carries its original `seq <= priorHigh`.
  */
-async function describe(
-  env: Env,
-  session: Session,
+function buildResponse(
   ops: Envelope[],
-  outcome: { priorHigh: number; epoch: number; applied: boolean[] },
-): Promise<{
-  protocol: number;
-  epoch: number;
-  serverHighWatermark: number;
-  results: PushResult[];
-}> {
-  // Exactly this batch's newly assigned operations: everything above the pre-push
-  // watermark. A pure index range scan on (repo_id, seq).
-  const assigned = await env.DB.prepare(
-    `SELECT op_id, seq FROM ops
-      WHERE repo_id = ?1 AND epoch = ?2 AND seq > ?3
-      ORDER BY seq`,
-  )
-    .bind(session.repoId, outcome.epoch, outcome.priorHigh)
-    .all<{ op_id: string; seq: number }>();
-
-  const seqByOpId = new Map<string, number>();
-  for (const row of assigned.results) seqByOpId.set(row.op_id, row.seq);
-
-  // One extra query, and only when something actually deduplicated — which means this
-  // is a replay of an already-applied batch, the exact case the response shape exists
-  // to serve.
-  const duplicates = ops.filter((_, index) => !outcome.applied[index]).map((op) => op.opId);
-  if (duplicates.length > 0) {
-    const original = await env.DB.prepare(
-      `SELECT op_id, seq FROM ops
-        WHERE repo_id = ?1 AND epoch = ?2
-          AND op_id IN (SELECT value FROM json_each(?3))`,
-    )
-      .bind(session.repoId, outcome.epoch, JSON.stringify(duplicates))
-      .all<{ op_id: string; seq: number }>();
-    for (const row of original.results) seqByOpId.set(row.op_id, row.seq);
-  }
-
-  const results: PushResult[] = ops.map((op, index) => {
-    const seq = seqByOpId.get(op.opId);
+  outcome: { priorHigh: number; epoch: number; seqByOpId: Map<string, number> },
+): {
+  response: {
+    protocol: number;
+    epoch: number;
+    serverHighWatermark: number;
+    results: PushResult[];
+  };
+  appliedCount: number;
+} {
+  let appliedCount = 0;
+  const results: PushResult[] = ops.map((op) => {
+    const seq = outcome.seqByOpId.get(op.opId);
     if (seq === undefined) {
-      // Unreachable: an operation is either newly inserted above the watermark or was
-      // already present. If it is neither, something is wrong that a client must not
-      // treat as an acknowledgement.
       throw new SyncError("unavailable", "could not resolve a sequence for an accepted operation");
     }
-    // A `duplicate` carries the seq of its ORIGINAL application, not a new one. That is
-    // the whole point of the field: a client that lost an acknowledgement reconciles
-    // from this response without re-deriving anything. `duplicate` is a success.
-    return { opId: op.opId, status: outcome.applied[index] ? "applied" : "duplicate", seq };
+    const applied = seq > outcome.priorHigh;
+    if (applied) appliedCount += 1;
+    return { opId: op.opId, status: applied ? "applied" : "duplicate", seq };
   });
 
-  // The watermark AFTER this push. Note that it can exceed max(seq) in `results`:
-  // slots reserved for deduplicated operations go unused, so `...1039, 1041...` is a
-  // correct sequence. Strictly increasing, never dense.
+  // The watermark AFTER this push. Strictly increasing, never dense.
   const serverHighWatermark = outcome.priorHigh + ops.length;
 
   return {
-    protocol: ops[0]?.protocol ?? 1,
-    epoch: outcome.epoch,
-    serverHighWatermark,
-    results,
+    response: {
+      protocol: ops[0]?.protocol ?? 1,
+      epoch: outcome.epoch,
+      serverHighWatermark,
+      results,
+    },
+    appliedCount,
   };
 }
 

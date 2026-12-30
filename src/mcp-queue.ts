@@ -156,113 +156,116 @@ export function queueLanes(
   options: { scope?: string; actor?: string; uiBase?: UiDestinations | string | null } = {},
   now: string = nowIso(),
 ): QueueLanes {
-  const links = destinationLinks(asUiDestinations(options.uiBase === undefined ? uiDestinations() : options.uiBase), (base) => queueUrl(base, store.slug));
-  const queue = store.queue();
-  const answer = queue.effectiveQueue({ actor: options.actor, scope: options.scope });
-  const policy = store.getSetting("queue.policy") as QueuePolicy;
+  return store.readScope(() => {
+    const links = destinationLinks(asUiDestinations(options.uiBase === undefined ? uiDestinations() : options.uiBase), (base) => queueUrl(base, store.slug));
+    const queue = store.queue();
+    const { queue: answer, planHead } = queue.effectiveQueueWithPlanHead({ actor: options.actor, scope: options.scope });
+    const policy = store.getSetting("queue.policy") as QueuePolicy;
 
-  // Strict refuses a row while an eligible PLAN row of the WHOLE queue comes first
-  // (store.queueOrderCheck); the scope narrows what is shown, not what checkout checks.
-  let expected: QueueLanes["expected"] = null;
-  if (policy === "strict") {
-    const whole = answer.scope ? queue.effectiveQueue({ actor: options.actor }).rows : answer.rows;
-    const head = whole.find((row) => !row.unqueued && row.eligibility === "eligible");
-    expected = head ? { identifier: head.identifier, title: head.title, position: head.position } : null;
-  }
+    // Strict refuses a row while an eligible PLAN row of the WHOLE queue comes first
+    // (store.queueOrderCheck); the scope narrows what is shown, not what checkout checks.
+    const expected: QueueLanes["expected"] =
+      policy === "strict" && planHead
+        ? { identifier: planHead.identifier, title: planHead.title, position: planHead.position }
+        : null;
 
-  const eligible = answer.rows.filter((row) => row.eligibility === "eligible");
-  const ready: QueueReadyRow[] = eligible.slice(0, LANE_LIMIT).map((row) => ({
-    ...laneRow(row),
-    takeable: policy !== "strict" || expected === null || expected.identifier === row.identifier,
-  }));
-
-  const groups = new Map<string, QueueGateGroup>();
-  let gatedRows = 0;
-  for (const row of answer.rows) {
-    if (row.eligibility !== "gated") continue;
-    gatedRows += 1;
-    const by = (row.detail?.queuedBy ?? null) as { identifier: string; owner: string } | null;
-    const holder = by?.identifier ?? row.identifier;
-    let group = groups.get(holder);
-    if (!group) {
-      const gate = store.gate(holder);
-      const state = gate?.state === "pending" || gate?.state === "changes_requested" ? gate.state : null;
-      group = {
-        identifier: holder,
-        title: by === null ? row.title : store.getIssue(holder).title,
-        state,
-        owner: gate?.owner ?? by?.owner ?? null,
-        requestedBy: gate?.requestedBy ?? null,
-        requestedAt: gate?.requestedAt ?? null,
-        resolvedBy: state === "changes_requested" ? (gate?.resolvedBy ?? null) : null,
-        resolvedVia: state === "changes_requested" ? (store.gateDecision(holder)?.via ?? null) : null,
-        behind: store.queuedBy(holder),
-        holds: [],
-        heldTotal: 0,
-        approve: state !== null,
-      };
-      groups.set(holder, group);
-    }
-    group.heldTotal += 1;
-    if (group.holds.length < LANE_LIMIT) group.holds.push(laneRow(row));
-  }
-  const gated = [...groups.values()];
-
-  const claimed = answer.rows.filter((row) => row.eligibility === "claimed");
-  const inProgress: QueueWorkingRow[] = claimed.slice(0, LANE_LIMIT).map((row) => {
-    const current = store.attemptSummary(row.issueId).current;
-    const milestones = current
-      ? store.attemptTransitions(current.id).filter((transition) => transition.kind === "attempt_milestone")
-      : [];
-    const label = milestones.at(-1)?.detail as { label?: unknown } | undefined;
-    const { timing } = store.detailTiming(row.issueId);
-    return {
+    const eligible = answer.rows.filter((row) => row.eligibility === "eligible");
+    const ready: QueueReadyRow[] = eligible.slice(0, LANE_LIMIT).map((row) => ({
       ...laneRow(row),
-      heldBy: String(row.detail?.heldBy ?? row.claim?.heldBy ?? ""),
-      idleSeconds: row.claim?.idleSeconds ?? null,
-      attempt: current ? { ordinal: current.ordinal, state: current.state, startedAt: current.startedAt } : null,
-      milestoneCount: milestones.length,
-      lastMilestone: typeof label?.label === "string" ? label.label : null,
-      timing: {
-        estimatedSeconds: timing.subtreePlan?.estimatedSeconds ?? timing.estimatedSeconds,
-        elapsedSeconds: timing.activeSeconds,
+      takeable: policy !== "strict" || expected === null || expected.identifier === row.identifier,
+    }));
+
+    const groups = new Map<string, QueueGateGroup>();
+    let gatedRows = 0;
+    for (const row of answer.rows) {
+      if (row.eligibility !== "gated") continue;
+      gatedRows += 1;
+      const by = (row.detail?.queuedBy ?? null) as { identifier: string; owner: string } | null;
+      const holder = by?.identifier ?? row.identifier;
+      let group = groups.get(holder);
+      if (!group) {
+        const gate = store.gate(holder);
+        const state = gate?.state === "pending" || gate?.state === "changes_requested" ? gate.state : null;
+        group = {
+          identifier: holder,
+          title: by === null ? row.title : store.getIssue(holder).title,
+          state,
+          owner: gate?.owner ?? by?.owner ?? null,
+          requestedBy: gate?.requestedBy ?? null,
+          requestedAt: gate?.requestedAt ?? null,
+          resolvedBy: state === "changes_requested" ? (gate?.resolvedBy ?? null) : null,
+          resolvedVia: state === "changes_requested" ? (store.gateDecision(holder)?.via ?? null) : null,
+          behind: store.queuedBy(holder),
+          holds: [],
+          heldTotal: 0,
+          approve: state !== null,
+        };
+        groups.set(holder, group);
+      }
+      group.heldTotal += 1;
+      if (group.holds.length < LANE_LIMIT) group.holds.push(laneRow(row));
+    }
+    const gated = [...groups.values()];
+
+    const claimed = answer.rows.filter((row) => row.eligibility === "claimed");
+    const shownClaimed = claimed.slice(0, LANE_LIMIT);
+    const claimedTimings =
+      shownClaimed.length > 0 ? store.timingFor(shownClaimed.map((row) => row.issueId)) : new Map();
+    const inProgress: QueueWorkingRow[] = shownClaimed.map((row) => {
+      const current = store.attemptSummary(row.issueId).current;
+      const milestones = current
+        ? store.attemptTransitions(current.id).filter((transition) => transition.kind === "attempt_milestone")
+        : [];
+      const label = milestones.at(-1)?.detail as { label?: unknown } | undefined;
+      const timing = claimedTimings.get(row.issueId);
+      return {
+        ...laneRow(row),
+        heldBy: String(row.detail?.heldBy ?? row.claim?.heldBy ?? ""),
+        idleSeconds: row.claim?.idleSeconds ?? null,
+        attempt: current ? { ordinal: current.ordinal, state: current.state, startedAt: current.startedAt } : null,
+        milestoneCount: milestones.length,
+        lastMilestone: typeof label?.label === "string" ? label.label : null,
+        timing: {
+          estimatedSeconds: timing?.subtreePlan?.estimatedSeconds ?? timing?.estimatedSeconds ?? null,
+          elapsedSeconds: timing?.activeSeconds ?? null,
+        },
+      };
+    });
+
+    const blockedRows = answer.rows.filter((row) => row.eligibility === "blocked");
+    const unavailableRows = answer.rows.filter((row) => row.eligibility === "unavailable");
+    return {
+      workspace: store.slug,
+      revision: answer.revision,
+      scope: answer.scope ? { identifier: answer.scope.identifier, title: answer.scope.title, kind: answer.scope.kind } : null,
+      policy,
+      expected,
+      next: answer.next?.identifier ?? null,
+      ready,
+      gated: gated.slice(0, LANE_LIMIT),
+      inProgress,
+      blocked: blockedRows.slice(0, LANE_LIMIT).map((row) => {
+        const detail = row.detail as { blockers?: string[]; crossBlockers?: Array<{ identifier: string }> } | null;
+        return {
+          identifier: row.identifier,
+          title: row.title,
+          blockers: [...(detail?.blockers ?? []), ...(detail?.crossBlockers ?? []).map((blocker) => blocker.identifier)],
+        };
+      }),
+      unavailable: unavailableRows.slice(0, LANE_LIMIT).map((row) => ({ identifier: row.identifier, title: row.title, status: row.status })),
+      totals: {
+        ready: eligible.length,
+        gated: gatedRows,
+        gates: gated.length,
+        inProgress: claimed.length,
+        blocked: blockedRows.length,
+        unavailable: unavailableRows.length,
       },
+      asOf: now,
+      url: preferredLink(links),
+      destinations: links,
     };
   });
-
-  const blockedRows = answer.rows.filter((row) => row.eligibility === "blocked");
-  const unavailableRows = answer.rows.filter((row) => row.eligibility === "unavailable");
-  return {
-    workspace: store.slug,
-    revision: answer.revision,
-    scope: answer.scope ? { identifier: answer.scope.identifier, title: answer.scope.title, kind: answer.scope.kind } : null,
-    policy,
-    expected,
-    next: answer.next?.identifier ?? null,
-    ready,
-    gated: gated.slice(0, LANE_LIMIT),
-    inProgress,
-    blocked: blockedRows.slice(0, LANE_LIMIT).map((row) => {
-      const detail = row.detail as { blockers?: string[]; crossBlockers?: Array<{ identifier: string }> } | null;
-      return {
-        identifier: row.identifier,
-        title: row.title,
-        blockers: [...(detail?.blockers ?? []), ...(detail?.crossBlockers ?? []).map((blocker) => blocker.identifier)],
-      };
-    }),
-    unavailable: unavailableRows.slice(0, LANE_LIMIT).map((row) => ({ identifier: row.identifier, title: row.title, status: row.status })),
-    totals: {
-      ready: eligible.length,
-      gated: gatedRows,
-      gates: gated.length,
-      inProgress: claimed.length,
-      blocked: blockedRows.length,
-      unavailable: unavailableRows.length,
-    },
-    asOf: now,
-    url: preferredLink(links),
-    destinations: links,
-  };
 }
 
 /** The message Take posts into the thread: what a person types to hand a ticket to the agent. */

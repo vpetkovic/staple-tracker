@@ -143,8 +143,9 @@ export function statTiles(entry: Pick<RunEntry, "run" | "facts">, now: Date): St
   out.push({ key: "done", label: "Done this run", value: String(counts.done), note: counts.failed > 0 ? `${plural(counts.failed, "take")} failed` : "none failed" });
   const counted = live ? progress(run, facts) : null;
   if (counted && facts) {
-    const ready = facts.workable.filter((row) => !row.held).length;
-    out.push({ key: "left", label: "Left in scope", value: String(counted.left), note: `${ready} ready, ${facts.waiting.length} waiting on others` });
+    const ready = facts.counts?.ready ?? facts.workable.filter((row) => !row.held).length;
+    const waiting = facts.counts?.waiting ?? facts.waiting.length;
+    out.push({ key: "left", label: "Left in scope", value: String(counted.left), note: `${ready} ready, ${waiting} waiting on others` });
   }
   if (budget.maxTickets !== null) {
     out.push({ key: "tickets", label: "Ticket limit", value: String(counts.tickets), of: ` of ${budget.maxTickets}`, meter: clamp01(counts.tickets / budget.maxTickets) });
@@ -224,8 +225,17 @@ export function timeOfDay(iso: string): string {
 }
 
 /** The rows Up next lists: the ready ones not held, in pickup order, and how many wait on others. */
-export function upNextRows(facts: Pick<RunFacts, "workable" | "waiting">): { ready: RunFacts["workable"]; waiting: number } {
-  return { ready: facts.workable.filter((row) => !row.held), waiting: facts.waiting.length };
+export function upNextRows(facts: Pick<RunFacts, "workable" | "waiting" | "counts">): {
+  ready: RunFacts["workable"];
+  readyCount: number;
+  waiting: number;
+} {
+  const ready = facts.workable.filter((row) => !row.held);
+  return {
+    ready,
+    readyCount: facts.counts?.ready ?? ready.length,
+    waiting: facts.counts?.waiting ?? facts.waiting.length,
+  };
 }
 
 /** How many Up next shows before "n more ready". */

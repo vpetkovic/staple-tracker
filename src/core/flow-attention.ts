@@ -92,21 +92,23 @@ export interface ProposalAttention extends FlowAttention {
 
 /** The open tickets that wait on a person at their stage, by id. One whose version is not here cannot say so, and is listed by its status. */
 export function stagesReached(store: WorkspaceStore): Map<string, StageAttention> {
-  const rows = (stmt(store.db, "SELECT * FROM issues WHERE flow_id IS NOT NULL AND status IN (SELECT value FROM json_each(?)) ORDER BY created_at, rowid")
-    .all(JSON.stringify(store.openStatusOrder())) as unknown as OpenRow[]).filter((row) => onFlow(store, row));
-  if (rows.length === 0) return new Map();
-  const versions = stageReads(store, rows);
-  const stageOf = (row: OpenRow) => versions.flow(row.flow_id, row.flow_version_id)?.stages.find(({ id }) => id === row.flow_stage);
-  // The rest is read of the few that can be waiting: at a person's stage, or blocked, as the cap leaves one.
-  const waiting = rows.filter((row) => stageOf(row)?.kind === "person" || (stageOf(row) && store.categoryOf(row.status) === "blocked"));
-  const reads = stageReads(store, waiting);
-  return new Map(waiting.flatMap((row) => {
-    const flow = versions.flow(row.flow_id, row.flow_version_id)!;
-    const stage = stageOf(row)!;
-    const capped = store.categoryOf(row.status) === "blocked" ? capBlockIn({ stage: row.flow_stage, stateVersion: row.flow_state_version }, reads.history(row.id)) : null;
-    if (stage.unknown || (stage.kind !== "person" && !capped)) return [];
-    return [[row.id, stageReached(store, row, reads, { row, flow, stage, facts: factsOf(row), capped }, versions.version(row.flow_id, row.flow_version_id)!.number)] as const];
-  }));
+  return store.readScope(() => {
+    const rows = (stmt(store.db, "SELECT * FROM issues WHERE flow_id IS NOT NULL AND status IN (SELECT value FROM json_each(?)) ORDER BY created_at, rowid")
+      .all(JSON.stringify(store.openStatusOrder())) as unknown as OpenRow[]).filter((row) => onFlow(store, row));
+    if (rows.length === 0) return new Map();
+    const versions = stageReads(store, rows);
+    const stageOf = (row: OpenRow) => versions.flow(row.flow_id, row.flow_version_id)?.stages.find(({ id }) => id === row.flow_stage);
+    // The rest is read of the few that can be waiting: at a person's stage, or blocked, as the cap leaves one.
+    const waiting = rows.filter((row) => stageOf(row)?.kind === "person" || (stageOf(row) && store.categoryOf(row.status) === "blocked"));
+    const reads = stageReads(store, waiting);
+    return new Map(waiting.flatMap((row) => {
+      const flow = versions.flow(row.flow_id, row.flow_version_id)!;
+      const stage = stageOf(row)!;
+      const capped = store.categoryOf(row.status) === "blocked" ? capBlockIn({ stage: row.flow_stage, stateVersion: row.flow_state_version }, reads.history(row.id)) : null;
+      if (stage.unknown || (stage.kind !== "person" && !capped)) return [];
+      return [[row.id, stageReached(store, row, reads, { row, flow, stage, facts: factsOf(row), capped }, versions.version(row.flow_id, row.flow_version_id)!.number)] as const];
+    }));
+  });
 }
 
 type OpenRow = StageRow & { readonly title: string };

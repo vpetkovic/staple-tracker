@@ -63,6 +63,40 @@ export function producerFact(db: DatabaseSync, id: string) {
     contested: !!row.contested, unsupported: row.source !== null && !source } as const;
 }
 
+export type ProducerFact = NonNullable<ReturnType<typeof producerFact>>;
+
+/** Batch version of `producerFact`: one query per database instead of one per producer. */
+export function producerFacts(db: DatabaseSync, ids: readonly string[]): Map<string, ProducerFact> {
+  const unique = [...new Set(ids)];
+  const result = new Map<string, ProducerFact>();
+  if (!unique.length) return result;
+  const rows = stmt(db, `WITH open_conflicts AS (
+      SELECT DISTINCT entity_id FROM sync_conflicts
+      WHERE resolved_at IS NULL AND entity='issue' AND field='source'
+    )
+    SELECT i.id, i.identifier, i.title, i.source, i.cancelled_at, s.category,
+      (c.entity_id IS NOT NULL) AS contested
+    FROM issues i
+    LEFT JOIN workspace_statuses s ON i.status=s.id
+    LEFT JOIN open_conflicts c ON c.entity_id=i.id
+    WHERE i.id IN (SELECT value FROM json_each(?)) AND i.kind <> 'idea'`)
+    .all(JSON.stringify(unique)) as Array<{
+      id: string; identifier: string; title: string; source: string | null;
+      category: string | null; cancelled_at: string | null; contested: number;
+    }>;
+  for (const row of rows) {
+    const source = row.source === null ? null : decodeSource(row.source);
+    const state = row.category === "cancelled" ? "cancelled" : row.contested ? "conflict" :
+      row.source !== null && !source ? "unknown" : !row.category ? "unknown_status" :
+      source?.revocation ? "revoked" : source?.agreement ? "agreed" : "pending";
+    result.set(row.id, {
+      identifier: row.identifier, title: row.title, source, state, cancelledAt: row.cancelled_at,
+      contested: !!row.contested, unsupported: row.source !== null && !source,
+    } as const);
+  }
+  return result;
+}
+
 type Consumer = {
   workspace: string; issueId: string; identifier: string; title: string; status: string;
   category: string; claimedBy: string | null;

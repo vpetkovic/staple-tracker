@@ -56,7 +56,8 @@ import { hostname } from "node:os";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { brotliCompress, brotliCompressSync, constants as zlibConstants, gzip, gzipSync } from "node:zlib";
 import { Hub, describeAbsentRow, isAbsentRow, notifyHubResolvedSafe, type WorkspaceEntry } from "../core/hub.js";
 import { readAnalytics, readFlowFigure, readFlowInsights, readRoi, readRoiTickets, readWrapped, readWrappedYears, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
@@ -252,7 +253,7 @@ import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, 
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
 import { LabsRunningValues, labsReport, noteLabsServed, writeLabFlag } from "../core/labs-report.js";
-import { STAPLE_RELEASE, findAllWorkspacesServer, readHomeUiToken, type HealthReport, type RestartAnnouncement, type RestartReply, type RunningServer } from "./running-server.js";
+import { STAPLE_RELEASE, findAllWorkspacesServer, readHomeUiToken, readServerRecords, type HealthReport, type RestartAnnouncement, type RestartReply, type RunningServer } from "./running-server.js";
 import { configuredHumanName } from "../mcp-view-actions.js";
 import { flagStates, labFlag, type FlagState } from "../core/labs-registry.js";
 import { unifiedWorkflowOn } from "../core/unified-workflow.js";
@@ -315,6 +316,8 @@ const RESTART_DRAIN_MS = 1_000;
 const AFTER_UPDATE_WAIT_MS = 10_000;
 
 interface StoreHandle {
+  /** Monotonic per-server open sequence so reopened handles never collide in response caches. */
+  seq?: number;
   slug: string;
   prefix: string;
   store: WorkspaceStore;
@@ -1026,6 +1029,10 @@ function resolveAsset(pathname: string): string | null {
  * reset. Held well past any stall the server can be put through, a reused socket is answered.
  */
 export const KEEP_ALIVE_MS = 65_000;
+/** Upper bound on a single HTTP request's lifetime (tighter than Node's 300s default, above headersTimeout). */
+export const REQUEST_TIMEOUT_MS = 75_000;
+/** Maximum JSON request body accepted by API write routes (4 MiB). */
+export const MAX_JSON_BODY_BYTES = 4 * 1024 * 1024;
 
 /**
  * The workspaces a write route asks the post-write sync trigger to sync, recorded once the
@@ -1035,7 +1042,7 @@ export const KEEP_ALIVE_MS = 65_000;
 const SYNC_TARGETS = new WeakMap<ServerResponse, readonly (string | undefined)[]>();
 const REQ_META = new WeakMap<
   ServerResponse,
-  { method: string; pathname: string; acceptEncoding: string; ifNoneMatch: string | null }
+  { req: IncomingMessage; method: string; pathname: string; acceptEncoding: string; ifNoneMatch: string | null }
 >();
 
 function syncTargets(res: ServerResponse, targets: readonly (string | undefined)[]): void {
@@ -1043,7 +1050,81 @@ function syncTargets(res: ServerResponse, targets: readonly (string | undefined)
 }
 
 const COMPRESS_MIN_BYTES = 1024;
+const ASYNC_COMPRESS_MIN_BYTES = 16 * 1024;
 const ETAG_MIN_BYTES = 512;
+const RESPONSE_CACHE_MAX_ENTRIES = 32;
+const RESPONSE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const DOOR_PROBE_TIMEOUT_MS = 50;
+const DOOR_HUNG_TTL_MS = 10_000;
+/** Matches draft idea identifiers (`~<32 hex>`) without re-serializing descriptions containing `~`. */
+const DRAFT_HEX_RE = /~[0-9a-f]{32}(?![0-9a-f])/i;
+const brotliCompressAsync = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
+
+/** Choose the best response encoding supported by the client, preferring Brotli over gzip. */
+function pickEncoding(acceptEncoding: string): "br" | "gzip" | null {
+  if (!acceptEncoding) return null;
+  let allowBr = false;
+  let allowGzip = false;
+  for (const rawPart of acceptEncoding.split(",")) {
+    const part = rawPart.trim().toLowerCase();
+    if (!part) continue;
+    const semi = part.indexOf(";");
+    const enc = (semi === -1 ? part : part.slice(0, semi)).trim();
+    if (enc !== "br" && enc !== "gzip") continue;
+    if (semi !== -1 && /;\s*q\s*=\s*0(?:\.0*)?(?:\s*;|$)/.test(part.slice(semi))) continue;
+    if (enc === "br") allowBr = true;
+    else if (enc === "gzip") allowGzip = true;
+  }
+  return allowBr ? "br" : allowGzip ? "gzip" : null;
+}
+
+function brotliParams(length: number) {
+  return {
+    params: {
+      [zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+      [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+      [zlibConstants.BROTLI_PARAM_SIZE_HINT]: length,
+    },
+  };
+}
+
+function compressBufferSync(buf: Buffer, encoding: "br" | "gzip"): Buffer {
+  return encoding === "br" ? brotliCompressSync(buf, brotliParams(buf.length)) : gzipSync(buf, { level: 1 });
+}
+
+function compressBufferAsync(buf: Buffer, encoding: "br" | "gzip"): Promise<Buffer> {
+  return encoding === "br"
+    ? (brotliCompressAsync(buf, brotliParams(buf.length)) as Promise<Buffer>)
+    : (gzipAsync(buf, { level: 1 }) as Promise<Buffer>);
+}
+
+function serializePayload(payload: unknown): Buffer {
+  // Fast-path V8's C++ JSON serializer; only re-run with the JS draft-identifier replacer
+  // when the serialized payload actually contains a draft identifier (~<32 hex> or "identifier":"~).
+  let body = JSON.stringify(payload);
+  if (body.includes("~") && (DRAFT_HEX_RE.test(body) || body.includes('"identifier":"~'))) {
+    body = JSON.stringify(payload, hideDraftIdentifiers);
+  }
+  return Buffer.from(body, "utf8");
+}
+
+function cacheKeyFor(url: URL): string {
+  if (!url.search) return url.pathname;
+  const params: Array<[string, string]> = [];
+  for (const [k, v] of url.searchParams) {
+    if (k === "token") continue;
+    params.push([k, v]);
+  }
+  if (params.length === 0) return url.pathname;
+  params.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+  return `${url.pathname}?${params.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&")}`;
+}
+
+function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
+  return Boolean(ifNoneMatch && ifNoneMatch.split(",").some((tag) => tag.trim() === etag));
+}
+
 /** How long a listed database that would not open is left alone before it is tried again. */
 const UNREADABLE_RETRY_MS = 30_000;
 
@@ -1085,11 +1166,94 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     } catch { return null; }
   }
 
+  let nextHandleSeq = 1;
   function opened(handle: StoreHandle): StoreHandle {
+    handle.seq = nextHandleSeq++;
     const identity = fileIdentity(handle.dbPath);
     if (identity) openedFiles.set(handle.store, identity);
     noteLabsServed(labsRunning, stapleHome(), handle.store);
     return handle;
+  }
+
+  /**
+   * Bounded LRU cache of pre-serialized and pre-compressed GET responses keyed by canonical
+   * route + query (without token) and validated by cheap SQLite/hub/config versions before
+   * running expensive route handlers.
+   */
+  interface CachedResponse {
+    version: string;
+    etag: string | null;
+    identity: Buffer;
+    br?: Buffer;
+    gzip?: Buffer;
+    bytes: number;
+  }
+  const responseCache = new Map<string, CachedResponse>();
+  let responseCacheBytes = 0;
+
+  function clearResponseCache(): void {
+    responseCache.clear();
+    responseCacheBytes = 0;
+  }
+
+  function evictResponseCache(neededBytes = 0): void {
+    for (const [key, entry] of responseCache) {
+      if (responseCache.size < RESPONSE_CACHE_MAX_ENTRIES && responseCacheBytes + neededBytes <= RESPONSE_CACHE_MAX_BYTES) break;
+      responseCache.delete(key);
+      responseCacheBytes -= entry.bytes;
+    }
+  }
+
+  function storeCachedResponse(key: string, entry: CachedResponse): void {
+    const existing = responseCache.get(key);
+    if (existing) {
+      responseCache.delete(key);
+      responseCacheBytes -= existing.bytes;
+    }
+    if (entry.bytes > RESPONSE_CACHE_MAX_BYTES / 2) return;
+    evictResponseCache(entry.bytes);
+    responseCache.set(key, entry);
+    responseCacheBytes += entry.bytes;
+  }
+
+  function isRequestAborted(req: IncomingMessage, res: ServerResponse): boolean {
+    return closed || res.destroyed || res.closed || res.writableEnded || Boolean(req.socket?.destroyed);
+  }
+
+  let heavyReadRanInTurn = false;
+  let heavyReadResetTimer: ReturnType<typeof setTimeout> | null = null;
+  function markHeavyRead(): void {
+    heavyReadRanInTurn = true;
+    if (heavyReadResetTimer === null) {
+      heavyReadResetTimer = setTimeout(() => {
+        setImmediate(() => {
+          heavyReadResetTimer = null;
+          heavyReadRanInTurn = false;
+        });
+      }, 0);
+      heavyReadResetTimer.unref();
+    }
+  }
+
+  function yieldForIoPoll(): Promise<void> {
+    // setTimeout(0) advances to libuv's Timers phase; scheduling setImmediate from there
+    // guarantees one full Poll phase runs (processing socket RSTs and /api/health) before
+    // resuming in Check.
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        setImmediate(resolve);
+      }, 0);
+      timer.unref();
+    });
+  }
+
+  async function yieldIfBusy(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    if (isRequestAborted(req, res)) return true;
+    if (heavyReadRanInTurn) {
+      await yieldForIoPoll();
+      if (isRequestAborted(req, res)) return true;
+    }
+    return false;
   }
   const staticAssetCache = new Map<
     string,
@@ -1178,6 +1342,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       .join("\n");
     if (signature === reconciledSignature) return;
     reconciledSignature = signature;
+    clearResponseCache();
 
     const available = new Map(entries.filter((e) => e.available).map((e) => [e.slug, e]));
     for (const [slug, record] of unreadable) if (available.get(slug)?.path !== record.path) unreadable.delete(slug);
@@ -1286,6 +1451,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     fpCache.delete(handle.dbPath);
     lastDiscovery.delete(handle.dbPath);
     discoveryRuns.delete(handle.dbPath);
+    clearResponseCache();
   }
 
   /** Whether `handle` is still one this server serves (not evicted by {@link reconcile}). */
@@ -1332,7 +1498,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
 
   /** One workspace's whole dependency graph, as `/api/graph` answers it off the hub. */
   function workspaceGraph(handle: StoreHandle) {
-    const issues = handle.store.listIssues({ includeResolved: true });
+    const issues = handle.store.listGraphNodes({ includeResolved: true });
     /**
      * `parent`, for the graph's epic clusters (G3).
      *
@@ -1553,7 +1719,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
 
   /** The same workspace as `summary=1` answers it. */
   function queueNumbers(handle: StoreHandle, params: URLSearchParams) {
-    return workspaceQueueSummary(handle, handle.store.queue().effectiveQueue(queueReader(handle, params)));
+    return workspaceQueueSummary(handle, handle.store.queue().effectiveQueue({ ...queueReader(handle, params), summaryOnly: true }));
   }
 
   /**
@@ -1577,21 +1743,154 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     };
   }
 
-  function json(res: ServerResponse, status: number, payload: unknown, headers: Record<string, string> = {}): void {
-    // Fast-path V8's C++ JSON serializer; only re-run with the JS draft-identifier replacer
-    // when the serialized payload actually contains a `~` draft prefix.
-    let body = JSON.stringify(payload);
-    if (body.includes("~")) body = JSON.stringify(payload, hideDraftIdentifiers);
+  function readCacheVersion(
+    targets: readonly StoreHandle[],
+    opts: { includeHub?: boolean; includeMembers?: boolean; includeUnified?: boolean; includeClockWhenStarted?: boolean } = {},
+  ): string {
+    let hasStarted = false;
+    const parts = targets.map((h) => {
+      const fp = workspaceFpEntry(h);
+      if (fp.hasStarted) hasStarted = true;
+      let part = `${h.seq ?? 0}:${fp.dataVersion}:${fp.totalChanges}:${fp.dbPart}`;
+      if (opts.includeMembers && fp.repositoryId !== null) {
+        try {
+          const stat = statSync(membersCachePath(stapleHome(), fp.repositoryId), { throwIfNoEntry: false });
+          if (stat) part += `:m${Math.floor(stat.mtimeMs)}`;
+        } catch {
+          /* ignore */
+        }
+      }
+      return part;
+    });
+    let version = parts.join("|");
+    if (opts.includeHub) {
+      if (options.hub) {
+        const hub = sharedHubSafe();
+        if (hub) {
+          const dv = (stmt(hub.db, "PRAGMA data_version").get() as { data_version: number }).data_version;
+          const ch = (stmt(hub.db, "SELECT total_changes() AS n").get() as { n: number }).n;
+          version += `|h${dv}:${ch}|r${registryVersion ?? ""}`;
+        }
+      } else {
+        version += hubFingerprint(targets[0]);
+      }
+    }
+    if (opts.includeUnified) {
+      version += `|u${unifiedWorkflowOn() ? 1 : 0}${configFingerprint()}`;
+    }
+    if (opts.includeClockWhenStarted && hasStarted) {
+      // Claim heldSeconds / idleSeconds tick once per second while work is started.
+      version += `|s${Math.floor(Date.now() / 1000)}`;
+    }
+    return version;
+  }
+
+  async function serveCachedEntry(req: IncomingMessage, res: ServerResponse, cacheKey: string, entry: CachedResponse): Promise<void> {
+    if (isRequestAborted(req, res)) return;
     const meta = REQ_META.get(res);
+    if (entry.etag && etagMatches(meta?.ifNoneMatch ?? null, entry.etag)) {
+      res.writeHead(304, {
+        "content-type": "application/json; charset=utf-8",
+        etag: entry.etag,
+        "cache-control": "no-cache",
+        vary: "accept-encoding",
+      });
+      res.end();
+      return;
+    }
+
+    const outHeaders: Record<string, string> = { "content-type": "application/json; charset=utf-8" };
+    if (entry.etag) {
+      outHeaders["etag"] = entry.etag;
+      outHeaders["cache-control"] = "no-cache";
+    }
+    if (meta && entry.identity.length >= COMPRESS_MIN_BYTES) {
+      outHeaders["vary"] = "accept-encoding";
+      const encoding = pickEncoding(meta.acceptEncoding);
+      if (encoding !== null) {
+        let compressed = encoding === "br" ? entry.br : entry.gzip;
+        if (!compressed) {
+          compressed =
+            entry.identity.length >= ASYNC_COMPRESS_MIN_BYTES
+              ? await compressBufferAsync(entry.identity, encoding)
+              : compressBufferSync(entry.identity, encoding);
+          if (isRequestAborted(req, res)) return;
+          if (encoding === "br") entry.br = compressed;
+          else entry.gzip = compressed;
+          if (responseCache.get(cacheKey) === entry) {
+            entry.bytes += compressed.length;
+            responseCacheBytes += compressed.length;
+            if (responseCacheBytes > RESPONSE_CACHE_MAX_BYTES) {
+              // Keep this entry hot while evicting older entries if compression pushed past budget.
+              responseCache.delete(cacheKey);
+              responseCacheBytes -= entry.bytes;
+              if (entry.bytes <= RESPONSE_CACHE_MAX_BYTES / 2) {
+                evictResponseCache(entry.bytes);
+                responseCache.set(cacheKey, entry);
+                responseCacheBytes += entry.bytes;
+              }
+            }
+          }
+        }
+        outHeaders["content-encoding"] = encoding;
+        res.writeHead(200, outHeaders);
+        res.end(compressed);
+        return;
+      }
+    }
+
+    res.writeHead(200, outHeaders);
+    res.end(entry.identity);
+  }
+
+  async function tryServeCached(
+    req: IncomingMessage,
+    res: ServerResponse,
+    cacheKey: string,
+    version: string,
+    etagOnly = false,
+  ): Promise<boolean> {
+    if (isRequestAborted(req, res)) return true;
+    const entry = responseCache.get(cacheKey);
+    if (!entry || entry.version !== version) return false;
+    if (etagOnly) {
+      const meta = REQ_META.get(res);
+      if (!entry.etag || !etagMatches(meta?.ifNoneMatch ?? null, entry.etag)) return false;
+    }
+    // Touch LRU order.
+    responseCache.delete(cacheKey);
+    responseCache.set(cacheKey, entry);
+    await serveCachedEntry(req, res, cacheKey, entry);
+    return true;
+  }
+
+  async function sendCachedJson(
+    req: IncomingMessage,
+    res: ServerResponse,
+    cacheKey: string,
+    version: string,
+    payload: unknown,
+  ): Promise<void> {
+    if (isRequestAborted(req, res)) return;
+    const buf = serializePayload(payload);
+    const etag = buf.length >= ETAG_MIN_BYTES ? `W/"${createHash("sha256").update(buf).digest("base64url").slice(0, 22)}"` : null;
+    const entry: CachedResponse = { version, etag, identity: buf, bytes: buf.length };
+    storeCachedResponse(cacheKey, entry);
+    await serveCachedEntry(req, res, cacheKey, entry);
+  }
+
+  function json(res: ServerResponse, status: number, payload: unknown, headers: Record<string, string> = {}): void {
+    const meta = REQ_META.get(res);
+    if (meta && isRequestAborted(meta.req, res)) return;
+    const buf = serializePayload(payload);
     const outHeaders: Record<string, string> = { "content-type": "application/json; charset=utf-8", ...headers };
-    const buf = Buffer.from(body, "utf8");
 
     // A poll always has a validator so tabs can cheaply detect runtime changes.
     if (meta && meta.method === "GET" && status === 200 && (meta.pathname === "/api/poll" || buf.length >= ETAG_MIN_BYTES)) {
       const etag = `W/"${createHash("sha256").update(buf).digest("base64url").slice(0, 22)}"`;
       outHeaders["etag"] = etag;
       outHeaders["cache-control"] ??= "no-cache";
-      if (meta.ifNoneMatch && meta.ifNoneMatch.split(",").some((tag) => tag.trim() === etag)) {
+      if (etagMatches(meta.ifNoneMatch, etag)) {
         outHeaders["vary"] = "accept-encoding";
         res.writeHead(304, outHeaders);
         res.end();
@@ -1601,18 +1900,25 @@ export function startUiServer(options: UiServerOptions): UiHandle {
 
     if (meta && buf.length >= COMPRESS_MIN_BYTES) {
       outHeaders["vary"] = "accept-encoding";
-      if (meta.acceptEncoding.includes("gzip")) {
-        const compressed = gzipSync(buf, { level: 1 });
-        outHeaders["content-encoding"] = "gzip";
-        res.writeHead(status, outHeaders);
-        res.end(compressed);
-        return;
-      }
-      if (meta.acceptEncoding.includes("br")) {
-        const compressed = brotliCompressSync(buf, {
-          params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
-        });
-        outHeaders["content-encoding"] = "br";
+      const encoding = pickEncoding(meta.acceptEncoding);
+      if (encoding !== null) {
+        if (buf.length >= ASYNC_COMPRESS_MIN_BYTES) {
+          void compressBufferAsync(buf, encoding)
+            .then((compressed) => {
+              if (isRequestAborted(meta.req, res)) return;
+              outHeaders["content-encoding"] = encoding;
+              res.writeHead(status, outHeaders);
+              res.end(compressed);
+            })
+            .catch(() => {
+              if (isRequestAborted(meta.req, res)) return;
+              res.writeHead(status, outHeaders);
+              res.end(buf);
+            });
+          return;
+        }
+        const compressed = compressBufferSync(buf, encoding);
+        outHeaders["content-encoding"] = encoding;
         res.writeHead(status, outHeaders);
         res.end(compressed);
         return;
@@ -1717,7 +2023,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     let body: Record<string, unknown> | null;
     try {
       body = await readBody(req);
-    } catch {
+    } catch (error) {
+      if (error instanceof StapleError && error.code === "payload_too_large") throw error;
       body = null;
     }
     const { targetVersion, targetCommit = null, startedAt: asked = new Date().toISOString() } = body ?? {};
@@ -1780,11 +2087,46 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    * Concurrent boots share one probe; nothing is cached, so "Check again" checks again.
    */
   let doorProbe: Promise<RunningServer | null> | null = null;
+  let doorHungCache: { key: string; until: number; refreshing: boolean } | null = null;
   async function allWorkspacesDoor(req: IncomingMessage): Promise<{ url: string; reachable: boolean } | null> {
     if (options.hub) return null;
+    const home = stapleHome();
+    const hubRecords = readServerRecords(home).filter((record) => record.mode === "hub");
+    if (hubRecords.length === 0) {
+      doorHungCache = null;
+      return null;
+    }
+    const key = `${home}\0${hubRecords.map((r) => `${r.pid}:${r.port}`).sort().join(",")}`;
+    const now = Date.now();
+    if (doorHungCache && doorHungCache.key === key && now < doorHungCache.until) {
+      if (!doorHungCache.refreshing) {
+        doorHungCache.refreshing = true;
+        const authToken = readHomeUiToken(home) ?? token;
+        void findAllWorkspacesServer({ home, token: authToken, ports: [], timeoutMs: DOOR_PROBE_TIMEOUT_MS })
+          .then((found) => {
+            if (found !== null && doorHungCache?.key === key) doorHungCache = null;
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (doorHungCache?.key === key) doorHungCache.refreshing = false;
+          });
+      }
+      return null;
+    }
     doorProbe ??= (async () => {
-      const home = stapleHome();
-      return findAllWorkspacesServer({ home, token: readHomeUiToken(home) ?? token, ports: [] });
+      const started = Date.now();
+      const found = await findAllWorkspacesServer({
+        home,
+        token: readHomeUiToken(home) ?? token,
+        ports: [],
+        timeoutMs: DOOR_PROBE_TIMEOUT_MS,
+      });
+      if (found === null && Date.now() - started >= DOOR_PROBE_TIMEOUT_MS - 5) {
+        doorHungCache = { key, until: Date.now() + DOOR_HUNG_TTL_MS, refreshing: false };
+      } else {
+        doorHungCache = null;
+      }
+      return found;
     })().finally(() => {
       doorProbe = null;
     });
@@ -1868,6 +2210,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
   function schedulePullRequestDiscovery(h: StoreHandle): void {
     discoveryRuns
       .check(h.dbPath, async () => {
+        // Yield out of the synchronous /api/poll handler before reading SQLite or invoking gh.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (closed || !stillServed(h)) return Date.now();
         try {
           const report = await new IntegrationOperations(h.store, { workspaces: integrationWorkspaces, factories: options.discoveryFactories }).discover({ actor: DISCOVERY_ACTOR });
           // Removed from the list while it ran: what it found is about a workspace no longer served.
@@ -2013,7 +2358,6 @@ export function startUiServer(options: UiServerOptions): UiHandle {
                   });
                   return parts.length === 0 ? "" : `:${parts.join(",")}`;
                 })();
-          const clockPart = entry.hasStarted ? `:t${Math.floor(Date.now() / STARTED_REFRESH_MS)}` : "";
           let membersPart = "";
           if (entry.repositoryId !== null) {
             try {
@@ -2023,13 +2367,25 @@ export function startUiServer(options: UiServerOptions): UiHandle {
               /* ignore */
             }
           }
-          return `${h.slug}:${entry.dbPart}${driverPart}${clockPart}${membersPart}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
+          return `${h.slug}:${entry.dbPart}${driverPart}${membersPart}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
         })
         .join("|") +
       configFingerprint() + incoming.preferences().position + hubFingerprint(handles[0]) + `|sources${sourceRefs.revision}` +
       // The list itself: a workspace gone missing or moved changes no served database.
       (options.hub ? `|r${registryVersion ?? ""}` : "")
     );
+  }
+
+  /**
+   * 30-second clock bucket sent via the `x-staple-clock` response header on `/api/poll` while any
+   * workspace has active, review or gated work, and omitted (`null`) otherwise. Decoupled from
+   * `fingerprint` and kept out of the JSON body so idle tabs tick elapsed/idle clocks client-side
+   * without refetching the full page payload every 30s and without altering `/api/poll`'s JSON shape.
+   */
+  function pollClock(handles: StoreHandle[] = allHandles()): number | null {
+    return handles.some((h) => workspaceFpEntry(h).hasStarted)
+      ? Math.floor(Date.now() / STARTED_REFRESH_MS)
+      : null;
   }
 
   /**
@@ -2358,14 +2714,70 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    */
   const bodies = new WeakMap<IncomingMessage, Promise<string>>();
 
-  function readRawBody(req: IncomingMessage): Promise<string> {
+  function readRawBody(req: IncomingMessage, maxBytes = MAX_JSON_BODY_BYTES): Promise<string> {
     let body = bodies.get(req);
     if (!body) {
-      body = (async () => {
+      body = new Promise<string>((resolve, reject) => {
+        const declared = req.headers["content-length"];
+        if (typeof declared === "string") {
+          const length = Number(declared);
+          if (Number.isFinite(length) && length > maxBytes) {
+            req.pause();
+            reject(
+              new StapleError(
+                "payload_too_large",
+                `Request body (${length} bytes) exceeds maximum allowed size (${maxBytes} bytes).`,
+                { bytes: length, maxBytes },
+              ),
+            );
+            return;
+          }
+        }
         const chunks: Buffer[] = [];
-        for await (const chunk of req) chunks.push(chunk as Buffer);
-        return Buffer.concat(chunks).toString("utf8");
-      })();
+        let total = 0;
+        let settled = false;
+        const onData = (chunk: Buffer | string) => {
+          if (settled) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buf.byteLength;
+          if (total > maxBytes) {
+            settled = true;
+            req.off("data", onData);
+            req.off("end", onEnd);
+            req.off("error", onError);
+            req.off("close", onClose);
+            req.pause();
+            reject(
+              new StapleError(
+                "payload_too_large",
+                `Request body exceeds maximum allowed size (${maxBytes} bytes).`,
+                { bytes: total, maxBytes },
+              ),
+            );
+            return;
+          }
+          chunks.push(buf);
+        };
+        const onEnd = () => {
+          if (settled) return;
+          settled = true;
+          resolve(Buffer.concat(chunks, total).toString("utf8"));
+        };
+        const onError = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+        const onClose = () => {
+          if (settled || req.complete) return;
+          settled = true;
+          reject(new Error("request aborted"));
+        };
+        req.on("data", onData);
+        req.once("end", onEnd);
+        req.once("error", onError);
+        req.once("close", onClose);
+      });
       bodies.set(req, body);
     }
     return body;
@@ -2461,7 +2873,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       try {
         const body = (await readBody(req)).ws;
         if (typeof body === "string" && body !== "") named.add(body);
-      } catch {
+      } catch (error) {
+        if (error instanceof StapleError && error.code === "payload_too_large") throw error;
         // Not JSON: the route's own read says so.
       }
     }
@@ -2517,7 +2930,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     try {
       const raw = await readRawBody(req);
       parsed = raw ? JSON.parse(raw) : {};
-    } catch {
+    } catch (error) {
+      if (error instanceof StapleError && error.code === "payload_too_large") throw error;
       deny(res, 400, "validation", "The request body must be a JSON object.");
       return null;
     }
@@ -2641,16 +3055,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
      */
     targets: options.hub
       ? () => {
-          const hub = Hub.open();
-          try {
-            const home = stapleHome();
-            return hub
-              .list()
-              .filter((entry) => entry.available && entry.repositoryId && autoSyncConsented(home, entry.repositoryId))
-              .map((entry) => entry.slug);
-          } finally {
-            hub.close();
-          }
+          const home = stapleHome();
+          return hubEntries()
+            .filter((entry) => entry.available && entry.repositoryId && autoSyncConsented(home, entry.repositoryId))
+            .map((entry) => entry.slug);
         }
       : undefined,
   });
@@ -2966,8 +3374,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
   }
 
   const server = createServer(async (req, res) => {
+    if (isRequestAborted(req, res)) return;
     const url = new URL(req.url ?? "/", "http://localhost");
     REQ_META.set(res, {
+      req,
       method: req.method ?? "GET",
       pathname: url.pathname,
       acceptEncoding: String(req.headers["accept-encoding"] ?? ""),
@@ -3409,8 +3819,14 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           json(res, 503, { error: message, message, code: "starting", retryable: true }, { "retry-after": "1" });
           return;
         }
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          res.once("finish", () => {
+            if (res.statusCode >= 200 && res.statusCode < 300) clearResponseCache();
+          });
+        }
         // Behind a Labs experiment that is off: refused here, after who and how may call it.
         await assertRouteGate(req, url);
+        if (isRequestAborted(req, res)) return;
       }
 
       /**
@@ -5811,8 +6227,17 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         if (options.discoverPullRequests !== false) for (const h of handles) schedulePullRequestDiscovery(h);
         const runtime = pollRuntime(stapleHome(), restartAnnounced);
         const version = createHash("sha256").update(JSON.stringify(runtime)).digest("base64url");
-        json(res, 200, { fingerprint: fingerprint(handles) + "|runtime" + version, runtime,
-          ...(options.hub ? { registryVersion } : {}) });
+        const clock = pollClock(handles);
+        json(
+          res,
+          200,
+          {
+            fingerprint: fingerprint(handles) + "|runtime" + version,
+            runtime,
+            ...(options.hub ? { registryVersion } : {}),
+          },
+          clock === null ? {} : { "x-staple-clock": String(clock) },
+        );
         return;
       }
 
@@ -5829,25 +6254,39 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       if (url.pathname === "/api/issues") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const assignee = url.searchParams.get("assignee") ?? undefined;
+        const slimList = url.searchParams.get("view") === "list";
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
+        const cacheKey = cacheKeyFor(url);
+        const version = readCacheVersion(targets, { includeHub: true, includeUnified: true, includeClockWhenStarted: true });
+        if (await tryServeCached(req, res, cacheKey, version)) return;
+        if (await yieldIfBusy(req, res)) return;
         /**
          * The unified workflow reads a row's horizon and its milestones as two axes: a row put in a
          * plain milestone keeps the horizon of the epic it is under, and `milestones` names the
          * plain ones (never a horizon). Off, the row is what it always was. Read once per request.
          */
         const unified = unifiedWorkflowOn();
-        const out = targets.flatMap((h) =>
-          h.store.readScope(() => {
+        const out: Array<Record<string, unknown>> = [];
+        for (let idx = 0; idx < targets.length; idx++) {
+          if (idx > 0) {
+            await yieldForIoPoll();
+            if (isRequestAborted(req, res)) return;
+          }
+          const h = targets[idx]!;
+          const rows = h.store.readScope(() => {
             // A horizon is not a task: it shows as a heading under Group: Horizon and as each row's
             // chip. Plain milestones stay rows.
             const planningOn = h.store.planningOn();
             const horizonIds = planningOn ? h.store.plan().horizonIds() : new Set<string>();
             const issues = h.store
-              .listIssues({
-                includeResolved: true,
-                assignee: assignee || undefined,
-                voided: voidedOnes(url),
-              })
+              .listIssues(
+                {
+                  includeResolved: true,
+                  assignee: assignee || undefined,
+                  voided: voidedOnes(url),
+                },
+                slimList ? { omitBody: true } : undefined,
+              )
               // Nor a voided idea: the plan lists those (`/api/plan?voided=1`).
               .filter((issue) => !horizonIds.has(issue.id) && !(planningOn && issue.kind === "idea"));
             const ids = issues.map((i) => i.id);
@@ -5864,6 +6303,76 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             const horizons = planningOn ? h.store.plan().horizonsOf(ids, { decoupled: unified }) : new Map<string, null>();
             const milestones = unified ? h.store.milestones().milestonesOf(ids, horizonIds) : null;
             const flows = rowFlows(h.store);
+            if (slimList) {
+              return issues.map((issue) => {
+                const compactIssue: Record<string, unknown> = {
+                  id: issue.id,
+                  identifier: issue.identifier,
+                  title: issue.title,
+                  status: issue.status,
+                  kind: issue.kind,
+                  priority: issue.priority,
+                  createdAt: issue.createdAt,
+                  updatedAt: issue.updatedAt,
+                };
+                if (issue.statusVersion !== 1) compactIssue.statusVersion = issue.statusVersion;
+                if (issue.parentId !== null) compactIssue.parentId = issue.parentId;
+                if (issue.depth !== 0) compactIssue.depth = issue.depth;
+                if (issue.assignee !== null) compactIssue.assignee = issue.assignee;
+                if (issue.createdBy !== null) compactIssue.createdBy = issue.createdBy;
+                if (issue.labels.length > 0) compactIssue.labels = issue.labels;
+                if (issue.blockParentUntilDone) compactIssue.blockParentUntilDone = true;
+                if (issue.paths) compactIssue.paths = issue.paths;
+                if (issue.pickupHold) compactIssue.pickupHold = issue.pickupHold;
+                if (issue.unblockOwner !== null) compactIssue.unblockOwner = issue.unblockOwner;
+                if (issue.unblockAction !== null) compactIssue.unblockAction = issue.unblockAction;
+                if (issue.originKind !== "manual") compactIssue.originKind = issue.originKind;
+                if (issue.originId !== null) compactIssue.originId = issue.originId;
+                if (issue.idempotencyKey !== null) compactIssue.idempotencyKey = issue.idempotencyKey;
+                if (issue.checkoutAgent !== null) compactIssue.checkoutAgent = issue.checkoutAgent;
+                if (issue.checkoutAt !== null) compactIssue.checkoutAt = issue.checkoutAt;
+                if (issue.blockedTransitionAt !== null) compactIssue.blockedTransitionAt = issue.blockedTransitionAt;
+                if (issue.estimatedSeconds !== null) compactIssue.estimatedSeconds = issue.estimatedSeconds;
+                if (issue.projectId !== null) compactIssue.projectId = issue.projectId;
+                if (issue.startedAt !== null) compactIssue.startedAt = issue.startedAt;
+                if (issue.completedAt !== null) compactIssue.completedAt = issue.completedAt;
+                if (issue.cancelledAt !== null) compactIssue.cancelledAt = issue.cancelledAt;
+                if (issue.ideaNumber !== undefined) compactIssue.ideaNumber = issue.ideaNumber;
+                if (issue.ticketNumber !== undefined) compactIssue.ticketNumber = issue.ticketNumber;
+                if (issue.voided !== undefined) compactIssue.voided = issue.voided;
+
+                const claim = claims.get(issue.id);
+                const gate = gates.get(issue.id);
+                const qb = queuedBy.get(issue.id);
+                const worklog = worklogs.get(issue.id);
+                const bb = blockedBy.get(issue.id);
+                const bl = blocks.get(issue.id);
+                const mId = milestoneOf.get(issue.id);
+                const hz = planningOn ? horizons.get(issue.id) : undefined;
+                const ms = milestones ? milestones.get(issue.id) : undefined;
+                const fl = flows.get(issue.id);
+                const row: Record<string, unknown> = {
+                  workspace: h.slug,
+                  issue: compactIssue,
+                };
+                if (claim) row.claim = claim;
+                if (gate) row.gate = gate;
+                if (qb) row.queuedBy = qb;
+                if (worklog) row.worklog = worklog;
+                if (externalSummaries[issue.id]) row.externalLinks = externalSummaries[issue.id];
+                const prs = rowPullRequests(subtreePullRequests.get(issue.id) ?? pullRequests.get(issue.id));
+                if (prs.pullRequests) row.pullRequests = prs.pullRequests;
+                if ((bb && bb.length > 0) || (bl && bl.length > 0)) {
+                  row.deps = { blockedBy: bb ?? [], blocks: bl ?? [] };
+                }
+                if (mId) row.milestoneId = mId;
+                if (hz) row.horizon = hz;
+                // Presence of `milestones` (even `[]`) is the wire signal that unified workflow is active.
+                if (milestones) row.milestones = ms ?? [];
+                if (fl) row.flow = fl;
+                return row;
+              });
+            }
             return issues.map((issue) => ({
               workspace: h.slug,
               issue,
@@ -5883,9 +6392,11 @@ export function startUiServer(options: UiServerOptions): UiHandle {
               // A row with no cue says nothing of a flow.
               ...(flows.has(issue.id) ? { flow: flows.get(issue.id) } : {}),
             }));
-          }),
-        );
-        json(res, 200, out);
+          });
+          for (const row of rows) out.push(row);
+          markHeavyRead();
+        }
+        await sendCachedJson(req, res, cacheKey, version, out);
         return;
       }
 
@@ -5899,14 +6410,40 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const q = (url.searchParams.get("q") ?? "").trim();
         const wanted = url.searchParams.get("ws") ?? undefined;
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
-        const ids = q ? targets.flatMap((h) => h.store.listIssues({ q, includeResolved: true }).map((issue) => issue.id)) : [];
-        json(res, 200, { q, ids });
+        const cacheKey = cacheKeyFor(url);
+        const version = readCacheVersion(targets);
+        if (await tryServeCached(req, res, cacheKey, version)) return;
+        if (await yieldIfBusy(req, res)) return;
+        const ids: string[] = [];
+        if (q) {
+          for (let idx = 0; idx < targets.length; idx++) {
+            if (idx > 0) {
+              await yieldForIoPoll();
+              if (isRequestAborted(req, res)) return;
+            }
+            for (const issue of targets[idx]!.store.listIssues({ q, includeResolved: true })) ids.push(issue.id);
+          }
+          markHeavyRead();
+        }
+        await sendCachedJson(req, res, cacheKey, version, { q, ids });
         return;
       }
 
       if (url.pathname === "/api/inbox") {
+        const wanted = url.searchParams.get("ws") ?? undefined;
         const assignee = url.searchParams.get("assignee") ?? undefined;
-        const out = allHandles().map((h) => {
+        const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
+        const cacheKey = cacheKeyFor(url);
+        const version = readCacheVersion(targets, { includeHub: true, includeClockWhenStarted: true });
+        if (await tryServeCached(req, res, cacheKey, version)) return;
+        if (await yieldIfBusy(req, res)) return;
+        const out: Array<Record<string, unknown>> = [];
+        for (let idx = 0; idx < targets.length; idx++) {
+          if (idx > 0) {
+            await yieldForIoPoll();
+            if (isRequestAborted(req, res)) return;
+          }
+          const h = targets[idx]!;
           const inbox = h.store.inbox(assignee || undefined);
           const entries = [...inbox.ready, ...inbox.queued, ...inbox.blocked];
           const claims = h.store.claimActivityFor(entries.map((i) => i.id));
@@ -5939,7 +6476,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             claim: claims.get(entry.id) ?? null,
             worklog: worklogs.get(entry.id) ?? null,
           });
-          return {
+          out.push({
             workspace: h.slug,
             inbox: {
               ...inbox,
@@ -5960,9 +6497,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
                 derivedBlockers: blockingChildren.get(entry.id) ?? [],
               })),
             },
-          };
-        });
-        json(res, 200, out);
+          });
+          markHeavyRead();
+        }
+        await sendCachedJson(req, res, cacheKey, version, out);
         return;
       }
 
@@ -6440,10 +6978,23 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           return;
         }
         if (options.hub) {
-          allHandles();
-          json(res, 200, sharedHub().graph(openStoreMap()));
+          const targets = allHandles();
+          const cacheKey = cacheKeyFor(url);
+          const version = readCacheVersion(targets, { includeHub: true });
+          if (await tryServeCached(req, res, cacheKey, version)) return;
+          if (await yieldIfBusy(req, res)) return;
+          const payload = sharedHub().graph(openStoreMap());
+          markHeavyRead();
+          await sendCachedJson(req, res, cacheKey, version, payload);
         } else {
-          json(res, 200, workspaceGraph(handleFor()));
+          const handle = handleFor();
+          const cacheKey = cacheKeyFor(url);
+          const version = readCacheVersion([handle]);
+          if (await tryServeCached(req, res, cacheKey, version)) return;
+          if (await yieldIfBusy(req, res)) return;
+          const payload = workspaceGraph(handle);
+          markHeavyRead();
+          await sendCachedJson(req, res, cacheKey, version, payload);
         }
         return;
       }
@@ -7196,18 +7747,55 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         if (!Number.isInteger(limit) || limit < 0) {
           throw new StapleError("validation", `limit is a whole number of at least 0; got "${limitRaw}".`);
         }
+        if (await yieldIfBusy(req, res)) return;
         // Explicit history expansion reads every attempt for this initiative, including older runs.
         const scopeId = url.searchParams.get("scopeId");
-        const out = targets.flatMap((h) => {
+        const summary = url.searchParams.get("summary") === "1";
+        const RUN_UP_NEXT_PREVIEW = 5;
+        const slimStatus = (status: RunStatus): RunStatus => {
+          if (!summary || status.facts === null) return status;
+          const readyAll = status.facts.workable.filter((row) => !row.held);
+          const heldOnly = status.facts.workable.filter((row) => row.held);
+          const leftIds = new Set<string>();
+          for (const row of status.facts.workable) leftIds.add(row.issueId);
+          for (const row of status.facts.waiting) leftIds.add(row.issueId);
+          const slimFacts = {
+            ...status.facts,
+            workable: [...heldOnly, ...readyAll.slice(0, RUN_UP_NEXT_PREVIEW)],
+            waiting: [],
+            counts: {
+              left: leftIds.size,
+              ready: readyAll.length,
+              waiting: status.facts.waiting.length,
+            },
+            truncated: readyAll.length > RUN_UP_NEXT_PREVIEW || status.facts.waiting.length > 0,
+          };
+          return { ...status, facts: slimFacts };
+        };
+        const out: Array<Record<string, unknown>> = [];
+        for (let idx = 0; idx < targets.length; idx++) {
+          if (idx > 0) {
+            await yieldForIoPoll();
+            if (isRequestAborted(req, res)) return;
+          }
+          const h = targets[idx]!;
           let ended = 0;
-          return h.store.readScope(() => h.store
-            .runs()
-            .statuses({ all: true })
-            .filter(({ run }) => scopeId === null
-              ? LIVE_RUN_STATES.includes(run.state) || ended++ < limit
-              : "issueId" in run.scope && run.scope.issueId === scopeId)
-            .map((status) => runEntry(h, status)));
-        });
+          const rows = h.store.readScope(() =>
+            h.store
+              .runs()
+              .statuses({
+                all: true,
+                filter: (run) =>
+                  scopeId === null
+                    ? LIVE_RUN_STATES.includes(run.state) || ended++ < limit
+                    : "issueId" in run.scope && run.scope.issueId === scopeId,
+              })
+              .map((status) => runEntry(h, slimStatus(status))),
+          );
+          for (const row of rows) out.push(row);
+          markHeavyRead();
+        }
+        if (isRequestAborted(req, res)) return;
         out.sort((a, b) => String((b.run as { startedAt: string }).startedAt).localeCompare(String((a.run as { startedAt: string }).startedAt)));
         // Additive: the live runs working one milestone across workspaces, read as one group.
         // A read of one workspace lists the groups it takes part in; hub mode without `ws`, every group.
@@ -7429,8 +8017,32 @@ export function startUiServer(options: UiServerOptions): UiHandle {
        * Each write answers the whole plan, and the idea's detail when it names one.
        */
       if (url.pathname === "/api/plan") {
+        const unified = unifiedWorkflowOn();
+        const summary = url.searchParams.get("summary") || null;
+        if (summary !== "started") {
+          const scope = url.searchParams.get("scope") || null;
+          const ws = url.searchParams.get("ws") || undefined;
+          const canCache = !unified || ((scope === null || scope === "all") && !(scope === "all" && ws));
+          if (canCache) {
+            const targets = unified && scope === "all" ? allHandles() : [handleFor(ws)];
+            const cacheKey = cacheKeyFor(url);
+            const version = readCacheVersion(targets, { includeHub: options.hub, includeUnified: true });
+            if (await tryServeCached(req, res, cacheKey, version)) return;
+            if (await yieldIfBusy(req, res)) return;
+            const payload = unified
+              ? unifiedPlan(url)
+              : (() => {
+                  const handle = targets[0]!;
+                  handle.store.plan().assertEnabled();
+                  return handle.store.plan().view({ voided: voidedOnes(url) });
+                })();
+            markHeavyRead();
+            await sendCachedJson(req, res, cacheKey, version, payload);
+            return;
+          }
+        }
         // The unified workflow's reads (`unifiedPlan`); off, the route answers as it always has.
-        if (unifiedWorkflowOn()) {
+        if (unified) {
           json(res, 200, unifiedPlan(url));
           return;
         }
@@ -8218,7 +8830,13 @@ export function startUiServer(options: UiServerOptions): UiHandle {
        */
       if (url.pathname === "/api/queue") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res, 200, queueListing(handle, url.searchParams));
+        const cacheKey = cacheKeyFor(url);
+        const version = readCacheVersion([handle], { includeHub: true, includeMembers: url.searchParams.get("pickup") === "1" });
+        if (await tryServeCached(req, res, cacheKey, version)) return;
+        if (await yieldIfBusy(req, res)) return;
+        const payload = queueListing(handle, url.searchParams);
+        markHeavyRead();
+        await sendCachedJson(req, res, cacheKey, version, payload);
         return;
       }
 
@@ -8236,17 +8854,32 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       if (url.pathname === "/api/queues") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
-        const read = url.searchParams.get("summary") === "1" ? queueNumbers : queueSection;
+        const isSummary = url.searchParams.get("summary") === "1";
+        const cacheKey = cacheKeyFor(url);
+        const version = readCacheVersion(targets, { includeHub: true, includeMembers: url.searchParams.get("pickup") === "1" });
+        if (await tryServeCached(req, res, cacheKey, version, isSummary)) return;
+        if (await yieldIfBusy(req, res)) return;
+        const read = isSummary ? queueNumbers : queueSection;
         const workspaces: Array<ReturnType<typeof read>> = [];
         const failed: Array<{ workspace: string; message: string }> = [];
-        for (const handle of targets) {
+        for (let idx = 0; idx < targets.length; idx++) {
+          if (idx > 0) {
+            await yieldForIoPoll();
+            if (isRequestAborted(req, res)) return;
+          }
+          const handle = targets[idx]!;
           try {
             workspaces.push(read(handle, url.searchParams));
           } catch (error) {
             failed.push({ workspace: handle.slug, message: error instanceof Error ? error.message : String(error) });
           }
+          markHeavyRead();
         }
-        json(res, 200, { workspaces, failed });
+        if (failed.length === 0) {
+          await sendCachedJson(req, res, cacheKey, version, { workspaces, failed });
+        } else {
+          json(res, 200, { workspaces, failed });
+        }
         return;
       }
 
@@ -8300,13 +8933,14 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     } catch (error) {
       const envelope = errorEnvelope(error);
       if (error instanceof StapleError) {
-        json(res, error.code === "not_found" ? 404 : 409, {
+        const status = error.code === "not_found" ? 404 : error.code === "payload_too_large" ? 413 : 409;
+        json(res, status, {
           error: envelope.message,
           message: envelope.message,
           code: envelope.code,
           detail: envelope.detail,
           retryable: envelope.retryable,
-        });
+        }, status === 413 ? { connection: "close" } : {});
       } else {
         json(res, 500, {
           error: envelope.message,
@@ -8361,6 +8995,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
 
   server.keepAliveTimeout = KEEP_ALIVE_MS;
   server.headersTimeout = KEEP_ALIVE_MS + 1_000;
+  server.requestTimeout = REQUEST_TIMEOUT_MS;
 
   let stopFleetSync: (() => void) | undefined;
   let stopUpdateChecks: (() => void) | undefined;
@@ -8478,7 +9113,13 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
       cachedHubEntries = null;
       fpCache.clear();
+      clearResponseCache();
       staticAssetCache.clear();
+      if (heavyReadResetTimer !== null) {
+        clearTimeout(heavyReadResetTimer);
+        heavyReadResetTimer = null;
+      }
+      doorHungCache = null;
     },
   };
 }

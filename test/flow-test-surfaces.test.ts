@@ -55,6 +55,9 @@ beforeAll(async () => {
     else for (const [outcome, by] of [["done", { actor: "bot" }], ["pass", { actor: "bot" }], ["pass", SAM]] as const) await recordOutcome(store, id, { outcome }, by);
   }
   save(withStage("build", { gates: [{ kind: "worklog-current", fields: {} }, { kind: "plan-present", fields: {} }] }, withStage("checks", { outcomes: [path("pass", "security", { when: [label("ui")] }), path("pass", "approval"), path("fail", "build")] })), revision);
+  // Settle the open-time upgrade stamp after direct fixture writes so the first surface open
+  // during the test does not update `meta.plan_records_upgraded_stamp`.
+  store.plan().upgradeRecords({ onOpen: true });
   ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
   mcp = await startMcpClient({ home, cwd: home, agent: "agent-x" });

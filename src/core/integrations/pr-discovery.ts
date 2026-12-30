@@ -21,6 +21,7 @@ import { type SubtreePullRequest, subtreePullRequestsFor } from "../subtree-pull
 import { type TicketBranch, ticketBranches } from "../ticket-branch.js";
 import { StapleError } from "../types.js";
 import { decodeSource } from "../sources.js";
+import { visibleSql } from "../visibility.js";
 import type { ConnectionHealthSnapshot, ConnectionState, ExternalItem } from "./contracts.js";
 import type { ProviderConnection } from "./connections.js";
 import { healthFromError, isConnectionFailure, ProbeCache, snapshot } from "./health.js";
@@ -82,11 +83,31 @@ const FAILURE_HOLD_MS = 120_000;
 export async function discoverPullRequests(deps: DiscoveryDependencies, refs?: readonly string[]): Promise<DiscoveryReport> {
   const { store } = deps;
   const now = deps.now ?? Date.now;
+  const repositories = deps.targets.filter((target) => target.providerId === "github" && target.kind === "repository");
+  const report: DiscoveryReport = { tickets: [], linked: [], refreshed: 0, failures: [], note: null };
+  const links = store.externalLinks();
+  const linkedBefore = links.pullRequests();
+  // When no GitHub repository is mapped and we are scanning the whole workspace, avoid loading
+  // every open issue and walking subtrees if there are no branches and no linked pull requests.
+  if (repositories.length === 0 && !refs && linkedBefore.size === 0) {
+    const hasFieldBranch =
+      store.stmt(`SELECT 1 FROM issues WHERE branch IS NOT NULL AND ${visibleSql(store.db)} LIMIT 1`).get() !== undefined;
+    const hasPointerComment =
+      !hasFieldBranch &&
+      store
+        .stmt(
+          `SELECT 1 FROM comments
+            WHERE deleted_at IS NULL
+              AND (ltrim(lower(body), ' *_' || char(9, 10, 13)) LIKE 'branch pointer%'
+                OR ltrim(lower(body), ' *_' || char(9, 10, 13)) LIKE 'working on branch%')
+            LIMIT 1`,
+        )
+        .get() !== undefined;
+    if (!hasFieldBranch && !hasPointerComment) return report;
+  }
   const issues = refs ? refs.map((ref) => store.getIssue(ref)) : store.listIssues({});
   const branches = ticketBranches(store, issues.map((issue) => issue.id));
   const working = issues.filter((issue) => branches.has(issue.id));
-  const report: DiscoveryReport = { tickets: [], linked: [], refreshed: 0, failures: [], note: null };
-  const links = store.externalLinks();
   const finish = (): DiscoveryReport => {
     const all = links.pullRequests();
     report.tickets = working.map((issue) => ({ ref: issue.identifier, branch: branches.get(issue.id)!, pullRequests: all.get(issue.id) ?? [] }));
@@ -97,11 +118,11 @@ export async function discoverPullRequests(deps: DiscoveryDependencies, refs?: r
   // A finished child's pull requests are drawn on its open parent (subtree-pull-requests.ts), so
   // they are read again while any ancestor is open. Discovery links only to open tickets, so
   // what finished descendants carry is the same before and after the branch lookup.
-  const linkedBefore = links.pullRequests();
-  const drawnOnParents = [...subtreePullRequestsFor(store, issues.map((issue) => issue.id), linkedBefore).values()].flat();
+  const drawnOnParents =
+    linkedBefore.size === 0 ? [] : [...subtreePullRequestsFor(store, issues.map((issue) => issue.id), linkedBefore).values()].flat();
   // An outcome can advance after the ticket is done, including standalone tickets.
   // Refresh existing links only, within the same mapped repositories and read limit.
-  const outcomes = refs || !store.labFlagState("coordination").effective ? [] :
+  const outcomes = refs || linkedBefore.size === 0 || !store.labFlagState("coordination").effective ? [] :
     store.stmt("SELECT id, source FROM issues WHERE source IS NOT NULL").all().flatMap(row =>
       decodeSource(String(row.source))?.definition.kind === "outcome" ? linkedBefore.get(String(row.id)) ?? [] : []);
   const needsRefresh = (pr: LinkedPullRequest) => live(pr) ||
@@ -112,7 +133,6 @@ export async function discoverPullRequests(deps: DiscoveryDependencies, refs?: r
     report.note = refs ? "This ticket has no branch. Record one with staple branch <ref> <branch>." : null;
     return finish();
   }
-  const repositories = deps.targets.filter((target) => target.providerId === "github" && target.kind === "repository");
   if (repositories.length === 0) {
     report.note = "No GitHub repository is mapped to this workspace, so no pull requests were looked for. Map one in Settings > Integrations.";
     return finish();

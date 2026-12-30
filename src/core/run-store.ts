@@ -118,6 +118,7 @@ import { MILESTONE_KIND, goalRunGateRequester, isGoalRunGate } from "./milestone
 import { RUN_MODES, isRunMode } from "./plan-lifecycle-table.js";
 import { databaseFile, type DriverAttachment, readDriver } from "./run-attachment.js";
 import { nextSessionStage, sessionsHanded, stageBlock, type TicketStage } from "./flow-stage-block.js";
+import { standingSql } from "./visibility.js";
 import type { SessionStamp } from "./session-identity.js";
 import { flowRow, personFirst } from "./ticket-flow.js";
 import type { WorkspaceStore } from "./store.js";
@@ -335,6 +336,10 @@ export interface RunFacts {
   workable: Array<{ issueId: string; identifier: string; held: boolean }>;
   /** Unresolved rows in scope the run cannot take, with the queue's eligibility and reason. */
   waiting: Array<{ issueId: string; identifier: string; eligibility: string; reason: string | null }>;
+  /** Exact totals when `/api/runs?summary=1` trims `workable`/`waiting` arrays for list views. */
+  counts?: { left: number; ready: number; waiting: number };
+  /** True when `/api/runs?summary=1` truncated `workable`/`waiting` arrays. */
+  truncated?: boolean;
   /** Unresolved issues in scope (the scope issue included) holding a pending review gate. */
   /**
    * Unresolved issues in scope holding an open gate that holds work: `pending`, or a person's
@@ -896,9 +901,13 @@ export class RunStore {
     return shownStatuses(this.store, [this.statusOf(this.get(ref), now)])[0]!;
   }
 
-  /** {@link status} for every run {@link list} returns. */
-  statuses(options: { actor?: string | null; all?: boolean } = {}, now = nowIso()): RunStatus[] {
-    return shownStatuses(this.store, this.list(options).map((run) => this.statusOf(run, now)));
+  /** {@link status} for every run {@link list} returns (optionally pre-filtered before computing facts). */
+  statuses(options: { actor?: string | null; all?: boolean; filter?: (run: Run) => boolean } = {}, now = nowIso()): RunStatus[] {
+    return this.store.readScope(() => {
+      const listed = this.list(options);
+      const selected = options.filter ? listed.filter(options.filter) : listed;
+      return shownStatuses(this.store, selected.map((run) => this.statusOf(run, now)));
+    });
   }
 
   private statusOf(run: Run, now: string): RunStatus {
@@ -989,7 +998,7 @@ export class RunStore {
       if (claim && this.store.isActiveStatus(claim.status)) retained.push({ issueId: current.issueId, identifier: claim.identifier, held: true });
     }
     const scopeRef = run.scope.kind === "follow_ups" ? FOLLOW_UPS_SCOPE : rootId;
-    const options = { actor: run.actor, pickup: this.store.members() };
+    const options = { actor: run.actor, pickup: this.store.members(), forRunFacts: true };
     let effective;
     if (run.scope.kind === "milestone-ref") {
       const read = this.refMembership(run.scope);
@@ -1031,7 +1040,7 @@ export class RunStore {
 
     const workable: RunFacts["workable"] = [];
     const waiting: RunFacts["waiting"] = [];
-    const startHold = this.startHolds();
+    const startHold = this.store.inScope("runs.startHolds", () => this.startHolds());
     // In a shared workspace, another member's ticket is theirs: it waits here as
     // `assigned_to_other_member` rather than being taken (`QueueStore`'s member rung).
     for (const row of effective.rows) {
@@ -1071,9 +1080,29 @@ export class RunStore {
       if (!workable.some(r => r.issueId === held.issueId) && !drains.drainable?.some(r => r.issueId === held.issueId)) workable.push(held);
     }
 
-    const unresolved = (this.store.stmt("SELECT id, identifier, status, gate_state, gate_owner, gate_requested_by, pickup_hold, unblock_owner, unblock_action, flow_id FROM issues ORDER BY identifier")
-      .all() as Array<{ flow_id: string | null; id: string; identifier: string; status: string; gate_state: string | null; gate_owner: string | null; gate_requested_by: string | null; pickup_hold: string | null; unblock_owner: string | null; unblock_action: string | null }>)
-      .filter((row) => inScope(row.id) && !this.store.isResolvedStatus(row.status));
+    const attentionRows = this.store.inScope("runs.attentionRows", () =>
+      this.store
+        .stmt(
+          `SELECT id, identifier, status, gate_state, gate_owner, gate_requested_by, pickup_hold, unblock_owner, unblock_action, flow_id
+             FROM issues
+            WHERE status NOT IN ${this.store.resolvedSql()}
+              AND (gate_state IN ('pending', 'changes_requested') OR pickup_hold IS NOT NULL OR unblock_owner IS NOT NULL OR flow_id IS NOT NULL)
+            ORDER BY identifier`,
+        )
+        .all() as Array<{
+        flow_id: string | null;
+        id: string;
+        identifier: string;
+        status: string;
+        gate_state: string | null;
+        gate_owner: string | null;
+        gate_requested_by: string | null;
+        pickup_hold: string | null;
+        unblock_owner: string | null;
+        unblock_action: string | null;
+      }>,
+    );
+    const unresolved = attentionRows.filter((row) => inScope(row.id));
     // A goal run's gate on this goal run's milestone holds the close for review; it is not a stop.
     const ownGoalGate = (row: (typeof unresolved)[number]): boolean => row.id === rootId && run.goal !== null && isGoalRunGate(row.gate_requested_by);
     /**
@@ -1137,13 +1166,47 @@ export class RunStore {
     } catch {
       hold = false;
     }
+    let deferredIds = new Set<string>();
+    try {
+      deferredIds = new Set(
+        (
+          this.store
+            .stmt("SELECT issue_id FROM overlap_decisions WHERE decision='defer' AND cleared_at IS NULL")
+            .all() as Array<{ issue_id: string }>
+        ).map((row) => row.issue_id),
+      );
+    } catch {
+      deferredIds = new Set();
+    }
+    let holdEvidenceIds: Set<string> | null = null;
+    if (hold) {
+      try {
+        holdEvidenceIds = new Set(
+          (
+            this.store
+              .stmt(
+                `SELECT id FROM issues WHERE paths IS NOT NULL OR branch IS NOT NULL
+                 UNION SELECT d.issue_id FROM documents d JOIN document_revisions r ON r.issue_id=d.issue_id AND r.key=d.key
+                   AND r.revision=d.current_revision WHERE d.key='worklog' AND ${standingSql(this.db)}
+                 UNION SELECT issue_id FROM comments WHERE deleted_at IS NULL AND lower(body) LIKE '%branch%'`,
+              )
+              .all() as Array<{ id: string }>
+          ).map((row) => row.id),
+        );
+      } catch {
+        holdEvidenceIds = null;
+      }
+    }
     return (issueId) => {
       try {
-        const deferral = activeDeferralFor(this.store, issueId);
-        if (deferral) {
-          return { eligibility: "deferred", reason: `Held · deferred for ${deferral.otherIdentifier} by ${deferral.actor} (it overlaps on ${deferral.files.join(", ")}).` };
+        if (deferredIds.has(issueId)) {
+          const deferral = activeDeferralFor(this.store, issueId);
+          if (deferral) {
+            return { eligibility: "deferred", reason: `Held · deferred for ${deferral.otherIdentifier} by ${deferral.actor} (it overlaps on ${deferral.files.join(", ")}).` };
+          }
         }
         if (!hold) return null;
+        if (holdEvidenceIds !== null && !holdEvidenceIds.has(issueId)) return null;
         const prediction = predictOverlap(this.store, this.store.getIssue(issueId), { policy: "hold" });
         if (!prediction.held) return null;
         const others = [...new Set(prediction.overlaps.map((pair) => pair.other.identifier))];

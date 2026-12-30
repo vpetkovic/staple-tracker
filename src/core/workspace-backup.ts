@@ -10,7 +10,7 @@ import { stapleHome } from "../config/home.js";
 import { privateMode, publish } from "./backup-file.js";
 import { createGuideFile, writeAgentsGuide } from "./agents-template.js";
 import { readConnection } from "./cloud/connection.js";
-import { tx } from "./db.js";
+import { openReadOnlyDb, tx } from "./db.js";
 import { hostFingerprint } from "./host-id.js";
 import { firstFreePrefix, Hub } from "./hub.js";
 import { bindJournal } from "./journal.js";
@@ -74,7 +74,10 @@ function peek<T>(path: string, read: (db: DatabaseSync) => T): T {
 
 function readPeek<T>(path: string, read: (db: DatabaseSync) => T): T {
   const db = openSqlitePeek(path);
-  try { return read(db); }
+  try {
+    if (existsSync(path + "-wal")) db.exec("PRAGMA busy_timeout=5000");
+    return read(db);
+  }
   finally { db.close(); }
 }
 
@@ -249,7 +252,7 @@ export function exportWorkspace(file: string, options: Selection & { force?: boo
   if (!options.force && existsSync(file)) {
     throw new StapleError("conflict", `${file} already exists. Choose another file or use --force to replace it.`);
   }
-  const db = openSqlite(path, { readOnly: true });
+  const db = openReadOnlyDb(path);
   try {
     let schema: number;
     try { schema = inspect(db, path).schema; }
@@ -494,7 +497,7 @@ function saveCurrent(db: DatabaseSync, plan: RestorePlan): boolean {
   mkdirSync(dirname(safety), { recursive: true, mode: 0o700 });
   // VACUUM cannot run inside a transaction. This second connection sees
   // exactly the last commit because main already holds the writer lock.
-  const reader = openSqlite(path, { readOnly: true });
+  const reader = openReadOnlyDb(path);
   try { return snapshot(reader, safety, current.schema).restricted; }
   finally { reader.close(); }
 }

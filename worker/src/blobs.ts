@@ -93,11 +93,12 @@ export async function offloadAttachmentBytes(env: Env, repoId: string, ops: Enve
       try {
         if (!SHA256.test(sha256) || bytes.byteLength !== metadata.size) throw new BlobHashMismatchError();
         await store.put(blobKey(repoId, sha256), bytes, { sha256, size: bytes.byteLength });
-        return { ...op, payload: metadata };
+        return { ...op, payload: metadata, payloadJson: JSON.stringify(metadata) };
       } catch (err) {
         if (!(err instanceof BlobHashMismatchError)) throw err;
         log({ event: "blob.mismatch", status: 200, repo_id: repoId, code: "bytes_dropped" });
-        return { ...op, payload: { ...metadata, byteSync: "local" } };
+        const local = { ...metadata, byteSync: "local" };
+        return { ...op, payload: local, payloadJson: JSON.stringify(local) };
       }
     }),
   );

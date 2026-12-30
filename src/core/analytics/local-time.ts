@@ -27,6 +27,18 @@ export interface ZonedParts {
 
 const WEEKDAYS: Record<string, number> = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
 
+interface DaySpan {
+  readonly start: number;
+  readonly end: number;
+  readonly date: DateKey;
+  readonly weekday: number;
+  /** True when the day is 24h with a constant UTC offset (no DST jump inside it). */
+  readonly fixedOffset: boolean;
+}
+
+const MS_PER_DAY = 86_400_000;
+const MS_PER_HOUR = 3_600_000;
+
 /**
  * A validated zone and the formatter that places instants in it.
  *
@@ -37,10 +49,22 @@ const WEEKDAYS: Record<string, number> = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 
 export class Zone {
   private static readonly known = new Map<string, Zone>();
   private readonly format: Intl.DateTimeFormat;
+  private readonly isUtc: boolean;
+  /** Minute-level memo used only on DST-transition days (~2 days/year). */
   private readonly memo = new Map<number, ZonedParts>();
   private readonly starts = new Map<DateKey, number>();
+  /** UTC day number -> YYYY-MM-DD (used for numeric/non-Z instants in UTC). */
+  private readonly utcDays = new Map<number, DateKey>();
+  /** UTC day number -> overlapping local DaySpans (1-2 entries per UTC day). */
+  private readonly byUtcDay = new Map<number, DaySpan[]>();
+  /** Single-slot MRU cache for consecutive timestamps in the same local day. */
+  private lastDayStart = Number.NaN;
+  private lastDayEnd = Number.NaN;
+  private lastDate: DateKey = "";
+  private lastSpan: DaySpan | null = null;
 
   private constructor(readonly name: string) {
+    this.isUtc = name === "UTC" || name === "Etc/UTC";
     this.format = new Intl.DateTimeFormat("en-US", {
       timeZone: name,
       hourCycle: "h23",
@@ -67,9 +91,21 @@ export class Zone {
     }
   }
 
-  /** Where `instant` falls on this zone's wall clock. Memoized per whole minute. */
+  /** Where `instant` falls on this zone's wall clock. */
   parts(instant: string | number): ZonedParts {
     const at = typeof instant === "number" ? instant : Date.parse(instant);
+    if (this.isUtc) {
+      if (Number.isNaN(at)) this.fields(at);
+      const dayNum = Math.floor(at / MS_PER_DAY);
+      const date = this.utcDateOfDay(dayNum);
+      const weekday = (((dayNum + 3) % 7) + 7) % 7;
+      const hour = Math.floor((at - dayNum * MS_PER_DAY) / MS_PER_HOUR);
+      return { date, weekday, hour };
+    }
+    const span = at >= this.lastDayStart && at < this.lastDayEnd && this.lastSpan !== null ? this.lastSpan : this.daySpanOf(at);
+    if (span.fixedOffset) {
+      return { date: span.date, weekday: span.weekday, hour: Math.floor((at - span.start) / MS_PER_HOUR) };
+    }
     const minute = Math.floor(at / 60_000);
     const held = this.memo.get(minute);
     if (held) return held;
@@ -86,7 +122,24 @@ export class Zone {
 
   /** The calendar day `instant` falls on here. */
   dateOf(instant: string | number): DateKey {
-    return this.parts(instant).date;
+    if (this.isUtc) {
+      if (
+        typeof instant === "string" &&
+        instant.length >= 20 &&
+        instant.charCodeAt(instant.length - 1) === 90 &&
+        instant.charCodeAt(4) === 45 &&
+        instant.charCodeAt(7) === 45 &&
+        instant.charCodeAt(10) === 84
+      ) {
+        return instant.slice(0, 10);
+      }
+      const at = typeof instant === "number" ? instant : Date.parse(instant);
+      if (Number.isNaN(at)) return this.rawDateOf(at);
+      return this.utcDateOfDay(Math.floor(at / MS_PER_DAY));
+    }
+    const at = typeof instant === "number" ? instant : Date.parse(instant);
+    if (at >= this.lastDayStart && at < this.lastDayEnd) return this.lastDate;
+    return this.daySpanOf(at).date;
   }
 
   /**
@@ -105,15 +158,70 @@ export class Zone {
     return start;
   }
 
+  private utcDateOfDay(dayNum: number): DateKey {
+    let date = this.utcDays.get(dayNum);
+    if (date !== undefined) return date;
+    date = new Date(dayNum * MS_PER_DAY).toISOString().slice(0, 10);
+    if (this.utcDays.size > 50_000) this.utcDays.clear();
+    this.utcDays.set(dayNum, date);
+    return date;
+  }
+
+  private daySpanOf(at: number): DaySpan {
+    if (Number.isNaN(at)) this.fields(at);
+    const utcDay = Math.floor(at / MS_PER_DAY);
+    const bucket = this.byUtcDay.get(utcDay);
+    if (bucket !== undefined) {
+      for (let i = 0; i < bucket.length; i++) {
+        const span = bucket[i]!;
+        if (at >= span.start && at < span.end) {
+          this.lastDayStart = span.start;
+          this.lastDayEnd = span.end;
+          this.lastDate = span.date;
+          this.lastSpan = span;
+          return span;
+        }
+      }
+    }
+    const fields = this.fields(at);
+    const date: DateKey = `${fields.year}-${fields.month}-${fields.day}`;
+    const weekday = WEEKDAYS[fields.weekday ?? "Mon"] ?? 0;
+    const start = this.startOf(date);
+    const end = this.startOf(nextDate(date));
+    const fixedOffset = end - start === MS_PER_DAY && this.offsetAt(start) === this.offsetAt(end - 1);
+    const span: DaySpan = { start, end, date, weekday, fixedOffset };
+    if (start < end) {
+      if (this.byUtcDay.size > 50_000) this.byUtcDay.clear();
+      const firstUtc = Math.floor(start / MS_PER_DAY);
+      const lastUtc = Math.floor((end - 1) / MS_PER_DAY);
+      for (let d = firstUtc; d <= lastUtc; d++) {
+        let list = this.byUtcDay.get(d);
+        if (!list) this.byUtcDay.set(d, (list = []));
+        list.push(span);
+      }
+      this.lastDayStart = start;
+      this.lastDayEnd = end;
+      this.lastDate = date;
+      this.lastSpan = span;
+    }
+    return span;
+  }
+
+  private rawDateOf(at: number): DateKey {
+    const f = this.fields(at);
+    return `${f.year}-${f.month}-${f.day}`;
+  }
+
   private findStart(date: DateKey): number {
     const match = DATE_KEY.exec(date);
     if (!match) throw new StapleError("validation", `Expected a calendar day YYYY-MM-DD; got "${date}".`);
     const utcMidnight = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    if (this.isUtc) return utcMidnight;
     let guess = utcMidnight - this.offsetAt(utcMidnight);
     guess = utcMidnight - this.offsetAt(guess);
     // A skipped midnight: step forward to the first instant whose local date is `date`.
-    while (this.dateOf(guess) < date) guess += 15 * 60_000;
-    while (this.dateOf(guess - 1) === date) guess -= 15 * 60_000;
+    while (this.rawDateOf(guess) < date) guess += 15 * 60_000;
+    while (this.rawDateOf(guess - 1) === date) guess -= 15 * 60_000;
     return guess;
   }
 

@@ -24,6 +24,7 @@
  */
 import { holdsCollection } from "./coordination.js";
 import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "../db.js";
 import { FLOW_ENTITIES, isFlowEntity, readFlowRow } from "../flow-records.js";
 import { nowIso } from "../types.js";
 import { ReferentMissing } from "./apply.js";
@@ -63,7 +64,7 @@ export interface QuarantinedEntity {
 }
 
 export function readQuarantine(db: DatabaseSync): QuarantinedEntity[] {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(KEY) as { value: string } | undefined;
+  const row = stmt(db, "SELECT value FROM meta WHERE key = ?").get(KEY) as { value: string } | undefined;
   if (!row) return [];
   try {
     const parsed = JSON.parse(row.value) as unknown;
@@ -75,10 +76,10 @@ export function readQuarantine(db: DatabaseSync): QuarantinedEntity[] {
 
 function writeQuarantine(db: DatabaseSync, items: readonly QuarantinedEntity[]): void {
   if (items.length === 0) {
-    db.prepare("DELETE FROM meta WHERE key = ?").run(KEY);
+    stmt(db, "DELETE FROM meta WHERE key = ?").run(KEY);
     return;
   }
-  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(KEY, JSON.stringify(items));
+  stmt(db, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(KEY, JSON.stringify(items));
 }
 
 /**
@@ -234,7 +235,7 @@ const COMPANIONS: Readonly<Record<string, readonly string[]>> = {
 };
 
 function fieldWritesOf(db: DatabaseSync, entity: string, entityId: string): Record<string, string | null> {
-  const rows = db.prepare("SELECT field, op_id FROM sync_field_writes WHERE entity = ? AND entity_id = ?").all(entity, entityId) as Array<{ field: string; op_id: string | null }>;
+  const rows = stmt(db, "SELECT field, op_id FROM sync_field_writes WHERE entity = ? AND entity_id = ?").all(entity, entityId) as Array<{ field: string; op_id: string | null }>;
   return Object.fromEntries(rows.map((row) => [row.field, row.op_id]));
 }
 
@@ -245,9 +246,9 @@ function fieldWritesOf(db: DatabaseSync, entity: string, entityId: string): Reco
  */
 export function positionOf(db: DatabaseSync, opId: string | null): number | null {
   if (opId === null) return null;
-  const applied = db.prepare("SELECT seq FROM sync_applied WHERE op_id = ?").get(opId) as { seq: number } | undefined;
+  const applied = stmt(db, "SELECT seq FROM sync_applied WHERE op_id = ?").get(opId) as { seq: number } | undefined;
   if (applied) return applied.seq;
-  const own = db.prepare("SELECT acknowledged_seq FROM sync_outbox WHERE op_id = ?").get(opId) as { acknowledged_seq: number | null } | undefined;
+  const own = stmt(db, "SELECT acknowledged_seq FROM sync_outbox WHERE op_id = ?").get(opId) as { acknowledged_seq: number | null } | undefined;
   if (own) return own.acknowledged_seq ?? Number.POSITIVE_INFINITY;
   return null;
 }
@@ -292,7 +293,7 @@ function withoutFields(record: Readonly<Record<string, unknown>>, superseded: Re
 
 /** The entity's last-change time as this device holds it, for the entities that keep one. */
 function heldUpdatedAt(db: DatabaseSync, entity: string, entityId: string): string | null {
-  const read = (sql: string): string | null => (db.prepare(sql).get(entityId) as { at: string | null } | undefined)?.at ?? null;
+  const read = (sql: string): string | null => (stmt(db, sql).get(entityId) as { at: string | null } | undefined)?.at ?? null;
   switch (entity) {
     case "externalResource":
       return read("SELECT updated_at AS at FROM external_resources WHERE id = ?");
@@ -315,7 +316,7 @@ function heldUpdatedAt(db: DatabaseSync, entity: string, entityId: string): stri
 
 /** Whether this device holds a row of an entity, for the entities that can name another. */
 function entityHeld(db: DatabaseSync, entity: string, entityId: string): boolean {
-  const hit = (sql: string, ...params: string[]): boolean => db.prepare(sql).get(...params) !== undefined;
+  const hit = (sql: string, ...params: string[]): boolean => stmt(db, sql).get(...params) !== undefined;
   switch (entity) {
     case "issue":
       return hit("SELECT 1 FROM issues WHERE id = ?", entityId);

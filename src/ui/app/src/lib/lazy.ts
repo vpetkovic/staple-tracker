@@ -73,9 +73,23 @@ export function lazyNamed<M, K extends keyof M>(
   return { Component, preload };
 }
 
-/** Start every lazy surface's download (the page calls this once it is idle). Failures are left to the surface itself. */
+/** Start every lazy surface's download. Failures are left to the surface itself. */
 export function preloadLazySurfaces(): void {
   for (const preload of surfaces) void preload().catch(() => {});
+}
+
+const viewPreloaders = new Map<string, () => Promise<unknown>>();
+
+/** Register view-level chunk preloaders so navigation chrome can preload on pointer/focus intent. */
+export function registerViewPreloaders(map: Readonly<Record<string, (() => Promise<unknown>) | undefined>>): void {
+  for (const [view, load] of Object.entries(map)) {
+    if (load) viewPreloaders.set(view, load);
+  }
+}
+
+/** Preload a single lazy view's chunk on user intent (hover/focus). No-op for eager or unknown views. */
+export function preloadView(view: string): void {
+  void viewPreloaders.get(view)?.().catch(() => {});
 }
 
 /** Run `task` once the page has nothing better to do (or after `timeout` ms at the latest). */

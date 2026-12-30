@@ -34,7 +34,7 @@
  * manager sees one uninterrupted process across an update.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, posix, win32 } from "node:path";
+import { dirname, join } from "node:path";
 import { GLOBAL_FLAGS } from "../cli-global-flags.js";
 import { StapleError } from "../core/types.js";
 import {
@@ -46,6 +46,9 @@ import {
 import { CURRENT_FILENAME, RUNTIME_DIRNAME, currentPath, runtimeDir } from "./types.js";
 import { readCurrent } from "./current.js";
 import { payloadWorkspaceSchema } from "./payload.js";
+import { defaultBinDir, launcherPath, type LauncherContext } from "./bin-dir.js";
+
+export { defaultBinDir, launcherPath, type LauncherContext };
 
 /**
  * Stamped into every launcher we write. `install` refuses to overwrite a file
@@ -78,48 +81,8 @@ const ROLLBACK_GRACE_MS = 5_000;
 
 export const LAUNCHER_MODULE_FILENAME = "staple-launcher.mjs";
 
-export interface LauncherContext {
-  platform?: NodeJS.Platform;
-  env?: NodeJS.ProcessEnv;
-  home?: string;
-}
-
 function nonEmpty(value: string | undefined): string | undefined {
   return value !== undefined && value.length > 0 ? value : undefined;
-}
-
-/**
- * The user's home directory.
- *
- * A3 (STA-33) made `os.homedir()` the single home primitive in the codebase and
- * pinned it with a source-level guard: only `config/home.ts` and
- * `config/locator.ts` may call it. Nothing here needs an exception —
- * `defaultHome()` is `<userHome>/.staple`, so its parent is the user home, and
- * routing through it keeps A3's "one primitive" property literally true.
- *
- * The bin directory and the shell profile are NOT staple homes, which is why
- * they are derived here rather than from `stapleHome()`.
- */
-function userHome(): string {
-  return dirname(defaultHome());
-}
-
-/** `~/.local/bin` on POSIX; `%LOCALAPPDATA%\Staple\bin` on Windows (plan §2). */
-export function defaultBinDir(context: LauncherContext = {}): string {
-  const platform = context.platform ?? process.platform;
-  const env = context.env ?? process.env;
-  const home = context.home ?? userHome();
-  if (platform === "win32") {
-    const localAppData = nonEmpty(env.LOCALAPPDATA) ?? win32.join(home, "AppData", "Local");
-    return win32.join(localAppData, "Staple", "bin");
-  }
-  return posix.join(home, ".local", "bin");
-}
-
-/** The command the user types, as a path. `staple.cmd` on Windows. */
-export function launcherPath(binDir: string, context: LauncherContext = {}): string {
-  const platform = context.platform ?? process.platform;
-  return join(binDir, platform === "win32" ? "staple.cmd" : "staple");
 }
 
 /**
@@ -183,9 +146,12 @@ function launcherSource(): string {
 // Contains no absolute path into the home, so \`staple config home --move\`
 // needs no change here.
 import { existsSync, readFileSync } from "node:fs";
+import module from "node:module";
 import { constants, homedir as osHomeDir } from "node:os";
 import { isAbsolute, join, posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
+
+try { module.enableCompileCache?.(); } catch {}
 
 function nonEmpty(v) { return v !== undefined && v.length > 0 ? v : undefined; }
 

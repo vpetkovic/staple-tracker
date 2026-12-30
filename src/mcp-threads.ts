@@ -22,6 +22,7 @@
  * Selections live in this machine's hub. Following and unfollowing write nothing in the
  * workspace, so they never reach its synced journal.
  */
+import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { stapleHome } from "./config/home.js";
 import type { WorkspaceStore } from "./core/store.js";
@@ -117,12 +118,14 @@ export const threadTrackingSchema = z
   .optional()
   .describe("Present when the call carried thread: what following did. A tracking failure never undoes the write.");
 
-function openSelections(store: WorkspaceStore): ThreadSelections {
-  return ThreadSelections.openAt(stapleHome(), threadScope(store.slug));
+function openSelections(store: WorkspaceStore, hubDb?: DatabaseSync): ThreadSelections {
+  return hubDb
+    ? new ThreadSelections(hubDb, threadScope(store.slug), nowIso, false)
+    : ThreadSelections.openAt(stapleHome(), threadScope(store.slug));
 }
 
-function withSelections<T>(store: WorkspaceStore, fn: (selections: ThreadSelections) => T): T {
-  const selections = openSelections(store);
+function withSelections<T>(store: WorkspaceStore, fn: (selections: ThreadSelections) => T, hubDb?: DatabaseSync): T {
+  const selections = openSelections(store, hubDb);
   try {
     return fn(selections);
   } finally {
@@ -160,6 +163,7 @@ export function trackWrite(
   item: { id: string; identifier: string },
   source: Extract<ThreadItemSource, "created" | "claimed">,
   skip?: ThreadTracking["reason"],
+  hubDb?: DatabaseSync,
 ): ThreadTracking | undefined {
   if (thread === undefined) return undefined;
   const ref: ThreadItemRef = { kind: "issue", id: item.id };
@@ -180,7 +184,7 @@ export function trackWrite(
       }
       const { added } = selections.add(collection!.key, ref, source);
       return { collection: collection!.key, bound: collection!.bound, added, tracked: true };
-    });
+    }, hubDb);
   } catch (error) {
     const envelope = errorEnvelope(error);
     const held = collection as ThreadCollection | null;
@@ -227,7 +231,7 @@ export interface FollowResult {
  * key comes back to carry. A reference that names nothing is returned in `missing` and adds
  * nothing; when none resolves, nothing is written.
  */
-export function followItems(store: WorkspaceStore, thread: ThreadInput | undefined, refs: readonly string[]): FollowResult {
+export function followItems(store: WorkspaceStore, thread: ThreadInput | undefined, refs: readonly string[], hubDb?: DatabaseSync): FollowResult {
   assertThreadInput(thread);
   const resolved = resolveNamed(store, refs);
   if (resolved.items.length === 0) {
@@ -255,7 +259,7 @@ export function followItems(store: WorkspaceStore, thread: ThreadInput | undefin
     }
     const total = selections.items(collection.key, { limit: 1 }).total;
     return { collection: collection.key, bound: collection.bound, created, added, alreadyFollowed, missing: resolved.missing, total };
-  });
+  }, hubDb);
 }
 
 export interface UnfollowResult {
@@ -270,7 +274,7 @@ export interface UnfollowResult {
 }
 
 /** Remove items from one selection only: tickets, gates, queue order and other selections stay as they are. */
-export function unfollowItems(store: WorkspaceStore, thread: ThreadInput | undefined, refs: readonly string[] | undefined, all: boolean): UnfollowResult {
+export function unfollowItems(store: WorkspaceStore, thread: ThreadInput | undefined, refs: readonly string[] | undefined, all: boolean, hubDb?: DatabaseSync): UnfollowResult {
   if (thread === undefined) throw new StapleError("validation", "Name the thread to stop following in: thread.binding or thread.collection.");
   assertThreadInput(thread);
   if (all === (refs !== undefined && refs.length > 0)) throw new StapleError("validation", "Pass refs to remove, or all: true to clear the selection; not both.");
@@ -296,7 +300,7 @@ export function unfollowItems(store: WorkspaceStore, thread: ThreadInput | undef
       removedCount = removed.length;
     }
     return { collection: collection.key, removedCount, removed, notFollowed, missing, total: selections.items(collection.key, { limit: 1 }).total };
-  });
+  }, hubDb);
 }
 
 /** A held item a reference names by its stored id or, for a pull request, its exact URL. */
@@ -387,31 +391,34 @@ export interface ThreadList {
 export function listThread(
   store: WorkspaceStore,
   input: { thread?: ThreadInput; refs?: readonly string[]; after?: number; limit?: number },
+  hubDb?: DatabaseSync,
 ): ThreadList {
-  const asOf = nowIso();
-  const hasRefs = input.refs !== undefined && input.refs.length > 0;
-  if ((input.thread === undefined) === !hasRefs) throw new StapleError("validation", "Pass thread to resume a selection, or refs to open a one-off list; not both.");
-  const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? THREAD_PAGE_DEFAULT)), THREAD_PAGE_MAX);
-  const after = input.after ?? 0;
-  if (!Number.isInteger(after) || after < 0) throw new StapleError("validation", "after is the next of an earlier page.");
-  if (input.thread === undefined) {
-    const { items, missing: unresolved } = resolveReferences(store, input.refs!);
-    const missing = unresolved.map(shownRef);
-    const page = items.slice(after, after + limit);
-    const rows = page.map((ref, index) => ({ ...ref, seq: after + index + 1, source: "listed" as const, addedAt: null }));
-    return { collection: null, bound: false, saved: false, total: items.length, next: after + limit < items.length ? after + limit : null, items: describeItems(store, rows), missing, asOf };
-  }
-  assertThreadInput(input.thread);
-  const thread = input.thread;
-  return withSelections(store, (selections) => {
-    const collection = resolveCollection(selections, thread, false);
-    if (collection === null) {
-      if (thread.collection !== undefined) throw new StapleError("not_found", `No conversation selection matches that key in workspace ${store.slug}.`);
-      return { collection: null, bound: true, saved: false, total: 0, next: null, items: [], missing: [], asOf };
+  return store.readScope(() => {
+    const asOf = nowIso();
+    const hasRefs = input.refs !== undefined && input.refs.length > 0;
+    if ((input.thread === undefined) === !hasRefs) throw new StapleError("validation", "Pass thread to resume a selection, or refs to open a one-off list; not both.");
+    const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? THREAD_PAGE_DEFAULT)), THREAD_PAGE_MAX);
+    const after = input.after ?? 0;
+    if (!Number.isInteger(after) || after < 0) throw new StapleError("validation", "after is the next of an earlier page.");
+    if (input.thread === undefined) {
+      const { items, missing: unresolved } = resolveReferences(store, input.refs!);
+      const missing = unresolved.map(shownRef);
+      const page = items.slice(after, after + limit);
+      const rows = page.map((ref, index) => ({ ...ref, seq: after + index + 1, source: "listed" as const, addedAt: null }));
+      return { collection: null, bound: false, saved: false, total: items.length, next: after + limit < items.length ? after + limit : null, items: describeItems(store, rows), missing, asOf };
     }
-    const page = selections.items(collection.key, { after, limit });
-    const rows = page.items.map((item) => ({ kind: item.kind, id: item.id, seq: item.seq, source: item.source, addedAt: item.addedAt }));
-    return { collection: collection.key, bound: collection.bound, saved: true, total: page.total, next: page.next, items: describeItems(store, rows), missing: [], asOf };
+    assertThreadInput(input.thread);
+    const thread = input.thread;
+    return withSelections(store, (selections) => {
+      const collection = resolveCollection(selections, thread, false);
+      if (collection === null) {
+        if (thread.collection !== undefined) throw new StapleError("not_found", `No conversation selection matches that key in workspace ${store.slug}.`);
+        return { collection: null, bound: true, saved: false, total: 0, next: null, items: [], missing: [], asOf };
+      }
+      const page = selections.items(collection.key, { after, limit });
+      const rows = page.items.map((item) => ({ kind: item.kind, id: item.id, seq: item.seq, source: item.source, addedAt: item.addedAt }));
+      return { collection: collection.key, bound: collection.bound, saved: true, total: page.total, next: page.next, items: describeItems(store, rows), missing: [], asOf };
+    }, hubDb);
   });
 }
 

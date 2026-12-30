@@ -6,6 +6,7 @@
  * a flow or a version: a row names them by id, so neither has to arrive first.
  */
 import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "../db.js";
 import { writeEventRow } from "../event-row.js";
 import {
   insertFlowRow, parseFlowPayload, readFlowRow, samePayload, settlePublication, updateFlowRow, versionMatches, writeRecordEvent,
@@ -27,7 +28,7 @@ export function applyFlowEntity(db: DatabaseSync, input: FlowInput): boolean {
     }
     // An edit whose create has not arrived, from the tail or as a snapshot folds it.
     if (input.verb === "update" || !("createdAt" in input.payload)) {
-      throw new ReferentMissing(`the create of ${entity} ${entityId}, which no operation so far has carried`);
+      throw new ReferentMissing(`the create of ${entity} ${entityId}, which no operation so far has carried`, `${entity} ${entityId}`);
     }
   }
   if (input.verb !== "create") return false;
@@ -40,8 +41,8 @@ export function applyFlowEntity(db: DatabaseSync, input: FlowInput): boolean {
   }
   if (held === null) {
     const issueId = "issueId" in payload ? payload.issueId : null;
-    if (issueId !== null && !db.prepare("SELECT 1 FROM issues WHERE id = ?").get(issueId)) {
-      throw new ReferentMissing(`issue ${issueId} (of ${entity} ${entityId})`);
+    if (issueId !== null && !stmt(db, "SELECT 1 FROM issues WHERE id = ?").get(issueId)) {
+      throw new ReferentMissing(`issue ${issueId} (of ${entity} ${entityId})`, `issue ${issueId}`);
     }
     insertFlowRow(db, entity, entityId, payload);
     if (entity === "flowRecord") writeRecordEvent(db, entityId, payload as FlowPayload<"flowRecord">, input.deviceId);
@@ -70,7 +71,7 @@ function settledUpdate(entity: "flow" | "flowProposal", { entityId, verb, payloa
 
 /** Two rows under one id: the held one stands, and the ticket's timeline says another was refused. */
 function flagRefusedHistory(db: DatabaseSync, input: FlowInput, held: FlowPayload<"flowStage" | "flowRecord">): void {
-  const { identifier } = db.prepare("SELECT identifier FROM issues WHERE id = ?").get(held.issueId) as { identifier: string };
+  const { identifier } = stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(held.issueId) as { identifier: string };
   writeEventRow(db, {
     kind: "flow_history_refused",
     issueId: held.issueId,

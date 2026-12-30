@@ -31,13 +31,17 @@ const CATCH_UP_REPOS = 4;
 export async function catchUpFolds(env: Env): Promise<Array<{ repoId: string; epoch: number; from: number; to: number }>> {
   if (isReadOnly(env)) return [];
   const behind = await env.DB.prepare(
-    `SELECT r.repo_id, r.epoch, r.last_seq,
-            COALESCE((SELECT MAX(m.seq) FROM fold_marks m WHERE m.repo_id = r.repo_id AND m.epoch = r.epoch), 0) AS folded
-       FROM repos r
-      WHERE r.last_seq > COALESCE((SELECT MAX(m.seq) FROM fold_marks m WHERE m.repo_id = r.repo_id AND m.epoch = r.epoch), 0)
-      ORDER BY r.last_seq - MAX(
-        COALESCE((SELECT MAX(m.seq) FROM fold_marks m WHERE m.repo_id = r.repo_id AND m.epoch = r.epoch), 0),
-        COALESCE((SELECT MIN(o.seq) - 1 FROM ops o WHERE o.repo_id = r.repo_id AND o.epoch = r.epoch), r.last_seq)
+    `WITH progress AS MATERIALIZED (
+       SELECT r.repo_id, r.epoch, r.last_seq,
+              COALESCE((SELECT MAX(m.seq) FROM fold_marks m WHERE m.repo_id = r.repo_id AND m.epoch = r.epoch), 0) AS folded
+         FROM repos r
+     )
+     SELECT p.repo_id, p.epoch, p.last_seq, p.folded
+       FROM progress p
+      WHERE p.last_seq > p.folded
+      ORDER BY p.last_seq - MAX(
+        p.folded,
+        COALESCE((SELECT MIN(o.seq) - 1 FROM ops o INDEXED BY ops_epoch_seq WHERE o.repo_id = p.repo_id AND o.epoch = p.epoch), p.last_seq)
       ) DESC
       LIMIT ?1`,
   )

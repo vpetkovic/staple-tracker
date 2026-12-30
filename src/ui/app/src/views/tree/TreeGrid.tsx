@@ -37,7 +37,7 @@
  * that decision; the container lives in TreeView.tsx, one level up. R1's scroll-into-view
  * relies on the same fact.
  */
-import { createContext, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, KeyboardEvent, ReactNode, SetStateAction } from "react";
 import { CircleDashed, Hourglass, Minus, PlayCircle, CheckCircle2, UserCheck } from "lucide-react";
 import {
@@ -59,6 +59,15 @@ import { useTreeExpansion } from "./expansion";
 import { EMPTY_PICKUP_INDEX, type PickupIndex, type PickupSectionId } from "./pickup-model";
 import { DEFAULT_SORT, type SortPref } from "@/lib/sort-modes";
 import { buildList, sectionsOf, visibleOrder, type GroupKey, type ListShape } from "./tree-model";
+import {
+  buildGroupedLayout,
+  computeFlatWindow,
+  computeGroupedWindow,
+  computeNearestScrollTop,
+  findScrollContainer,
+  GROUP_HEADER_HEIGHT,
+  VIRTUALIZE_THRESHOLD,
+} from "./virtualize";
 
 /**
  * A pickup header's glyph must weigh the same as a status header's — STA-118.
@@ -159,8 +168,26 @@ interface RowHandlers {
 }
 
 type NavItem =
-  | { kind: "group"; key: string; group: GroupKey }
-  | { kind: "row"; key: string; row: TaskRow };
+  | { kind: "group"; key: string; group: GroupKey; sectionIndex: number }
+  | { kind: "row"; key: string; row: TaskRow; sectionIndex?: number; rowIndex?: number };
+
+/** Offset of `root` relative to the top of its scroll container's scrollable content. */
+function measureGridOffsetTop(root: HTMLElement | null, scroller: HTMLElement | null): number {
+  if (!root || !scroller) return 0;
+  return root.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+}
+
+/**
+ * Initial viewport estimate before `useLayoutEffect` measures `scroller.clientHeight`.
+ * In SSR (`typeof window === "undefined"`) or jsdom (no `ResizeObserver`), returns `0` so
+ * virtualization stays disabled and every row renders directly for markup/DOM unit tests.
+ * In a real browser, returns `window.innerHeight` so the very first render of a 4,000-row
+ * workspace never mounts all 4,000 DOM rows only to unmount 3,955 of them one tick later.
+ */
+function initialViewportHeight(): number {
+  if (typeof window === "undefined" || typeof ResizeObserver === "undefined") return 0;
+  return window.innerHeight > 0 ? window.innerHeight : 0;
+}
 
 /**
  * THE ROVING-FOCUS KEY FOR A ROW — O8c (STA-151).
@@ -564,14 +591,16 @@ export function TreeGrid({
   /** The keyboard sequence: headers (when there are any) and the rows that are on screen. */
   const nav = useMemo<NavItem[]>(() => {
     if (shape.kind === "flat") {
-      return shape.rows.map((row) => ({ kind: "row", key: navKeyOf(row), row }));
+      return shape.rows.map((row, rowIndex) => ({ kind: "row", key: navKeyOf(row), row, rowIndex }));
     }
     // Derived from `sectionsOf`, the SAME accessor `visibleOrder` uses. If the keyboard
     // sequence and the published order were built from two walks over the shape, a third
     // shape could be added to one and forgotten in the other — and it would surface as an
     // off-by-one that only appears once a section is collapsed.
     const out: NavItem[] = [];
-    for (const section of sectionsOf(shape)) {
+    const listSections = sectionsOf(shape);
+    for (let sectionIndex = 0; sectionIndex < listSections.length; sectionIndex++) {
+      const section = listSections[sectionIndex]!;
       /*
        * O8d (STA-152). A section whose head is a ROW contributes no header entry and cannot
        * be group-collapsed: its first row IS the head, it is already in this list, and its
@@ -579,30 +608,12 @@ export function TreeGrid({
        * that fold the same thing differently — is the defect STA-148 raises.
        */
       if (!section.headedByRow) {
-        out.push({ kind: "group", key: `group:${section.key}`, group: section.key });
+        out.push({ kind: "group", key: `group:${section.key}`, group: section.key, sectionIndex });
         if (expansion.isGroupCollapsed(section.key)) continue;
       }
-      for (const row of section.rows) {
-        /*
-         * O8c (STA-151). GHOSTS ARE IN THE KEYBOARD SEQUENCE, under a PREFIXED key.
-         *
-         * O3c skipped them for two reasons and exactly one of them survives. The one that
-         * does: `key` is the issue id, and a ghost's id is the id of a REAL row sitting in
-         * another group — two entries with one key make the roving `tabIndex` ambiguous
-         * and hand `focus.register` the same id twice. That is a KEY problem, and it is
-         * fixed by the prefix, the same device the group headers and `renderGhost`'s React
-         * key already use.
-         *
-         * The one that does not: "a ghost is not a row you navigate to". STA-148 says a
-         * context-only ancestor is an otherwise ordinary row, and this ticket gives it a
-         * fold — a fold nobody can reach from the keyboard is half an affordance.
-         *
-         * `visibleOrder` is a DIFFERENT list and still excludes them (`visibleRows` in the
-         * model). That is the drawer's prev/next: paging from STA-2 to a dimmed duplicate
-         * of a ticket you already have open is exactly what it must not do. The arrow keys
-         * move the focus inside one grid; prev/next walks the tickets.
-         */
-        out.push({ kind: "row", key: navKeyOf(row), row });
+      for (let rowIndex = 0; rowIndex < section.rows.length; rowIndex++) {
+        const row = section.rows[rowIndex]!;
+        out.push({ kind: "row", key: navKeyOf(row), row, sectionIndex, rowIndex });
       }
     }
     return out;
@@ -611,6 +622,182 @@ export function TreeGrid({
   const navKeys = useMemo(() => nav.map((item) => item.key), [nav]);
   const focus = useRovingFocus(navKeys);
   const activeKey = focus.activeKey;
+
+  /**
+   * ── VIRTUALIZATION STATE ─────────────────────────────────────────────────────────────
+   *
+   * Renders only the visible slice (+ overscan) when running in a real browser viewport
+   * with more than `VIRTUALIZE_THRESHOLD` rows. In SSR / jsdom (`clientHeight === 0`) or
+   * small lists, every row renders directly with zero spacers.
+   */
+  const defaultRowHeight = plan.layout === "compact" ? 48 : desk ? 40 : config.density === "compact" ? 28 : 36;
+  const scrollerRef = useRef<HTMLElement | null>(null);
+  const [viewport, setViewport] = useState<{
+    scrollTop: number;
+    height: number;
+    gridOffsetTop: number;
+    rowHeight: number;
+    headerHeight: number;
+  }>(() => ({
+    scrollTop: 0,
+    height: initialViewportHeight(),
+    gridOffsetTop: 0,
+    rowHeight: defaultRowHeight,
+    headerHeight: GROUP_HEADER_HEIGHT,
+  }));
+
+  const rowHeight = viewport.rowHeight > 0 ? viewport.rowHeight : defaultRowHeight;
+  const headerHeight = viewport.headerHeight > 0 ? viewport.headerHeight : GROUP_HEADER_HEIGHT;
+  const relScrollTop = Math.max(0, viewport.scrollTop - viewport.gridOffsetTop);
+
+  const groupedLayout = useMemo(() => {
+    if (shape.kind === "flat") return null;
+    return buildGroupedLayout(
+      sections.map((section) => ({
+        key: section.key,
+        headedByRow: section.headedByRow,
+        collapsed: !section.headedByRow && expansion.isGroupCollapsed(section.key),
+        rowCount: section.rows.length,
+      })),
+      rowHeight,
+      headerHeight,
+      groupBy === "parent",
+    );
+  }, [shape.kind, sections, expansion, rowHeight, headerHeight, groupBy]);
+
+  const flatWindow = useMemo(
+    () =>
+      shape.kind === "flat"
+        ? computeFlatWindow(shape.rows.length, rowHeight, relScrollTop, viewport.height)
+        : null,
+    [shape, rowHeight, relScrollTop, viewport.height],
+  );
+
+  const groupedWindow = useMemo(
+    () =>
+      groupedLayout
+        ? computeGroupedWindow(groupedLayout, rowHeight, relScrollTop, viewport.height)
+        : null,
+    [groupedLayout, rowHeight, relScrollTop, viewport.height],
+  );
+
+  const totalVisibleRows =
+    shape.kind === "flat" ? shape.rows.length : (groupedLayout?.totalVisibleRows ?? 0);
+  const needsScrollTracking = totalVisibleRows > VIRTUALIZE_THRESHOLD;
+
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const scroller = findScrollContainer(root);
+    scrollerRef.current = scroller;
+    if (!scroller) return;
+
+    const measure = () => {
+      const nextHeight = scroller.clientHeight;
+      const nextScrollTop = scroller.scrollTop;
+      const nextOffset = measureGridOffsetTop(root, scroller);
+      const sampleRow = root.querySelector<HTMLElement>('[data-testid="task-row"]');
+      const sampleHeader = root.querySelector<HTMLElement>('[data-testid="group-header"]');
+      const measuredRow = sampleRow ? Math.round(sampleRow.getBoundingClientRect().height) : 0;
+      const measuredHeader = sampleHeader ? Math.round(sampleHeader.getBoundingClientRect().height) : 0;
+      const nextRowHeight = measuredRow > 0 ? measuredRow : defaultRowHeight;
+      const nextHeaderHeight = measuredHeader > 0 ? measuredHeader : GROUP_HEADER_HEIGHT;
+
+      setViewport((prev) => {
+        const sameGeometry =
+          prev.height === nextHeight &&
+          prev.gridOffsetTop === nextOffset &&
+          prev.rowHeight === nextRowHeight &&
+          prev.headerHeight === nextHeaderHeight;
+        if (sameGeometry) {
+          const prevBucket = Math.floor(Math.max(0, prev.scrollTop - prev.gridOffsetTop) / prev.rowHeight);
+          const nextBucket = Math.floor(Math.max(0, nextScrollTop - nextOffset) / nextRowHeight);
+          if (prevBucket === nextBucket) return prev;
+        }
+        return {
+          scrollTop: nextScrollTop,
+          height: nextHeight,
+          gridOffsetTop: nextOffset,
+          rowHeight: nextRowHeight,
+          headerHeight: nextHeaderHeight,
+        };
+      });
+    };
+
+    measure();
+    if (!needsScrollTracking) return;
+
+    let rafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+
+    scroller.addEventListener("scroll", scheduleMeasure, { passive: true });
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleMeasure) : null;
+    observer?.observe(scroller);
+
+    return () => {
+      scroller.removeEventListener("scroll", scheduleMeasure);
+      observer?.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [defaultRowHeight, needsScrollTracking, shape.kind]);
+
+  /** Pixel offset `[top, height]` of a nav key relative to the grid's top edge. */
+  const itemPositionOf = useCallback(
+    (key: string): { top: number; height: number } | null => {
+      const idx = latest.current.navIndex.get(key);
+      if (idx === undefined) return null;
+      const item = latest.current.nav[idx];
+      if (!item) return null;
+      if (shape.kind === "flat") {
+        return { top: idx * rowHeight, height: rowHeight };
+      }
+      if (!groupedLayout) return null;
+      if (item.kind === "group") {
+        const m = groupedLayout.sections[item.sectionIndex];
+        return m ? { top: m.boxTop, height: m.headerHeight } : null;
+      }
+      const m = item.sectionIndex !== undefined ? groupedLayout.sections[item.sectionIndex] : undefined;
+      if (!m || item.rowIndex === undefined) return null;
+      return { top: m.rowsTop + item.rowIndex * rowHeight, height: rowHeight };
+    },
+    [shape.kind, groupedLayout, rowHeight],
+  );
+
+  /** Move roving focus to `key`, scrolling the virtualized window first so the target mounts in the same render. */
+  const goToKey = useCallback(
+    (key: string) => {
+      const pos = latest.current.itemPositionOf(key);
+      const scroller = scrollerRef.current;
+      if (pos && scroller && scroller.clientHeight > 0) {
+        const gridOffsetTop = measureGridOffsetTop(rootRef.current, scroller);
+        const nextScrollTop = computeNearestScrollTop(
+          pos.top,
+          pos.height,
+          gridOffsetTop,
+          scroller.scrollTop,
+          scroller.clientHeight,
+        );
+        if (nextScrollTop !== scroller.scrollTop) {
+          scroller.scrollTop = nextScrollTop;
+        }
+        setViewport((prev) =>
+          prev.scrollTop === nextScrollTop &&
+          prev.height === scroller.clientHeight &&
+          prev.gridOffsetTop === gridOffsetTop
+            ? prev
+            : { ...prev, scrollTop: nextScrollTop, height: scroller.clientHeight, gridOffsetTop },
+        );
+      }
+      focus.go(key);
+    },
+    [focus],
+  );
 
   /**
    * PUBLISH THE VISIBLE ORDER — R6 (STA-106) navigates by this.
@@ -660,8 +847,32 @@ export function TreeGrid({
       // one the drawer just opened.
       `[data-testid="task-row"][data-identifier="${CSS.escape(currentRef)}"]:not([data-ghost])`,
     );
-    if (!row || row.closest('[data-collapsed="true"]')) return;
-    row.scrollIntoView({ block: "nearest" });
+    if (row) {
+      if (row.closest('[data-collapsed="true"]')) return;
+      row.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    // Virtualized out of the DOM: locate the non-ghost row in `nav` (which already skips
+    // collapsed groups) and scroll the container so it comes into view.
+    const match = latest.current.nav.find(
+      (item) => item.kind === "row" && !item.row.ghost && item.row.issue.identifier === currentRef,
+    );
+    if (!match) return;
+    const pos = latest.current.itemPositionOf(match.key);
+    const scroller = scrollerRef.current;
+    if (!pos || !scroller || scroller.clientHeight <= 0) return;
+    const gridOffsetTop = measureGridOffsetTop(rootRef.current, scroller);
+    const nextScrollTop = computeNearestScrollTop(
+      pos.top,
+      pos.height,
+      gridOffsetTop,
+      scroller.scrollTop,
+      scroller.clientHeight,
+    );
+    if (nextScrollTop !== scroller.scrollTop) {
+      scroller.scrollTop = nextScrollTop;
+      setViewport((prev) => ({ ...prev, scrollTop: nextScrollTop, height: scroller.clientHeight, gridOffsetTop }));
+    }
   }, [currentRef]);
 
   const toggleSelect = useCallback((id: string) => {
@@ -694,33 +905,33 @@ export function TreeGrid({
       const extendTo = (i: number) => {
         const target = at(i);
         if (target?.kind === "row" && !target.row.ghost) toggleSelect(target.row.issue.id);
-        if (target) focus.go(target.key);
+        if (target) goToKey(target.key);
       };
 
       switch (event.key) {
         case "ArrowDown":
           event.preventDefault();
           if (event.shiftKey) extendTo(index + 1);
-          else focus.go(at(index + 1)!.key);
+          else goToKey(at(index + 1)!.key);
           return;
 
         case "ArrowUp":
           event.preventDefault();
           if (event.shiftKey) extendTo(index - 1);
-          else focus.go(at(index - 1)!.key);
+          else goToKey(at(index - 1)!.key);
           return;
 
         case "ArrowRight": {
           event.preventDefault();
           if (item.kind === "group") {
             if (expansion.isGroupCollapsed(item.group)) expansion.toggleGroup(item.group);
-            else focus.go(at(index + 1)!.key);
+            else goToKey(at(index + 1)!.key);
             return;
           }
           const { row } = item;
           if (row.hasChildren && !row.isExpanded) expansion.toggleRow(row.issue, false);
           // Already open (or a leaf): step into the subtree, which is the next row.
-          else if (row.hasChildren) focus.go(at(index + 1)!.key);
+          else if (row.hasChildren) goToKey(at(index + 1)!.key);
           return;
         }
 
@@ -739,7 +950,7 @@ export function TreeGrid({
           for (let i = index - 1; i >= 0; i--) {
             const candidate = nav[i]!;
             if (candidate.kind === "group" || candidate.row.depth < row.depth) {
-              focus.go(candidate.key);
+              goToKey(candidate.key);
               return;
             }
           }
@@ -762,12 +973,12 @@ export function TreeGrid({
 
         case "Home":
           event.preventDefault();
-          focus.go(nav[0]!.key);
+          goToKey(nav[0]!.key);
           return;
 
         case "End":
           event.preventDefault();
-          focus.go(nav[nav.length - 1]!.key);
+          goToKey(nav[nav.length - 1]!.key);
           return;
 
         case "Escape":
@@ -783,7 +994,7 @@ export function TreeGrid({
           return;
       }
     },
-    [nav, expansion, focus, toggleSelect, openIssue, selected.size, setSelected, onCloseDrawer],
+    [nav, expansion, goToKey, toggleSelect, openIssue, selected.size, setSelected, onCloseDrawer],
   );
 
   /**
@@ -809,8 +1020,8 @@ export function TreeGrid({
    * what lets `TaskRowLine`'s memo skip every row a keystroke, a poll or a focus move did not
    * touch. Fresh closures per render made every row re-render on every one of those.
    */
-  const latest = useRef({ nav, navIndex, openIssue, onOpen, onOpenPage, onOpenMilestone, expansion, toggleSelect, focus, handleKey });
-  latest.current = { nav, navIndex, openIssue, onOpen, onOpenPage, onOpenMilestone, expansion, toggleSelect, focus, handleKey };
+  const latest = useRef({ nav, navIndex, itemPositionOf, openIssue, onOpen, onOpenPage, onOpenMilestone, expansion, toggleSelect, focus, handleKey });
+  latest.current = { nav, navIndex, itemPositionOf, openIssue, onOpen, onOpenPage, onOpenMilestone, expansion, toggleSelect, focus, handleKey };
   // The caller's milestone handler is often a fresh closure per render; the rows get one that is not.
   const openMilestone = useCallback(
     (identifier: string, workspace: string, horizon: boolean) => latest.current.onOpenMilestone?.(identifier, workspace, horizon),
@@ -861,6 +1072,37 @@ export function TreeGrid({
     return made;
   };
 
+  // Keep a single tab stop inside the rendered slice even if the user scrolled away from `activeKey`.
+  const tabKey = useMemo(() => {
+    if (!activeKey) return null;
+    if (shape.kind === "flat" && flatWindow?.virtualized) {
+      const idx = navIndex.get(activeKey);
+      if (idx !== undefined && idx >= flatWindow.start && idx < flatWindow.end) return activeKey;
+      const firstRow = shape.rows[flatWindow.start];
+      return firstRow ? navKeyOf(firstRow) : activeKey;
+    }
+    if (shape.kind !== "flat" && groupedWindow?.virtualized) {
+      for (const slice of groupedWindow.slices) {
+        const section = sections[slice.index]!;
+        if (!section.headedByRow && `group:${section.key}` === activeKey) return activeKey;
+        if (!expansion.isGroupCollapsed(section.key)) {
+          for (let i = slice.rowStart; i < slice.rowEnd; i++) {
+            const row = section.rows[i];
+            if (row && navKeyOf(row) === activeKey) return activeKey;
+          }
+        }
+      }
+      const firstSlice = groupedWindow.slices[0];
+      if (firstSlice) {
+        const firstSection = sections[firstSlice.index]!;
+        if (!firstSection.headedByRow) return `group:${firstSection.key}`;
+        const firstRow = firstSection.rows[firstSlice.rowStart];
+        if (firstRow) return navKeyOf(firstRow);
+      }
+    }
+    return activeKey;
+  }, [activeKey, shape, flatWindow, groupedWindow, navIndex, sections, expansion]);
+
   const renderRow = (row: TaskRow, caption?: string) => {
     const key = navKeyOf(row);
     const on = handlersFor(key);
@@ -875,8 +1117,7 @@ export function TreeGrid({
       isExpanded={row.isExpanded}
       isSelected={selected.has(row.issue.id)}
       isCurrent={currentRef === row.issue.identifier}
-      isFocused={activeKey === row.issue.id}
-      anySelected={selected.size > 0}
+      isFocused={tabKey === row.issue.id}
       now={now}
       onOpen={on.onOpen}
       onOpenParent={on.onOpenParent}
@@ -930,7 +1171,7 @@ export function TreeGrid({
         config={config}
         semantics="grid"
         isExpanded={row.isExpanded}
-        isFocused={activeKey === key}
+        isFocused={tabKey === key}
         now={now}
         onOpen={on.onOpen}
         onToggleExpand={on.onToggleExpand}
@@ -952,13 +1193,23 @@ export function TreeGrid({
       data-group-by={groupBy}
       data-density={config.density}
       data-desk={desk ? "" : undefined}
+      data-selecting={selected.size > 0 ? "true" : undefined}
     >
       {shape.kind === "flat" ? (
         // Still a treegrid: flat mode removes the STATUS axis, not the hierarchy. A parent
         // and its children nest exactly as they do inside a group, which is the whole reason
         // this is the better default.
         <div role="rowgroup" className="staple-group staple-group-flat">
-          {shape.rows.map((row) => renderRow(row))}
+          {flatWindow?.virtualized && flatWindow.topSpacer > 0 ? (
+            <div aria-hidden="true" data-virtual-spacer="top" style={{ height: flatWindow.topSpacer }} />
+          ) : null}
+          {(flatWindow?.virtualized
+            ? shape.rows.slice(flatWindow.start, flatWindow.end)
+            : shape.rows
+          ).map((row) => renderRow(row))}
+          {flatWindow?.virtualized && flatWindow.bottomSpacer > 0 ? (
+            <div aria-hidden="true" data-virtual-spacer="bottom" style={{ height: flatWindow.bottomSpacer }} />
+          ) : null}
         </div>
       ) : (
         /**
@@ -968,88 +1219,93 @@ export function TreeGrid({
          * Duplicating this block per axis is exactly how two sections quietly stop
          * behaving the same way six months from now.
          */
-        sections.map((section) => {
-          /*
-           * O8d (STA-152). A section whose head is a ROW never folds as a group and never
-           * takes a header index — both mirrored from `nav` above, and both read off the
-           * same `headedByRow` the model published, so the render and the keyboard sequence
-           * cannot drift apart about how many stops this section has.
-           */
-          const collapsed = !section.headedByRow && expansion.isGroupCollapsed(section.key);
-          const headerKey = `group:${section.key}`;
-          const header = handlersFor(headerKey);
+        <>
+          {groupedWindow?.virtualized && groupedWindow.topSpacer > 0 ? (
+            <div aria-hidden="true" data-virtual-spacer="top" style={{ height: groupedWindow.topSpacer }} />
+          ) : null}
+          {(groupedWindow?.slices ?? []).map((slice) => {
+            const section = sections[slice.index]!;
+            /*
+             * O8d (STA-152). A section whose head is a ROW never folds as a group and never
+             * takes a header index — both mirrored from `nav` above, and both read off the
+             * same `headedByRow` the model published, so the render and the keyboard sequence
+             * cannot drift apart about how many stops this section has.
+             */
+            const collapsed = !section.headedByRow && expansion.isGroupCollapsed(section.key);
+            const headerKey = `group:${section.key}`;
+            const header = handlersFor(headerKey);
+            const visibleRows = collapsed
+              ? null
+              : groupedWindow?.virtualized
+                ? section.rows.slice(slice.rowStart, slice.rowEnd)
+                : section.rows;
 
-          return (
-            <div
-              role="rowgroup"
-              key={section.key}
-              className="staple-group"
-              /* The key was only ever addressable through the header's `data-status`. With
-                 no header there is nothing to address, so it moves to the group itself —
-                 for a test, an evidence script, or the browser. */
-              data-group-key={section.key}
-              data-headed-by-row={section.headedByRow ? "true" : undefined}
-            >
-              {section.headedByRow ? null : (
-                <GroupHeader
-                  groupKey={section.key}
-                  label={section.label}
-                  prefix={section.prefix}
-                  icon={section.icon}
-                  hint={section.hint}
-                  count={section.count}
-                  progress={section.progress}
-                  collapsed={collapsed}
-                  focused={activeKey === headerKey}
-                  onToggle={header.onToggleGroup}
-                  onFocus={header.onFocus}
-                  onKeyDown={header.onKeyDown}
-                  registerRef={focus.register(headerKey)}
-                />
-              )}
-
-              {/*
-                The body stays while folded, `inert` — out of the tab order AND the
-                accessibility tree in one attribute — but its ROWS do not: a folded group of
-                two hundred tasks is two hundred rows nobody can see, laid out and re-rendered
-                on every poll. Unfolding mounts them, and the height transition still runs
-                from the body's collapsed track to its open one.
-              */}
+            return (
               <div
-                className="staple-group-body"
-                data-collapsed={collapsed}
-                inert={collapsed}
-                aria-hidden={collapsed || undefined}
+                role="rowgroup"
+                key={section.key}
+                className="staple-group"
+                /* The key was only ever addressable through the header's `data-status`. With
+                   no header there is nothing to address, so it moves to the group itself —
+                   for a test, an evidence script, or the browser. */
+                data-group-key={section.key}
+                data-headed-by-row={section.headedByRow ? "true" : undefined}
               >
-                <div className="staple-group-rows">
-                  {collapsed ? null : section.rows.map((row) => {
-                    /*
-                      The ghost is in `nav`, so it has a keyboard position of
-                      its own; each row finds its position by its key (`navIndex`), so the
-                      render and the keyboard sequence cannot drift apart.
-                    */
-                    if (row.ghost) return renderGhost(row);
-                    /*
-                      WHO THIS ROW IS WAITING ON — V5 (STA-111)'s third section, folded into
-                      the row itself by STA-118.
+                {section.headedByRow ? null : (
+                  <GroupHeader
+                    groupKey={section.key}
+                    label={section.label}
+                    prefix={section.prefix}
+                    icon={section.icon}
+                    hint={section.hint}
+                    count={section.count}
+                    progress={section.progress}
+                    collapsed={collapsed}
+                    focused={tabKey === headerKey}
+                    onToggle={header.onToggleGroup}
+                    onFocus={header.onFocus}
+                    onKeyDown={header.onKeyDown}
+                    registerRef={focus.register(headerKey)}
+                  />
+                )}
 
-                      It used to be a second `role="row"` beneath this one. The ARIA was
-                      defensible — a treegrid's descendants must be rows and cells — but the
-                      LAYOUT was not: two hairlines and a 53px pitch per item, against 36px
-                      everywhere else, and a caption indented by a hard-coded 64px that ran
-                      under the meta cluster as the window narrowed.
-
-                      As a caption inside the row's title cell it costs no height, no second
-                      border, and no extra ARIA node — and, because it was never in `nav`, no
-                      keyboard index moves. See TaskRowLine's `caption` prop.
-                    */
-                    return renderRow(row, section.waitingOn?.get(row.issue.id));
-                  })}
+                {/*
+                  The body stays while folded, `inert` — out of the tab order AND the
+                  accessibility tree in one attribute — but its ROWS do not: a folded group of
+                  two hundred tasks is two hundred rows nobody can see, laid out and re-rendered
+                  on every poll. Unfolding mounts them, and the height transition still runs
+                  from the body's collapsed track to its open one.
+                */}
+                <div
+                  className="staple-group-body"
+                  data-collapsed={collapsed}
+                  inert={collapsed}
+                  aria-hidden={collapsed || undefined}
+                >
+                  <div className="staple-group-rows">
+                    {collapsed ? null : (
+                      <>
+                        {groupedWindow?.virtualized && slice.rowTopSpacer > 0 ? (
+                          <div aria-hidden="true" data-virtual-spacer="row-top" style={{ height: slice.rowTopSpacer }} />
+                        ) : null}
+                        {visibleRows?.map((row) => {
+                          if (row.ghost) return renderGhost(row);
+                          return renderRow(row, section.waitingOn?.get(row.issue.id));
+                        })}
+                        {groupedWindow?.virtualized && slice.rowBottomSpacer > 0 ? (
+                          <div aria-hidden="true" data-virtual-spacer="row-bottom" style={{ height: slice.rowBottomSpacer }} />
+                        ) : null}
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-          );
-        })
+            );
+          })}
+          {groupedWindow?.virtualized && groupedWindow.bottomSpacer > 0 ? (
+            <div aria-hidden="true" data-virtual-spacer="bottom" style={{ height: groupedWindow.bottomSpacer }} />
+          ) : null}
+        </>
       )}
     </div>
   );

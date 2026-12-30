@@ -15,6 +15,7 @@
  * or the recorded base commit is unknown locally), git drift fields degrade cleanly to `null`.
  */
 import { execFileSync } from "node:child_process";
+import { statSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { SILENT_CLAIM_SETTING } from "./attention.js";
 import type { LinkedPullRequest } from "./integrations/link-store.js";
@@ -237,17 +238,67 @@ function inferRepoDir(store: WorkspaceStore, explicit?: string | null): string |
   return commonDirectory(candidate) !== null ? candidate : null;
 }
 
-function runGit(repoDir: string, args: string[]): string | null {
+function runGit(repoDir: string, args: string[], input?: string): string | null {
   try {
     return execFileSync("git", args, {
       cwd: repoDir,
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
+      input,
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
       timeout: 5000,
+      maxBuffer: 16 * 1024 * 1024,
     }).trim();
   } catch {
     return null;
   }
+}
+
+function runGitRaw(repoDir: string, args: string[], input?: string): string | null {
+  try {
+    return execFileSync("git", args, {
+      cwd: repoDir,
+      encoding: "utf8",
+      input,
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
+      timeout: 5000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Bounded LRU helper for immutable git object / OID-pair facts. */
+function lruGet<V>(cache: Map<string, V>, key: string): V | undefined {
+  const value = cache.get(key);
+  if (value === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
+
+function lruSet<V>(cache: Map<string, V>, key: string, value: V, maxSize: number): void {
+  if (cache.has(key)) cache.delete(key);
+  else if (cache.size >= maxSize) cache.delete(cache.keys().next().value!);
+  cache.set(key, value);
+}
+
+interface BranchMetrics {
+  ahead: number | null;
+  behind: number | null;
+  mergeBase: string | null;
+}
+
+const FULL_COMMIT_HEX = /^[0-9a-f]{40,64}$/i;
+const verifiedCommitCache = new Map<string, string>();
+const behindBaseCache = new Map<string, number>();
+const branchMetricsCache = new Map<string, BranchMetrics>();
+const treeDiffCache = new Map<string, Set<string>>();
+
+function gitRepoKey(repoDir: string): string {
+  const common = commonDirectory(repoDir) ?? repoDir;
+  const info = statSync(common, { throwIfNoEntry: false, bigint: true });
+  return info ? `${common}:${info.dev}:${info.ino}` : common;
 }
 
 interface DefaultBranchInfo {
@@ -255,26 +306,332 @@ interface DefaultBranchInfo {
   sha: string;
 }
 
-function resolveDefaultBranch(repoDir: string): DefaultBranchInfo | null {
-  const sym = runGit(repoDir, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
-  if (sym) {
-    const sha = runGit(repoDir, ["rev-parse", "--verify", "--quiet", `${sym}^{commit}`]);
-    if (sha) {
-      const name = sym.startsWith("refs/remotes/") ? sym.slice("refs/remotes/".length) : sym;
-      return { name, sha };
+interface RepoRefsSnapshot {
+  defaultBranch: DefaultBranchInfo | null;
+  heads: Map<string, string>;
+  knownCommitShas: Set<string>;
+}
+
+/**
+ * Resolve the default branch and every local branch ref in ONE `git for-each-ref` call.
+ * Matches `resolveDefaultBranch` precedence: `origin/HEAD` symref -> `origin/main` ->
+ * `origin/master` -> `main` -> `master`.
+ */
+function readRepoRefs(repoDir: string): RepoRefsSnapshot {
+  const raw = runGit(repoDir, [
+    "for-each-ref",
+    "--format=%(refname)\t%(objectname)\t%(symref)",
+    "refs/heads",
+    "refs/remotes/origin",
+  ]);
+  const refs = new Map<string, string>();
+  const heads = new Map<string, string>();
+  const knownCommitShas = new Set<string>();
+  let originHeadSymref: string | null = null;
+  let originHeadSha: string | null = null;
+
+  if (raw) {
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line) continue;
+      const [ref, sha, symref] = line.split("\t");
+      if (!ref || !sha) continue;
+      refs.set(ref, sha);
+      knownCommitShas.add(sha);
+      if (ref.startsWith("refs/heads/")) {
+        heads.set(ref.slice("refs/heads/".length), sha);
+      } else if (ref === "refs/remotes/origin/HEAD") {
+        originHeadSha = sha;
+        if (symref) originHeadSymref = symref;
+      }
     }
   }
-  const candidates: Array<[string, string]> = [
-    ["origin/main", "refs/remotes/origin/main"],
-    ["origin/master", "refs/remotes/origin/master"],
-    ["main", "refs/heads/main"],
-    ["master", "refs/heads/master"],
-  ];
-  for (const [name, ref] of candidates) {
-    const sha = runGit(repoDir, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
-    if (sha) return { name, sha };
+
+  let defaultBranch: DefaultBranchInfo | null = null;
+  if (originHeadSymref) {
+    const sha =
+      refs.get(originHeadSymref) ??
+      originHeadSha ??
+      runGit(repoDir, ["rev-parse", "--verify", "--quiet", `${originHeadSymref}^{commit}`]);
+    if (sha) {
+      const name = originHeadSymref.startsWith("refs/remotes/")
+        ? originHeadSymref.slice("refs/remotes/".length)
+        : originHeadSymref;
+      defaultBranch = { name, sha };
+    }
   }
-  return null;
+  if (!defaultBranch) {
+    const candidates: Array<[string, string]> = [
+      ["origin/main", "refs/remotes/origin/main"],
+      ["origin/master", "refs/remotes/origin/master"],
+      ["main", "refs/heads/main"],
+      ["master", "refs/heads/master"],
+    ];
+    for (const [name, ref] of candidates) {
+      const sha = refs.get(ref);
+      if (sha) {
+        defaultBranch = { name, sha };
+        break;
+      }
+    }
+  }
+
+  return { defaultBranch, heads, knownCommitShas };
+}
+
+/** Verify all uncached commit refs in one `git cat-file --batch-check` call. */
+function batchVerifyCommits(
+  repoDir: string,
+  repoKey: string,
+  refsToVerify: readonly string[],
+  knownCommitShas: ReadonlySet<string>,
+): Map<string, string | null> {
+  const result = new Map<string, string | null>();
+  const pending: string[] = [];
+
+  for (const raw of refsToVerify) {
+    if (result.has(raw)) continue;
+    const key = `${repoKey}:${raw}`;
+    const cached = lruGet(verifiedCommitCache, key);
+    if (cached !== undefined) {
+      result.set(raw, cached);
+      continue;
+    }
+    if (FULL_COMMIT_HEX.test(raw) && knownCommitShas.has(raw.toLowerCase())) {
+      const normalized = raw.toLowerCase();
+      lruSet(verifiedCommitCache, key, normalized, 2048);
+      result.set(raw, normalized);
+      continue;
+    }
+    pending.push(raw);
+    result.set(raw, null);
+  }
+
+  if (pending.length === 0) return result;
+  const input = `${pending.map((ref) => `${ref}^{commit}`).join("\n")}\n`;
+  const output = runGitRaw(repoDir, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], input);
+  if (output !== null) {
+    const lines = output.split(/\r?\n/);
+    if (lines.length >= pending.length) {
+      for (let i = 0; i < pending.length; i++) {
+        const ref = pending[i]!;
+        const line = lines[i]?.trim() ?? "";
+        const parts = line.split(" ");
+        if (parts.length === 2 && parts[1] === "commit" && FULL_COMMIT_HEX.test(parts[0]!)) {
+          const sha = parts[0]!;
+          lruSet(verifiedCommitCache, `${repoKey}:${ref}`, sha, 2048);
+          result.set(ref, sha);
+        }
+      }
+      return result;
+    }
+  }
+
+  // Fallback for unexpected cat-file output
+  for (const ref of pending) {
+    const verified = runGit(repoDir, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+    if (verified) {
+      lruSet(verifiedCommitCache, `${repoKey}:${ref}`, verified, 2048);
+      result.set(ref, verified);
+    }
+  }
+  return result;
+}
+
+/**
+ * Batch-compute `(aheadOfDefault, behindDefault)` for local branches via `for-each-ref %(ahead-behind:...)`
+ * (Git 2.41+), falling back to `rev-list --left-right --count` on older Git.
+ */
+function batchAheadBehind(
+  repoDir: string,
+  defaultSha: string,
+  branchNames: readonly string[],
+): Map<string, { ahead: number; behind: number }> {
+  const counts = new Map<string, { ahead: number; behind: number }>();
+  if (branchNames.length === 0) return counts;
+
+  let supported = true;
+  for (let at = 0; at < branchNames.length && supported; at += 200) {
+    const chunk = branchNames.slice(at, at + 200);
+    const raw = runGit(repoDir, [
+      "for-each-ref",
+      `--format=%(refname)\t%(ahead-behind:${defaultSha})`,
+      ...chunk.map((name) => `refs/heads/${name}`),
+    ]);
+    if (raw === null) {
+      supported = false;
+      break;
+    }
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line) continue;
+      const [ref, pair] = line.split("\t");
+      const match = pair ? /^(\d+)\s+(\d+)$/.exec(pair.trim()) : null;
+      if (!ref || !match) {
+        supported = false;
+        break;
+      }
+      const name = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+      counts.set(name, { ahead: Number(match[1]), behind: Number(match[2]) });
+    }
+  }
+
+  if (supported) return counts;
+  counts.clear();
+  for (const name of branchNames) {
+    const raw = runGit(repoDir, ["rev-list", "--left-right", "--count", `${defaultSha}...refs/heads/${name}`]);
+    const match = raw ? /^(\d+)\s+(\d+)$/.exec(raw) : null;
+    if (match) counts.set(name, { behind: Number(match[1]), ahead: Number(match[2]) });
+  }
+  return counts;
+}
+
+/**
+ * Resolve exact `merge-base(defaultSha, branchSha)` for many diverged branches in ONE
+ * `git rev-list --parents <b1> <b2> ... ^<defaultSha>` call.
+ *
+ * For any branch B, let U(B) be commits reachable from B and not from D, and Boundary(B) be
+ * parents of commits in U(B) that lie outside U(B) (hence inside Reach(D)). Every common
+ * ancestor of B and D is reachable from some element of Boundary(B). Therefore:
+ *   - |Boundary(B)| === 1 => that single parent is guaranteed to be the exact unique merge-base(D, B).
+ *   - |Boundary(B)| === 0 => disjoint histories (no merge-base).
+ *   - |Boundary(B)| >= 2  => rare multi-merge case; fall back to `git merge-base D B`.
+ */
+function batchMergeBases(
+  repoDir: string,
+  defaultSha: string,
+  candidates: ReadonlyArray<{ sha: string; ahead: number }>,
+): Map<string, { sha: string | null; unique: boolean }> {
+  const out = new Map<string, { sha: string | null; unique: boolean }>();
+  const batchable: string[] = [];
+  const fallback: string[] = [];
+  let totalAhead = 0;
+
+  for (const { sha, ahead } of candidates) {
+    if (ahead <= 200 && totalAhead + ahead <= 5000) {
+      batchable.push(sha);
+      totalAhead += ahead;
+    } else {
+      fallback.push(sha);
+    }
+  }
+
+  if (batchable.length > 0) {
+    const raw = runGit(repoDir, ["rev-list", "--parents", ...batchable, `^${defaultSha}`]);
+    if (raw === null) {
+      fallback.push(...batchable);
+    } else {
+      const parentsOf = new Map<string, string[]>();
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line) continue;
+        const parts = line.split(" ");
+        const commit = parts[0];
+        if (commit) parentsOf.set(commit, parts.slice(1));
+      }
+      for (const headSha of batchable) {
+        const visited = new Set<string>();
+        const boundary = new Set<string>();
+        const stack = [headSha];
+        while (stack.length > 0) {
+          const cur = stack.pop()!;
+          if (visited.has(cur)) continue;
+          visited.add(cur);
+          const parents = parentsOf.get(cur);
+          if (!parents) {
+            boundary.add(cur);
+            continue;
+          }
+          for (const parent of parents) {
+            if (parentsOf.has(parent)) {
+              if (!visited.has(parent)) stack.push(parent);
+            } else {
+              boundary.add(parent);
+            }
+          }
+        }
+        if (boundary.size === 1) {
+          out.set(headSha, { sha: boundary.values().next().value!, unique: true });
+        } else if (boundary.size === 0) {
+          out.set(headSha, { sha: null, unique: false });
+        } else {
+          fallback.push(headSha);
+        }
+      }
+    }
+  }
+
+  for (const sha of fallback) {
+    out.set(sha, { sha: runGit(repoDir, ["merge-base", defaultSha, sha]), unique: false });
+  }
+  return out;
+}
+
+/**
+ * Batch-diff `(baseSha -> targetSha)` tree pairs (where `baseSha` is a known ancestor of
+ * `targetSha`, e.g. `mergeBase`) in ONE `git diff-tree --stdin --always -r -M --name-only -z` call.
+ */
+function batchAncestorTreeDiffs(
+  repoDir: string,
+  repoKey: string,
+  pairs: ReadonlyArray<{ baseSha: string; targetSha: string }>,
+): void {
+  const uncached: Array<{ baseSha: string; targetSha: string; key: string }> = [];
+  const seenKeys = new Set<string>();
+  for (const { baseSha, targetSha } of pairs) {
+    if (baseSha === targetSha) continue;
+    const key = `${repoKey}:anc:${baseSha}:${targetSha}`;
+    if (seenKeys.has(key) || lruGet(treeDiffCache, key) !== undefined) continue;
+    seenKeys.add(key);
+    uncached.push({ baseSha, targetSha, key });
+  }
+  if (uncached.length === 0) return;
+
+  const MARKER = "===PAIR:";
+  const input = `${uncached.map((p) => `${p.targetSha} ${p.baseSha}`).join("\n")}\n`;
+  const raw = runGitRaw(
+    repoDir,
+    ["-c", "core.quotePath=false", "diff-tree", "--stdin", "--always", "-r", "-M", "--name-only", "-z", `--format=${MARKER}%H`],
+    input,
+  );
+  if (raw !== null) {
+    const tokens = raw.split("\0");
+    // Drop trailing empty token after final NUL
+    if (tokens.length > 0 && tokens[tokens.length - 1] === "") tokens.pop();
+    const parsed: Array<{ targetSha: string; files: Set<string> }> = [];
+    let current: { targetSha: string; files: Set<string> } | null = null;
+    let expectFirstFile = false;
+    for (const token of tokens) {
+      if (token.startsWith(MARKER) && FULL_COMMIT_HEX.test(token.slice(MARKER.length))) {
+        current = { targetSha: token.slice(MARKER.length), files: new Set() };
+        parsed.push(current);
+        expectFirstFile = true;
+        continue;
+      }
+      if (!current) continue;
+      const cleaned = (expectFirstFile && token.startsWith("\n") ? token.slice(1) : token).trim();
+      expectFirstFile = false;
+      if (cleaned) current.files.add(cleaned);
+    }
+    if (
+      parsed.length === uncached.length &&
+      parsed.every((section, index) => section.targetSha === uncached[index]!.targetSha)
+    ) {
+      for (let i = 0; i < uncached.length; i++) {
+        lruSet(treeDiffCache, uncached[i]!.key, parsed[i]!.files, 1024);
+      }
+      return;
+    }
+  }
+
+  // Fallback to individual 3-dot diffs if batch output did not align
+  for (const { baseSha, targetSha, key } of uncached) {
+    const diff = runGit(repoDir, ["-c", "core.quotePath=false", "diff", "--name-only", `${baseSha}...${targetSha}`, "--"]);
+    const files = new Set(
+      (diff ?? "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    );
+    lruSet(treeDiffCache, key, files, 1024);
+  }
 }
 
 interface GitInspector {
@@ -282,15 +639,178 @@ interface GitInspector {
   inspect(branch: TicketBranch, worklogFiles: readonly string[]): CatchupGitDrift | null;
 }
 
-function createGitInspector(repoDir: string | null): GitInspector {
+const EMPTY_FILES = new Set<string>();
+
+function createGitInspector(repoDir: string | null, branches: readonly TicketBranch[] = []): GitInspector {
   if (!repoDir) return { defaultBranch: null, inspect: () => null };
-  const defaultBranch = resolveDefaultBranch(repoDir);
+  const snapshot = readRepoRefs(repoDir);
+  const { defaultBranch, heads, knownCommitShas } = snapshot;
   if (!defaultBranch) return { defaultBranch: null, inspect: () => null };
 
-  const defaultDiffCache = new Map<string, Set<string>>();
-  const defaultChangedSince = (baseSha: string): Set<string> => {
-    const cached = defaultDiffCache.get(baseSha);
-    if (cached) return cached;
+  const repoKey = gitRepoKey(repoDir);
+
+  // 1. Batch-verify all unique branch.base commit strings in one cat-file call
+  const uniqueBases: string[] = [];
+  const seenBaseRaw = new Set<string>();
+  const uncachedBranchNames: string[] = [];
+  const seenBranchName = new Set<string>();
+
+  for (const branch of branches) {
+    if (branch.base && COMMIT_HEX.test(branch.base) && !seenBaseRaw.has(branch.base)) {
+      seenBaseRaw.add(branch.base);
+      uniqueBases.push(branch.base);
+    }
+    const branchSha = heads.get(branch.name);
+    if (branchSha && !seenBranchName.has(branch.name)) {
+      seenBranchName.add(branch.name);
+      const metricsKey = `${repoKey}:${defaultBranch.sha}:${branchSha}`;
+      if (branchSha !== defaultBranch.sha && lruGet(branchMetricsCache, metricsKey) === undefined) {
+        uncachedBranchNames.push(branch.name);
+      }
+    }
+  }
+
+  const verifiedBases = batchVerifyCommits(repoDir, repoKey, uniqueBases, knownCommitShas);
+
+  // 2. Batch-compute ahead/behind for all uncached existing local branches in one for-each-ref call
+  const abByName = batchAheadBehind(repoDir, defaultBranch.sha, uncachedBranchNames);
+  const behindByHeadSha = new Map<string, number>();
+
+  // 3. Batch-compute merge-base for all uncached diverged branches in one rev-list --parents call
+  const divergedBySha = new Map<string, number>();
+  for (const name of uncachedBranchNames) {
+    const branchSha = heads.get(name)!;
+    const ab = abByName.get(name);
+    if (!ab) {
+      // Fallback for this branch if ahead-behind couldn't be resolved
+      const mergeBase = runGit(repoDir, ["merge-base", defaultBranch.sha, branchSha]);
+      lruSet(branchMetricsCache, `${repoKey}:${defaultBranch.sha}:${branchSha}`, { ahead: null, behind: null, mergeBase }, 2048);
+      continue;
+    }
+    behindByHeadSha.set(branchSha, ab.behind);
+    if (ab.behind === 0) {
+      lruSet(branchMetricsCache, `${repoKey}:${defaultBranch.sha}:${branchSha}`, { ahead: ab.ahead, behind: 0, mergeBase: defaultBranch.sha }, 2048);
+    } else if (ab.ahead === 0) {
+      lruSet(branchMetricsCache, `${repoKey}:${defaultBranch.sha}:${branchSha}`, { ahead: 0, behind: ab.behind, mergeBase: branchSha }, 2048);
+      lruSet(behindBaseCache, `${repoKey}:${branchSha}:${defaultBranch.sha}`, ab.behind, 2048);
+    } else if (!divergedBySha.has(branchSha)) {
+      divergedBySha.set(branchSha, ab.ahead);
+    }
+  }
+
+  if (divergedBySha.size > 0) {
+    const mergeBases = batchMergeBases(
+      repoDir,
+      defaultBranch.sha,
+      [...divergedBySha.entries()].map(([sha, ahead]) => ({ sha, ahead })),
+    );
+    for (const name of uncachedBranchNames) {
+      const branchSha = heads.get(name)!;
+      const ab = abByName.get(name);
+      if (!ab || ab.behind === 0 || ab.ahead === 0) continue;
+      const key = `${repoKey}:${defaultBranch.sha}:${branchSha}`;
+      if (lruGet(branchMetricsCache, key) !== undefined) continue;
+      const mb = mergeBases.get(branchSha) ?? { sha: null, unique: false };
+      lruSet(branchMetricsCache, key, {
+        ahead: ab.ahead,
+        behind: ab.behind,
+        mergeBase: mb.sha,
+      }, 2048);
+      // When Boundary(B) = { M } is a singleton, Reach(D) ∩ Reach(B) = Reach(M), so
+      // rev-list --count M..D equals behindDefault(D, B) identically.
+      if (mb.unique && mb.sha) {
+        lruSet(behindBaseCache, `${repoKey}:${mb.sha}:${defaultBranch.sha}`, ab.behind, 2048);
+      }
+    }
+  }
+
+  // 4. Batch-diff all uncached (mergeBase -> defaultSha) and (mergeBase -> branchSha) pairs in ONE diff-tree call
+  const diffPairs: Array<{ baseSha: string; targetSha: string }> = [];
+  for (const branch of branches) {
+    const branchSha = heads.get(branch.name);
+    if (!branchSha || branchSha === defaultBranch.sha) continue;
+    const metrics = lruGet(branchMetricsCache, `${repoKey}:${defaultBranch.sha}:${branchSha}`);
+    if (!metrics || !metrics.mergeBase) continue;
+    if (metrics.behind !== 0) {
+      diffPairs.push({ baseSha: metrics.mergeBase, targetSha: defaultBranch.sha });
+      if (metrics.ahead !== 0) {
+        diffPairs.push({ baseSha: metrics.mergeBase, targetSha: branchSha });
+      }
+    }
+  }
+  batchAncestorTreeDiffs(repoDir, repoKey, diffPairs);
+
+  const getBehindBase = (baseSha: string): number | null => {
+    if (baseSha === defaultBranch.sha) return 0;
+    const key = `${repoKey}:${baseSha}:${defaultBranch.sha}`;
+    const cached = lruGet(behindBaseCache, key);
+    if (cached !== undefined) return cached;
+    const fromHead = behindByHeadSha.get(baseSha);
+    if (fromHead !== undefined) {
+      lruSet(behindBaseCache, key, fromHead, 2048);
+      return fromHead;
+    }
+    const count = runGit(repoDir, ["rev-list", "--count", `${baseSha}..${defaultBranch.sha}`]);
+    if (count !== null && /^\d+$/.test(count)) {
+      const value = Number(count);
+      lruSet(behindBaseCache, key, value, 2048);
+      return value;
+    }
+    return null;
+  };
+
+  const getMetrics = (branchSha: string): BranchMetrics => {
+    if (branchSha === defaultBranch.sha) {
+      return { ahead: 0, behind: 0, mergeBase: defaultBranch.sha };
+    }
+    const key = `${repoKey}:${defaultBranch.sha}:${branchSha}`;
+    const cached = lruGet(branchMetricsCache, key);
+    if (cached !== undefined) return cached;
+
+    let ahead: number | null = null;
+    let behind: number | null = null;
+    const counts = runGit(repoDir, ["rev-list", "--left-right", "--count", `${defaultBranch.sha}...${branchSha}`]);
+    const match = counts ? /^(\d+)\s+(\d+)$/.exec(counts) : null;
+    if (match) {
+      behind = Number(match[1]);
+      ahead = Number(match[2]);
+    }
+    const mergeBase =
+      behind === 0
+        ? defaultBranch.sha
+        : ahead === 0
+          ? branchSha
+          : runGit(repoDir, ["merge-base", defaultBranch.sha, branchSha]);
+    const metrics = { ahead, behind, mergeBase };
+    lruSet(branchMetricsCache, key, metrics, 2048);
+    return metrics;
+  };
+
+  const getAncestorDiff = (baseSha: string, targetSha: string): Set<string> => {
+    if (baseSha === targetSha) return EMPTY_FILES;
+    const key = `${repoKey}:anc:${baseSha}:${targetSha}`;
+    const cached = lruGet(treeDiffCache, key);
+    if (cached !== undefined) return cached;
+    const raw = runGit(repoDir, ["-c", "core.quotePath=false", "diff", "--name-only", `${baseSha}...${targetSha}`, "--"]);
+    const files = new Set(
+      (raw ?? "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    );
+    lruSet(treeDiffCache, key, files, 1024);
+    return files;
+  };
+
+  const getThreeDotDefaultDiff = (baseSha: string): Set<string> => {
+    if (baseSha === defaultBranch.sha) return EMPTY_FILES;
+    // If baseSha was already proven to be an ancestor of defaultBranch (e.g. a merge-base),
+    // its 3-dot diff against defaultBranch is identical to the cached ancestor tree diff.
+    const ancCached = lruGet(treeDiffCache, `${repoKey}:anc:${baseSha}:${defaultBranch.sha}`);
+    if (ancCached !== undefined) return ancCached;
+    const key = `${repoKey}:3dot:${baseSha}:${defaultBranch.sha}`;
+    const cached = lruGet(treeDiffCache, key);
+    if (cached !== undefined) return cached;
     // Three-dot diff lists only files changed on defaultBranch since its merge-base with baseSha,
     // so stacked branches or non-ancestor bases never report baseSha's own commits as default changes.
     const raw = runGit(repoDir, ["-c", "core.quotePath=false", "diff", "--name-only", `${baseSha}...${defaultBranch.sha}`, "--"]);
@@ -300,44 +820,41 @@ function createGitInspector(repoDir: string | null): GitInspector {
         .map((line) => line.trim())
         .filter(Boolean),
     );
-    defaultDiffCache.set(baseSha, files);
+    lruSet(treeDiffCache, key, files, 1024);
     return files;
   };
 
   return {
     defaultBranch,
     inspect(branch, worklogFiles) {
-      const localRef = `refs/heads/${branch.name}`;
-      const branchSha = runGit(repoDir, ["rev-parse", "--verify", "--quiet", `${localRef}^{commit}`]);
+      const branchSha = heads.get(branch.name) ?? null;
       const branchExists = branchSha !== null;
 
       let baseFound = false;
       let baseSha: string | null = null;
       if (branch.base && COMMIT_HEX.test(branch.base)) {
-        const verified = runGit(repoDir, ["rev-parse", "--verify", "--quiet", `${branch.base}^{commit}`]);
+        let verified = verifiedBases.get(branch.base);
+        if (verified === undefined) {
+          const single = batchVerifyCommits(repoDir, repoKey, [branch.base], knownCommitShas);
+          verified = single.get(branch.base) ?? null;
+          verifiedBases.set(branch.base, verified);
+        }
         if (verified) {
           baseFound = true;
           baseSha = verified;
         }
       }
 
-      let behindBase: number | null = null;
-      if (baseSha) {
-        const count = runGit(repoDir, ["rev-list", "--count", `${baseSha}..${defaultBranch.sha}`]);
-        if (count !== null && /^\d+$/.test(count)) behindBase = Number(count);
-      }
+      const behindBase = baseSha ? getBehindBase(baseSha) : null;
 
       let aheadOfDefault: number | null = null;
       let behindDefault: number | null = null;
       let mergeBase: string | null = null;
-      if (branchExists) {
-        const counts = runGit(repoDir, ["rev-list", "--left-right", "--count", `${defaultBranch.sha}...${localRef}`]);
-        const match = counts ? /^(\d+)\s+(\d+)$/.exec(counts) : null;
-        if (match) {
-          behindDefault = Number(match[1]);
-          aheadOfDefault = Number(match[2]);
-        }
-        mergeBase = runGit(repoDir, ["merge-base", defaultBranch.sha, localRef]);
+      if (branchSha) {
+        const metrics = getMetrics(branchSha);
+        aheadOfDefault = metrics.ahead;
+        behindDefault = metrics.behind;
+        mergeBase = metrics.mergeBase;
       }
 
       // When the local branch exists, its live merge-base with defaultBranch reflects any rebase or
@@ -345,17 +862,16 @@ function createGitInspector(repoDir: string | null): GitInspector {
       const compareBase = mergeBase ?? baseSha;
       const overlappingFiles: string[] = [];
       if (compareBase) {
-        const defaultFiles = defaultChangedSince(compareBase);
+        const defaultFiles = mergeBase
+          ? getAncestorDiff(mergeBase, defaultBranch.sha)
+          : getThreeDotDefaultDiff(compareBase);
         if (defaultFiles.size > 0) {
           const touched = new Set<string>(worklogFiles);
-          if (branchExists) {
-            const branchDiff = runGit(repoDir, ["-c", "core.quotePath=false", "diff", "--name-only", `${compareBase}...${localRef}`, "--"]);
-            if (branchDiff) {
-              for (const line of branchDiff.split(/\r?\n/)) {
-                const file = line.trim();
-                if (file) touched.add(file);
-              }
-            }
+          if (branchSha && aheadOfDefault !== 0) {
+            const branchFiles = mergeBase
+              ? getAncestorDiff(mergeBase, branchSha)
+              : getAncestorDiff(compareBase, branchSha);
+            for (const file of branchFiles) touched.add(file);
           }
           for (const file of touched) {
             if (defaultFiles.has(file)) overlappingFiles.push(file);
@@ -642,7 +1158,7 @@ export function catchupReport(store: WorkspaceStore, options: CatchupOptions = {
     const parents = readParentIdentifiers(store, issues);
 
     const repoDir = inferRepoDir(store, options.repoDir);
-    const gitInspector = createGitInspector(repoDir);
+    const gitInspector = createGitInspector(repoDir, [...branches.values()]);
 
     let entries: CatchupEntry[] = issues.map((issue) => {
       const category = store.categoryOf(issue.status);

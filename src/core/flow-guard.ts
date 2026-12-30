@@ -17,7 +17,6 @@
  *
  * A ticket that neither is on a flow nor will be, Staple's own included, is none of its business.
  */
-import { checkCompletion } from "./coordination/verify.js";
 import { choiceLines, categoryAt, outcomeChoices, outcomePlace, settleOutcome, type OutcomeRecorder, type OutcomeWrite, type RecordedOutcome } from "./flow-outcomes.js";
 import type { FlowActor } from "./flow-actions.js";
 import { stageHistory } from "./flow-records.js";
@@ -96,7 +95,9 @@ export const flowDecides = (store: WorkspaceStore, write: StatusWrite, by: FlowA
 export async function throughFlow<T>(store: WorkspaceStore, status: StatusWrite, by: OutcomeRecorder, write: (flow: OutcomeWrite) => T): Promise<{ written: T; outcome?: RecordedOutcome }> {
   const answer = answerTo(store, status, by);
   if (answer === null) {
-    const patch = await checkCompletion(store, status.ref, status.status, status.behindReason);
+    const patch = status.status && store.categoryOf(status.status) === "done"
+      ? await (await import("./coordination/verify.js")).checkCompletion(store, status.ref, status.status, status.behindReason)
+      : {};
     return { written: write({ patch, internal: { writer: { person: by.person ?? undefined, stamp: by.stamp } } }) };
   }
   const { row, refusal } = answer;

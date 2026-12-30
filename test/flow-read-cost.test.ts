@@ -77,7 +77,7 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-const BEFORE_FLOWS = { ls: 65, show: 126, inbox: 60, next: 101, get_task: 98, list_tasks: 22 };
+const BEFORE_FLOWS = { ls: 51, show: 109, inbox: 52, next: 93, get_task: 71, list_tasks: 8 };
 /** A ticket's own detail also reads the reviews, checks and findings recorded on it, in one statement. No list does. */
 const NOW = { ...BEFORE_FLOWS, show: BEFORE_FLOWS.show + 1, get_task: BEFORE_FLOWS.get_task + 1 };
 
@@ -86,7 +86,7 @@ it("is what it was and a ticket's records, in a workspace with no flow", async (
 }, 60_000);
 
 it("is what it was to claim a ticket, on no flow", async () => {
-  expect(await claimCosts()).toEqual({ checkout: 182, checkout_task: 237 });
+  expect(await claimCosts()).toEqual({ checkout: 164, checkout_task: 171 });
 }, 60_000);
 
 it("is what it was and a ticket's records, for a ticket that follows one", async () => {
@@ -110,7 +110,7 @@ it("reads a ticket's place in its flow with the ticket once it is on one, and ne
   const plain = await alsoClaimed();
   const lists = ({ ls, inbox, list_tasks }: typeof onFlow) => ({ ls, inbox, list_tasks });
   expect(lists(onFlow)).toEqual(lists(plain));
-  expect({ show: onFlow.show - plain.show, get_task: onFlow.get_task - plain.get_task }).toEqual({ show: 25, get_task: 25 });
+  expect({ show: onFlow.show - plain.show, get_task: onFlow.get_task - plain.get_task }).toEqual({ show: 25, get_task: 24 });
 }, 90_000);
 
 it("reads the stage of the ticket it hands out as next, and of no other", async () => {

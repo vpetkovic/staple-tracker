@@ -26,6 +26,8 @@ export interface Session {
   epoch: number;
   /** The repository's high-water mark at authentication time. Advisory only. */
   lastSeq: number;
+  /** The newest fold checkpoint mark seq for the current epoch at authentication time. Advisory only. */
+  foldedSeq?: number;
   /**
    * The vocabulary the repository held at authentication time, or null when unclaimed.
    * Advisory in exactly the way `epoch` is: it lets a push refuse early without a
@@ -84,7 +86,9 @@ export async function authenticate(request: Request, env: Env): Promise<Session>
             d.member_id   AS member_id,
             r.epoch       AS epoch,
             r.last_seq    AS last_seq,
-            r.vocabulary  AS vocabulary
+            r.vocabulary  AS vocabulary,
+            COALESCE((SELECT MAX(m.seq) FROM fold_marks m
+                       WHERE m.repo_id = r.repo_id AND m.epoch = r.epoch), 0) AS folded_seq
        FROM devices d
        JOIN repos   r ON r.repo_id = d.repo_id
       WHERE d.token_sha256 = ?1`,
@@ -98,6 +102,7 @@ export async function authenticate(request: Request, env: Env): Promise<Session>
       epoch: number;
       last_seq: number;
       vocabulary: string | null;
+      folded_seq: number;
     }>();
 
   if (!row) {
@@ -118,6 +123,7 @@ export async function authenticate(request: Request, env: Env): Promise<Session>
     deviceId: row.device_id,
     epoch: row.epoch,
     lastSeq: row.last_seq,
+    foldedSeq: row.folded_seq,
     vocabulary: storedVocabulary(row.vocabulary),
     digest,
   };

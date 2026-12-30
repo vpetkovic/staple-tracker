@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ATTACH_INLINE_MAX_BYTES, readAttachment, sha256Hex } from "../src/core/attachments.js";
-import { BLOB_FETCH_FILES, BLOB_MISS_LIMIT, BUDGETED_BLOB_BYTES } from "../src/core/cloud/blob-sync.js";
+import { BLOB_FETCH_FILES, BLOB_MISS_LIMIT, BUDGETED_BLOB_BYTES, fetchMissingAttachmentBytes, uploadAttachmentBytes } from "../src/core/cloud/blob-sync.js";
+import { cloudError } from "../src/core/cloud/errors.js";
 import { AutoSyncScheduler } from "../src/core/cloud/auto-sync.js";
 import { pushOperations } from "../src/core/cloud/client.js";
 import { writeConnection } from "../src/core/cloud/connection.js";
@@ -435,4 +436,163 @@ describe("a seed of a file too large to inline", () => {
     expect(storedCreates(server)[0]).toMatchObject({ byteSync: "local" });
     expect(storedCreates(server)[0]).not.toHaveProperty("bytes");
   }, 60_000);
+});
+
+describe("concurrent blob-sync byte-budget and error-stop invariants", () => {
+  it("enforces the byte budget strictly when downloading concurrently", async () => {
+    const db = openDb(":memory:");
+    migrateWorkspace(db);
+    try {
+      const store = new WorkspaceStore(db, "test", "TST");
+      const issue = store.createIssue({ title: "Budget cap" });
+      const chunkSize = 256 * 1024; // 4 chunks === BUDGETED_BLOB_BYTES (1 MiB)
+      const payloads = new Map<string, Uint8Array>();
+      const ins = db.prepare(
+        `INSERT INTO attachments (id, issue_id, filename, media_type, size, sha256, author, caption, byte_sync, created_at)
+         VALUES (?, ?, ?, 'application/octet-stream', ?, ?, 'w', NULL, 'inline', ?)`,
+      );
+      for (let i = 0; i < 8; i++) {
+        const buf = Buffer.alloc(chunkSize, i + 1);
+        const sha = sha256Hex(buf);
+        payloads.set(sha, buf);
+        ins.run(`att_${i}`, issue.id, `f${i}.bin`, chunkSize, sha, `2026-11-01T00:00:0${i}.000Z`);
+      }
+
+      let downloadCalls = 0;
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const result = await fetchMissingAttachmentBytes(
+        db,
+        async (sha256) => {
+          downloadCalls += 1;
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          try {
+            await new Promise((r) => setTimeout(r, 15));
+            return payloads.get(sha256)!;
+          } finally {
+            inFlight -= 1;
+          }
+        },
+        { budgeted: true, concurrency: 4 },
+      );
+
+      expect(result).toEqual({ fetched: 4, missed: 0, unavailable: 0, remaining: 4 });
+      expect(downloadCalls).toBe(4);
+      expect(maxInFlight).toBe(4);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("stops launching new downloads on non-not_found errors without counting misses", async () => {
+    const db = openDb(":memory:");
+    migrateWorkspace(db);
+    try {
+      const store = new WorkspaceStore(db, "test", "TST");
+      const issue = store.createIssue({ title: "Stop on 503" });
+      const payloads = new Map<string, Uint8Array>();
+      const ins = db.prepare(
+        `INSERT INTO attachments (id, issue_id, filename, media_type, size, sha256, author, caption, byte_sync, created_at)
+         VALUES (?, ?, ?, 'application/octet-stream', ?, ?, 'w', NULL, 'inline', ?)`,
+      );
+      for (let i = 0; i < 12; i++) {
+        const buf = Buffer.from(`blob-payload-${i}`);
+        const sha = sha256Hex(buf);
+        payloads.set(sha, buf);
+        ins.run(`att_${i}`, issue.id, `f${i}.txt`, buf.byteLength, sha, `2026-11-01T00:00:${String(i).padStart(2, "0")}.000Z`);
+      }
+
+      let calls = 0;
+      const result = await fetchMissingAttachmentBytes(
+        db,
+        async (sha256) => {
+          const n = ++calls;
+          await new Promise((r) => setTimeout(r, 15));
+          if (n >= 2) throw cloudError("unavailable", "service overloaded");
+          return payloads.get(sha256)!;
+        },
+        { budgeted: false, concurrency: 3 },
+      );
+
+      expect(result.fetched).toBe(1);
+      expect(result.missed).toBe(0);
+      expect(result.unavailable).toBe(0);
+      expect(result.remaining).toBe(11);
+      // Worker 1 can start at most one additional file before worker 2's 503 lands;
+      // the rest of the 12-file queue is never requested.
+      expect(calls).toBeLessThanOrEqual(4);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("deduplicates concurrent uploads by sha256 and stops launching new uploads on error", async () => {
+    const db = openDb(":memory:");
+    migrateWorkspace(db);
+    try {
+      const store = new WorkspaceStore(db, "test", "TST");
+      const issue = store.createIssue({ title: "Upload concurrency" });
+
+      // Duplicate content across 3 attachment creates -> uploaded once.
+      const dupBytes = Buffer.from("shared-attachment-bytes");
+      const dupSha = sha256Hex(dupBytes);
+      const dupOps = [0, 1, 2].map((i) => {
+        const att = store.attachFile(issue.identifier, { filename: `dup-${i}.txt`, bytes: dupBytes, author: "w" });
+        return {
+          opId: `op_dup_${i}`,
+          entity: "attachment",
+          entityId: att.id,
+          verb: "create",
+          payload: { id: att.id, sha256: dupSha, size: dupBytes.byteLength, byteSync: "local" },
+          baseVersion: 0,
+          createdAt: "2026-11-01T00:00:00.000Z",
+          deviceId: "dev",
+          protocol: 4,
+        };
+      });
+      let dupUploads = 0;
+      const deduped = await uploadAttachmentBytes(
+        db,
+        dupOps as never,
+        { maxBytes: 1024 * 1024, budgeted: false, concurrency: 4 },
+        async () => { dupUploads += 1; },
+      );
+      expect(dupUploads).toBe(1);
+      expect(deduped.uploaded).toHaveLength(3);
+
+      // Error on upload stops launching subsequent unique uploads.
+      const uniqueOps = Array.from({ length: 10 }, (_, i) => {
+        const b = Buffer.from(`unique-file-${i}`);
+        const att = store.attachFile(issue.identifier, { filename: `u-${i}.txt`, bytes: b, author: "w" });
+        return {
+          opId: `op_u_${i}`,
+          entity: "attachment",
+          entityId: att.id,
+          verb: "create",
+          payload: { id: att.id, sha256: att.sha256, size: b.byteLength, byteSync: "local" },
+          baseVersion: 0,
+          createdAt: "2026-11-01T00:00:00.000Z",
+          deviceId: "dev",
+          protocol: 4,
+        };
+      });
+      let uploadCalls = 0;
+      await expect(
+        uploadAttachmentBytes(
+          db,
+          uniqueOps as never,
+          { maxBytes: 1024 * 1024, budgeted: false, concurrency: 2 },
+          async () => {
+            const n = ++uploadCalls;
+            await new Promise((r) => setTimeout(r, 10));
+            if (n === 1) throw cloudError("offline", "connection dropped");
+          },
+        ),
+      ).rejects.toMatchObject({ code: "offline" });
+      expect(uploadCalls).toBeLessThanOrEqual(2);
+    } finally {
+      db.close();
+    }
+  });
 });

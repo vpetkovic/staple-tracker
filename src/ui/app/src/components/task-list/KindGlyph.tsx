@@ -108,7 +108,7 @@
  * emoji or a rejected SVG gets. Nothing ever renders an empty slot.
  */
 import { useEffect, useState } from "react";
-import type { LucideIcon } from "lucide-react";
+import { Bug, Layers, Milestone, SquareCheck, Wrench, Zap, type LucideIcon } from "lucide-react";
 import { safeGlyph, type KindAppearance } from "@/lib/kind-appearance";
 import { kindLabel, useKindAppearance } from "@/lib/settings";
 import type { IssueKind } from "@/lib/types";
@@ -241,18 +241,37 @@ export function loadKindIcons(): Promise<void> {
   return loading;
 }
 
-/** The catalog icon for a key — synchronously once the chunk has landed, `undefined` before. */
+/**
+ * Direct Lucide components for the six seeded kind defaults (`BUILTIN_KIND_APPEARANCE`).
+ * Resolving these locally in the browser avoids downloading the 491 KB 1,792-icon catalog
+ * chunk on initial Tasks boot when a workspace only uses default kind glyphs.
+ */
+const BUILTIN_LUCIDE_ICONS: Readonly<Record<string, LucideIcon>> = {
+  milestone: Milestone,
+  layers: Layers,
+  "square-check": SquareCheck,
+  bug: Bug,
+  wrench: Wrench,
+  zap: Zap,
+};
+
+/** The catalog icon for a key — synchronously for the 6 seeded defaults in the browser, lazy otherwise. */
 function useKindIcon(key: string | null): LucideIcon | undefined {
+  // Keep SSR/static renders (`typeof window === "undefined"`) on the 16x16 built-in mark
+  // until `loadKindIcons()` runs, matching `safe-glyph.test.tsx`.
+  const builtin =
+    key !== null && typeof window !== "undefined" ? BUILTIN_LUCIDE_ICONS[key] : undefined;
   const [, repaint] = useState(0);
   useEffect(() => {
-    if (key === null || icons !== undefined) return;
+    if (key === null || builtin !== undefined || icons !== undefined) return;
     const bump = () => repaint((n) => n + 1);
     waiting.add(bump);
     void loadKindIcons();
     return () => {
       waiting.delete(bump);
     };
-  }, [key]);
+  }, [key, builtin]);
+  if (builtin !== undefined) return builtin;
   if (key === null || icons === undefined || resolveKey === undefined) return undefined;
   const entry = resolveKey(key);
   return entry === undefined ? undefined : icons[entry.key];

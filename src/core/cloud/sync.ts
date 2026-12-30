@@ -59,6 +59,7 @@ import { readAutoSyncState, writeAutoSyncState } from "./auto-state.js";
 import { type BlobReport, fetchMissingAttachmentBytes, markUploaded, uploadAttachmentBytes, withoutBlobStore } from "./blob-sync.js";
 import { noteRemoval, readConnection } from "./connection.js";
 import { refreshMembersCacheBestEffort } from "./members.js";
+import { readMembersCache } from "./members-cache.js";
 import { credentialStoreFor } from "./credential-store.js";
 import { parseEndpoint, type CloudEndpoint } from "./endpoint.js";
 import { coordinationPayload } from "./coordination-fields.js";
@@ -83,9 +84,11 @@ import {
   beginBootstrap,
   clearTailSurvey,
   completeSnapshot,
+  hasInlineBootstrapParked,
   pendingCount,
   recordHeadSeq,
   recordSnapshotPage,
+  recordSnapshotPageDelta,
   clearRewind,
   readRewind,
   readTailSurvey,
@@ -198,9 +201,96 @@ export interface SyncOptions extends RequestOptions {
    * leaves those to a sync without one (`blob-sync.ts`, "Budgeted runs").
    */
   budgetMs?: number;
+  /** Cancellation / budget abort signal checked between local sync steps (`auto-sync.ts`). */
+  signal?: AbortSignal;
+  /** Optional synchronous wall-clock budget check before starting local CPU-heavy phases. */
+  checkBudget?: () => void;
+  /**
+   * Optional per-run capabilities cache shared across workspaces in a `sync --all` fan-out,
+   * keyed by endpoint origin. Deduplicates concurrent in-flight probes and avoids repeating
+   * `GET /v1/capabilities` against the same service within one run.
+   */
+  capabilitiesCache?: Map<string, Promise<Capabilities>>;
+}
+
+const tailSurveySavers = new WeakMap<RepositorySurvey, () => void>();
+
+function persistSurveyOnAbort(survey: RepositorySurvey, options: SyncOptions): void {
+  if (options.signal?.aborted) tailSurveySavers.get(survey)?.();
+}
+
+function throwIfAborted(options: SyncOptions): void {
+  options.checkBudget?.();
+  if (options.signal?.aborted) {
+    throw options.signal.reason ?? new Error("automatic sync was cancelled");
+  }
 }
 
 const DEFAULT_ATTEMPTS = 3;
+/** In-process TTL for `/v1/capabilities` when using the default network transport. */
+export const CAPABILITIES_TTL_MS = 30_000;
+/** How long a cached member list stays fresh when a sync pulls no remote operations. */
+export const MEMBERS_REFRESH_TTL_MS = 5 * 60_000;
+
+interface CachedCapabilitiesEntry {
+  readonly promise: Promise<Capabilities>;
+  expiresAt: number;
+}
+
+const processCapabilitiesCache = new Map<string, CachedCapabilitiesEntry>();
+
+async function resolveCapabilities(endpoint: CloudEndpoint, options: SyncOptions): Promise<Capabilities> {
+  if (options.capabilitiesCache) {
+    const cache = options.capabilitiesCache;
+    let pending = cache.get(endpoint.origin);
+    if (!pending) {
+      pending = attempt(() => fetchCapabilities(endpoint, options), options).catch((error) => {
+        if (cache.get(endpoint.origin) === pending) cache.delete(endpoint.origin);
+        throw error;
+      });
+      cache.set(endpoint.origin, pending);
+    }
+    return pending;
+  }
+
+  // Only cache across standalone calls on the real transport so tests with per-test fetchImpl
+  // fakes against the same origin stay completely isolated.
+  if (options.fetchImpl === undefined) {
+    const now = Date.now();
+    const existing = processCapabilitiesCache.get(endpoint.origin);
+    if (existing && existing.expiresAt > now) return existing.promise;
+    const entry: CachedCapabilitiesEntry = {
+      expiresAt: now + CAPABILITIES_TTL_MS,
+      promise: attempt(() => fetchCapabilities(endpoint, options), options)
+        .then((caps) => {
+          entry.expiresAt = Date.now() + CAPABILITIES_TTL_MS;
+          return caps;
+        })
+        .catch((error) => {
+          if (processCapabilitiesCache.get(endpoint.origin) === entry) processCapabilitiesCache.delete(endpoint.origin);
+          throw error;
+        }),
+    };
+    processCapabilitiesCache.set(endpoint.origin, entry);
+    return entry.promise;
+  }
+
+  return attempt(() => fetchCapabilities(endpoint, options), options);
+}
+
+function shouldRefreshMembers(
+  home: string,
+  repositoryId: string,
+  deviceId: string,
+  remoteChanged: boolean,
+): boolean {
+  if (remoteChanged) return true;
+  const cached = readMembersCache(home, repositoryId);
+  if (cached === null || cached.self.deviceId !== deviceId) return true;
+  const fetchedMs = Date.parse(cached.fetchedAt);
+  const age = Date.now() - fetchedMs;
+  return !Number.isFinite(fetchedMs) || age < 0 || age >= MEMBERS_REFRESH_TTL_MS;
+}
 
 /**
  * The applier's generation, recorded in the database once a sync completes.
@@ -223,12 +313,12 @@ export const APPLIER_VERSION = 5;
 const APPLIER_VERSION_KEY = "sync_applier_version";
 
 function applierVersionOf(db: DatabaseSync): number {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(APPLIER_VERSION_KEY) as { value: string } | undefined;
+  const row = stmt(db, "SELECT value FROM meta WHERE key = ?").get(APPLIER_VERSION_KEY) as { value: string } | undefined;
   return Number(row?.value ?? 1);
 }
 
 function recordApplierVersion(db: DatabaseSync): void {
-  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
+  stmt(db, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
     APPLIER_VERSION_KEY,
     String(APPLIER_VERSION),
   );
@@ -444,7 +534,8 @@ function checkPendingProtocol(db: DatabaseSync, { protocol: { min, max } }: Capa
   if (max >= CLIENT_PROTOCOL) return;
   // A ticket's place in a flow travels on `issue`, which every protocol has, but means nothing
   // without the flow entities, and an older fold can take its version back. It counts as theirs.
-  const pending = db.prepare(
+  const pending = stmt(
+    db,
     `SELECT DISTINCT CASE WHEN entity = 'issue' AND json_type(payload, '$.flowStateVersion') IS NOT NULL THEN 'flow' ELSE entity END AS entity
        FROM sync_outbox WHERE acknowledged_seq IS NULL`,
   ).all();
@@ -473,17 +564,17 @@ function checkPendingProtocol(db: DatabaseSync, { protocol: { min, max } }: Capa
  */
 function noteServiceOrphanReasons(db: DatabaseSync, capabilities: Capabilities): void {
   if (Array.isArray(capabilities.orphanEndReasons)) {
-    db.prepare("INSERT INTO meta (key, value) VALUES ('service_orphan_end_reasons', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
+    stmt(db, "INSERT INTO meta (key, value) VALUES ('service_orphan_end_reasons', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
       JSON.stringify(capabilities.orphanEndReasons),
     );
   } else {
-    db.prepare("DELETE FROM meta WHERE key = 'service_orphan_end_reasons'").run();
+    stmt(db, "DELETE FROM meta WHERE key = 'service_orphan_end_reasons'").run();
   }
 }
 
 /** The migration number this database is at. An operation stamped above it is refused. */
 function localSchemaVersion(db: DatabaseSync): number {
-  const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as
+  const row = stmt(db, "SELECT value FROM meta WHERE key = 'schema_version'").get() as
     | { value: string }
     | undefined;
   return Number(row?.value ?? 0);
@@ -574,9 +665,18 @@ async function syncRepositoryOnce(
 
   // Check fold compatibility before any push, even when all queued entity kinds fit.
   // A seed or reconciliation can add more work, so pushPending checks the queue again.
-  const capabilities = await attempt(() => fetchCapabilities(session.endpoint, options), options);
-  options.protocol = sessionProtocol(capabilities);
-  checkPendingProtocol(db, capabilities);
+  let capabilities: Capabilities;
+  try {
+    capabilities = await resolveCapabilities(session.endpoint, options);
+    options.protocol = sessionProtocol(capabilities);
+    checkPendingProtocol(db, capabilities);
+  } catch (error) {
+    if (cloudCodeOf(error) === "protocol_unsupported") {
+      options.capabilitiesCache?.delete(session.endpoint.origin);
+      processCapabilitiesCache.delete(session.endpoint.origin);
+    }
+    throw error;
+  }
 
   /**
    * The seed, when this database owes one — before the push, so the push sends it.
@@ -659,6 +759,7 @@ async function syncRepositoryOnce(
     const mode = seedModeOf(db);
     if (mode === "heal") await pushAll();
     const survey = await surveyRepository(db, session, capabilities, options);
+    throwIfAborted(options);
     noteFold(db, survey.entities);
     /**
      * A joining workspace takes its repository's prefix (`repository-prefix.ts`) — refused
@@ -667,12 +768,19 @@ async function syncRepositoryOnce(
      */
     const adoptPrefix = mode === "join" ? prefixToAdopt(db, survey.entities) : null;
     if (adoptPrefix !== null) assertHubCanTakePrefix(options.home, db, adoptPrefix);
-    seed = seedRepository(db, journal, {
-      repositoryId,
-      survey,
-      maxOpBytes: capabilities.maxOpBytes,
-      adoptPrefix,
-    });
+    const guardBudget = options.signal || options.checkBudget ? () => throwIfAborted(options) : undefined;
+    try {
+      seed = seedRepository(db, journal, {
+        repositoryId,
+        survey,
+        maxOpBytes: capabilities.maxOpBytes,
+        adoptPrefix,
+        checkBudget: guardBudget,
+      });
+    } catch (error) {
+      persistSurveyOnAbort(survey, options);
+      throw error;
+    }
     // The tail read the survey resumed, if it was one, is spent.
     clearTailSurvey(db);
     if (seed?.prefix) restampHubPrefix(options.home, db, seed.prefix.to);
@@ -754,7 +862,7 @@ async function syncRepositoryOnce(
    * repairs it (`servedByCurrentFold`).
    */
   if (hydratedFromOlderFold.get(db) === true) {
-    db.prepare("DELETE FROM meta WHERE key = ?").run(APPLIER_VERSION_KEY);
+    stmt(db, "DELETE FROM meta WHERE key = ?").run(APPLIER_VERSION_KEY);
   } else if (!catchUpOwed || hydrated || caughtUp !== null) {
     recordApplierVersion(db);
   }
@@ -781,10 +889,15 @@ async function syncRepositoryOnce(
   /**
    * And the member list, which every read path that shows members uses (`members-cache.ts`).
    * Only from a service that serves it, so a sync against an older Worker makes no extra
-   * request. Best effort: the sync above already succeeded, and a list that could not be
-   * fetched leaves the previous copy in place rather than failing it.
+   * request. Refreshed when the cache is absent/stale, the device changed, or this sync
+   * hydrated / pulled remote operations; skipped on quiet or local-only syncs while fresh.
+   * Best effort: the sync above already succeeded, and a list that could not be fetched
+   * leaves the previous copy in place rather than failing it.
    */
-  if (capabilities.members === true) {
+  if (
+    capabilities.members === true &&
+    shouldRefreshMembers(options.home, repositoryId, session.deviceId, hydrated || pull.remoteOperations > 0)
+  ) {
     await refreshMembersCacheBestEffort(options.home, session, options);
   }
   /**
@@ -931,13 +1044,16 @@ async function surveyFromTail(
   let epoch = saved?.epoch ?? 0;
   let cutoffSeq = saved?.cutoffSeq ?? 0;
   let unsaved = 0;
+  let lastKeptAt = Date.now();
   const keep = (): void => {
     if (unsaved === 0) return;
     writeTailSurvey(db, { repositoryId: session.repositoryId, epoch, cursor, pages, operations, cutoffSeq, folded: fold.saved() });
     unsaved = 0;
+    lastKeptAt = Date.now();
   };
   try {
     for (;;) {
+      throwIfAborted(options);
       const page = (await attempt(
         () =>
           pullOperations(
@@ -955,16 +1071,18 @@ async function surveyFromTail(
       cursor = page.nextCursor;
       unsaved += 1;
       if (!page.hasMore || page.ops.length === 0) break;
-      // Kept every few pages as well as when stopped, for a process that is killed outright.
-      if (unsaved >= TAIL_SURVEY_KEEP_EVERY) keep();
+      throwIfAborted(options);
+      // Kept on a wall-clock cadence as well as when stopped, for a process that is killed outright.
+      if (Date.now() - lastKeptAt >= TAIL_SURVEY_KEEP_INTERVAL_MS) keep();
     }
+    throwIfAborted(options);
   } catch (error) {
     // Kept for the next sync — unless the epoch moved, which ends the log it describes.
     if (cloudCodeOf(error) === "epoch_changed") clearTailSurvey(db);
     else keep();
     throw error;
   }
-  return {
+  const survey: RepositorySurvey = {
     epoch,
     cutoffSeq,
     tailCursor: cursor!,
@@ -973,10 +1091,12 @@ async function surveyFromTail(
     fromTail: true,
     ...(saved !== null ? { resumedFrom: saved.operations } : {}),
   };
+  tailSurveySavers.set(survey, keep);
+  return survey;
 }
 
-/** How many pages a tail read goes between keeping what it has read (`surveyFromTail`). */
-const TAIL_SURVEY_KEEP_EVERY = 10;
+/** Wall-clock cadence between periodic tail survey checkpoints (`surveyFromTail`). */
+const TAIL_SURVEY_KEEP_INTERVAL_MS = 2_000;
 
 async function surveySnapshot(
   session: Session,
@@ -1021,7 +1141,7 @@ function redactOutbound(db: DatabaseSync, op: OperationEnvelope): OperationEnvel
     typeof op.payload.sourceKind === "string"
       ? op.payload.sourceKind
       : ((
-          db.prepare("SELECT source_kind FROM projects WHERE id = ?").get(op.entityId) as
+          stmt(db, "SELECT source_kind FROM projects WHERE id = ?").get(op.entityId) as
             | { source_kind: string | null }
             | undefined
         )?.source_kind ?? null);
@@ -1038,19 +1158,72 @@ function redactOutbound(db: DatabaseSync, op: OperationEnvelope): OperationEnvel
  * its target in the same journal instant. A clock tick can cover unrelated mutations,
  * and a status write can have a whole attempt-end decision between it and its own.
  */
-function pendingDecisions(db: DatabaseSync): Map<number, number> {
-  const rows = db.prepare(`
-    SELECT d.client_seq AS decision, (
-      SELECT w.client_seq FROM sync_outbox w
-       WHERE w.acknowledged_seq IS NULL AND w.client_seq < d.client_seq
-         AND w.created_at = d.created_at AND w.entity = json_extract(d.payload, '$.entity')
-         AND w.entity_id = json_extract(d.payload, '$.targetId')
-       ORDER BY w.client_seq DESC LIMIT 1
-    ) AS writer
-    FROM sync_outbox d WHERE d.acknowledged_seq IS NULL AND d.entity = 'conflict'
-    ORDER BY d.client_seq`).all() as Array<{ writer: number | null; decision: number }>;
+export function pendingDecisions(db: DatabaseSync): Map<number, number> {
+  const conflicts = stmt(
+    db,
+    `SELECT client_seq AS decision, created_at AS createdAt,
+            json_extract(payload, '$.entity') AS targetEntity,
+            json_extract(payload, '$.targetId') AS targetId
+       FROM sync_outbox
+      WHERE acknowledged_seq IS NULL AND entity = 'conflict'
+      ORDER BY client_seq`,
+  ).all() as Array<{
+    decision: number;
+    createdAt: string;
+    targetEntity: unknown;
+    targetId: unknown;
+  }>;
   const ends = new Map<number, number>();
-  for (const { writer, decision } of rows) if (writer !== null) ends.set(writer, decision);
+  if (conflicts.length === 0) return ends;
+
+  const neededTimestamps = new Set<string>();
+  const neededKeys = new Set<string>();
+  let maxDecisionSeq = 0;
+  for (const c of conflicts) {
+    if (typeof c.targetEntity === "string" && typeof c.targetId === "string") {
+      neededTimestamps.add(c.createdAt);
+      neededKeys.add(`${c.createdAt}\u0000${c.targetEntity}\u0000${c.targetId}`);
+      if (c.decision > maxDecisionSeq) maxDecisionSeq = c.decision;
+    }
+  }
+  if (neededKeys.size === 0) return ends;
+
+  const pending = stmt(
+    db,
+    `SELECT client_seq AS seq, created_at AS createdAt, entity, entity_id AS entityId
+       FROM sync_outbox
+      WHERE acknowledged_seq IS NULL AND client_seq < ?
+      ORDER BY client_seq`,
+  ).all(maxDecisionSeq) as Array<{
+    seq: number;
+    createdAt: string;
+    entity: string;
+    entityId: string;
+  }>;
+
+  const lastWriter = new Map<string, number>();
+  let ci = 0;
+  const recordDecision = (c: (typeof conflicts)[number]): void => {
+    if (typeof c.targetEntity !== "string" || typeof c.targetId !== "string") return;
+    const writer = lastWriter.get(`${c.createdAt}\u0000${c.targetEntity}\u0000${c.targetId}`);
+    if (writer !== undefined) ends.set(writer, c.decision);
+  };
+
+  for (let i = 0; i < pending.length; i += 1) {
+    const w = pending[i]!;
+    while (ci < conflicts.length && conflicts[ci]!.decision <= w.seq) {
+      recordDecision(conflicts[ci]!);
+      ci += 1;
+    }
+    if (neededTimestamps.has(w.createdAt)) {
+      const key = `${w.createdAt}\u0000${w.entity}\u0000${w.entityId}`;
+      if (neededKeys.has(key)) lastWriter.set(key, w.seq);
+    }
+  }
+  while (ci < conflicts.length) {
+    recordDecision(conflicts[ci]!);
+    ci += 1;
+  }
   return ends;
 }
 
@@ -1083,6 +1256,7 @@ async function pushPending(
    * mid-sync get picked up rather than silently deferred to the next run.
    */
   for (;;) {
+    throwIfAborted(options);
     const batch = journal.pending(maxBatchSize);
     if (batch.length === 0) break;
     const last = batch[batch.length - 1]!.clientSeq;
@@ -1144,7 +1318,7 @@ async function pushPending(
       if (skippable(op) || op.entity !== "issue") continue;
       const fresh = refreshedIssuePayload(db, op.entityId, op.payload);
       if (fresh !== null && sizeOf(fresh) <= capabilities.maxOpBytes) {
-        db.prepare("UPDATE sync_outbox SET payload = ? WHERE op_id = ? AND acknowledged_seq IS NULL").run(
+        stmt(db, "UPDATE sync_outbox SET payload = ? WHERE op_id = ? AND acknowledged_seq IS NULL").run(
           JSON.stringify(fresh),
           op.opId,
         );
@@ -1158,7 +1332,7 @@ async function pushPending(
       const label =
         unskippable.entity === "issue"
           ? `issue ${
-              (db.prepare("SELECT identifier FROM issues WHERE id = ?").get(unskippable.entityId) as
+              (stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(unskippable.entityId) as
                 | { identifier: string }
                 | undefined)?.identifier ?? unskippable.entityId
             }`
@@ -1281,6 +1455,8 @@ async function pushPending(
 interface PullOutcome {
   readonly pulled: SyncReport["pulled"];
   readonly bootstrap: SyncReport["bootstrap"];
+  /** Operations applied from OTHER devices during this pull (excludes local echoes). */
+  readonly remoteOperations: number;
 }
 
 /**
@@ -1340,8 +1516,8 @@ async function pullEverything(
     const epoch = epochFrom(error) ?? requireSyncState(db).epoch + 1;
     beginBootstrap(db, epoch);
     const redone = await runBootstrap(db, journal, session, capabilities, options);
-    const pulled = await drainTail(db, journal, session, capabilities, options);
-    return { pulled, bootstrap: { ...redone, resumed: false } };
+    const { pulled, remoteOperations } = await drainTail(db, journal, session, capabilities, options);
+    return { pulled, bootstrap: { ...redone, resumed: false }, remoteOperations };
   }
 }
 
@@ -1376,15 +1552,15 @@ async function recoverFromSnapshot(
   ledger = "snap",
 ): Promise<PullOutcome> {
   const { bootstrap } = await readReconciled(db, journal, session, capabilities, options, ledger, true);
-  const pulled = await drainTail(db, journal, session, capabilities, options);
-  return { pulled, bootstrap };
+  const { pulled, remoteOperations } = await drainTail(db, journal, session, capabilities, options);
+  return { pulled, bootstrap, remoteOperations };
 }
 
 /** Recovery can replace any edge. Only a device with a live run needs a before image. */
 function trackSnapshotMoves(db: DatabaseSync, moves: PullSession["moves"]): void {
-  const live = db.prepare("SELECT 1 FROM runs WHERE state IN (SELECT value FROM json_each(?)) LIMIT 1").get(JSON.stringify(LIVE_RUN_STATES));
+  const live = stmt(db, "SELECT 1 FROM runs WHERE state IN (SELECT value FROM json_each(?)) LIMIT 1").get(JSON.stringify(LIVE_RUN_STATES));
   if (!live) return;
-  const ids = db.prepare("SELECT id FROM issues").all() as Array<{ id: string }>;
+  const ids = stmt(db, "SELECT id FROM issues").all() as Array<{ id: string }>;
   moves.capture(ids.map(({ id }) => id), null);
 }
 
@@ -1405,27 +1581,34 @@ async function readReconciled(
   sameTimeline: boolean,
 ): Promise<{ bootstrap: BootstrapReport }> {
   const survey = await surveyRepository(db, session, capabilities, options);
+  throwIfAborted(options);
   noteFold(db, survey.entities);
   // A fold from before this build merged and dropped things: it is no word on what to remove.
   const current = hydratedFromOlderFold.get(db) !== true;
-  tx(db, () => {
-    trackSnapshotMoves(db, session.moves);
-    // What waits already waits across this rewind: still waiting after it, it is a divergence.
-    const rewinding = current && readRewind(db) !== null;
-    if (rewinding) markWaitingAcrossRewind(db);
-    // The blocker sets as they stood, so what the rewind changes in them is narrated after it.
-    const setsBefore = rewinding ? blockerSets(db) : null;
-    const plan = current ? reconcileBeforeRead(db, survey.entities) : null;
-    hydrate(db, journal, survey.entities, [], survey.cutoffSeq, nowIso(), true, sameTimeline, ledger, current);
-    clearTailSurvey(db);
-    if (plan !== null) reconcileAfterRead(db, journal, plan, survey.epoch);
-    if (setsBefore !== null) narrateRewoundSets(db, setsBefore, survey.epoch, survey.restoredAt ?? null);
-    clearRewind(db);
-    retryQuarantined(db, journal, session.deviceId);
-    completeSnapshot(db, survey.tailCursor, survey.epoch);
-    replayOutboxFieldWrites(db);
-    settleOwedClaims(db, journal);
-  });
+  const guardBudget = options.signal || options.checkBudget ? () => throwIfAborted(options) : undefined;
+  try {
+    tx(db, () => {
+      trackSnapshotMoves(db, session.moves);
+      // What waits already waits across this rewind: still waiting after it, it is a divergence.
+      const rewinding = current && readRewind(db) !== null;
+      if (rewinding) markWaitingAcrossRewind(db);
+      // The blocker sets as they stood, so what the rewind changes in them is narrated after it.
+      const setsBefore = rewinding ? blockerSets(db) : null;
+      const plan = current ? reconcileBeforeRead(db, survey.entities) : null;
+      hydrate(db, journal, survey.entities, [], survey.cutoffSeq, nowIso(), true, sameTimeline, ledger, current, guardBudget);
+      clearTailSurvey(db);
+      if (plan !== null) reconcileAfterRead(db, journal, plan, survey.epoch);
+      if (setsBefore !== null) narrateRewoundSets(db, setsBefore, survey.epoch, survey.restoredAt ?? null);
+      clearRewind(db);
+      retryQuarantined(db, journal, session.deviceId);
+      completeSnapshot(db, survey.tailCursor, survey.epoch);
+      replayOutboxFieldWrites(db);
+      settleOwedClaims(db, journal);
+    });
+  } catch (error) {
+    persistSurveyOnAbort(survey, options);
+    throw error;
+  }
   return {
     bootstrap: { entities: survey.entities.length, pages: survey.pages, cutoffSeq: survey.cutoffSeq, resumed: false, ...(survey.fromTail ? { fromTail: true } : {}) },
   };
@@ -1454,8 +1637,8 @@ async function pullOnce(
     bootstrap = await runBootstrap(db, journal, session, capabilities, options);
   }
 
-  const pulled = await drainTail(db, journal, session, capabilities, options);
-  return { pulled, bootstrap };
+  const { pulled, remoteOperations } = await drainTail(db, journal, session, capabilities, options);
+  return { pulled, bootstrap, remoteOperations };
 }
 
 function epochFrom(error: unknown): number | null {
@@ -1494,6 +1677,7 @@ async function runBootstrap(
   trackSnapshotMoves(db, session.moves);
   const start = requireSyncState(db);
   const resumed = start.bootstrap !== null;
+  let migrateLegacyInlineParked = resumed && hasInlineBootstrapParked(db);
   let cursor = start.bootstrap?.snapshot ?? null;
   let parked: readonly SnapshotEntity[] = start.bootstrap?.parked ?? [];
   let entities = 0;
@@ -1502,6 +1686,7 @@ async function runBootstrap(
   const limit = capabilities.maxSnapshotPageSize;
 
   for (;;) {
+    throwIfAborted(options);
     let page: SnapshotPage;
     try {
       page = (await attempt(() => snapshotPage(session, cursor, limit, options), options)) as SnapshotPage;
@@ -1516,19 +1701,27 @@ async function runBootstrap(
        * waiting while every other device carried on writing.
        */
       const survey = await surveyFromTail(db, session, capabilities, options);
+      throwIfAborted(options);
       noteFold(db, survey.entities);
       const at = nowIso();
-      tx(db, () => {
-        const outcome = hydrate(db, journal, survey.entities, parked, survey.cutoffSeq, at, true);
-        clearTailSurvey(db);
-        entities += outcome.applied;
-        settleOwedClaims(db, journal);
-        completeSnapshot(db, survey.tailCursor, survey.epoch);
-        replayOutboxFieldWrites(db);
-      });
+      const guardBudget = options.signal || options.checkBudget ? () => throwIfAborted(options) : undefined;
+      try {
+        tx(db, () => {
+          const outcome = hydrate(db, journal, survey.entities, parked, survey.cutoffSeq, at, true, false, "snap", true, guardBudget);
+          clearTailSurvey(db);
+          entities += outcome.applied;
+          settleOwedClaims(db, journal);
+          completeSnapshot(db, survey.tailCursor, survey.epoch);
+          replayOutboxFieldWrites(db);
+        });
+      } catch (error) {
+        persistSurveyOnAbort(survey, options);
+        throw error;
+      }
       return { entities, pages: pages + survey.pages, cutoffSeq: survey.cutoffSeq, resumed, fromTail: true };
     }
 
+    throwIfAborted(options);
     cutoffSeq = page.cutoffSeq;
     pages += 1;
 
@@ -1567,8 +1760,16 @@ async function runBootstrap(
          * snapshot is older than an operation the server has not seen.
          */
         replayOutboxFieldWrites(db);
-      } else {
+      } else if (migrateLegacyInlineParked) {
         recordSnapshotPage(db, { snapshot: page.nextCursor, tail: page.tailCursor, parked });
+        migrateLegacyInlineParked = false;
+      } else {
+        recordSnapshotPageDelta(
+          db,
+          { snapshot: page.nextCursor, tail: page.tailCursor },
+          outcome.newlyParked ?? parked,
+          outcome.unparkedKeys ?? [],
+        );
       }
     });
 
@@ -1594,16 +1795,18 @@ async function drainTail(
   session: PullSession,
   capabilities: Capabilities,
   options: SyncOptions,
-): Promise<SyncReport["pulled"]> {
+): Promise<{ pulled: SyncReport["pulled"]; remoteOperations: number }> {
   const limit = Math.min(
     options.pullLimit ?? capabilities.defaultPullLimit,
     capabilities.maxPullLimit,
   );
   let operations = 0;
+  let remoteOperations = 0;
   let pages = 0;
   let alreadyApplied = 0;
 
   for (;;) {
+    throwIfAborted(options);
     const cursor = requireSyncState(db).cursor;
     const page = (await attempt(
       () =>
@@ -1621,10 +1824,12 @@ async function drainTail(
       options,
     )) as PullPage;
 
+    throwIfAborted(options);
     pages += 1;
     if (page.ops.length > 0) {
       const outcome = applyPage(db, journal, page.ops, session.deviceId, session.moves);
       operations += outcome.applied;
+      remoteOperations += outcome.remoteApplied;
       alreadyApplied += outcome.skipped;
     }
 
@@ -1639,7 +1844,7 @@ async function drainTail(
     if (!page.hasMore) break;
   }
 
-  return { operations, pages, alreadyApplied };
+  return { pulled: { operations, pages, alreadyApplied }, remoteOperations };
 }
 
 /** Compare a milestone's two replacements together even across a pull page boundary. */
@@ -1692,7 +1897,7 @@ function applyPage(
   ops: readonly RemoteOperation[],
   localDeviceId: string,
   moves: PullSession["moves"],
-): { applied: number; skipped: number } {
+): { applied: number; remoteApplied: number; skipped: number } {
   const schema = localSchemaVersion(db);
 
   /**
@@ -1712,6 +1917,7 @@ function applyPage(
   }
 
   let applied = 0;
+  let remoteApplied = 0;
   let skipped = 0;
 
   tx(db, () => {
@@ -1724,7 +1930,10 @@ function applyPage(
       const outcome = applyOne(db, journal, op, localDeviceId);
       if (outcome === "deferred") deferred.push(op);
       else if (outcome === "skipped") skipped += 1;
-      else applied += 1;
+      else {
+        applied += 1;
+        if (op.deviceId !== localDeviceId) remoteApplied += 1;
+      }
     }
 
     // The single retry. Anything still unresolvable is a page that cannot be
@@ -1743,7 +1952,10 @@ function applyPage(
       try {
         const outcome = applyOne(db, journal, op, localDeviceId, true);
         if (outcome === "skipped") skipped += 1;
-        else applied += 1;
+        else {
+          applied += 1;
+          if (op.deviceId !== localDeviceId) remoteApplied += 1;
+        }
       } catch (error) {
         if (!(error instanceof ReferentMissing)) throw error;
         quarantineOperation(db, op, error);
@@ -1758,7 +1970,7 @@ function applyPage(
     settleOwedClaims(db, journal);
   });
 
-  return { applied, skipped };
+  return { applied, remoteApplied, skipped };
 }
 
 /** Try what was set aside again (`quarantine.ts`). Inside the caller's transaction. */

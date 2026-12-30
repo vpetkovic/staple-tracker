@@ -12,7 +12,7 @@ import { identityOptions } from "../core/session-identity.js";
 import type { WorkspaceStore } from "../core/store.js";
 import type { AttemptOptions, AttemptView } from "../core/telemetry/attempts.js";
 import { StapleError } from "../core/types.js";
-import { resolveWorkspace } from "../core/workspace.js";
+import { resolveWorkspace } from "../core/workspace-resolve.js";
 import { worklogNudge } from "../core/worklog-standing.js";
 import { showAttempt } from "./attempts.js";
 

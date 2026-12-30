@@ -4,9 +4,9 @@ import { stmt } from "../db.js";
 import type { CrossBlockerDetail } from "../hub.js";
 import { openReadOnly, withHub, type PeerReaders } from "../hub-read.js";
 import { readStoredRepositoryId } from "../repo-identity.js";
-import { ticketReader, ticketRevision } from "../source-revisions.js";
+import { ticketReader, ticketRevisions } from "../source-revisions.js";
 import { listVerdicts, type SourceVerdict } from "../source-verdicts.js";
-import { producerFact } from "../sources.js";
+import { producerFact, producerFacts } from "../sources.js";
 import type { WorkspaceStore } from "../store.js";
 import { RESOLVED_CATEGORIES, RESOLVED_STATUSES, type Issue } from "../types.js";
 import { voidedSql } from "../visibility.js";
@@ -84,6 +84,8 @@ type Options = PeerReaders & {
   hub?: DatabaseSync;
   /** A page may already have read this producer for a different workspace. */
   readProducer?: typeof producerFact;
+  /** Batched variant of `readProducer`, used when a caller caches facts across workspaces. */
+  readProducers?: (db: DatabaseSync, ids: readonly string[]) => Map<string, Producer | null>;
 };
 
 export function holdingCrossBlockers<T extends { resolved: boolean; unresolvable: boolean }>(blockers: readonly T[]): T[] {
@@ -171,34 +173,50 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
   const speculative = new Map<string, SpeculativeContract[]>();
   let crossBlockers = new Map<string, CrossRow[]>();
   const home = options.home ?? stapleHome();
-  const selected = options.ids ? JSON.stringify(options.ids) : null;
+  const foreignGateSql = options.contractsOnly ? "('contract')" : startGateSql;
+  const hasAnyEdges =
+    (
+      stmt(
+        store.db,
+        `SELECT (EXISTS(SELECT 1 FROM relations WHERE type='contract') OR EXISTS(SELECT 1 FROM foreign_relations WHERE type IN ${foreignGateSql})) AS any`,
+      ).get() as { any: number }
+    ).any === 1;
+  const selected = hasAnyEdges && options.ids ? JSON.stringify(options.ids) : null;
   const filter = (column: string) => selected ? " AND " + column + " IN (SELECT value FROM json_each(?))" : "";
   // Local hard blockers already have a batched index and an atomic checkout guard.
   // Only start gates (blocks, contract) are read: verified-with and may-affect never hold start.
-  const edges = stmt(store.db, `SELECT NULL AS relationId, r.blocked_id AS consumer, '' AS target, NULL AS repository,
+  const edges = hasAnyEdges
+    ? (stmt(store.db, `SELECT NULL AS relationId, r.blocked_id AS consumer, '' AS target, NULL AS repository,
       r.blocker_id AS producer, i.identifier AS identifier, r.type
     FROM relations r JOIN issues i ON r.blocker_id=i.id WHERE r.type='contract'${filter("r.blocked_id")}
     UNION ALL SELECT r.id, r.local_issue_id, i.identifier, r.other_repository_id, r.other_issue_id, r.other_identifier, r.type
     FROM foreign_relations r JOIN issues i ON i.id=r.local_issue_id
-    WHERE r.type IN ${options.contractsOnly ? "('contract')" : startGateSql}${filter("r.local_issue_id")} ORDER BY identifier`).all(...(selected ? [selected, selected] : [])) as Edge[];
+    WHERE r.type IN ${foreignGateSql}${filter("r.local_issue_id")} ORDER BY identifier`).all(...(selected ? [selected, selected] : [])) as Edge[])
+    : [];
 
   /** The producer facts a contract needs, all from one read of the producer's database. */
   type Agreement = { fact: Producer | null; status: HardFact | undefined; revision: { label: string; commit: string | null } | null };
   function agreementsOf(db: DatabaseSync, ids: Iterable<string>): Map<string, Agreement> {
     const keys = [...new Set(ids)];
-    const readProducer = options.readProducer ?? producerFact;
-    const facts = new Map(keys.map(key => [key, readProducer(db, key)] as const));
+    if (!keys.length) return new Map();
+    const facts: Map<string, Producer | null> = options.readProducers
+      ? options.readProducers(db, keys)
+      : options.readProducer
+        ? new Map(keys.map(key => [key, options.readProducer!(db, key)] as const))
+        : producerFacts(db, keys);
     // Only an agreed producer can make a consumer speculative; only then is its status worth a read.
     const agreed = options.holdsOnly ? [] : keys.filter(key => facts.get(key)?.state === "agreed");
     const statuses = agreed.length ? hardFacts(db, "id", agreed) : new Map<string, HardFact>();
+    const manualItems = options.holdsOnly ? [] : agreed.flatMap(key => {
+      const fact = facts.get(key);
+      return fact?.source?.definition.kind === "manual" ? [{ id: key, kind: "manual" as const, source: fact.source }] : [];
+    });
+    const manualRevisions = manualItems.length ? ticketRevisions(ticketReader(db), manualItems) : null;
     return new Map(keys.map(key => {
       const fact = facts.get(key) ?? null;
-      const definition = fact?.source?.definition;
       let revision: Agreement["revision"] = null;
-      if (!options.holdsOnly && fact?.state === "agreed" && definition?.kind === "manual") {
-        const read = ticketRevision(ticketReader(db), key, "manual");
-        if (read.label) revision = { label: read.label, commit: read.history?.at(-1)?.commit ?? null };
-      }
+      const read = manualRevisions?.get(key);
+      if (read?.label) revision = { label: read.label, commit: read.history?.at(-1)?.commit ?? null };
       return [key, { fact, status: statuses.get(key), revision }];
     }));
   }

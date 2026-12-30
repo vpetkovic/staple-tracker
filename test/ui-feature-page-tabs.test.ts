@@ -130,7 +130,8 @@ describe.skipIf(Boolean(reason))("a feature page's tabs", () => {
     expect(await waiting.textContent()).toContain(`holds ${refs.waiting}`);
     const subs = page.locator(`${PAGE} [data-overview-sub-feature]`);
     expect(await subs.allTextContents()).toEqual([expect.stringContaining("Card form"), expect.stringContaining("Receipts"), expect.stringContaining("Fraud checks")]);
-    expect(await subs.nth(1).textContent()).toContain("Shaped · 2 planned tasks · 1.5d");
+    // Planned-task counts come from the async scoped graph (`/api/graph?root=`) started when Overview mounts.
+    await expect.poll(() => subs.nth(1).textContent()).toContain("Shaped · 2 planned tasks · 1.5d");
     // The band agrees with it: one review and one question.
     expect(await page.locator(`${PAGE} [data-band-cell="needs-you"] dd`).textContent()).toBe("2");
     expect(await page.locator(`${PAGE} [data-band-cell="waiting"] dd`).textContent()).toBe("1");

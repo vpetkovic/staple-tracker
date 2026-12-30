@@ -19,6 +19,7 @@
  * hub's poll does through {@link ingestProxyReadings}.
  */
 import { join } from "node:path";
+import { tx } from "../db.js";
 import { Hub } from "../hub.js";
 import { StapleError } from "../types.js";
 import { readConfig } from "../../config/file.js";
@@ -99,6 +100,10 @@ export interface IngestDeps {
    * MCP tool is not the operator, and is held to the opt-in like any harness source.
    */
   readonly operator?: boolean;
+  /** Optional already-open Hub handle shared across a batch collection run. */
+  readonly hub?: Hub;
+  /** Optional pre-read telemetry config for callers already holding it. */
+  readonly telemetry?: ReturnType<typeof readConfig>["config"]["telemetry"];
 }
 
 const SOURCE_KIND: Readonly<Record<IngestSource, BudgetSourceKind>> = {
@@ -121,7 +126,7 @@ export function ingestBudget(request: IngestRequest, deps: IngestDeps): IngestRe
   }
   const now = deps.now ?? (() => new Date().toISOString());
   const env = deps.env ?? process.env;
-  const telemetry = readConfig(deps.home).config.telemetry;
+  const telemetry = deps.telemetry ?? readConfig(deps.home).config.telemetry;
   const kind = SOURCE_KIND[request.source];
 
   const operatorManual = request.source === "manual" && deps.operator === true;
@@ -214,19 +219,24 @@ function storeItems(
   now: () => string,
 ): IngestResult {
   const link = deps.attemptLinker ?? noAttempt;
-  const hub = Hub.openAt(deps.home);
+  const ownsHub = deps.hub === undefined;
+  const hub = deps.hub ?? Hub.openAt(deps.home);
   try {
     const store = new BudgetStore(hub.db);
-    const outcomes = items.map((item): SampleOutcome => {
-      if (item.kind === "skip") return { stored: false, reason: item.reason, limitKey: item.limitKey, observedAt: item.observedAt };
-      return store.record({
-        reading: item.reading,
-        provider: account.provider,
-        accountRef: account.accountRef,
-        recordedAt: now(),
-        attempt: link({ provider: account.provider, accountRef: account.accountRef, sessionRef: item.reading.sessionRef, observedAt: item.reading.observedAt }),
-      });
-    });
+    const outcomes = items.length === 0
+      ? []
+      : tx(hub.db, () =>
+          items.map((item): SampleOutcome => {
+            if (item.kind === "skip") return { stored: false, reason: item.reason, limitKey: item.limitKey, observedAt: item.observedAt };
+            return store.record({
+              reading: item.reading,
+              provider: account.provider,
+              accountRef: account.accountRef,
+              recordedAt: now(),
+              attempt: link({ provider: account.provider, accountRef: account.accountRef, sessionRef: item.reading.sessionRef, observedAt: item.reading.observedAt }),
+            });
+          }),
+        );
     const skipped: Record<string, number> = {};
     for (const outcome of outcomes) if (!outcome.stored) skipped[outcome.reason] = (skipped[outcome.reason] ?? 0) + 1;
     return {
@@ -239,7 +249,7 @@ function storeItems(
       skipped,
     };
   } finally {
-    hub.close();
+    if (ownsHub) hub.close();
   }
 }
 

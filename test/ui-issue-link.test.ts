@@ -392,6 +392,8 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
       await page.goto(`${at(single)}/?issue=ALP-4&token=${single.token}`, { waitUntil: "networkidle" });
       await page.getByRole("button", { name: "Link an issue or pull request", exact: true }).click();
       const dialog = page.locator("[data-link-external]");
+      // The picker chunk loads on demand; wait for its combobox to mount and auto-focus before typing.
+      await dialog.getByRole("combobox").waitFor();
       // The fixture answers every prefix with the same item, so wait for the answer to the whole
       // text: the dialog ignores Enter on a list that answers an older query.
       const answered = page.waitForResponse(r => r.url().includes("/api/integrations/read") && /"action":"search"/.test(r.request().postData() ?? "") && /"text":"fixture"/.test(r.request().postData() ?? ""));

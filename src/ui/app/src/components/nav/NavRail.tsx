@@ -71,6 +71,7 @@ import { useRuns } from "@/lib/runs";
 import { useFlowsAttention } from "@/lib/flows-waiting";
 import type { Connection } from "@/lib/useStaple";
 import { isAllWorkspaces, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
+import { preloadView } from "@/lib/lazy";
 import { useLabs } from "@/lib/labs";
 import { openFeaturesLens } from "@/lib/features-lens";
 import { NO_RAIL_FEATURES, featuresMovingWords, useStartedFeatures, type RailFeature, type RailFeatures } from "@/lib/started-features";
@@ -583,9 +584,10 @@ function NavItemRow({ entry, badge }: { entry: NavItem; badge: InboxBadge }) {
   const Icon = entry.icon;
   // The Graph lens of Tasks is Tasks while the unified workflow is on (lib/unified-views.ts).
   const active = entry.view === navOwnerOf(useRailView(), unified);
+  const warm = () => preloadView(entry.view);
   return (
     <li>
-      <button type="button" data-nav-item={entry.id} aria-current={active ? "page" : undefined} onClick={() => navigateTo(session, entry.view)} className={RAIL_ROW_CLASS}>
+      <button type="button" data-nav-item={entry.id} aria-current={active ? "page" : undefined} onClick={() => navigateTo(session, entry.view)} onPointerEnter={warm} onFocus={warm} className={RAIL_ROW_CLASS}>
         <Icon aria-hidden />
         <span className="truncate">{entry.label}</span>
         {entry.view === "attention" ? <InboxRowMark badge={badge} /> : null}
@@ -701,7 +703,7 @@ export function InboxRowMark({ badge }: { badge: InboxBadge }) {
  * line under them. With `href` it is a real link (open in a new tab); a plain click is `onOpen`'s.
  */
 function StatusRow({
-  entry: { id, label, icon: Icon },
+  entry: { id, view, label, icon: Icon },
   mark,
   line,
   spoken,
@@ -727,12 +729,15 @@ function StatusRow({
   onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
   className?: string;
 }) {
+  const warm = () => preloadView(view);
   const shared = {
     "data-nav-item": id,
     "aria-current": current ? ("page" as const) : undefined,
     "data-child-current": childCurrent ? "" : undefined,
     "aria-label": spoken,
     title,
+    onPointerEnter: warm,
+    onFocus: warm,
     onKeyDown,
     className: cn(RAIL_ROW_CLASS, line !== null && STATUS_ROW_CLASS, className),
   };
@@ -930,6 +935,7 @@ interface FootItem {
   corner?: ReactNode;
   current?: boolean;
   onClick: () => void;
+  onIntent?: () => void;
   hook: Record<`data-${string}`, string | boolean>;
 }
 
@@ -945,6 +951,7 @@ function useFootItems(reads: RailReads, scope: ZoneScope): readonly FootItem[] {
     label: entry.label,
     current: railView === entry.view,
     onClick: () => navigateTo(session, entry.view),
+    onIntent: () => preloadView(entry.view),
     hook: { "data-nav-item": entry.id },
     ...(entry.view === "workspaces" && workspaces.count > 0
       ? { hint: workspaces.words, corner: <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> }
@@ -983,13 +990,13 @@ function RailFoot({ reads, scope }: { reads: RailReads; scope: ZoneScope }) {
   const finger = useMediaQuery("(pointer: coarse)", false);
   return (
     <ul role="list" data-nav-group="machine" aria-label="This computer" className={finger ? "grid grid-cols-3" : NAV_TILES_CLASS}>
-      {items.map(({ icon, label, hint, corner, current, onClick, hook }) =>
+      {items.map(({ icon, label, hint, corner, current, onClick, onIntent, hook }) =>
         finger ? (
           <li key={label}>
-            <NavTile icon={icon} name={label} hint={hint} mark={corner} current={current} onClick={onClick} {...hook} />
+            <NavTile icon={icon} name={label} hint={hint} mark={corner} current={current} onClick={onClick} onIntent={onIntent} {...hook} />
           </li>
         ) : (
-          <IconRow key={label} icon={icon} label={label} hint={hint} corner={corner} current={current} onClick={onClick} foot {...hook} />
+          <IconRow key={label} icon={icon} label={label} hint={hint} corner={corner} current={current} onClick={onClick} onIntent={onIntent} foot {...hook} />
         ),
       )}
       <li>
@@ -1043,6 +1050,7 @@ function IconRow({
   current,
   corner,
   onClick,
+  onIntent,
   foot = false,
   ...rest
 }: {
@@ -1052,6 +1060,7 @@ function IconRow({
   current?: boolean;
   corner?: ReactNode;
   onClick: () => void;
+  onIntent?: () => void;
   foot?: boolean;
 } & Record<`data-${string}`, string | boolean>) {
   return (
@@ -1063,6 +1072,8 @@ function IconRow({
             aria-label={hint ? `${label}, ${hint}` : label}
             aria-current={current ? "page" : undefined}
             onClick={onClick}
+            onPointerEnter={onIntent}
+            onFocus={onIntent}
             className={foot ? FOOT_BUTTON_CLASS : ICON_BUTTON_CLASS}
             {...rest}
           >
@@ -1109,6 +1120,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
       current={navOwnerOf(railView, scope.unified) === entry.view}
       // One run and nothing else live: its icon is that run, as its row is on the full rail.
       onClick={() => (entry.view === "autopilot" && soleRun !== null ? session.openRun(soleRun) : navigateTo(session, entry.view))}
+      onIntent={() => preloadView(entry.view)}
       data-nav-item={entry.id}
     />
   );

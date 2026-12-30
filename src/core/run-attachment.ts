@@ -47,11 +47,16 @@ export interface DriverAttachment extends DriverRecord {
   alive: boolean | null;
 }
 
+const dbFileCache = new WeakMap<DatabaseSync, string | null>();
+
 /** The database file a connection has open, or null for an in-memory database. */
 export function databaseFile(db: DatabaseSync): string | null {
+  if (dbFileCache.has(db)) return dbFileCache.get(db)!;
   const rows = db.prepare("PRAGMA database_list").all() as Array<{ name: string; file: string }>;
   const file = rows.find((row) => row.name === "main")?.file ?? "";
-  return file === "" ? null : file;
+  const resolved = file === "" ? null : file;
+  dbFileCache.set(db, resolved);
+  return resolved;
 }
 
 /** `<dir of the database>/runs/<run-id>`: the run's driver file, briefs and session logs. */

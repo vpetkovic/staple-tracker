@@ -20,16 +20,19 @@
  * load the transport. That ordering is the reason a trigger can be registered on
  * the everyday path at all.
  */
+import { spawn } from "node:child_process";
 import type { DatabaseSync } from "node:sqlite";
 import { existsSync } from "node:fs";
 import { credentialDir } from "./credential-store.js";
 import { readWorkspaceManifest, workspaceIdentityDir } from "../repo-identity.js";
-import { findWorkspaceDb } from "../workspace.js";
+import { findWorkspaceDb } from "../workspace-resolve.js";
 import { openWorkspace } from "../open.js";
 import {
   AUTO_SYNC_SESSION_INTERVAL_MS,
   AUTO_SYNC_SHARED_SESSION_INTERVAL_MS,
   autoSyncConsented,
+  autoSyncGate,
+  type AutoSyncSkip,
   type AutoSyncTrigger,
 } from "./auto.js";
 import {
@@ -177,33 +180,40 @@ export interface CommandTriggerOptions {
   readonly scheduler?: (options: AutoSyncSchedulerOptions) => AutoSyncScheduler;
 }
 
-/**
- * The CLI's whole registration: one call, after the command has printed.
- *
- * **After**, not before, and not around. The command's output, its exit code and
- * its error envelope are already settled by the time this runs, so there is no
- * path by which an automatic sync can change what a script sees. That is the
- * property that makes it safe to put on `checkout`: the claim is taken, printed
- * and exit-coded exactly as it is today, and only then does this device mention
- * it to anybody.
- *
- * The process stays alive until the returned promise settles — bounded by the
- * trigger's budget — which is the cost of automatic mode and is paid only by a
- * device that asked for it.
- */
-export async function runCommandTrigger(
+export interface SpawnCommandTriggerOptions {
+  readonly home: string;
+  readonly cwd?: string;
+  readonly dbPath?: string;
+  readonly entrypoint?: string;
+  readonly now?: number;
+}
+
+export type SpawnCommandTriggerOutcome =
+  | { readonly spawned: false; readonly reason: AutoSyncSkip }
+  | { readonly spawned: true; readonly trigger: AutoSyncTrigger; readonly repositoryId: string };
+
+type ResolvedCommandTarget =
+  | { readonly ok: false; readonly reason: AutoSyncSkip }
+  | {
+      readonly ok: true;
+      readonly trigger: AutoSyncTrigger;
+      readonly dbPath: string;
+      readonly location: AutoSyncLocation;
+    };
+
+function resolveCommandTriggerTarget(
   command: string | undefined,
   argv: readonly string[],
-  options: CommandTriggerOptions,
-): Promise<AutoSyncOutcome> {
-  if (command === "milestone" && argv[0] === "stream" && argv[1] === "ls") return { status: "skipped", reason: "no-connections" };
-  if (command === "source" && argv[0] === "show") return { status: "skipped", reason: "no-connections" };
-  if (command === "link" && argv.includes("--check")) return { status: "skipped", reason: "no-connections" };
+  options: Pick<CommandTriggerOptions, "home" | "cwd" | "dbPath">,
+): ResolvedCommandTarget {
+  if (command === "milestone" && argv[0] === "stream" && argv[1] === "ls") return { ok: false, reason: "no-connections" };
+  if (command === "source" && argv[0] === "show") return { ok: false, reason: "no-connections" };
+  if (command === "link" && argv.includes("--check")) return { ok: false, reason: "no-connections" };
   if (command === "integrations" && !["link", "create", "unlink", "refresh", "stack", "share"].includes(argv[0] ?? "")) {
-    return { status: "skipped", reason: "no-connections" };
+    return { ok: false, reason: "no-connections" };
   }
   const trigger = command === undefined ? undefined : CLI_COMMAND_TRIGGERS[command];
-  if (trigger === undefined) return { status: "skipped", reason: "no-connections" };
+  if (trigger === undefined) return { ok: false, reason: "no-connections" };
 
   /**
    * The fresh-install short circuit, and the first thing that happens.
@@ -214,7 +224,7 @@ export async function runCommandTrigger(
    * every machine until somebody decides otherwise.
    */
   if (!existsSync(credentialDir(options.home))) {
-    return { status: "skipped", reason: "no-connections" };
+    return { ok: false, reason: "no-connections" };
   }
 
   const flags = globalFlagsOf(argv);
@@ -225,10 +235,114 @@ export async function runCommandTrigger(
       flags.db ??
       (flags.ws !== undefined ? hubWorkspaceDb(flags.ws) : findWorkspaceDb(options.cwd ?? process.cwd()));
   } catch {
-    return { status: "skipped", reason: "no-identity" };
+    return { ok: false, reason: "no-identity" };
   }
   const location = locateAutoSyncTarget(dbPath);
-  if (!location) return { status: "skipped", reason: "no-identity" };
+  if (!location || dbPath === null) return { ok: false, reason: "no-identity" };
+  return { ok: true, trigger, dbPath, location };
+}
+
+/**
+ * Strip debugger / inline-eval flags from `process.execArgv` when spawning a
+ * detached child while preserving loader flags (`--import`, `--require`) needed
+ * when running from source via `tsx` or preloaded test harnesses.
+ */
+function childExecArgv(execArgv: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < execArgv.length; i += 1) {
+    const arg = execArgv[i]!;
+    if (arg === "-e" || arg === "--eval" || arg === "-p" || arg === "--print") {
+      i += 1;
+      continue;
+    }
+    if (
+      arg.startsWith("--inspect") ||
+      arg.startsWith("--debug") ||
+      arg.startsWith("--eval=") ||
+      arg.startsWith("--print=")
+    ) {
+      continue;
+    }
+    out.push(arg);
+  }
+  return out;
+}
+
+/**
+ * Spawn a detached background child to perform the CLI's automatic sync trigger.
+ *
+ * Runs every cheap local check first (`existsSync`, `autoSyncGate` for consent,
+ * backoff and cooldown/floor) so no child process is spawned and no second
+ * workspace database is opened when nothing is due. When a sync IS due, the
+ * detached child runs `runAutoSyncWorker` with `.unref()` so the foreground CLI
+ * exits immediately instead of blocking on offline/slow networks for 2-3s.
+ */
+export function spawnCommandTrigger(
+  command: string | undefined,
+  argv: readonly string[],
+  options: SpawnCommandTriggerOptions,
+): SpawnCommandTriggerOutcome {
+  if (process.env.STAPLE_AUTO_SYNC_CHILD === "1") {
+    return { spawned: false, reason: "cancelled" };
+  }
+  const resolved = resolveCommandTriggerTarget(command, argv, options);
+  if (!resolved.ok) return { spawned: false, reason: resolved.reason };
+
+  const decision = autoSyncGate({
+    home: options.home,
+    repositoryId: resolved.location.repositoryId,
+    trigger: resolved.trigger,
+    now: options.now,
+  });
+  if (!decision.allowed) {
+    return { spawned: false, reason: decision.reason };
+  }
+
+  const entry = options.entrypoint ?? process.argv[1];
+  if (!entry || !existsSync(entry)) {
+    return { spawned: false, reason: "no-identity" };
+  }
+
+  const args = [
+    ...childExecArgv(process.execArgv),
+    entry,
+    "__auto-sync",
+    "--home",
+    options.home,
+    "--db",
+    resolved.dbPath,
+    "--trigger",
+    resolved.trigger,
+  ];
+  const child = spawn(process.execPath, args, {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    env: {
+      ...process.env,
+      STAPLE_HOME: options.home,
+      STAPLE_AUTO_SYNC_CHILD: "1",
+    },
+  });
+  child.once("error", () => {});
+  child.unref();
+  return { spawned: true, trigger: resolved.trigger, repositoryId: resolved.location.repositoryId };
+}
+
+/**
+ * The CLI's in-process automatic-sync trigger (also invoked directly by unit tests).
+ *
+ * **After**, not before, and not around. The command's output, its exit code and
+ * its error envelope are already settled by the time this runs, so there is no
+ * path by which an automatic sync can change what a script sees.
+ */
+export async function runCommandTrigger(
+  command: string | undefined,
+  argv: readonly string[],
+  options: CommandTriggerOptions,
+): Promise<AutoSyncOutcome> {
+  const resolved = resolveCommandTriggerTarget(command, argv, options);
+  if (!resolved.ok) return { status: "skipped", reason: resolved.reason };
 
   /**
    * The consent, checked before a database is opened.
@@ -238,14 +352,14 @@ export async function runCommandTrigger(
    * machine in manual mode never pays for opening a workspace it was never going
    * to sync.
    */
-  if (!autoSyncConsented(options.home, location.repositoryId)) {
+  if (!autoSyncConsented(options.home, resolved.location.repositoryId)) {
     return { status: "skipped", reason: "manual" };
   }
 
   const open = options.open ?? defaultOpen;
   let handle: { db: DatabaseSync; close: () => void };
   try {
-    handle = open(dbPath!);
+    handle = open(resolved.dbPath);
   } catch {
     // An unreadable or migrating workspace is not this trigger's business.
     return { status: "skipped", reason: "no-identity" };
@@ -253,7 +367,10 @@ export async function runCommandTrigger(
 
   const scheduler = (options.scheduler ?? ((o) => new AutoSyncScheduler(o)))({ home: options.home });
   try {
-    return await scheduler.request({ db: handle.db, repositoryId: location.repositoryId }, trigger);
+    return await scheduler.request(
+      { db: handle.db, repositoryId: resolved.location.repositoryId },
+      resolved.trigger,
+    );
   } finally {
     try {
       handle.close();
@@ -484,5 +601,10 @@ export class SurfaceAutoSync {
   /** For tests, and for a surface that wants to report whether one is running. */
   get busy(): boolean {
     return [...this.schedulers.values()].some((scheduler) => scheduler.busy);
+  }
+
+  /** True while a sync run is currently in flight for `repositoryId`. */
+  isRepositoryBusy(repositoryId: string): boolean {
+    return this.schedulers.get(repositoryId)?.busy === true;
   }
 }

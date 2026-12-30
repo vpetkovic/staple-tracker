@@ -8,7 +8,7 @@
  * groups start folded. Rows are one tab stop with roving focus. Every number is the server's.
  */
 import { ChevronDown, ChevronRight, GripVertical } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { holdChip, holdNames, type IdeaData, type PlainEpicFeatureData } from "@/lib/plan-types";
 import { GO_CHORD_MS } from "@/lib/go-keys";
 import { useIsDesk, useMediaQuery } from "@/lib/use-media";
@@ -24,6 +24,7 @@ import { dateWords, nextCell, rowChip, rowCue, rowProgress, rowRing, rowStage, t
 import type { UnifiedRow } from "./roadmap-model";
 import type { TreeRow } from "./plan-tree";
 import { TrackGlyph } from "./TrackGlyph";
+import { scrollItemIntoView, useScrollWindow } from "./plan-window";
 
 export { SegmentedBar } from "./plan-parts";
 
@@ -83,14 +84,28 @@ function OutlineTree({
   const pending = useRef<string | null>(null);
   // A group starts open on a wide tree and folded on a compact one, until the person says otherwise.
   const isOpen = (id: string) => opened[id] ?? !compact;
-  const entries = outlineEntries(rows, { isOpen, shipOpen, unfold });
+  const entries = useMemo(() => outlineEntries(rows, { isOpen, shipOpen, unfold }), [rows, opened, compact, shipOpen, unfold]);
   const current = entries.some((entry) => entry.key === active) ? active : (entries[0]?.key ?? null);
+  const { offsets, totalHeight } = useMemo(() => {
+    const rowH = compact ? 58 : 37;
+    const out = new Array<number>(entries.length);
+    let y = 0;
+    for (let i = 0; i < entries.length; i++) {
+      out[i] = y;
+      y += rowH;
+    }
+    return { offsets: out, totalHeight: y };
+  }, [entries.length, compact]);
+  const activeIdx = active !== null ? entries.findIndex((entry) => entry.key === active) : -1;
+  const win = useScrollWindow(ref, offsets, totalHeight, { includeIndex: activeIdx });
 
-  const focusLine = (key: string) => ref.current?.querySelector<HTMLElement>(`[data-plan-outline-key="${CSS.escape(key)}"]`)?.focus();
   useEffect(() => {
     if (pending.current === null) return;
-    focusLine(pending.current);
-    pending.current = null;
+    const el = ref.current?.querySelector<HTMLElement>(`[data-plan-outline-key="${CSS.escape(pending.current)}"]`);
+    if (el) {
+      el.focus();
+      pending.current = null;
+    }
   });
   const toggle = (id: string) => setOpened((all) => ({ ...all, [id]: !isOpen(id) }));
   const openShipped = (parent: string) => {
@@ -116,11 +131,23 @@ function OutlineTree({
     event.preventDefault();
     if ("focus" in move) {
       setActive(move.focus);
-      focusLine(move.focus);
+      const targetEl = ref.current?.querySelector<HTMLElement>(`[data-plan-outline-key="${CSS.escape(move.focus)}"]`);
+      if (targetEl) targetEl.focus();
+      else {
+        const idx = entries.findIndex((entry) => entry.key === move.focus);
+        if (idx >= 0) {
+          pending.current = move.focus;
+          scrollItemIntoView(ref.current, offsets[idx]!, compact ? 58 : 37);
+        }
+      }
     } else if ("toggle" in move) toggle(move.toggle);
     else if ("shipOpen" in move) openShipped(move.shipOpen);
     else activate(move.activate, line);
   };
+
+  const visibleEntries = win ? entries.slice(win.start, win.end) : entries;
+  const topSpacer = win && win.start > 0 ? offsets[win.start]! : 0;
+  const bottomSpacer = win ? Math.max(0, totalHeight - (win.end < offsets.length ? offsets[win.end]! : totalHeight)) : 0;
 
   return (
     <div ref={ref} className="@container/tree min-w-0">
@@ -132,7 +159,8 @@ function OutlineTree({
           <span className="hidden text-right @min-[1040px]/tree:block">Planned</span>
           <span />
         </div>
-        {entries.map((entry) => {
+        {topSpacer > 0 ? <div aria-hidden="true" style={{ height: topSpacer }} /> : null}
+        {visibleEntries.map((entry) => {
           const tabIndex = entry.key === current ? 0 : -1;
           const focus = () => setActive(entry.key);
           if (entry.kind === "shipped") return <ShippedLine key={entry.key} entry={entry} tabIndex={tabIndex} onFocus={focus} onOpen={() => openShipped(entry.parent)} />;
@@ -154,6 +182,7 @@ function OutlineTree({
             />
           );
         })}
+        {bottomSpacer > 0 ? <div aria-hidden="true" style={{ height: bottomSpacer }} /> : null}
       </div>
     </div>
   );
@@ -538,23 +567,55 @@ function FeatureTree({
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const [active, setActive] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const pendingFocus = useRef<string | null>(null);
   const lastG = useRef(0);
-  const isOpen = (key: string) => opened[key] ?? (desk && defaultOpen);
-  // Shipped lines start shut: the rows they gather open below them only when asked.
-  const shippedOpen = (key: string) => opened[key] ?? false;
-  const entries = featureEntries(groups, shipped, { isOpen, shippedOpen, unfold, base: indent });
-  const lines = entries.filter((entry) => entry.kind === "row" || entry.kind === "shipped");
-  const current = lines.some((entry) => entry.key === active) ? active : (lines[0]?.key ?? null);
-  const focusLine = (key: string) => ref.current?.querySelector<HTMLElement>(`[data-plan-outline-key="${CSS.escape(key)}"]`)?.focus();
+  const entries = useMemo(() => {
+    const isOpen = (key: string) => opened[key] ?? (desk && defaultOpen);
+    const shippedOpen = (key: string) => opened[key] ?? false;
+    return featureEntries(groups, shipped, { isOpen, shippedOpen, unfold, base: indent });
+  }, [groups, shipped, opened, desk, defaultOpen, unfold, indent]);
+  const { offsets, totalHeight, byKey, firstLineKey, slots } = useMemo(() => {
+    const map = new Map<string, FeatureEntry>();
+    const out = new Array<number>(entries.length);
+    let y = 0;
+    let first: string | null = null;
+    let anyFolds = false;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      map.set(entry.key, entry);
+      out[i] = y;
+      if (entry.kind === "group") {
+        y += i === 0 ? 30 : 34;
+      } else if (entry.kind === "more") {
+        y += 33;
+      } else if (entry.kind === "shipped") {
+        if (first === null) first = entry.key;
+        y += 37;
+      } else {
+        if (first === null) first = entry.key;
+        if (!unfold && entry.open !== null) anyFolds = true;
+        y += desk ? (entry.depth > 0 ? 35 : entry.row.state === "shipped" ? 37 : 41) : 64;
+      }
+    }
+    return { offsets: out, totalHeight: y, byKey: map, firstLineKey: first, slots: anyFolds };
+  }, [entries, desk, unfold]);
+  const current = active !== null && byKey.has(active) ? active : firstLineKey;
+  const activeIdx = active !== null ? entries.findIndex((entry) => entry.key === active) : -1;
+  const win = useScrollWindow(ref, offsets, totalHeight, { includeIndex: activeIdx });
+  useEffect(() => {
+    if (pendingFocus.current === null) return;
+    const el = ref.current?.querySelector<HTMLElement>(`[data-plan-outline-key="${CSS.escape(pendingFocus.current)}"]`);
+    if (el) {
+      el.focus();
+      pendingFocus.current = null;
+    }
+  });
   const toggle = (key: string, now: boolean) => setOpened((all) => ({ ...all, [key]: !now }));
   const activate = (row: UnifiedRow, page = false) => {
     if (page && onOpenPage) onOpenPage(row);
     else if (row.item.kind === "idea") onOpen(row.item.idea.id);
     else onOpenFeature(row.item.feature);
   };
-  const byKey = new Map(entries.map((entry) => [entry.key, entry]));
-  // A compact tree keeps the chevron's slot on every row once any row folds, so siblings line up.
-  const slots = !unfold && entries.some((entry) => entry.kind === "row" && entry.open !== null);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const line = event.target as HTMLElement;
     const key = line.dataset.planOutlineKey;
@@ -590,15 +651,27 @@ function FeatureTree({
     event.preventDefault();
     if ("focus" in move) {
       setActive(move.focus);
-      focusLine(move.focus);
+      const targetEl = ref.current?.querySelector<HTMLElement>(`[data-plan-outline-key="${CSS.escape(move.focus)}"]`);
+      if (targetEl) targetEl.focus();
+      else {
+        const idx = entries.findIndex((item) => item.key === move.focus);
+        if (idx >= 0) {
+          pendingFocus.current = move.focus;
+          scrollItemIntoView(ref.current, offsets[idx]!, 40);
+        }
+      }
     } else if ("toggle" in move) {
       const target = byKey.get(move.toggle);
       if (target && (target.kind === "row" || target.kind === "shipped")) toggle(move.toggle, target.open === true);
     } else if (entry.kind === "row") activate(entry.row);
   };
+  const visibleEntries = win ? entries.slice(win.start, win.end) : entries;
+  const topSpacer = win && win.start > 0 ? offsets[win.start]! : 0;
+  const bottomSpacer = win ? Math.max(0, totalHeight - (win.end < offsets.length ? offsets[win.end]! : totalHeight)) : 0;
   return (
     <div ref={ref} role="treegrid" aria-label={label} className="min-w-0" data-plan-tree="" data-plan-features-tree="" onKeyDown={onKeyDown}>
-      {entries.map((entry) => {
+      {topSpacer > 0 ? <div aria-hidden="true" style={{ height: topSpacer }} /> : null}
+      {visibleEntries.map((entry) => {
         if (entry.kind === "group") return <PhaseHeading key={entry.key} entry={entry} />;
         if (entry.kind === "more") {
           return (
@@ -637,6 +710,7 @@ function FeatureTree({
           />
         );
       })}
+      {bottomSpacer > 0 ? <div aria-hidden="true" style={{ height: bottomSpacer }} /> : null}
     </div>
   );
 }

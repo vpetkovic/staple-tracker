@@ -5,7 +5,7 @@
  * each focus reads one flag the payload already carries.
  */
 import type { IdeaData, PlanData } from "../../lib/plan-types.js";
-import { ancestorsOf } from "./plan-model";
+import { getIdeasIndex } from "./plan-model";
 
 export type PlanFocus = "all" | "you" | "late" | "notStarted";
 
@@ -65,9 +65,22 @@ export function focusing(focus: PlanFocus, text: string): boolean {
 export function focusPlan(plan: PlanData, focus: PlanFocus, text: string): PlanData {
   if (!focusing(focus, text)) return plan;
   const query = text.trim().toLowerCase();
-  const matches = plan.ideas.filter((idea) => (focus === "all" || (live(idea) && FOCUS[focus](idea))) && (query === "" || idea.title.toLowerCase().includes(query) || numberedAs(idea, query)));
-  const keep = new Set(matches.map((idea) => idea.id));
-  for (const idea of matches) for (const ancestor of ancestorsOf(plan, idea)) keep.add(ancestor.id);
+  const { byId } = getIdeasIndex(plan.ideas);
+  const keep = new Set<string>();
+  const predicate = focus === "all" ? null : FOCUS[focus];
+  for (let i = 0; i < plan.ideas.length; i++) {
+    const idea = plan.ideas[i]!;
+    if (predicate !== null && (!live(idea) || !predicate(idea))) continue;
+    if (query !== "" && !idea.title.toLowerCase().includes(query) && !numberedAs(idea, query)) continue;
+    if (keep.has(idea.id)) continue;
+    keep.add(idea.id);
+    for (let pid = idea.parentId; pid !== null && !keep.has(pid); ) {
+      const parent = byId.get(pid);
+      if (!parent) break;
+      keep.add(pid);
+      pid = parent.parentId;
+    }
+  }
   const narrowed = { ...plan, ideas: plan.ideas.filter((idea) => keep.has(idea.id)) };
   return plan.features === undefined ? narrowed : { ...narrowed, features: focusFeatures(plan, plan.features, focus, query) };
 }

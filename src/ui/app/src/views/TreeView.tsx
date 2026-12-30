@@ -58,7 +58,7 @@ import { EMPTY_FILTER_CONTEXT, applyFilterDimensions, projectLabel } from "@/lib
 import { hiddenParents, withShowDone } from "@/lib/filters";
 import { openCreateIssue, openWorkspaceDialog } from "@/lib/shell-events";
 import { placeForAxis } from "./tree/milestone-placement";
-import { AutopilotTreeContext, autopilotAncestors, useRuns } from "@/lib/runs";
+import { AutopilotTreeContext, autopilotAncestors, useRunMarks } from "@/lib/runs";
 import { canCreateTask, currentWorkspace, useSession } from "@/lib/session";
 import { JoinOfferCard } from "@/components/join/JoinOffer";
 import type { FlowFigureResponse } from "@/lib/analytics-api";
@@ -163,6 +163,9 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
     () => (wantQueue ? getQueue({ ws: session.ws || undefined, all: true }) : Promise.resolve(null)),
     [wantQueue, session.ws, session.version],
     onAuthError,
+    undefined,
+    false,
+    { stable: true },
   );
 
   /**
@@ -509,7 +512,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
     () => (groupBy === "project" ? (id: string) => projectLabel({ ...EMPTY_FILTER_CONTEXT, projects }, id) : undefined),
     [groupBy, projects],
   );
-  const { claimed } = useRuns();
+  const { claimed } = useRunMarks();
   const autopilotTree = useMemo(() => autopilotAncestors(all, claimed), [all, claimed]);
 
   /**

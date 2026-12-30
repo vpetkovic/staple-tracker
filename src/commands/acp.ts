@@ -8,12 +8,9 @@ import { AcpBridge } from "../core/acp.js";
 import { readAcpUsage, type AcpUsage } from "../core/telemetry/acp-usage.js";
 import { assertAttemptOptions } from "../core/telemetry/attempts.js";
 import { StapleError } from "../core/types.js";
+import { usageLine } from "./acp-format.js";
 
-export function usageLine(row: AcpUsage): string {
-  const context = row.context ? `${row.context.used ?? "?"}/${row.context.size ?? "?"}` : "unknown";
-  const cost = row.cost ? `${row.cost.amount} ${row.cost.currency}` : "unknown";
-  return `${row.harness} session ${row.sessionRef} · context ${context} · cost ${cost} · tokens ${row.totalTokens ?? "unknown"} (${row.reportedTurns} reported turns)`;
-}
+export { usageLine };
 
 export async function runAcpCommand(args: string[]): Promise<void> {
   const split = args.indexOf("--");

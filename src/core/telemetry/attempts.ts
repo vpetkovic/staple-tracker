@@ -47,10 +47,10 @@ import {
   laneOf,
   openedHere,
   latestSessionOf,
-  openedHereBy,
   readAttempt,
+  seededHere,
   sessionRefOf,
-  storedOpenAttempts,
+  toRecord,
   transitionsOf,
   transitionPayload,
   writeEnd,
@@ -58,25 +58,27 @@ import {
   type AttemptEnd,
   type AttemptHarness,
   type AttemptRecord,
+  type AttemptRow,
   type AttemptTransition,
   type EstimateReading,
   type ProviderBinding,
 } from "./attempt-records.js";
 import {
   countEffectivelyOpenByRole,
+  earliest,
   effectivelyOpen,
   effectivelyOpenOrchestrators,
   evaluateIssue,
-  evaluateOrchestrator,
   evidenceBefore,
   issueFacts,
   lastActivityOf,
   replicatedEvidence,
+  rowBoundOf,
   viewAttempt,
   type IssueFacts,
 } from "./attempt-derive.js";
 import { ORPHAN_END_REASONS } from "../cloud/attempt-ends.js";
-import { presenceCounts, refreshWorkspacePresence } from "./presence.js";
+import { presenceCounts, presenceSnapshot, refreshWorkspacePresence } from "./presence.js";
 import { qualifyAttempt, type QualifiedAttempt } from "./attempt-quality.js";
 import { stmt } from "../db.js";
 
@@ -226,12 +228,242 @@ function hasAttemptTables(db: DatabaseSync): boolean {
   return hit;
 }
 
+/**
+ * Single-query preflight for {@link AttemptLedger.mayOweOrphanEnds}: returns
+ *   - 2 when a local stored-open worker attempt satisfies any of the five orphan clauses, or
+ *     a local stored-open orchestrator attempt is removed/resolved (and allowed by service),
+ *     with no blocking open sync conflict;
+ *   - 1 when none of the above holds, but at least one local stored-open orchestrator exists
+ *     (and is allowed by service), so clause 3 (`superseded_by_newer`) must be checked;
+ *   - 0 when no stored orphan end is owed.
+ */
+const MAY_OWE_ORPHAN_ENDS_SQL = `WITH ctx AS MATERIALIZED (
+  SELECT
+    CASE WHEN s.cursor IS NOT NULL OR COALESCE(s.epoch, 0) > 0 THEN 1 ELSE 0 END AS synced,
+    CASE WHEN (s.cursor IS NOT NULL OR COALESCE(s.epoch, 0) > 0)
+          AND (s.head_reached_cursor IS NULL OR s.head_reached_cursor IS NOT s.cursor)
+         THEN 0 ELSE 1 END AS at_head,
+    (SELECT value FROM meta WHERE key = 'attempts_seeded_here') AS seeded_json,
+    (SELECT value FROM meta WHERE key = 'service_orphan_end_reasons') AS service_reasons,
+    EXISTS (
+      SELECT 1 FROM sync_conflicts
+       WHERE resolved_at IS NULL
+         AND (
+           (entity = 'issue' AND field IN ('checkout_agent', 'checkout_at'))
+           OR (entity = 'attempt' AND field = 'end')
+         )
+    ) AS has_open_conflicts
+  FROM (SELECT 1 AS id) d
+  LEFT JOIN sync_state s ON s.id = d.id
+),
+flags AS MATERIALIZED (
+  SELECT
+    synced,
+    at_head,
+    seeded_json,
+    has_open_conflicts,
+    CASE
+      WHEN seeded_json IS NOT NULL AND json_valid(seeded_json)
+       AND (CASE WHEN json_valid(seeded_json) THEN json_type(seeded_json) END) = 'array'
+      THEN 1 ELSE 0
+    END AS has_seeded,
+    CASE
+      WHEN synced = 0 THEN 1
+      WHEN service_reasons IS NOT NULL
+       AND json_valid(service_reasons)
+       AND (CASE WHEN json_valid(service_reasons) THEN json_type(service_reasons) END) = 'array'
+      THEN CASE
+        WHEN EXISTS (SELECT 1 FROM json_each(service_reasons) WHERE type = 'text' AND value = 'issue_resolved')
+         AND EXISTS (SELECT 1 FROM json_each(service_reasons) WHERE type = 'text' AND value = 'superseded_by_newer')
+        THEN 1 ELSE 0
+      END
+      ELSE 0
+    END AS orch_allowed
+  FROM ctx
+)
+SELECT COALESCE(MAX(
+  CASE
+    WHEN (
+      (COALESCE(a.role, 'worker') <> 'orchestrator' AND (
+        i.id IS NULL
+        OR s.category IS NULL OR s.category <> 'active'
+        OR (i.checkout_agent IS NOT NULL AND i.checkout_agent <> a.agent)
+        OR (a.claim_scope <> 'none' AND i.checkout_agent IS NULL)
+        OR EXISTS (
+          SELECT 1 FROM attempts b
+           WHERE b.issue_id = a.issue_id
+             AND (b.started_at, b.id) > (a.started_at, a.id)
+             AND +b.state <> 'ended'
+             AND COALESCE(b.role, 'worker') <> 'orchestrator'
+             AND ((i.checkout_agent IS NOT NULL AND b.agent = i.checkout_agent)
+               OR (i.checkout_agent IS NULL AND b.claim_scope = 'none'))
+        )
+      ))
+      OR
+      (f.orch_allowed = 1 AND a.role = 'orchestrator' AND (
+        i.id IS NULL
+        OR s.category IN ('done', 'cancelled')
+      ))
+    )
+    AND (
+      f.has_open_conflicts = 0
+      OR NOT EXISTS (
+        SELECT 1 FROM sync_conflicts c
+         WHERE c.resolved_at IS NULL
+           AND (
+             (c.entity = 'issue' AND c.entity_id = a.issue_id AND c.field IN ('checkout_agent', 'checkout_at'))
+             OR (c.entity = 'attempt' AND c.entity_id = a.id AND c.field = 'end')
+           )
+      )
+    )
+    THEN 2
+    WHEN f.orch_allowed = 1 AND a.role = 'orchestrator' THEN 1
+    ELSE 0
+  END
+), 0) AS state
+  FROM flags f
+  JOIN attempts a ON a.state <> 'ended'
+  LEFT JOIN issues i ON i.id = a.issue_id
+  LEFT JOIN workspace_statuses s ON s.id = i.status
+ WHERE f.at_head = 1
+   AND (
+     (? IS NOT NULL AND a.device_id = ?)
+     OR (a.device_id IS NULL AND (
+       f.synced = 0
+       OR (CASE WHEN f.has_seeded = 1 THEN EXISTS (SELECT 1 FROM json_each(f.seeded_json) WHERE type = 'text' AND value = a.id) ELSE 0 END) = 1
+     ))
+   )`;
+
+const MAY_OWE_SUPERSEDED_ORCH_SQL = `WITH ctx AS MATERIALIZED (
+  SELECT
+    CASE WHEN s.cursor IS NOT NULL OR COALESCE(s.epoch, 0) > 0 THEN 1 ELSE 0 END AS synced,
+    (SELECT value FROM meta WHERE key = 'attempts_seeded_here') AS seeded_json,
+    EXISTS (
+      SELECT 1 FROM sync_conflicts
+       WHERE resolved_at IS NULL
+         AND (
+           (entity = 'issue' AND field IN ('checkout_agent', 'checkout_at'))
+           OR (entity = 'attempt' AND field = 'end')
+         )
+    ) AS has_open_conflicts
+  FROM (SELECT 1 AS id) d
+  LEFT JOIN sync_state s ON s.id = d.id
+),
+flags AS MATERIALIZED (
+  SELECT
+    synced,
+    seeded_json,
+    has_open_conflicts,
+    CASE
+      WHEN seeded_json IS NOT NULL AND json_valid(seeded_json)
+       AND (CASE WHEN json_valid(seeded_json) THEN json_type(seeded_json) END) = 'array'
+      THEN 1 ELSE 0
+    END AS has_seeded
+  FROM ctx
+),
+local_open_orch AS MATERIALIZED (
+  SELECT a.id, a.issue_id, a.agent
+    FROM flags f
+    JOIN attempts a ON a.state <> 'ended' AND a.role = 'orchestrator'
+   WHERE (
+     (? IS NOT NULL AND a.device_id = ?)
+     OR (a.device_id IS NULL AND (
+       f.synced = 0
+       OR (CASE WHEN f.has_seeded = 1 THEN EXISTS (SELECT 1 FROM json_each(f.seeded_json) WHERE type = 'text' AND value = a.id) ELSE 0 END) = 1
+     ))
+   )
+   AND (
+     f.has_open_conflicts = 0
+     OR NOT EXISTS (
+       SELECT 1 FROM sync_conflicts c
+        WHERE c.resolved_at IS NULL
+          AND (
+            (c.entity = 'issue' AND c.entity_id = a.issue_id AND c.field IN ('checkout_agent', 'checkout_at'))
+            OR (c.entity = 'attempt' AND c.entity_id = a.id AND c.field = 'end')
+          )
+     )
+   )
+),
+ranked AS (
+  SELECT a.id,
+         ROW_NUMBER() OVER (PARTITION BY a.agent ORDER BY a.started_at DESC, a.id DESC) AS rn
+    FROM attempts a
+   WHERE a.role = 'orchestrator'
+     AND a.agent IN (SELECT DISTINCT agent FROM local_open_orch)
+)
+SELECT 1
+  FROM local_open_orch l
+  JOIN ranked r ON r.id = l.id
+ WHERE r.rn > 1
+ LIMIT 1`;
+
+const OPEN_ATTEMPTS_FOR_OWN_ISSUES_SQL = `WITH own_issues AS MATERIALIZED (
+  SELECT DISTINCT +a.issue_id AS issue_id
+    FROM attempts a
+   WHERE a.state <> 'ended'
+     AND (
+       (? IS NOT NULL AND a.device_id = ?)
+       OR (a.device_id IS NULL AND (? = 0 OR EXISTS (
+         SELECT 1 FROM json_each(?) WHERE type = 'text' AND value = a.id
+       )))
+     )
+)
+SELECT a.*,
+       i.id AS issue_exists,
+       i.checkout_agent AS issue_checkout_agent,
+       i.completed_at AS issue_completed_at,
+       i.cancelled_at AS issue_cancelled_at,
+       s.category AS issue_category
+  FROM attempts a
+  LEFT JOIN issues i ON i.id = a.issue_id
+  LEFT JOIN workspace_statuses s ON s.id = i.status
+ WHERE a.state <> 'ended'
+   AND a.issue_id IN (SELECT issue_id FROM own_issues)
+ ORDER BY a.started_at, a.id`;
+
+const OPEN_ORPHAN_CONFLICTS_SQL = `SELECT entity, entity_id
+  FROM sync_conflicts
+ WHERE resolved_at IS NULL
+   AND (
+     (entity = 'issue' AND field IN ('checkout_agent', 'checkout_at'))
+     OR (entity = 'attempt' AND field = 'end')
+   )`;
+
+const NEWER_ORCHESTRATOR_BATCH_SQL = `WITH open_agents AS (
+  SELECT DISTINCT agent FROM attempts WHERE state <> 'ended' AND role = 'orchestrator'
+),
+ordered AS (
+  SELECT id,
+         LEAD(started_at) OVER (PARTITION BY agent ORDER BY started_at ASC, id ASC) AS next_started_at
+    FROM attempts
+   WHERE role = 'orchestrator'
+     AND agent IN (SELECT agent FROM open_agents)
+)
+SELECT id, next_started_at FROM ordered WHERE next_started_at IS NOT NULL`;
+
+interface OpenAttemptWithFactsRow extends AttemptRow {
+  issue_exists: string | null;
+  issue_checkout_agent: string | null;
+  issue_completed_at: string | null;
+  issue_cancelled_at: string | null;
+  issue_category: string | null;
+}
+
+interface BatchConcurrencyCache {
+  byRole: { all: number; worker: number; orchestrator: number } | null;
+  workspaceSyncedThrough: string | null | undefined;
+  presence: PresenceCounts | null | undefined;
+  isMine: (attempt: { id: string; deviceId: string | null }) => boolean;
+}
+
 /** One mutation's attempt work. A fresh one per call; it holds nothing between mutations. */
 export class AttemptLedger {
   /** The attempt the last mutation opened, ended or changed, for the surfaces that return it. */
   private touched: string | null = null;
   /** Whether an attempt row was written since the last {@link takeDirty}. */
   private dirty = false;
+  /** Transient concurrency cache held only for the duration of a {@link writeOrphanEnds} sweep. */
+  private batchConcurrency: BatchConcurrencyCache | null = null;
 
   constructor(private readonly host: AttemptHost) {}
 
@@ -839,13 +1071,18 @@ export class AttemptLedger {
    * attempt's last activity.
    */
   /**
-   * Whether a stored orphan end could be owed at all: some attempt here is stored open. One
-   * read of the partial index, outside any transaction, so a mutating command in a workspace
-   * with no open attempt opens no second write transaction for it.
+   * Whether a stored orphan end is owed by this device. Evaluated outside any transaction in
+   * one indexed query (plus one window-function check only when a healthy local orchestrator
+   * attempt is open), so healthy open attempts and foreign-device open attempts open no second
+   * write transaction.
    */
   mayOweOrphanEnds(): boolean {
     if (!hasAttemptTables(this.db)) return false;
-    return stmt(this.db, "SELECT 1 FROM attempts WHERE state <> 'ended' LIMIT 1").get() !== undefined;
+    const device = this.deviceId();
+    const row = stmt(this.db, MAY_OWE_ORPHAN_ENDS_SQL).get(device, device) as { state: number };
+    if (row.state === 2) return true;
+    if (row.state === 0) return false;
+    return stmt(this.db, MAY_OWE_SUPERSEDED_ORCH_SQL).get(device, device) !== undefined;
   }
 
   writeOrphanEnds(): number {
@@ -856,52 +1093,133 @@ export class AttemptLedger {
       .get() as { epoch: number; cursor: string | null; head_reached_cursor: string | null } | undefined;
     const synchronized = state !== undefined && (state.cursor !== null || state.epoch > 0);
     if (synchronized && (state!.head_reached_cursor === null || state!.head_reached_cursor !== state!.cursor)) return 0;
-    const mine = storedOpenAttempts(this.db).filter(openedHereBy(this.db, device));
-    if (mine.length === 0) return 0;
-    let written = 0;
-    for (const issueId of new Set(mine.map((attempt) => attempt.issueId))) {
-      const contested = stmt(this.db, `SELECT 1 FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ? AND resolved_at IS NULL
-             AND field IN ('checkout_agent', 'checkout_at') LIMIT 1`)
-        .get(issueId);
-      if (contested) continue;
-      // Nor over an end this device holds an open record about: that end is a human's to settle.
-      const disputedEnds = new Set(
-        (stmt(this.db, "SELECT entity_id AS id FROM sync_conflicts WHERE entity = 'attempt' AND field = 'end' AND resolved_at IS NULL")
-          .all() as Array<{ id: string }>).map((row) => row.id),
-      );
-      const attempts = attemptsOfIssue(this.db, issueId);
-      const facts = issueFacts(this.db, issueId);
-      const evaluation = evaluateIssue(attempts, facts, "own");
-      for (const attempt of mine.filter((candidate) => candidate.issueId === issueId)) {
-        if (disputedEnds.has(attempt.id)) continue;
-        /**
-         * The orchestrator lane's own clauses, and its own end: the replicated evidence before
-         * the clauses' earliest bound, which is what every device reads for it until this
-         * stored end arrives, so the number does not move when it does.
-         */
-        const orchestrator = !isWorkerAttempt(attempt);
-        // Only to a service whose fold settles this lane's reasons (`noteServiceOrphanReasons`, `sync.ts`).
-        if (orchestrator && synchronized && !serviceSettlesOrchestratorEnds(this.db)) continue;
-        const judged = orchestrator ? evaluateOrchestrator(this.db, attempt, facts) : (evaluation.get(attempt.id) ?? null);
-        const reason = judged?.orphanReason ?? null;
-        if (reason === null) continue;
-        const endedAt = orchestrator
-          ? evidenceBefore(replicatedEvidence(this.db, attempt), attempt.startedAt, judged?.limit ?? null)
-          : lastActivityOf(this.db, attempt.issueId, attempt.agent, attempt.startedAt);
-        this.end(
-          attempt,
-          {
-            outcome: "interrupted",
-            endReason: reason,
-            endDetection: "inferred",
-            endedBy: null,
-            endedAt,
-            endedAtSource: "last_activity",
-          },
-          { kind: "attempt_interrupted", actor: null, reason },
+    const seeded = synchronized ? seededHere(this.db) : null;
+    if (synchronized && device === null && seeded!.size === 0) return 0;
+    const seededJson = seeded && seeded.size > 0 ? JSON.stringify([...seeded]) : "[]";
+    const rows = stmt(this.db, OPEN_ATTEMPTS_FOR_OWN_ISSUES_SQL).all(
+      device,
+      device,
+      synchronized ? 1 : 0,
+      seededJson,
+    ) as unknown as OpenAttemptWithFactsRow[];
+    if (rows.length === 0) return 0;
+
+    const isMine = (attempt: { id: string; deviceId: string | null }): boolean => {
+      if (attempt.deviceId !== null) return device !== null && attempt.deviceId === device;
+      return seeded === null || seeded.has(attempt.id);
+    };
+
+    const openByIssue = new Map<string, AttemptRecord[]>();
+    const mineByIssue = new Map<string, AttemptRecord[]>();
+    const factsByIssue = new Map<string, IssueFacts>();
+    let hasLocalOrchestrator = false;
+    for (const row of rows) {
+      const attempt = toRecord(row);
+      let openList = openByIssue.get(attempt.issueId);
+      if (!openList) {
+        openList = [];
+        openByIssue.set(attempt.issueId, openList);
+        factsByIssue.set(
+          attempt.issueId,
+          row.issue_exists === null
+            ? { exists: false, active: false, checkoutAgent: null, category: null, completedAt: null, cancelledAt: null }
+            : {
+                exists: true,
+                active: row.issue_category === "active",
+                checkoutAgent: row.issue_checkout_agent,
+                category: row.issue_category,
+                completedAt: row.issue_completed_at,
+                cancelledAt: row.issue_cancelled_at,
+              },
         );
-        written += 1;
       }
+      openList.push(attempt);
+      if (isMine(attempt)) {
+        let mineList = mineByIssue.get(attempt.issueId);
+        if (!mineList) {
+          mineList = [];
+          mineByIssue.set(attempt.issueId, mineList);
+        }
+        mineList.push(attempt);
+        if (!isWorkerAttempt(attempt)) hasLocalOrchestrator = true;
+      }
+    }
+    if (mineByIssue.size === 0) return 0;
+
+    const contestedIssues = new Set<string>();
+    const disputedEnds = new Set<string>();
+    for (const conflict of stmt(this.db, OPEN_ORPHAN_CONFLICTS_SQL).all() as Array<{ entity: string; entity_id: string }>) {
+      if (conflict.entity === "issue") contestedIssues.add(conflict.entity_id);
+      else if (conflict.entity === "attempt") disputedEnds.add(conflict.entity_id);
+    }
+
+    const orchAllowed = hasLocalOrchestrator && (!synchronized || serviceSettlesOrchestratorEnds(this.db));
+    let newerOrchByAttempt: Map<string, string> | null = null;
+    if (orchAllowed) {
+      newerOrchByAttempt = new Map();
+      for (const row of stmt(this.db, NEWER_ORCHESTRATOR_BATCH_SQL).all() as Array<{ id: string; next_started_at: string }>) {
+        newerOrchByAttempt.set(row.id, row.next_started_at);
+      }
+    }
+
+    let written = 0;
+    this.batchConcurrency = { byRole: null, workspaceSyncedThrough: undefined, presence: undefined, isMine };
+    try {
+      for (const [issueId, mine] of mineByIssue) {
+        if (contestedIssues.has(issueId)) continue;
+        const openAttempts = openByIssue.get(issueId)!;
+        const facts = factsByIssue.get(issueId)!;
+        const evaluation = evaluateIssue(openAttempts, facts, "own");
+        const scopedWorkerAgents = new Set<string>();
+        for (const candidate of openAttempts) {
+          if (isWorkerAttempt(candidate) && candidate.claim.scope !== "none") scopedWorkerAgents.add(candidate.agent);
+        }
+        const workerLaneContested = scopedWorkerAgents.size >= 2;
+        for (const attempt of mine) {
+          if (disputedEnds.has(attempt.id)) continue;
+          /**
+           * The orchestrator lane's own clauses, and its own end: the replicated evidence before
+           * the clauses' earliest bound, which is what every device reads for it until this
+           * stored end arrives, so the number does not move when it does.
+           */
+          const orchestrator = !isWorkerAttempt(attempt);
+          // Only to a service whose fold settles this lane's reasons (`noteServiceOrphanReasons`, `sync.ts`).
+          if (orchestrator && !orchAllowed) continue;
+          let reason: string | null;
+          let limit: string | null = null;
+          if (orchestrator) {
+            const removed = !facts.exists;
+            const resolved = facts.exists && (facts.category === "done" || facts.category === "cancelled");
+            const newerStartedAt = newerOrchByAttempt!.get(attempt.id) ?? null;
+            reason = removed ? "issue_removed" : resolved ? "issue_resolved" : newerStartedAt !== null ? "superseded_by_newer" : null;
+            if (reason !== null) limit = earliest(resolved ? rowBoundOf(facts) : null, newerStartedAt);
+          } else {
+            reason = evaluation.get(attempt.id)?.orphanReason ?? null;
+          }
+          if (reason === null) continue;
+          const endedAt = orchestrator
+            ? evidenceBefore(replicatedEvidence(this.db, attempt), attempt.startedAt, limit)
+            : lastActivityOf(this.db, attempt.issueId, attempt.agent, attempt.startedAt);
+          // Ending a non-contested worker orphan or an orchestrator orphan leaves the read-mode
+          // effectively-open counts unchanged; a contested worker issue can resolve a contest.
+          if (!orchestrator && workerLaneContested && this.batchConcurrency) this.batchConcurrency.byRole = null;
+          this.end(
+            attempt,
+            {
+              outcome: "interrupted",
+              endReason: reason,
+              endDetection: "inferred",
+              endedBy: null,
+              endedAt,
+              endedAtSource: "last_activity",
+            },
+            { kind: "attempt_interrupted", actor: null, reason },
+          );
+          written += 1;
+        }
+      }
+    } finally {
+      this.batchConcurrency = null;
     }
     return written;
   }
@@ -948,7 +1266,14 @@ export class AttemptLedger {
    */
   private concurrency(attempt: AttemptRecord, at: string): Record<string, unknown> {
     const missing: Record<string, string> = {};
-    const byRole = countEffectivelyOpenByRole(this.db);
+    const batch = this.batchConcurrency;
+    let byRole: { all: number; worker: number; orchestrator: number };
+    if (batch) {
+      if (batch.byRole === null) batch.byRole = countEffectivelyOpenByRole(this.db);
+      byRole = batch.byRole;
+    } else {
+      byRole = countEffectivelyOpenByRole(this.db);
+    }
     const selfEnded = attempt.state === "ended" ? 1 : 0;
     const openInWorkspace = byRole.all + selfEnded;
     const lane = laneOf(attempt);
@@ -957,11 +1282,18 @@ export class AttemptLedger {
       worker: byRole.worker + (lane === "worker" ? selfEnded : 0),
       orchestrator: byRole.orchestrator + (lane === "orchestrator" ? selfEnded : 0),
     };
-    const startedHere = openedHere(this.db, attempt, this.deviceId()) ? 1 : 0;
+    const startedHere = (batch ? batch.isMine(attempt) : openedHere(this.db, attempt, this.deviceId())) ? 1 : 0;
     const accountRef = attempt.providerBinding?.accountRef ?? null;
     let counts: { all: number; account: number | null; worker?: number; orchestrator?: number } | null = null;
     try {
-      counts = presenceCounts()?.count(attempt.id, accountRef, attempt.providerBinding?.provider ?? null) ?? null;
+      let presence: PresenceCounts | null;
+      if (batch) {
+        if (batch.presence === undefined) batch.presence = presenceSnapshot();
+        presence = batch.presence;
+      } else {
+        presence = presenceCounts();
+      }
+      counts = presence?.count(attempt.id, accountRef, attempt.providerBinding?.provider ?? null) ?? null;
     } catch {
       counts = null;
     }
@@ -981,8 +1313,17 @@ export class AttemptLedger {
     if (accountRef === null) missing.storedOpenAttemptsOnAccountStartedHere = "no_provider_binding";
     else if (counts === null || counts.account === null) missing.storedOpenAttemptsOnAccountStartedHere = "source_unavailable";
     else storedOpenAttemptsOnAccountStartedHere = counts.account + startedHere;
-    const synced = stmt(this.db, "SELECT last_sync_at FROM sync_state WHERE id = 1").get() as { last_sync_at: string | null } | undefined;
-    const workspaceSyncedThrough = synced?.last_sync_at ?? null;
+    let workspaceSyncedThrough: string | null;
+    if (batch) {
+      if (batch.workspaceSyncedThrough === undefined) {
+        const synced = stmt(this.db, "SELECT last_sync_at FROM sync_state WHERE id = 1").get() as { last_sync_at: string | null } | undefined;
+        batch.workspaceSyncedThrough = synced?.last_sync_at ?? null;
+      }
+      workspaceSyncedThrough = batch.workspaceSyncedThrough;
+    } else {
+      const synced = stmt(this.db, "SELECT last_sync_at FROM sync_state WHERE id = 1").get() as { last_sync_at: string | null } | undefined;
+      workspaceSyncedThrough = synced?.last_sync_at ?? null;
+    }
     if (workspaceSyncedThrough === null) missing.workspaceSyncedThrough = "not_connected";
     return {
       observedAt: at,

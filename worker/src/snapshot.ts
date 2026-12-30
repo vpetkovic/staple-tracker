@@ -37,7 +37,17 @@ import { type Env, isReadOnly } from "./env.js";
 import { minProtocolFor } from "./envelope.js";
 import { SyncError, json } from "./errors.js";
 import { type FieldWrite, type FoldedEntity, materializedVerb } from "./fold.js";
-import { type FoldBudget, foldBehind, foldedPage, foldProgress, pinMark, reachFold } from "./fold-store.js";
+import {
+  type FoldBudget,
+  type FoldPage,
+  type Mark,
+  foldBehind,
+  foldedPage,
+  foldProgress,
+  pinMark,
+  reachFold,
+  snapshotHeadFast,
+} from "./fold-store.js";
 import {
   DEFAULT_SNAPSHOT_PAGE,
   MAX_SNAPSHOT_PAGE,
@@ -101,57 +111,103 @@ export async function snapshot(
   const budget: FoldBudget = requestFoldBudget(planOf(env));
   let cutoff: number;
   let afterKey = "";
+  let knownMark: Mark | undefined;
+  let folded: FoldPage | undefined;
+  let restoredAt: number | null | undefined;
+  const needRestoredAt = session.epoch > 1;
+  const readOnly = isReadOnly(env);
+
   if (rawCursor !== null && rawCursor !== "") {
     const cursor = decodeSnapshotCursor(rawCursor);
     assertCursorScope(cursor, session.repoId, session.epoch);
-    // The cutoff is pinned in the cursor, so every page of one snapshot folds to the
-    // same seq. Re-reading the high-water mark per page would let a concurrent push
-    // move the cutoff mid-bootstrap and produce a snapshot that never existed.
-    //
-    // A cutoff past the high-water mark was never handed out by any Worker — `last_seq`
-    // only climbs — and folding towards it would record the fold as having reached
-    // operations that do not exist yet.
     if (cursor.c < 0 || cursor.c > session.lastSeq) {
       throw new SyncError("cursor_invalid", "the snapshot cursor names a cutoff past the log");
     }
     cutoff = cursor.c;
     afterKey = cursor.k;
-    // Normally a no-op: the first page took the checkpoint at least this far. Not for a
-    // cursor an older Worker handed out, which no checkpoint has reached yet.
-    if (!isReadOnly(env)) await reachFold(env, session.repoId, session.epoch, cutoff, { budget });
-  } else if (isReadOnly(env)) {
+    if (cutoff > 0 && session.foldedSeq === cutoff) {
+      const fast = await snapshotHeadFast(
+        env,
+        session.repoId,
+        session.epoch,
+        cutoff,
+        afterKey,
+        limit,
+        PAGE_BYTES,
+        { work: Math.min(PAGE_WORK, budget.work ?? PAGE_WORK), atLeastOne: true },
+        needRestoredAt,
+      );
+      if (fast) {
+        folded = fast.page;
+        restoredAt = fast.restoredAt;
+      }
+    }
+    if (!folded && !readOnly) {
+      knownMark = await reachFold(env, session.repoId, session.epoch, cutoff, { budget });
+    }
+  } else if (readOnly) {
     // Pin the latest existing mark. The tail cursor starts there too, so pulls deliver
     // everything after it without a frozen snapshot having to advance the checkpoint.
-    cutoff = (await foldProgress(env, session.repoId, session.epoch)).seq;
+    cutoff = session.foldedSeq ?? 0;
+    if (cutoff > 0) {
+      const fast = await snapshotHeadFast(
+        env,
+        session.repoId,
+        session.epoch,
+        cutoff,
+        afterKey,
+        limit,
+        PAGE_BYTES,
+        { work: Math.min(PAGE_WORK, budget.work ?? PAGE_WORK), atLeastOne: true },
+        needRestoredAt,
+      );
+      if (fast) {
+        folded = fast.page;
+        restoredAt = fast.restoredAt;
+      }
+    }
+    if (!folded) {
+      knownMark = await foldProgress(env, session.repoId, session.epoch);
+      cutoff = knownMark.seq;
+    }
   } else {
-    /**
-     * The head, as it always was — never wherever the checkpoint happens to have got.
-     *
-     * A cutoff short of the head would be a true snapshot of the log up to it, and the log up
-     * to a point is not always whole: a restore stages its entities in the order of their
-     * claims, not in the order they name each other, so part of a restored epoch can hold a
-     * comment whose issue comes after it, and a device refuses a snapshot that names what it
-     * never delivered — then asks again for the same page, at the same cutoff, for ever. The
-     * head has every entity its log will ever name. So this folds towards the head and refuses,
-     * `foldBehind`, changing nothing, until the fold has reached it; a client asks again while
-     * `foldedSeq` climbs. The head is then a mark (`pinMark` writes one when a concurrent step
-     * carried the checkpoint past it), so no later page folds anything on top of it.
-     */
     cutoff = session.lastSeq;
-    await reachFold(env, session.repoId, session.epoch, cutoff, { budget });
-    await pinMark(env, session.repoId, session.epoch, cutoff);
+    if (cutoff > 0 && session.foldedSeq === cutoff) {
+      const fast = await snapshotHeadFast(
+        env,
+        session.repoId,
+        session.epoch,
+        cutoff,
+        afterKey,
+        limit,
+        PAGE_BYTES,
+        { work: Math.min(PAGE_WORK, budget.work ?? PAGE_WORK), atLeastOne: true },
+        needRestoredAt,
+      );
+      if (fast) {
+        folded = fast.page;
+        restoredAt = fast.restoredAt;
+      }
+    }
+    if (!folded) {
+      const reached = await reachFold(env, session.repoId, session.epoch, cutoff, { budget });
+      knownMark = await pinMark(env, session.repoId, session.epoch, cutoff, reached);
+    }
   }
 
-  /**
-   * The page gets what the request's budget has left after folding, up to a page's own. A request
-   * that folded nothing always serves at least one entity, however large. One that folded and has no
-   * room left for the next entity serves none and answers "still folding" at the fold's progress,
-   * which is the cutoff: asked again, the fold has nothing left to do and the page is served.
-   */
-  const folded = await foldedPage(env, session.repoId, session.epoch, cutoff, afterKey, limit, PAGE_BYTES, {
-    work: Math.min(PAGE_WORK, budget.work ?? PAGE_WORK),
-    atLeastOne: budget.folded !== true,
-  });
+  if (!folded) {
+    /**
+     * The page gets what the request's budget has left after folding, up to a page's own. A request
+     * that folded nothing always serves at least one entity, however large. One that folded and has no
+     * room left for the next entity serves none and answers "still folding" at the fold's progress,
+     * which is the cutoff: asked again, the fold has nothing left to do and the page is served.
+     */
+    folded = await foldedPage(env, session.repoId, session.epoch, cutoff, afterKey, limit, PAGE_BYTES, {
+      work: Math.min(PAGE_WORK, budget.work ?? PAGE_WORK),
+      atLeastOne: budget.folded !== true,
+      knownMark,
+    });
+  }
   if (folded.deferred) throw foldBehind(cutoff, cutoff);
 
   /**
@@ -217,14 +273,16 @@ export async function snapshot(
    * them however late each one reads it. Null on an epoch no restore made. One query, and none
    * on the first epoch.
    */
-  const restoredAt =
-    session.epoch > 1
-      ? ((await env.DB.prepare(
-          `SELECT committed_at FROM restores WHERE repo_id = ?1 AND to_epoch = ?2 AND status = 'committed' ORDER BY committed_at DESC LIMIT 1`,
-        )
-          .bind(session.repoId, session.epoch)
-          .first<{ committed_at: number | null }>())?.committed_at ?? null)
-      : null;
+  if (restoredAt === undefined) {
+    restoredAt =
+      needRestoredAt
+        ? ((await env.DB.prepare(
+            `SELECT committed_at FROM restores WHERE repo_id = ?1 AND to_epoch = ?2 AND status = 'committed' ORDER BY committed_at DESC LIMIT 1`,
+          )
+            .bind(session.repoId, session.epoch)
+            .first<{ committed_at: number | null }>())?.committed_at ?? null)
+        : null;
+  }
 
   return json({
     protocol,

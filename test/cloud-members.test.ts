@@ -53,7 +53,7 @@ import { describeState, localCloudStatus, refreshCloudStatus } from "../src/core
 import { hubCloudReport } from "../src/core/cloud/hub-surface.js";
 import { autoSyncGate } from "../src/core/cloud/auto.js";
 import { cloudSurfaceReport } from "../src/core/cloud/surface.js";
-import { syncRepository } from "../src/core/cloud/sync.js";
+import { MEMBERS_REFRESH_TTL_MS, syncRepository } from "../src/core/cloud/sync.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { initWorkspace } from "../src/core/workspace.js";
 
@@ -575,6 +575,57 @@ describe("the members cache follows sync and disconnect", () => {
       await device.run();
       expect(device.calls.filter((c) => c.endsWith("/members"))).toHaveLength(1);
       expect(readMembersCache(home, REPO_ID)!.self.memberId).toBe(OWNER_MEMBER);
+    } finally {
+      device.store.db.close();
+    }
+  });
+
+  it("skips redundant /members fetches while fresh on local-only syncs, and refreshes when stale or on remote ops", async () => {
+    const device = syncDevice({ on: true });
+    try {
+      // Cold cache: fetches /members once.
+      await device.run();
+      expect(device.calls.filter((c) => c.endsWith("/members"))).toHaveLength(1);
+
+      // Local-only write with fresh cache: skips /members.
+      device.store.createIssue({ title: "local only", createdBy: "vp" });
+      await device.run();
+      expect(device.calls.filter((c) => c.endsWith("/members"))).toHaveLength(1);
+
+      // Stale cache (older than MEMBERS_REFRESH_TTL_MS): refreshes /members.
+      const existing = readMembersCache(home, REPO_ID)!;
+      writeMembersCache(home, {
+        ...existing,
+        fetchedAt: new Date(Date.now() - MEMBERS_REFRESH_TTL_MS - 1_000).toISOString(),
+      });
+      await device.run();
+      expect(device.calls.filter((c) => c.endsWith("/members"))).toHaveLength(2);
+
+      // Fresh cache, but another device pushed an operation: refreshes /members immediately.
+      const otherDevice = "bbbbbbbb-0000-4000-8000-000000000099";
+      const otherHome = mkdtempSync(join(tmpdir(), "staple-members-other-"));
+      const otherDb = openDb(":memory:");
+      try {
+        migrateWorkspace(otherDb);
+        writeStoredRepositoryId(otherDb, REPO_ID);
+        bindJournal(otherDb, otherDevice);
+        const otherStore = new WorkspaceStore(otherDb, "test", "TST");
+        device.sync.enroll(otherDevice, "stpl_other");
+        credentialStoreFor(otherHome, "file").write(REPO_ID, "stpl_other");
+        writeConnection(otherHome, {
+          schemaVersion: 1, repositoryId: REPO_ID, endpoint: ENDPOINT, deviceId: otherDevice,
+          label: "other", credentialMechanism: "file", connectedAt: "2026-11-06T00:00:00.000Z",
+          auto: false, backup: false, protocol: 4,
+        });
+        await syncRepository(otherDb, REPO_ID, { home: otherHome, fetchImpl: device.sync.fetch, sleep: async () => undefined });
+        otherStore.createIssue({ title: "from teammate", createdBy: "buddy" });
+        await syncRepository(otherDb, REPO_ID, { home: otherHome, fetchImpl: device.sync.fetch, sleep: async () => undefined });
+      } finally {
+        otherDb.close();
+        rmSync(otherHome, { recursive: true, force: true });
+      }
+      await device.run();
+      expect(device.calls.filter((c) => c.endsWith("/members"))).toHaveLength(3);
     } finally {
       device.store.db.close();
     }
