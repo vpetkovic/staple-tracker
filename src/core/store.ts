@@ -1365,6 +1365,8 @@ export class WorkspaceStore {
   private readonly scopeMemo = new Map<string, unknown>();
   /** This connection's `total_changes()` when `scopeMemo` was last known good. */
   private scopeMemoChanges = -1;
+  /** True once `scopeMemoChanges` has been stamped in the current read scope. */
+  private scopeMemoStamped = false;
 
   /**
    * Run a read-only computation against one view of this workspace's settings and prefix.
@@ -1390,6 +1392,7 @@ export class WorkspaceStore {
         this.scopePrefix = null;
         this.scopeSettingsChecked = false;
         this.scopeMemo.clear();
+        this.scopeMemoStamped = false;
       }
     }
   }
@@ -1408,25 +1411,29 @@ export class WorkspaceStore {
     return this.readScopeDepth > 0;
   }
 
-  private hasValidMemo(key: string): boolean {
-    if (this.readScopeDepth === 0) return false;
+  private refreshScopeMemo(): void {
     const changes = (this.stmt("SELECT total_changes() AS n").get() as { n: number }).n;
-    if (changes !== this.scopeMemoChanges) {
+    if (!this.scopeMemoStamped || changes !== this.scopeMemoChanges) {
       this.scopeMemo.clear();
       this.scopeMemoChanges = changes;
-      return false;
+      this.scopeMemoStamped = true;
     }
-    return this.scopeMemo.has(key);
+  }
+
+  private stampScopeMemo(): void {
+    if (!this.scopeMemoStamped) {
+      this.scopeMemoChanges = (this.stmt("SELECT total_changes() AS n").get() as { n: number }).n;
+      this.scopeMemoStamped = true;
+    }
   }
 
   inScope<T>(key: string, compute: () => T): T {
     if (this.readScopeDepth === 0) return compute();
-    const changes = (this.stmt("SELECT total_changes() AS n").get() as { n: number }).n;
-    if (changes !== this.scopeMemoChanges) {
-      this.scopeMemo.clear();
-      this.scopeMemoChanges = changes;
+    if (this.scopeMemo.has(key)) {
+      this.refreshScopeMemo();
+      if (this.scopeMemo.has(key)) return this.scopeMemo.get(key) as T;
     }
-    if (this.scopeMemo.has(key)) return this.scopeMemo.get(key) as T;
+    this.stampScopeMemo();
     const value = compute();
     this.scopeMemo.set(key, value);
     return value;
@@ -5254,16 +5261,14 @@ export class WorkspaceStore {
    * file: a corrupt `parent_id` cycle must not be the thing that hangs a list.
    */
   /** Whether any active-gated issue has a child. Uses partial `issues_gate_state_idx` + `issues_parent_idx`. */
-  private hasGatedParent(): boolean {
-    return this.inScope("hasGatedParent", () => {
-      const row = this.stmt(
-        `SELECT 1 FROM issues g
-          WHERE g.gate_state IN ('pending', 'changes_requested')
-            AND EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = g.id)
-          LIMIT 1`,
-      ).get();
-      return row !== undefined;
-    });
+  private queryHasGatedParent(): boolean {
+    const row = this.stmt(
+      `SELECT 1 FROM issues g
+        WHERE g.gate_state IN ('pending', 'changes_requested')
+          AND EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = g.id)
+        LIMIT 1`,
+    ).get();
+    return row !== undefined;
   }
 
   /**
@@ -5287,7 +5292,11 @@ export class WorkspaceStore {
        SELECT DISTINCT i.id, i.parent_id, i.identifier, i.kind, i.status,
               i.gate_state, i.gate_owner, i.gate_requested_by,
               i.gate_released, i.gate_recalled_by, i.flow_id,
-              ${voidedSql(this.db, "i")} AS hidden
+              ${voidedSql(this.db, "i")} AS hidden,
+              EXISTS (
+                SELECT 1 FROM issues c
+                 WHERE c.parent_id = i.id AND ${visibleSql(this.db, "c")}
+              ) AS has_children
          FROM anc
          JOIN issues i ON i.id = anc.id`,
     ).all(JSON.stringify(uniqueIds), MAX_TREE_DEPTH) as Array<{
@@ -5303,6 +5312,7 @@ export class WorkspaceStore {
       gate_recalled_by: string | null;
       flow_id: string | null;
       hidden: number;
+      has_children: number;
     }>;
 
     const nodes = new Map(
@@ -5322,6 +5332,7 @@ export class WorkspaceStore {
           released: row.gate_released === 1,
           recalledBy: row.gate_recalled_by ? (JSON.parse(row.gate_recalled_by) as string[]) : null,
           hidden: row.hidden === 1,
+          hasChildren: row.has_children === 1,
         },
       ]),
     );
@@ -5361,43 +5372,42 @@ export class WorkspaceStore {
 
     // Enforce rule 2 of isQueueEligible: a parent that has non-hidden children but no open
     // non-hidden descendant within MAX_TREE_DEPTH is not queued. Leaves skip recursion.
-    const candidateIds = [...candidates.keys()];
-    const parentsWithChildren = new Set(
-      (
-        this.stmt(
-          `SELECT DISTINCT parent_id
-             FROM issues
-            WHERE parent_id IN (SELECT value FROM json_each(?))
-              AND ${visibleSql(this.db)}`,
-        ).all(JSON.stringify(candidateIds)) as Array<{ parent_id: string }>
-      ).map((row) => row.parent_id),
-    );
-
-    let resolvedJson: string | null = null;
+    const parentCandidates: string[] = [];
     for (const [id, gate] of candidates) {
-      if (!parentsWithChildren.has(id)) {
+      if (!nodes.get(id)!.hasChildren) {
         queued.set(id, gate);
-        continue;
+      } else {
+        parentCandidates.push(id);
       }
-      if (resolvedJson === null) resolvedJson = JSON.stringify(this.settings().resolved);
-      const hasOpen = this.stmt(
-        `WITH RECURSIVE sub(id, depth) AS (
-           SELECT id, 1 FROM issues WHERE parent_id = ?
-           UNION
-           SELECT i.id, s.depth + 1
-             FROM issues i
-             JOIN sub s ON i.parent_id = s.id
-            WHERE s.depth < ?
-         )
-         SELECT 1
-           FROM sub
-           JOIN issues i ON i.id = sub.id
-          WHERE ${visibleSql(this.db, "i")}
-            AND i.id != ?
-            AND i.status NOT IN (SELECT value FROM json_each(?))
-          LIMIT 1`,
-      ).get(id, MAX_TREE_DEPTH, id, resolvedJson);
-      if (hasOpen !== undefined) queued.set(id, gate);
+    }
+
+    if (parentCandidates.length > 0) {
+      const resolvedJson = JSON.stringify(this.settings().resolved);
+      const openRoots = new Set(
+        (
+          this.stmt(
+            `WITH RECURSIVE sub(root_id, id, depth) AS (
+               SELECT parent_id, id, 1
+                 FROM issues
+                WHERE parent_id IN (SELECT value FROM json_each(?))
+               UNION
+               SELECT s.root_id, i.id, s.depth + 1
+                 FROM issues i
+                 JOIN sub s ON i.parent_id = s.id
+                WHERE s.depth < ?
+             )
+             SELECT DISTINCT s.root_id
+               FROM sub s
+               JOIN issues i ON i.id = s.id
+              WHERE ${visibleSql(this.db, "i")}
+                AND i.id != s.root_id
+                AND i.status NOT IN (SELECT value FROM json_each(?))`,
+          ).all(JSON.stringify(parentCandidates), MAX_TREE_DEPTH, resolvedJson) as Array<{ root_id: string }>
+        ).map((row) => row.root_id),
+      );
+      for (const id of parentCandidates) {
+        if (openRoots.has(id)) queued.set(id, candidates.get(id)!);
+      }
     }
 
     return queued;
@@ -5406,24 +5416,46 @@ export class WorkspaceStore {
   queuedByFor(issueIds: readonly string[]): Map<string, QueuedBy> {
     const queued = new Map<string, QueuedBy>();
     if (issueIds.length === 0) return queued;
-    return this.readScope(() => {
-      if (this.hasValidMemo("gateWalkIndex")) {
-        const index = this.gateWalkIndex();
+    if (this.readScopeDepth === 0) {
+      if (!this.queryHasGatedParent()) return queued;
+      return this.readScope(() => {
+        if (issueIds.length <= 64) return this.queuedByForSmallBatch(issueIds);
+        const index = this.readGateWalkIndex();
         for (const id of issueIds) {
           const answer = this.queuedByIn(index, id);
           if (answer) queued.set(id, answer);
         }
         return queued;
-      }
-      if (!this.hasGatedParent()) return queued;
-      if (issueIds.length <= 64) return this.queuedByForSmallBatch(issueIds);
-      const index = this.gateWalkIndex();
+      });
+    }
+    // Only validate `total_changes()` when one of the memo keys is already cached;
+    // a cold miss stamps once for the whole scope without redundant round-trips.
+    if (this.scopeMemo.has("gateWalkIndex") || this.scopeMemo.has("hasGatedParent")) {
+      this.refreshScopeMemo();
+    }
+    const existing = this.scopeMemo.get("gateWalkIndex") as GateWalkIndex | undefined;
+    if (existing) {
       for (const id of issueIds) {
-        const answer = this.queuedByIn(index, id);
+        const answer = this.queuedByIn(existing, id);
         if (answer) queued.set(id, answer);
       }
       return queued;
-    });
+    }
+    let active = this.scopeMemo.get("hasGatedParent") as boolean | undefined;
+    if (active === undefined) {
+      this.stampScopeMemo();
+      active = this.queryHasGatedParent();
+      this.scopeMemo.set("hasGatedParent", active);
+    }
+    if (!active) return queued;
+    if (issueIds.length <= 64) return this.queuedByForSmallBatch(issueIds);
+    const index = this.readGateWalkIndex();
+    this.scopeMemo.set("gateWalkIndex", index);
+    for (const id of issueIds) {
+      const answer = this.queuedByIn(index, id);
+      if (answer) queued.set(id, answer);
+    }
+    return queued;
   }
 
   /** The walk itself, against an index the caller already built. */
@@ -5604,10 +5636,8 @@ export class WorkspaceStore {
 
   /** Single-issue `queuedByFor`. Accepts any ref the rest of the store accepts. */
   queuedBy(ref: string): QueuedBy | null {
-    return this.readScope(() => {
-      const row = this.requireRow(ref);
-      return this.queuedByFor([row.id]).get(row.id) ?? null;
-    });
+    const row = this.requireRow(ref);
+    return this.queuedByFor([row.id]).get(row.id) ?? null;
   }
 
   /** Every descendant id of `rootId`, bounded like every other walk here. */
@@ -10570,12 +10600,12 @@ export class WorkspaceStore {
     const planPositions = new Map(
       this.queue().entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition]),
     );
-    // The gate index already holds every issue's parent, read once for this whole view when needed.
-    let gateNodes: Map<string, GateWalkNode> | null = null;
     const NOT_IN_PLAN = Number.MAX_SAFE_INTEGER;
     const planRank = new Map<string, number>();
+    let gateNodes: Map<string, GateWalkNode> | null = null;
     for (const row of effective.rows) {
       if (row.band === "unqueued") continue;
+      // Lazily load the gate index only when at least one row sits in a plan band.
       gateNodes ??= this.gateWalkIndex().nodes;
       let cursor: string | null = row.issueId;
       for (let hops = 0; cursor !== null && hops < MAX_TREE_DEPTH; hops += 1) {
