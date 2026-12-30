@@ -29,6 +29,7 @@ function row(id: string, identifier: string, parentId: string | null, status: st
 
 function idea(patch: Partial<IdeaData>): IdeaData {
   return {
+    underway: false, activeWork: null, moving: false, lastActivityAt: "2026-01-01T00:00:00.000Z",
     id: "x",
     identifier: null,
     number: null,

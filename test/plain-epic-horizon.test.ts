@@ -167,7 +167,7 @@ describe("a plain epic on a horizon, in the store", () => {
     });
   });
 
-  it("holds the horizon's removal back while the epic holds open work, and unschedules it once it may go", () => {
+  it("holds the horizon's removal back while the epic holds open work, and keeps a finished epic on the horizon it finished on", () => {
     const { epic, epicId, task } = freshEpic("Removal epic");
     withStore((store) => {
       const plan = store.plan();
@@ -177,8 +177,11 @@ describe("a plain epic on a horizon, in the store", () => {
       store.updateIssue(task, { status: "done" }, "agent");
       store.updateIssue(epic, { status: "done" }, "agent");
       plan.removeHorizon(horizon.identifier, "VP", person);
+      // A finished epic cannot be scheduled again, so removing the horizon keeps where it shipped; the plan reads it as on none.
       const row = store.db.prepare("SELECT plan_horizon_id FROM issues WHERE id = ?").get(epicId) as { plan_horizon_id: string | null };
-      expect(row.plan_horizon_id).toBeNull();
+      expect(row.plan_horizon_id).toBe(horizon.id);
+      expect(plan.epicHorizon(epic).horizon).toBeNull();
+      expect(plan.plainEpics().find((feature) => feature.id === epicId)?.horizonId).toBeNull();
     });
   });
 });
@@ -294,6 +297,8 @@ describe("HTTP", () => {
       const write = await http("/api/plan/epic-horizon", { ref: epicId, horizon: ids.next });
       expect(write.status, JSON.stringify(write.body)).toBe(200);
       expect(write.body.epic).toMatchObject({ identifier: epic, horizon: { identifier: ref.next } });
+      // The answer's plan keeps its plain epics, so the Roadmap does not drop them until a reload.
+      expect((write.body.plan.features as Array<{ identifier: string; horizonId: string | null }>).find((f) => f.identifier === epic)).toMatchObject({ horizonId: ids.next });
       expect((await http(`/api/issue?ws=${WS}&ref=${epic}`)).body.epicHorizon.horizon).toMatchObject({ identifier: ref.next });
       const rows = (await http(`/api/issues?ws=${WS}`)).body as any[];
       expect(rows.find((r) => r.issue.identifier === task)?.horizon?.identifier).toBe(ref.next);

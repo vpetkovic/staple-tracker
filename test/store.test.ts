@@ -536,6 +536,8 @@ describe("schema migration against a live database", () => {
       legacyDb.exec("DROP INDEX IF EXISTS issues_plan_ticket_number");
       legacyDb.exec("ALTER TABLE issues DROP COLUMN plan_ticket_number");
       undoFlows(legacyDb);
+      // 041's column.
+      legacyDb.exec("ALTER TABLE issues DROP COLUMN plan_archived");
       // 029's column.
       legacyDb.exec("ALTER TABLE relations DROP COLUMN scope");
       legacyDb.exec("DROP TABLE overlap_decisions; ALTER TABLE issues DROP COLUMN paths");

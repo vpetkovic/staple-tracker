@@ -7,9 +7,10 @@
  * under 760px a row is its title, then its state, progress, flags and step on a second line, and
  * groups start folded. Rows are one tab stop with roving focus. Every number is the server's.
  */
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, GripVertical } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { holdChip, holdNames, type IdeaData } from "@/lib/plan-types";
+import { holdChip, holdNames, type IdeaData, type PlainEpicFeatureData } from "@/lib/plan-types";
+import { GO_CHORD_MS } from "@/lib/go-keys";
 import { useIsDesk, useMediaQuery } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
 import { VoidedBadge } from "@/components/voided/VoidedBadge";
@@ -18,7 +19,9 @@ import { STATE_WORDS } from "@/detail/plan-record";
 import { ShippedCheck } from "@/detail/ShippedMark";
 import { Amber, Flag, IdeaNumber, PLAN_WIDTH, SegmentedBar, StateGlyph, planIncomplete, useElementWidth } from "./plan-parts";
 import { dayLabel } from "./plan-model";
-import { outlineEntries, outlineKey, type OutlineEntry } from "./plan-outline";
+import { featureEntries, featureKey, outlineEntries, outlineKey, type FeatureEntry, type FeatureGroup, type OutlineEntry } from "./plan-outline";
+import { dateWords, nextCell, rowChip, rowCue, rowProgress, rowRing, rowStage, titleCue, type NextSignal, type RowContext } from "./feature-row";
+import type { UnifiedRow } from "./roadmap-model";
 import type { TreeRow } from "./plan-tree";
 import { TrackGlyph } from "./TrackGlyph";
 
@@ -38,18 +41,16 @@ const LINE = OUTLINE_LINE;
  * The tree's rows. `menu` draws a row's `⋯` (the lens's move menu; never on a reserved or dimmed
  * row); `drag` lets a delivery row be dragged to another section, on a wide tree under a fine
  * pointer only; `unfold` (a focus or filter is on) folds nothing away.
+ *
+ * `track` (Features, unified workflow) is the switch to the one Features row (`FeatureTree`
+ * below): ideas and plain epics alike, by phase, with shipped work behind a line. Left out, the
+ * tree is exactly the outline Plan, the drawer and Milestones have always drawn.
  */
-export function PlanTree({
-  rows,
-  opener,
-  drag = false,
-  unfold = false,
-  selected = null,
-  menu,
-  onDrag,
-  label = "Ideas",
-  track = false,
-}: {
+export function PlanTree(props: LegacyTreeProps | FeatureTreeProps) {
+  return props.track ? <FeatureTree {...props} /> : <OutlineTree {...props} />;
+}
+
+interface LegacyTreeProps {
   rows: TreeRow[];
   opener: TreeOpener;
   drag?: boolean;
@@ -58,9 +59,19 @@ export function PlanTree({
   menu?: (row: TreeRow, tabIndex: number) => ReactNode;
   onDrag?: (idea: IdeaData | null) => void;
   label?: string;
-  /** Features › Roadmap (unified workflow): each row leads with the track glyph, and the first column is "Feature". */
-  track?: boolean;
-}) {
+  track?: false;
+}
+
+function OutlineTree({
+  rows,
+  opener,
+  drag = false,
+  unfold = false,
+  selected = null,
+  menu,
+  onDrag,
+  label = "Ideas",
+}: LegacyTreeProps) {
   const { ref, width } = useElementWidth<HTMLDivElement>();
   const desk = useIsDesk();
   const fine = useMediaQuery("(pointer: fine)", true);
@@ -115,7 +126,7 @@ export function PlanTree({
     <div ref={ref} className="@container/tree min-w-0">
       <div role="treegrid" aria-label={label} className="min-w-0" data-plan-tree="" onKeyDown={onKeyDown}>
         <div aria-hidden className={cn(GRID, "hidden border-b bg-surface-sunken py-1.5 text-caption text-text-tertiary @min-[760px]/tree:grid")}>
-          <span>{track ? "Feature" : "Idea"}</span>
+          <span>Idea</span>
           <span>Progress</span>
           <span>Next</span>
           <span className="hidden text-right @min-[1040px]/tree:block">Planned</span>
@@ -137,7 +148,6 @@ export function PlanTree({
               selected={selected === row.idea.id}
               drag={drag && delivery && !compact && fine ? onDrag ?? (() => {}) : null}
               menu={menu && delivery ? menu(row, tabIndex) : null}
-              track={track}
               onFocus={focus}
               onToggle={() => toggle(row.idea.id)}
               onActivate={(line) => activate(row.idea.id, line)}
@@ -157,7 +167,6 @@ function OutlineRow({
   selected,
   drag,
   menu,
-  track,
   onFocus,
   onToggle,
   onActivate,
@@ -170,7 +179,6 @@ function OutlineRow({
   selected: boolean;
   drag: ((idea: IdeaData | null) => void) | null;
   menu: ReactNode;
-  track: boolean;
   onFocus: () => void;
   onToggle: () => void;
   onActivate: (line: HTMLElement) => void;
@@ -248,7 +256,7 @@ function OutlineRow({
             {open ? <ChevronDown className="size-3.5" aria-hidden /> : <ChevronRight className="size-3.5" aria-hidden />}
           </button>
         )}
-        {track ? <TrackGlyph state={idea.state} className="@max-[760px]/tree:mt-[7px]" /> : <StateGlyph state={idea.state} percent={idea.percent} className="@max-[760px]/tree:mt-[3px]" />}
+        <StateGlyph state={idea.state} percent={idea.percent} className="@max-[760px]/tree:mt-[3px]" />
         <IdeaNumber idea={idea} className="@max-[760px]/tree:mt-[2px]" />
         <RowTitle idea={idea} opener={opener} strong={depth === 0} shipped={shipped} />
         {idea.voided ? <VoidedBadge voided={idea.voided} className="@max-[760px]/tree:mt-[2px]" /> : null}
@@ -434,4 +442,476 @@ function RowTitle({ idea, opener, strong, shipped }: { idea: IdeaData; opener: T
       {idea.title}
     </a>
   );
+}
+
+// ──────────────────────────────────────── Features: the one row (unified workflow, `track`)
+
+/**
+ * The grid every Features line shares, by the Plan container's width: wide (from 1040px) Feature,
+ * Stage, Progress, Next, Dates and ⋯; medium (740 to 1039px) without Dates; compact (under 740px)
+ * the feature and ⋯, its stage, progress and next on a second line. The column header, the
+ * phase headings and the shipped lines use it too, so every column lines up down the page.
+ */
+export const FEATURE_GRID =
+  "grid grid-cols-[minmax(0,1fr)_32px] items-center gap-x-1.5 pr-2 pl-3 @min-[740px]/plan:grid-cols-[minmax(0,1fr)_118px_104px_148px_28px] @min-[740px]/plan:gap-x-3 @min-[740px]/plan:pr-4 @min-[740px]/plan:pl-[22px] @min-[1040px]/plan:grid-cols-[minmax(0,600px)_120px_116px_minmax(190px,1fr)_96px_28px] @min-[1040px]/plan:gap-x-4";
+
+/** One sticky 28px column header per page; none on a compact page. `jumps` sit after "Feature" (Not scheduled 8 ↓, History · 3 ›). */
+export function FeatureColumns({ first = "Feature", jumps, sticky = true, className }: { first?: string; jumps?: ReactNode; sticky?: boolean; className?: string }) {
+  return (
+    <div
+      className={cn(FEATURE_GRID, "z-[6] hidden h-7 border-b bg-surface-sunken text-caption text-text-tertiary @min-[740px]/plan:grid", sticky && "sticky top-0", className)}
+      data-plan-columns=""
+    >
+      <span className="flex min-w-0 items-center gap-3.5 truncate">
+        <span aria-hidden>{first}</span>
+        {jumps}
+      </span>
+      <span aria-hidden>Stage</span>
+      <span aria-hidden>Progress</span>
+      <span aria-hidden>Next</span>
+      <span aria-hidden className="hidden text-right @min-[1040px]/plan:block">Dates</span>
+      <span />
+    </div>
+  );
+}
+
+/** What the ⋯ of a Features row is handed: its tab stop, and whether it is open (the `m` key opens it). */
+export interface FeatureMenuProps {
+  tabIndex: number;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}
+
+export interface FeatureTreeProps {
+  track: true;
+  /** The section's live rows, by phase; a group with a label draws its heading. */
+  groups: FeatureGroup[];
+  /** The section's shipped rows, behind one line ("6 shipped features") that opens them below it. */
+  shipped?: UnifiedRow[];
+  label: string;
+  /** An idea's row opens by its id, a plain epic's with its record: today's callbacks. */
+  onOpen: (id: string) => void;
+  onOpenFeature: (feature: PlainEpicFeatureData) => void;
+  /** Cmd/Ctrl+Enter: the row's page instead of the drawer. */
+  onOpenPage?: (row: UnifiedRow) => void;
+  context: RowContext & { activeWhenUnplanned?: boolean };
+  selected?: string | null;
+  unfold?: boolean;
+  /** Parents start open (the Roadmap) or folded (Not scheduled); a compact page starts every parent folded. */
+  defaultOpen?: boolean;
+  menu?: (row: UnifiedRow, props: FeatureMenuProps) => ReactNode;
+  /** Rows that may be dragged onto another section, on a wide page under a fine pointer. */
+  drag?: { movable: (row: UnifiedRow) => boolean; onDrag: (row: UnifiedRow | null) => void } | null;
+  /** Not scheduled's checkboxes: `x` or a click picks a row for the bulk move. */
+  pick?: { picked: ReadonlySet<string>; onPick: (row: UnifiedRow) => void } | null;
+  /** The section's shipped line's words: "shipped feature" by default. */
+  shippedNoun?: string;
+  /** The depth top rows start at: 1 under a horizon's line in History. */
+  indent?: number;
+  /** A capped group's "N more" link: open where the rest are. */
+  onMore?: (group: string) => void;
+}
+
+const RING_TITLE: Record<string, string> = { filled: "font-medium" };
+
+function FeatureTree({
+  groups,
+  shipped = [],
+  label,
+  onOpen,
+  onOpenFeature,
+  onOpenPage,
+  context,
+  selected = null,
+  unfold = false,
+  defaultOpen = true,
+  menu,
+  drag = null,
+  pick = null,
+  shippedNoun = "shipped feature",
+  indent = 0,
+  onMore,
+}: FeatureTreeProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const desk = useIsDesk();
+  const fine = useMediaQuery("(pointer: fine)", true);
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const [active, setActive] = useState<string | null>(null);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const lastG = useRef(0);
+  const isOpen = (key: string) => opened[key] ?? (desk && defaultOpen);
+  // Shipped lines start shut: the rows they gather open below them only when asked.
+  const shippedOpen = (key: string) => opened[key] ?? false;
+  const entries = featureEntries(groups, shipped, { isOpen, shippedOpen, unfold, base: indent });
+  const lines = entries.filter((entry) => entry.kind === "row" || entry.kind === "shipped");
+  const current = lines.some((entry) => entry.key === active) ? active : (lines[0]?.key ?? null);
+  const focusLine = (key: string) => ref.current?.querySelector<HTMLElement>(`[data-plan-outline-key="${CSS.escape(key)}"]`)?.focus();
+  const toggle = (key: string, now: boolean) => setOpened((all) => ({ ...all, [key]: !now }));
+  const activate = (row: UnifiedRow, page = false) => {
+    if (page && onOpenPage) onOpenPage(row);
+    else if (row.item.kind === "idea") onOpen(row.item.idea.id);
+    else onOpenFeature(row.item.feature);
+  };
+  const byKey = new Map(entries.map((entry) => [entry.key, entry]));
+  // A compact tree keeps the chevron's slot on every row once any row folds, so siblings line up.
+  const slots = !unfold && entries.some((entry) => entry.kind === "row" && entry.open !== null);
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const line = event.target as HTMLElement;
+    const key = line.dataset.planOutlineKey;
+    if (key === undefined || event.altKey) return;
+    const entry = byKey.get(key);
+    if (!entry || entry.kind === "group" || entry.kind === "more") return;
+    const now = Date.now();
+    // `g` arms the page's go-to chord: the `m` after it is the chord's (G M, Milestones), never the move menu.
+    if (event.key === "g" || event.key === "G") {
+      lastG.current = now;
+      return;
+    }
+    const afterG = now - lastG.current <= GO_CHORD_MS;
+    lastG.current = 0;
+    if (entry.kind === "row" && (event.key === "m" || event.key === "M") && !afterG && !event.metaKey && !event.ctrlKey && menu) {
+      event.preventDefault();
+      setMenuFor(entry.key);
+      return;
+    }
+    if (entry.kind === "row" && (event.key === "x" || event.key === "X") && pick && !event.metaKey && !event.ctrlKey) {
+      event.preventDefault();
+      pick.onPick(entry.row);
+      return;
+    }
+    if (event.key === "Enter" && entry.kind === "row" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      activate(entry.row, true);
+      return;
+    }
+    if (event.metaKey || event.ctrlKey) return;
+    const move = featureKey(entries, key, event.key, !unfold);
+    if (move === null) return;
+    event.preventDefault();
+    if ("focus" in move) {
+      setActive(move.focus);
+      focusLine(move.focus);
+    } else if ("toggle" in move) {
+      const target = byKey.get(move.toggle);
+      if (target && (target.kind === "row" || target.kind === "shipped")) toggle(move.toggle, target.open === true);
+    } else if (entry.kind === "row") activate(entry.row);
+  };
+  return (
+    <div ref={ref} role="treegrid" aria-label={label} className="min-w-0" data-plan-tree="" data-plan-features-tree="" onKeyDown={onKeyDown}>
+      {entries.map((entry) => {
+        if (entry.kind === "group") return <PhaseHeading key={entry.key} entry={entry} />;
+        if (entry.kind === "more") {
+          return (
+            <div key={entry.key} role="row" className="border-b border-border/70">
+              <span role="gridcell" className="flex min-h-8 items-center pr-4 pl-3 @min-[740px]/plan:pl-12">
+                <button type="button" className="focus-ring inline-flex min-h-0 items-center gap-1 rounded-sm text-label font-medium text-text-secondary hover:text-foreground hover:underline" onClick={() => onMore?.(entry.group)} data-plan-group-more={entry.group}>
+                  {entry.text}
+                  <span aria-hidden>→</span>
+                </button>
+              </span>
+            </div>
+          );
+        }
+        const tabIndex = entry.key === current ? 0 : -1;
+        const focus = () => setActive(entry.key);
+        if (entry.kind === "shipped") {
+          return <ShippedFeaturesLine key={entry.key} entry={entry} noun={shippedNoun} tabIndex={tabIndex} folds={!unfold} onFocus={focus} onToggle={() => toggle(entry.key, entry.open)} />;
+        }
+        const movable = drag !== null && !entry.shipped && desk && fine && drag.movable(entry.row);
+        return (
+          <FeatureLine
+            key={entry.key}
+            entry={entry}
+            context={context}
+            tabIndex={tabIndex}
+            folds={!unfold}
+            slot={slots}
+            selected={selected !== null && (selected === entry.row.id || selected === entry.row.ref)}
+            drag={movable ? drag!.onDrag : null}
+            picked={pick ? pick.picked.has(entry.row.key) : null}
+            onPick={pick ? () => pick.onPick(entry.row) : undefined}
+            menu={menu && entry.row.where === null ? menu(entry.row, { tabIndex, open: menuFor === entry.key, onOpenChange: (next) => setMenuFor(next ? entry.key : null) }) : null}
+            onFocus={focus}
+            onToggle={() => toggle(entry.key, entry.open === true)}
+            onActivate={(page) => activate(entry.row, page)}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+/** A phase heading inside a horizon: "In progress 4 ● 2 being worked on now". Never focused; the arrows cross it. */
+function PhaseHeading({ entry }: { entry: Extract<FeatureEntry, { kind: "group" }> }) {
+  return (
+    <div role="row" className="mt-1 flex h-[30px] items-end gap-2 pt-1 pb-1.5 pr-4 pl-3 text-label text-text-tertiary @min-[740px]/plan:pl-12 [&:first-child]:mt-0" data-plan-phase={entry.key.slice("group:".length)}>
+      <span role="gridcell" className="flex items-center gap-2">
+        <span className="font-semibold text-text-secondary">{entry.label}</span>
+        <span className="tabular-nums">{entry.count}</span>
+        {entry.hint ? <span>{entry.hint}</span> : null}
+        {entry.note ? (
+          <span className="ms-1 inline-flex items-center gap-[7px] font-medium text-flag-you" data-plan-phase-live="">
+            <span aria-hidden className="size-[7px] shrink-0 rounded-full bg-[color:var(--status-task-icon-in_progress)] shadow-[0_0_0_3px_color-mix(in_oklab,var(--status-task-icon-in_progress)_20%,transparent)]" />
+            {entry.note}
+          </span>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
+/** Depth guides: one 18px rule per level, so a sub-feature's ring sits under its parent's title. */
+function Guides({ depth }: { depth: number }) {
+  return (
+    <>
+      {Array.from({ length: depth }, (_, index) => (
+        <span key={index} aria-hidden className="relative -my-[3px] hidden w-[18px] shrink-0 self-stretch before:absolute before:-top-px before:-bottom-px before:left-2 before:w-px before:bg-border-strong @min-[740px]/plan:block" />
+      ))}
+    </>
+  );
+}
+
+/** "6 shipped features", "1 shipped part": 36px, it never moves; its rows open below it. */
+function ShippedFeaturesLine({ entry, noun, tabIndex, folds, onFocus, onToggle }: { entry: Extract<FeatureEntry, { kind: "shipped" }>; noun: string; tabIndex: number; folds: boolean; onFocus: () => void; onToggle: () => void }) {
+  const words = entry.part ? `${entry.count} shipped part${entry.count === 1 ? "" : "s"}` : `${entry.count} ${noun}${entry.count === 1 ? "" : "s"}`;
+  const Icon = entry.open ? ChevronDown : ChevronRight;
+  return (
+    <div
+      role="row"
+      aria-level={entry.depth + 1}
+      aria-expanded={entry.open}
+      tabIndex={tabIndex}
+      data-plan-outline-key={entry.key}
+      data-plan-shipped-line={entry.parent ?? "section"}
+      onFocus={onFocus}
+      onClick={folds ? onToggle : undefined}
+      style={{ "--d": entry.depth } as CSSProperties}
+      className={cn(
+        FEATURE_GRID,
+        "relative min-h-9 cursor-pointer border-b border-border/70 text-label font-medium text-text-secondary outline-none hover:bg-surface-sunken hover:text-foreground focus-ring-inset",
+        entry.open && "bg-surface-sunken text-foreground",
+        "pointer-coarse:before:absolute pointer-coarse:before:-inset-y-1 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']",
+      )}
+    >
+      <div role="gridcell" className="col-span-full flex min-w-0 items-center gap-2 pl-[calc(var(--d)*16px)] @min-[740px]/plan:pl-0">
+        <Guides depth={entry.depth} />
+        <Icon aria-hidden className="size-[18px] shrink-0 p-0.5 text-text-tertiary" />
+        <ShippedCheck label="" className="size-3.5 shrink-0 [&_svg]:size-2.5" />
+        <span className="min-w-0 truncate" data-plan-shipped-words="">{words}</span>
+      </div>
+    </div>
+  );
+}
+
+const CUE_TONE: Record<string, string> = { you: "you", late: "late", warn: "notStarted" };
+
+function FeatureLine({
+  entry,
+  context,
+  tabIndex,
+  folds,
+  slot,
+  selected,
+  drag,
+  picked,
+  onPick,
+  menu,
+  onFocus,
+  onToggle,
+  onActivate,
+}: {
+  entry: Extract<FeatureEntry, { kind: "row" }>;
+  context: FeatureTreeProps["context"];
+  tabIndex: number;
+  folds: boolean;
+  /** Some row in this tree folds: keep the chevron's slot on a compact page too. */
+  slot: boolean;
+  selected: boolean;
+  drag: ((row: UnifiedRow | null) => void) | null;
+  picked: boolean | null;
+  onPick?: () => void;
+  menu: ReactNode;
+  onFocus: () => void;
+  onToggle: () => void;
+  onActivate: (page: boolean) => void;
+}) {
+  const { row, depth, open, shipped } = entry;
+  const ring = rowRing(row);
+  const cue = shipped ? null : rowCue(row, context);
+  const chip = rowChip(row);
+  const stage = rowStage(row);
+  const progress = rowProgress(row);
+  const next = nextCell(row, context);
+  const dates = dateWords(row, context);
+  const title = titleCue(row);
+  const plain = row.item.kind === "epic" ? row.item.feature : null;
+  const ideaOf = row.item.kind === "idea" ? row.item.idea : null;
+  const done = row.state === "shipped";
+  const units = plain ? { done: plain.doneLeaves, open: plain.leaves - plain.doneLeaves, planned: 0 } : (row.tree?.units ?? ideaOf!.own);
+  const voided = plain?.voided ?? ideaOf?.voided;
+  return (
+    <div
+      role="row"
+      aria-level={depth + 1}
+      aria-expanded={folds ? (open ?? undefined) : undefined}
+      aria-selected={selected}
+      tabIndex={tabIndex}
+      data-plan-outline-key={entry.key}
+      data-plan-feature-row={row.key}
+      data-plan-feature={plain ? plain.identifier : undefined}
+      data-plan-tree-row={ideaOf ? ideaOf.id : undefined}
+      data-plan-feature-state={row.state}
+      data-plan-feature-shipped={shipped ? "" : undefined}
+      data-plan-tree-where={row.where ?? undefined}
+      draggable={drag ? true : undefined}
+      onDragStart={
+        drag
+          ? (event) => {
+              event.dataTransfer.setData("text/plain", row.key);
+              event.dataTransfer.effectAllowed = "move";
+              drag(row);
+            }
+          : undefined
+      }
+      onDragEnd={drag ? () => drag(null) : undefined}
+      onFocus={onFocus}
+      onClick={(event: MouseEvent<HTMLDivElement>) => {
+        if ((event.target as HTMLElement).closest("a, button, input, [role=menu]")) return;
+        onActivate(event.metaKey || event.ctrlKey);
+      }}
+      style={{ "--d": depth, "--c": slot || (open !== null && folds) ? 1 : 0, "--p": picked === null ? 0 : 1 } as CSSProperties}
+      className={cn(
+        FEATURE_GRID,
+        "group/row relative cursor-pointer border-b border-border/70 py-[3px] outline-none hover:bg-surface-hover focus-ring-inset",
+        depth > 0 ? "min-h-[34px] py-[2px]" : "min-h-10",
+        done && (depth > 0 ? "min-h-[34px]" : "min-h-9"),
+        shipped && "bg-surface-sunken hover:bg-surface-selected",
+        picked && "bg-[color-mix(in_oklab,var(--color-ring)_9%,transparent)]",
+        selected && "bg-surface-selected shadow-[inset_2px_0_0_var(--color-foreground)] hover:bg-surface-selected",
+        row.where !== null && "opacity-55",
+        depth > 0 && "@max-[740px]/plan:shadow-[inset_2px_0_0_var(--color-border)]",
+      )}
+    >
+      {drag ? (
+        <span aria-hidden className="absolute top-1/2 left-[3px] grid h-5 w-3.5 -translate-y-1/2 cursor-grab place-items-center text-text-tertiary opacity-0 group-hover/row:opacity-100 group-focus-visible/row:opacity-100" data-plan-grip="">
+          <GripVertical className="size-[13px]" />
+        </span>
+      ) : null}
+      <div role="gridcell" className="col-start-1 row-start-1 flex min-w-0 items-center gap-2 self-stretch pt-[7px] pl-[calc(var(--d)*16px)] @max-[740px]/plan:items-start @min-[740px]/plan:col-auto @min-[740px]/plan:row-auto @min-[740px]/plan:pt-0 @min-[740px]/plan:pl-0">
+        {picked !== null ? (
+          <input
+            type="checkbox"
+            checked={picked}
+            onChange={() => onPick?.()}
+            tabIndex={-1}
+            aria-label={`Pick ${row.title}`}
+            className="size-[15px] shrink-0 cursor-pointer accent-[var(--color-primary)] @max-[740px]/plan:mt-0.5"
+            data-plan-pick={row.key}
+          />
+        ) : null}
+        <Guides depth={depth} />
+        {open === null || !folds ? (
+          // A compact row with nothing to fold keeps no empty slot: its ring lines up with the phase label.
+          <span aria-hidden className={cn("size-[18px] shrink-0", !slot && "@max-[740px]/plan:hidden")} />
+        ) : (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={open ? "Hide the parts under it" : "Show the parts under it"}
+            aria-expanded={open}
+            data-plan-tree-disclosure={row.key}
+            onClick={onToggle}
+            className="relative inline-flex size-[18px] min-h-0 shrink-0 items-center justify-center rounded text-text-tertiary hover:bg-surface-active hover:text-foreground pointer-coarse:before:absolute pointer-coarse:before:-inset-[9px] pointer-coarse:before:content-['']"
+          >
+            {open ? <ChevronDown className="size-3.5" aria-hidden /> : <ChevronRight className="size-3.5" aria-hidden />}
+          </button>
+        )}
+        <StateGlyph state={row.state === "dropped" ? "dropped" : row.state} percent={ring.percent} tone={ring.tone ?? "quiet"} className="size-4 @max-[740px]/plan:mt-px" />
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 @min-[740px]/plan:flex-nowrap">
+          <button
+            type="button"
+            tabIndex={-1}
+            title={row.title}
+            onClick={(event) => onActivate(event.metaKey || event.ctrlKey)}
+            className={cn(
+              "min-h-0 min-w-0 text-left text-body leading-[18px] [overflow-wrap:anywhere] line-clamp-3 hover:underline @min-[740px]/plan:line-clamp-2",
+              RING_TITLE[ring.kind],
+              title.quiet ? "text-text-secondary" : "text-foreground",
+            )}
+            data-plan-row-title=""
+          >
+            {row.title}
+          </button>
+          {row.ref ? <span className="hidden shrink-0 font-mono text-caption whitespace-nowrap text-text-tertiary tabular-nums @min-[900px]/plan:inline" data-plan-row-number="">{row.ref}</span> : null}
+          {voided ? <VoidedBadge voided={voided} /> : null}
+          {cue ? (
+            <Flag tone={CUE_TONE[cue.tone] as "you" | "late" | "notStarted"} data-plan-row-cue={cue.text}>
+              {cue.text}
+            </Flag>
+          ) : null}
+          {chip ? (
+            <span className="inline-flex h-[18px] max-w-[150px] min-w-0 shrink items-center gap-1 rounded-[5px] border border-border-strong px-1.5 text-caption whitespace-nowrap text-text-secondary" title={chip.text} data-plan-row-chip={chip.kind}>
+              {chip.kind === "horizon" ? <span aria-hidden>◇</span> : null}
+              <span className="truncate">{chip.text}</span>
+            </span>
+          ) : null}
+        </span>
+      </div>
+      {/* Compact: the second line. From 740px its cells are the row's own columns. */}
+      <div className="col-span-full row-start-2 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 pb-2 pl-[calc(var(--d)*16px+var(--c)*26px+var(--p)*23px+24px)] text-label text-text-secondary @min-[740px]/plan:contents">
+        <div role="gridcell" className={cn("flex min-w-0 items-center gap-2 whitespace-nowrap", done && "text-text-tertiary @max-[740px]/plan:hidden")} title={stage.label} aria-label={stage.label} data-plan-row-stage={row.state}>
+          <TrackGlyph state={row.state} plain={stage.plain} className="hidden @min-[740px]/plan:inline-flex" />
+          <span aria-hidden>{stage.word}</span>
+        </div>
+        <div role="gridcell" className={cn("flex min-w-0 items-center gap-2 whitespace-nowrap", done && "text-text-tertiary", progress.warn && "text-flag-todo")} data-plan-row-progress="">
+          {progress.percent !== null ? (
+            <SegmentedBar meter units={units} percent={progress.percent} complete={false} className="w-full @max-[740px]/plan:w-[96px] [&>span]:min-w-8 [&>span]:text-right" />
+          ) : (
+            <span className="truncate">{progress.text}</span>
+          )}
+        </div>
+        <div role="gridcell" className={cn("flex min-w-0 items-center gap-1.5", done && "text-text-tertiary @max-[740px]/plan:order-first")} title={next.summary || undefined} data-plan-row-next={next.lead?.kind ?? ""}>
+          {next.lead ? <NextWords signal={next.lead} /> : null}
+          {next.rest.length > 0 ? (
+            <span className="shrink-0 rounded border px-1 text-caption leading-4 text-text-tertiary" aria-hidden data-plan-row-more={next.rest.length}>
+              +{next.rest.length}
+            </span>
+          ) : null}
+          {next.rest.length > 0 ? <span className="sr-only">. Also: {next.rest.map((signal) => signal.text).join(", ")}</span> : null}
+          {/* Dates have no column under 1040px: a shipped row prints its day here instead, and a compact one says Shipped once, first. */}
+          {done && dates ? (
+            <>
+              <span className="tabular-nums @min-[740px]/plan:hidden">{`Shipped ${dates} ·`}</span>
+              <span className="hidden tabular-nums @min-[740px]/plan:inline @min-[1040px]/plan:hidden">{dates}</span>
+            </>
+          ) : done ? (
+            <span className="@min-[740px]/plan:hidden">Shipped ·</span>
+          ) : null}
+        </div>
+      </div>
+      <div role="gridcell" className="hidden truncate text-right text-label whitespace-nowrap text-text-tertiary tabular-nums @min-[1040px]/plan:block" data-plan-row-dates="">
+        {dates}
+      </div>
+      <div
+        role="gridcell"
+        className="col-start-2 row-start-1 flex justify-end self-start pt-1 @min-[740px]/plan:col-auto @min-[740px]/plan:row-auto @min-[740px]/plan:self-center @min-[740px]/plan:pt-0 [&_button]:m-0 [&_button]:size-7 [@media(hover:hover)]:[&_button:not([aria-expanded=true])]:opacity-0 [@media(hover:hover)]:group-hover/row:[&_button]:opacity-100 [@media(hover:hover)]:group-focus-visible/row:[&_button]:opacity-100 [@media(hover:hover)]:focus-within:[&_button]:opacity-100"
+      >
+        {menu}
+      </div>
+    </div>
+  );
+}
+
+/** The Next cell's lead: who is on it (with the live dot), what the person owes, what is late, or the rest in quiet words. */
+function NextWords({ signal }: { signal: NextSignal }) {
+  if (signal.tone === "live") {
+    return (
+      <span className="flex min-w-0 items-center gap-2 font-medium text-foreground" data-plan-row-live="">
+        <span aria-hidden className="mx-[3px] size-[7px] shrink-0 rounded-full bg-[color:var(--status-task-icon-in_progress)] shadow-[0_0_0_3px_color-mix(in_oklab,var(--status-task-icon-in_progress)_20%,transparent)]" />
+        <span className="truncate">{signal.text}</span>
+      </span>
+    );
+  }
+  const tone = signal.tone === "you" ? "font-medium text-flag-you" : signal.tone === "late" ? "font-medium text-flag-late" : signal.tone === "warn" ? "text-flag-todo" : null;
+  return <span className={cn("min-w-0 truncate", tone)}>{signal.text}</span>;
 }
