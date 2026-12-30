@@ -37,15 +37,24 @@ export function useRovingFocus(keys: readonly string[]): RovingFocus {
   const moveFocus = useRef(false);
 
   const activeKey = focusKey && keys.includes(focusKey) ? focusKey : (keys[0] ?? null);
+  const activeKeyRef = useRef(activeKey);
+  activeKeyRef.current = activeKey;
 
   useEffect(() => {
     if (!moveFocus.current || !activeKey) return;
+    const target = elements.current.get(activeKey);
+    if (!target) return;
     moveFocus.current = false;
-    elements.current.get(activeKey)?.focus();
+    target.focus();
   }, [activeKey]);
 
   const go = useCallback((key: string) => {
     moveFocus.current = true;
+    setFocusKey(key);
+  }, []);
+
+  const set = useCallback((key: string) => {
+    moveFocus.current = false;
     setFocusKey(key);
   }, []);
 
@@ -59,15 +68,22 @@ export function useRovingFocus(keys: readonly string[]): RovingFocus {
     let ref = refs.current.get(key);
     if (!ref) {
       ref = (element: HTMLElement | null) => {
-        if (element) elements.current.set(key, element);
-        else elements.current.delete(key);
+        if (element) {
+          elements.current.set(key, element);
+          if (moveFocus.current && activeKeyRef.current === key) {
+            moveFocus.current = false;
+            element.focus();
+          }
+        } else {
+          elements.current.delete(key);
+        }
       };
       refs.current.set(key, ref);
     }
     return ref;
   }, []);
 
-  return useMemo(() => ({ activeKey, go, set: setFocusKey, register }), [activeKey, go, register]);
+  return useMemo(() => ({ activeKey, go, set, register }), [activeKey, go, set, register]);
 }
 
 /**

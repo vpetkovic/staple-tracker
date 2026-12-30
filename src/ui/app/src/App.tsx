@@ -57,7 +57,8 @@ import {
   hasToken,
   searchIssues,
 } from "@/lib/api";
-import { buildRunsState, RunsContext } from "@/lib/runs";
+import { buildRunsState, EMPTY_RUNS_MARKS, reconcileRunsMarks, RunsContext, RunsMarksContext, type RunsMarks } from "@/lib/runs";
+import { reconcileIssueRows } from "@/lib/reconcile-issues";
 import { AttentionContext, forViewer } from "@/lib/attention";
 import { personActor, subscribePersonName } from "@/detail/parts/person";
 import { triageInbox } from "@/lib/inbox-triage";
@@ -150,7 +151,7 @@ import {
 } from "@/lib/view-prefs";
 import { RefreshContext, useDataVersion, useResource } from "@/lib/useStaple";
 import { useDeferredWrite } from "@/lib/deferred-write";
-import { lazyNamed, preloadLazySurfaces, whenIdle } from "@/lib/lazy";
+import { lazyNamed, registerViewPreloaders } from "@/lib/lazy";
 import { TreeView } from "@/views/TreeView";
 import { LoadingState, ProblemState } from "@/components/plain/States";
 
@@ -204,6 +205,7 @@ const VIEW_CHUNKS: Partial<Record<ViewName, () => Promise<unknown>>> = {
   budget: BudgetViewChunk.preload,
   workspaces: WorkspacesViewChunk.preload,
 };
+registerViewPreloaders(VIEW_CHUNKS);
 
 const VIEW_COMPONENTS: Record<ViewName, ViewComponent> = {
   tree: TreeView,
@@ -410,6 +412,9 @@ export function App() {
     },
     [version],
     onAuthError,
+    undefined,
+    false,
+    { stable: true },
   );
   const navigation = useNavigation().value;
   // The one workspace whose plan the page shows: the chosen one, or the only one there is; "" on several.
@@ -460,7 +465,9 @@ export function App() {
    * "hide done by default, show it on opt-in" a client-side decision rather than a refetch.
    */
   const loadIssues = useCallback((signal?: AbortSignal) => getIssues({ ws }, signal), [ws]);
-  const issues = useResource(loadIssues, [ws, version], onAuthError, ws, !startupResolved);
+  const issues = useResource(loadIssues, [ws, version], onAuthError, ws, !startupResolved, {
+    reconcile: reconcileIssueRows,
+  });
 
   /**
    * The toolbar text, asked of the store too (`/api/search`, the match `staple ls -q`
@@ -561,6 +568,9 @@ export function App() {
     loadMilestoneList,
     [ws, showDone, booted, allWorkspaces, workspaceSlugs, version],
     onAuthError,
+    undefined,
+    false,
+    { stable: true },
   );
 
   const selectedMilestones = (filters.dims.milestone ?? []).join(",");
@@ -621,7 +631,7 @@ export function App() {
    * create dialog and the detail row each narrow the list with `projectsForWorkspace`.
    */
   const loadProjects = useCallback(() => getProjects({}), []);
-  const projects = useResource<ProjectRow[]>(loadProjects, [version], onAuthError);
+  const projects = useResource<ProjectRow[]>(loadProjects, [version], onAuthError, undefined, false, { stable: true });
   const projectFacts = useMemo<ProjectFacts[]>(
     () =>
       projectsForWorkspace(projects.data ?? [], ws).map((row) => ({
@@ -650,6 +660,12 @@ export function App() {
     () => buildRunsState(runEntries ?? [], bump, runsNow, { loading: runsLoading, error: runsError }, runGroups ?? []),
     [runEntries, bump, runsNow, runsLoading, runsError, runGroups],
   );
+  const runsMarksRef = useRef<RunsMarks>(EMPTY_RUNS_MARKS);
+  const runsMarks = useMemo(() => {
+    const next = reconcileRunsMarks(runsMarksRef.current, runsState);
+    runsMarksRef.current = next;
+    return next;
+  }, [runsState]);
 
   /**
    * THE INBOX'S ROWS — one read of every workspace's (`/api/attention` without `ws`), held here
@@ -657,7 +673,7 @@ export function App() {
    * also moves this browser's "seen" baseline (lib/inbox-seen.ts).
    */
   const loadAttention = useCallback((signal?: AbortSignal) => getAttention({}, signal), []);
-  const attentionRead = useResource(loadAttention, [version], onAuthError);
+  const attentionRead = useResource(loadAttention, [version], onAuthError, undefined, false, { stable: true });
   const machineName = settings.settings.global.values["machine.humanName"]?.value;
   const viewer = useSyncExternalStore(subscribePersonName, personActor, personActor)
     || (typeof machineName === "string" ? machineName : undefined);
@@ -1332,9 +1348,6 @@ export function App() {
    * they read (`useSession` or `useSessionNav`).
    */
   const viewName = session?.view;
-  // Once the page is up and idle, fetch the views and dialogs it did not load (lib/lazy.ts).
-  const pageUp = session !== null;
-  useEffect(() => (pageUp ? whenIdle(preloadLazySurfaces) : undefined), [pageUp]);
   const overlays = useMemo(
     () => (
       <>
@@ -1423,6 +1436,7 @@ export function App() {
     <SessionContext value={session}>
       <SessionNavContext value={sessionNav}>
       <RunsContext value={runsState}>
+      <RunsMarksContext value={runsMarks}>
       <AttentionContext value={attention}>
       <FlowsWaitingContext value={flowsWaiting}>
       <QueueStatusContext value={queueNow}>
@@ -1435,6 +1449,7 @@ export function App() {
       </QueueStatusContext>
       </FlowsWaitingContext>
       </AttentionContext>
+      </RunsMarksContext>
       </RunsContext>
       </SessionNavContext>
     </SessionContext>

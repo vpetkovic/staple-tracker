@@ -11,14 +11,25 @@
  * took and has not recorded yet, keyed by workspace and issue id. A run that ended holds
  * nothing (core settles its open ticket), so its rows wear no badge.
  */
-import { createContext, useCallback, useContext } from "react";
+import { createContext, use, useCallback, useContext } from "react";
 import { AuthError, getRun } from "./api";
 import { isLiveRun } from "./run-text";
 import { useSession } from "./session";
 import type { MilestoneRunGroup, RunEntry } from "./types";
-import { useResource } from "./useStaple";
+import { deepEqual, useResource } from "./useStaple";
 
 type RunGroup = [RunEntry, ...RunEntry[]];
+
+/** The narrow run slice that task rows need: live ticket claims and scope workers, without `now`/`loading`/`error`. */
+export interface RunsMarks {
+  claimed: ReadonlyMap<string, RunEntry>;
+  scopes: ReadonlyMap<string, Readonly<RunGroup>>;
+}
+
+export const EMPTY_CLAIMED: ReadonlyMap<string, RunEntry> = new Map();
+export const EMPTY_SCOPES: ReadonlyMap<string, Readonly<RunGroup>> = new Map();
+export const EMPTY_RUNS_MARKS: RunsMarks = { claimed: EMPTY_CLAIMED, scopes: EMPTY_SCOPES };
+export const EMPTY_AUTOPILOT_TREE: ReadonlyMap<string, { entry: RunEntry; refs: string[] }> = new Map();
 
 /** How a row is on autopilot: its own ticket, the scope a run works, or a folded parent of a ticket. */
 export type AutopilotMark =
@@ -83,13 +94,19 @@ export function buildRunsState(
   groups: readonly MilestoneRunGroup[] = [],
 ): RunsState {
   const live = entries.filter((entry) => isLiveRun(entry.run));
-  const claimed = new Map<string, RunEntry>();
-  for (const entry of live) {
-    for (const ticket of entry.run.tickets) {
-      if (ticket.outcome === null) claimed.set(claimKey(entry.workspace, ticket.issueId), entry);
+  let claimed: ReadonlyMap<string, RunEntry> = EMPTY_CLAIMED;
+  let scopes: ReadonlyMap<string, Readonly<RunGroup>> = EMPTY_SCOPES;
+  if (live.length > 0) {
+    const claimedMap = new Map<string, RunEntry>();
+    for (const entry of live) {
+      for (const ticket of entry.run.tickets) {
+        if (ticket.outcome === null) claimedMap.set(claimKey(entry.workspace, ticket.issueId), entry);
+      }
     }
+    if (claimedMap.size > 0) claimed = claimedMap;
+    const grouped = groupRuns(live);
+    if (grouped.scopes.size > 0) scopes = grouped.scopes;
   }
-  const { scopes } = groupRuns(live);
   return { entries, live, claimed, scopes, groups, groupedRunIds: groupedRunIds(groups), refresh, now, loading: read.loading, error: read.error };
 }
 
@@ -128,8 +145,8 @@ export function autopilotAncestors(
   rows: readonly { workspace: string; issue: { id: string; parentId: string | null } }[],
   claimed: ReadonlyMap<string, RunEntry>,
 ): ReadonlyMap<string, { entry: RunEntry; refs: string[] }> {
+  if (claimed.size === 0) return EMPTY_AUTOPILOT_TREE;
   const out = new Map<string, { entry: RunEntry; refs: string[] }>();
-  if (claimed.size === 0) return out;
   const parentOf = new Map<string, string | null>();
   for (const row of rows) parentOf.set(claimKey(row.workspace, row.issue.id), row.issue.parentId);
   for (const [key, entry] of claimed) {
@@ -154,7 +171,39 @@ export function autopilotAncestors(
 }
 
 /** The list's fold map, provided by the task list (TreeView) over the rows it nests; empty elsewhere. */
-export const AutopilotTreeContext = createContext<ReadonlyMap<string, { entry: RunEntry; refs: string[] }>>(new Map());
+export const AutopilotTreeContext = createContext<ReadonlyMap<string, { entry: RunEntry; refs: string[] }>>(EMPTY_AUTOPILOT_TREE);
+
+/**
+ * Dedicated context for row-level autopilot badges (`claimed` + `scopes` only).
+ * Kept separate from `RunsContext` so a poll that refreshes `/api/runs` `now` without changing
+ * live claims never wakes up memoized task rows. Null when not explicitly provided (e.g. unit
+ * tests wrapping only `RunsContext`), in which case `useRunMarks()` falls back to `RunsContext`.
+ */
+export const RunsMarksContext = createContext<RunsMarks | null>(null);
+
+function sameMapValues<V>(left: ReadonlyMap<string, V>, right: ReadonlyMap<string, V>): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const [key, val] of left) {
+    if (!right.has(key) || !deepEqual(val, right.get(key))) return false;
+  }
+  return true;
+}
+
+/** Preserve `prev` identity across polls when `claimed` and `scopes` are unchanged. */
+export function reconcileRunsMarks(prev: RunsMarks, next: RunsMarks): RunsMarks {
+  if (next.claimed.size === 0 && next.scopes.size === 0) return EMPTY_RUNS_MARKS;
+  if (sameMapValues(prev.claimed, next.claimed) && sameMapValues(prev.scopes, next.scopes)) {
+    return prev;
+  }
+  return { claimed: next.claimed, scopes: next.scopes };
+}
+
+/** Read only `claimed` and `scopes`, avoiding re-renders from `RunsContext` `now`/`loading`/`error` ticks. */
+export function useRunMarks(): RunsMarks {
+  const marks = useContext(RunsMarksContext);
+  return marks ?? use(RunsContext);
+}
 
 /**
  * Is this row on autopilot, and how: its own open ticket first; then the scope a live run
@@ -163,12 +212,12 @@ export const AutopilotTreeContext = createContext<ReadonlyMap<string, { entry: R
  * child row under it carries the badge.
  */
 export function useAutopilotMark(workspace: string, issueId: string, folded = false): AutopilotMark | null {
-  const runs = useContext(RunsContext);
+  const marks = useRunMarks();
   const tree = useContext(AutopilotTreeContext);
   const key = claimKey(workspace, issueId);
-  const own = runs.claimed.get(key);
+  const own = marks.claimed.get(key);
   if (own) return { kind: "ticket", entry: own };
-  const scope = runs.scopes.get(key);
+  const scope = marks.scopes.get(key);
   if (scope) return { kind: "scope", entry: scope[0], workers: scope };
   const inside = folded ? tree.get(key) : undefined;
   return inside ? { kind: "inside", entry: inside.entry, refs: inside.refs } : null;
@@ -184,7 +233,7 @@ export function useRuns(): RunsState {
 
 /** The live run working this issue, or null. */
 export function useRunClaim(workspace: string, issueId: string): RunEntry | null {
-  return useRuns().claimed.get(claimKey(workspace, issueId)) ?? null;
+  return useRunMarks().claimed.get(claimKey(workspace, issueId)) ?? null;
 }
 
 /**
