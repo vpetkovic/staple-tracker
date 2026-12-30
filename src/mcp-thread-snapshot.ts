@@ -5,6 +5,7 @@
  * was shown. Both act on this machine's selections (hub.db), scoped to the workspace, the local
  * user and this host; nothing here writes the workspace or reaches a provider.
  */
+import type { DatabaseSync } from "node:sqlite";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { stapleHome } from "./config/home.js";
@@ -18,7 +19,7 @@ import {
   threadScope,
   type ThreadCollection,
 } from "./core/thread-selections.js";
-import { StapleError } from "./core/types.js";
+import { StapleError, nowIso } from "./core/types.js";
 import { assertThreadInput, threadInputSchema, type ThreadInput } from "./mcp-threads.js";
 import { destinationLinks, destinationLines, preferredLink, type OpenDestinationLinks } from "./core/ui-destinations.js";
 import { asUiDestinations, uiDestinations } from "./mcp-ticket-card.js";
@@ -142,29 +143,43 @@ export function threadCardText(card: ThreadCard): string {
 }
 
 /** Read the snapshot a thread or refs input names: the read thread_snapshot and show_thread share. */
-function readSnapshot(store: WorkspaceStore, input: { thread?: ThreadInput; refs?: string[]; after?: number; limit?: number }): ThreadSnapshot {
-  const { thread, refs, after, limit } = input;
-  if ((thread === undefined) === (refs === undefined)) throw new StapleError("validation", "Pass exactly one of thread or refs.");
-  if (refs !== undefined) {
-    const { items, missing } = resolveReferences(store, refs);
-    return threadSnapshot(store, { kind: "list", items, unresolved: missing }, { after, limit });
-  }
-  const selections = ThreadSelections.openAt(stapleHome(), threadScope(store.slug));
-  try {
-    const collection = selectionFor(selections, thread!);
-    return collection
-      ? threadSnapshot(store, { kind: "selection", selections, key: collection.key, bound: collection.bound }, { after, limit })
-      : threadSnapshot(store, { kind: "list", items: [] }, { after, limit, unbound: true });
-  } finally {
-    selections.close();
-  }
+function readSnapshot(
+  store: WorkspaceStore,
+  input: { thread?: ThreadInput; refs?: string[]; after?: number; limit?: number },
+  hubDb?: DatabaseSync,
+): ThreadSnapshot {
+  return store.readScope(() => {
+    const { thread, refs, after, limit } = input;
+    if ((thread === undefined) === (refs === undefined)) throw new StapleError("validation", "Pass exactly one of thread or refs.");
+    if (refs !== undefined) {
+      const { items, missing } = resolveReferences(store, refs);
+      return threadSnapshot(store, { kind: "list", items, unresolved: missing }, { after, limit });
+    }
+    const selections = hubDb
+      ? new ThreadSelections(hubDb, threadScope(store.slug), nowIso, false)
+      : ThreadSelections.openAt(stapleHome(), threadScope(store.slug));
+    try {
+      const collection = selectionFor(selections, thread!);
+      return collection
+        ? threadSnapshot(store, { kind: "selection", selections, key: collection.key, bound: collection.bound }, { after, limit })
+        : threadSnapshot(store, { kind: "list", items: [] }, { after, limit, unbound: true });
+    } finally {
+      selections.close();
+    }
+  });
 }
 
 export function registerThreadSnapshotTools(
   server: McpServer,
-  helpers: { storeFor: (ws?: string) => WorkspaceStore; wsSchema: z.ZodTypeAny; fail: Fail; destinationsShape: z.ZodTypeAny },
+  helpers: {
+    storeFor: (ws?: string) => WorkspaceStore;
+    sharedHubDb?: () => DatabaseSync | undefined;
+    wsSchema: z.ZodTypeAny;
+    fail: Fail;
+    destinationsShape: z.ZodTypeAny;
+  },
 ): void {
-  const { storeFor, wsSchema, fail, destinationsShape } = helpers;
+  const { storeFor, sharedHubDb, wsSchema, fail, destinationsShape } = helpers;
 
   server.registerTool(
     "thread_snapshot",
@@ -189,7 +204,7 @@ export function registerThreadSnapshotTools(
     },
     ({ thread, refs, after, limit, ws }: { thread?: ThreadInput; refs?: string[]; after?: number; limit?: number; ws?: string }) => {
       try {
-        const snapshot = readSnapshot(storeFor(ws), { thread, refs, after, limit });
+        const snapshot = readSnapshot(storeFor(ws), { thread, refs, after, limit }, sharedHubDb?.());
         return { content: [{ type: "text" as const, text: threadSnapshotText(snapshot) }], structuredContent: { snapshot } };
       } catch (error) {
         return fail(error);
@@ -232,7 +247,9 @@ export function registerThreadSnapshotTools(
     ({ thread, refs, after, limit, ws }: { thread?: ThreadInput; refs?: string[]; after?: number; limit?: number; ws?: string }) => {
       try {
         const store = storeFor(ws);
-        const card = threadCard(readSnapshot(store, { thread, refs, after, limit }), uiDestinations(), { queueReady: readyCount(store), person: personName() });
+        const card = store.readScope(() =>
+          threadCard(readSnapshot(store, { thread, refs, after, limit }, sharedHubDb?.()), uiDestinations(), { queueReady: readyCount(store), person: personName() }),
+        );
         return { content: [{ type: "text" as const, text: threadCardText(card) }], structuredContent: { thread: card } };
       } catch (error) {
         return fail(error);
@@ -269,7 +286,10 @@ export function registerThreadSnapshotTools(
     ({ thread, items, ws }: { thread: ThreadInput; items: Array<{ kind: "issue" | "pull_request"; id: string; position: string }>; ws?: string }) => {
       try {
         const store = storeFor(ws);
-        const selections = ThreadSelections.openAt(stapleHome(), threadScope(store.slug));
+        const hubDb = sharedHubDb?.();
+        const selections = hubDb
+          ? new ThreadSelections(hubDb, threadScope(store.slug), nowIso, false)
+          : ThreadSelections.openAt(stapleHome(), threadScope(store.slug));
         try {
           const collection = selectionFor(selections, thread);
           if (!collection) throw new StapleError("not_found", "Nothing is followed in this conversation yet.");

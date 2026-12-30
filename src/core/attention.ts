@@ -1152,21 +1152,21 @@ export type AttentionSource = { slug: string; store: WorkspaceStore } | { slug: 
  * Every available workspace this machine's hub knows, each opened only when it is read, so a
  * workspace whose database cannot be opened lands in `failed` instead of failing the list.
  */
-export function hubAttentionSources(open: (slug: string) => WorkspaceStore): AttentionSource[] {
-  const hub = Hub.open();
+export function hubAttentionSources(open: (slug: string) => WorkspaceStore, borrowedHub?: Hub): AttentionSource[] {
+  const hub = borrowedHub ?? Hub.open();
   try {
     return hub.list().filter((entry) => entry.available).map((entry) => ({ slug: entry.slug, open: () => open(entry.slug) }));
   } finally {
-    hub.close();
+    if (!borrowedHub) hub.close();
   }
 }
 
 /** A narrowed query still needs applicable links in peers, never the foreign tickets. */
-export function scopedAttention(store: WorkspaceStore, open: (slug: string) => WorkspaceStore): AttentionList {
+export function scopedAttention(store: WorkspaceStore, open: (slug: string) => WorkspaceStore, borrowedHub?: Hub): AttentionList {
   const scoped = [{ store, slug: store.slug }];
   const records = new InboxRecords(store);
   if (!storedMapping(store).some(t => records.config(targetKey(t))?.route === "everywhere")) return attentionList(scoped);
-  const peers = hubAttentionSources(open).flatMap(source => {
+  const peers = hubAttentionSources(open, borrowedHub).flatMap(source => {
     if (source.slug === store.slug) return [];
     try { return [{ slug: source.slug, store: "store" in source ? source.store : source.open() }]; }
     catch { return []; }

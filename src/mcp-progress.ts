@@ -98,12 +98,13 @@ const words = (value: string): string => value.replace(/_/g, " ");
 
 /** Everything the progress view shows, for one ticket. */
 export function ticketProgress(store: WorkspaceStore, ref: string, ui: UiDestinations | string | null = uiDestinations(), now: string = nowIso()): TicketProgress {
+  return store.readScope(() => {
   const issue = store.getIssue(ref);
   const destinations = ticketDestinations(ui, store.slug, issue.identifier, opensInPlan(issue));
   const status = store.getStatuses().find((candidate) => candidate.id === issue.status);
   const summary = store.attemptSummary(issue.id);
   const shown = summary.current ?? summary.last;
-  const { timing } = store.detailTiming(issue.id);
+  const timing = store.timing(issue.id);
 
   const entries: TimelineEntry[] = [];
   let lastActivityAt: string | null = null;
@@ -207,6 +208,7 @@ export function ticketProgress(store: WorkspaceStore, ref: string, ui: UiDestina
     url: preferredLink(destinations),
     destinations,
   };
+  });
 }
 
 /** `2026-11-04 12:14 UTC`: an instant a reader of plain text can place without a locale. */

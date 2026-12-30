@@ -46,18 +46,68 @@ export function sameCheckout(a: string | null, b: string | null): boolean {
   return names.size > 0 && [...remotes(b)].some(name => names.has(name));
 }
 
+const FULL_COMMIT_HEX = /^[0-9a-f]{40,64}$/i;
+const EMPTY_PATHS = new Set<string>();
+
+function lruGet<V>(cache: Map<string, V>, key: string): V | undefined {
+  const value = cache.get(key);
+  if (value === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
+
+function lruSet<V>(cache: Map<string, V>, key: string, value: V, maxSize: number): void {
+  if (cache.has(key)) cache.delete(key);
+  else if (cache.size >= maxSize) cache.delete(cache.keys().next().value!);
+  cache.set(key, value);
+}
+
+function gitDirKey(dir: string): string {
+  const info = statSync(dir, { throwIfNoEntry: false, bigint: true });
+  return info ? `${dir}:${info.dev}:${info.ino}` : dir;
+}
+
 const diffs = new Map<string, Set<string>>();
-function changedFiles(dir: string, base: string, head: string, compareTrees = false) {
-  const key = JSON.stringify([dir, base, head, compareTrees]);
-  const cached = diffs.get(key);
+const verifiedCommits = new Map<string, string>();
+const ancestorCache = new Map<string, boolean>();
+
+function changedFiles(dir: string, dirKey: string, base: string, head: string, compareTrees = false) {
+  if (base === head) return EMPTY_PATHS;
+  const key = JSON.stringify([dirKey, base, head, compareTrees]);
+  const cached = lruGet(diffs, key);
   if (cached) return cached;
   const range = compareTrees ? ["--no-renames", base, head] : [base + "..." + head];
   const output = git(dir, ["diff", "--name-only", "-z", "--no-ext-diff", ...range, "--"]);
   if (output === null) return null;
   const paths = new Set(output.split("\0").filter(Boolean));
-  if (diffs.size >= 256) diffs.delete(diffs.keys().next().value!);
-  diffs.set(key, paths);
+  lruSet(diffs, key, paths, 512);
   return paths;
+}
+
+function verifyCommit(dir: string, dirKey: string, ref: string, knownShas: ReadonlySet<string>): string | null {
+  const key = `${dirKey}:${ref}`;
+  const cached = lruGet(verifiedCommits, key);
+  if (cached !== undefined) return cached;
+  if (FULL_COMMIT_HEX.test(ref) && knownShas.has(ref.toLowerCase())) {
+    const sha = ref.toLowerCase();
+    lruSet(verifiedCommits, key, sha, 2048);
+    return sha;
+  }
+  const verified = git(dir, ["rev-parse", "--verify", ref + "^{commit}"])?.trim();
+  if (!verified) return null;
+  lruSet(verifiedCommits, key, verified, 2048);
+  return verified;
+}
+
+function isAncestor(dir: string, dirKey: string, ancestorSha: string, descendantSha: string): boolean {
+  if (ancestorSha === descendantSha) return true;
+  const key = `${dirKey}:${ancestorSha}:${descendantSha}`;
+  const cached = lruGet(ancestorCache, key);
+  if (cached !== undefined) return cached;
+  const result = git(dir, ["merge-base", "--is-ancestor", ancestorSha, descendantSha]) !== null;
+  lruSet(ancestorCache, key, result, 4096);
+  return result;
 }
 
 export interface StackParent {
@@ -70,11 +120,16 @@ export interface StackParent {
 /** Resolve all local and remote-tracking names once per scan, including packed refs. */
 export function branchReader(dir: string | null) {
   const refs = new Map<string, string>();
+  const knownShas = new Set<string>();
+  const dirKey = dir ? gitDirKey(dir) : "";
   if (dir) {
     const output = git(dir, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"]);
     for (const line of output?.split("\n") ?? []) {
       const [ref, sha] = line.split(" ");
-      if (ref && sha) refs.set(ref, sha);
+      if (ref && sha) {
+        refs.set(ref, sha);
+        knownShas.add(sha);
+      }
     }
   }
   const main = refs.get("refs/remotes/origin/HEAD") ?? refs.get("refs/heads/main") ?? refs.get("refs/heads/master")
@@ -85,14 +140,41 @@ export function branchReader(dir: string | null) {
     if (name && (!tracking.has(name) || ref.startsWith("refs/remotes/origin/"))) tracking.set(name, sha);
   }
   const resolve = (name: string) => refs.get("refs/heads/" + name) ?? tracking.get(name);
+  let mergedBatched = false;
+  const isMergedIntoMain = (head: string): boolean => {
+    if (!dir || !main) return false;
+    if (head === main) return true;
+    const key = `${dirKey}:${head}:${main}`;
+    const cached = lruGet(ancestorCache, key);
+    if (cached !== undefined) return cached;
+    // Batch all ref merge-checks against main in ONE `for-each-ref %(ahead-behind:main)` call
+    // on the first cache miss of a scan (Git 2.41+); falls back to `merge-base --is-ancestor`.
+    if (!mergedBatched) {
+      mergedBatched = true;
+      const out = git(dir, ["for-each-ref", `--format=%(objectname)\t%(ahead-behind:${main})`, "refs/heads", "refs/remotes"]);
+      if (out !== null) {
+        for (const line of out.split("\n")) {
+          if (!line) continue;
+          const [sha, pair] = line.split("\t");
+          const match = pair ? /^(\d+)\s+(\d+)$/.exec(pair.trim()) : null;
+          if (sha && match) {
+            lruSet(ancestorCache, `${dirKey}:${sha}:${main}`, Number(match[1]) === 0, 4096);
+          }
+        }
+        const populated = lruGet(ancestorCache, key);
+        if (populated !== undefined) return populated;
+      }
+    }
+    return isAncestor(dir, dirKey, head, main);
+  };
   return (branch: TicketBranch, review: boolean, inbox?: { parent?: StackParent }) => {
     const head = resolve(branch.name);
     if (!dir || !head) return null;
-    const merged = review && !!main && git(dir, ["merge-base", "--is-ancestor", head, main]) !== null;
+    const merged = review && !!main && isMergedIntoMain(head);
     if (merged) return { merged, paths: [], head };
     const base = (branch.base && /^[0-9a-f]{7,64}$/i.test(branch.base)
-      ? git(dir, ["rev-parse", "--verify", branch.base + "^{commit}"])?.trim() : null) || main;
-    const paths = base && changedFiles(dir, base, head);
+      ? verifyCommit(dir, dirKey, branch.base, knownShas) : null) || main;
+    const paths = base && changedFiles(dir, dirKey, base, head);
     if (!paths) return null;
     // Three-dot history can include a squash already on main or a stack parent's edits.
     // Only attach context to Inbox reads. Do not subtract paths from pickup predictions.
@@ -101,9 +183,9 @@ export function branchReader(dir: string | null) {
       const parent = inbox.parent;
       const hasParent = parent && parent.branch === branch.name && parent.head === head
         && resolve(parent.parentBranch) === parent.parentHead && parent.parentHead !== head
-        && git(dir, ["merge-base", "--is-ancestor", parent.parentHead, head]) !== null;
-      const targetChanges = main && changedFiles(dir, main, head, true);
-      const parentChanges = hasParent && changedFiles(dir, parent.parentHead, head, true);
+        && isAncestor(dir, dirKey, parent.parentHead, head);
+      const targetChanges = main && changedFiles(dir, dirKey, main, head, true);
+      const parentChanges = hasParent && changedFiles(dir, dirKey, parent.parentHead, head, true);
       for (const path of paths) {
         if (targetChanges && !targetChanges.has(path)) inherited.set(path, "default branch");
         else if (parentChanges && !parentChanges.has(path)) inherited.set(path, parent.parentBranch);

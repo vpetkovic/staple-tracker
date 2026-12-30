@@ -485,4 +485,9 @@ export class SurfaceAutoSync {
   get busy(): boolean {
     return [...this.schedulers.values()].some((scheduler) => scheduler.busy);
   }
+
+  /** True while a sync run is currently in flight for `repositoryId`. */
+  isRepositoryBusy(repositoryId: string): boolean {
+    return this.schedulers.get(repositoryId)?.busy === true;
+  }
 }

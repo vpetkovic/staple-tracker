@@ -245,76 +245,78 @@ export function ticketCard(
   now: string = nowIso(),
   opts: { retracted?: boolean } = {},
 ): TicketCard {
-  const issue = store.getIssue(ref);
-  const status = store.getStatuses().find((candidate) => candidate.id === issue.status);
-  const kind = store.getKinds().find((candidate) => candidate.id === issue.kind);
-  const category = status?.category ?? issue.status;
-  const texts = issue.acceptanceCriteria ?? [];
-  let criteria: TicketCard["criteria"] = texts.map((text) => ({ text, mark: category === "done" ? "met" : "open" }));
-  if (texts.length > 0) {
-    try {
-      // A milestone's criteria are always its goal check; a ticket's are its marks, once it has one.
-      const check = issue.kind === MILESTONE_KIND ? store.milestones().get(issue.id).goal : criteriaMarks(store, issue);
-      if (check) {
-        criteria = check.criteria.map((criterion) => ({
-          text: criterion.text,
-          mark: criterion.verdict === "met" ? "met" : criterion.verdict === "unmet" ? "unmet" : "open",
-        }));
-      }
-    } catch {
-      // A check that cannot be read still leaves the criteria, unmarked.
-    }
-  }
-  const gate = store.gate(issue.id);
-  const summary = store.attemptSummary(issue.id);
-  const shown = summary.current ?? summary.last;
-  const { timing } = store.detailTiming(issue.id);
-  const destinations = ticketDestinations(ui, store.slug, issue.identifier, opensInPlan(issue));
-  const comments = cardComments(store, issue.id);
-  return {
-    workspace: store.slug,
-    identifier: issue.identifier,
-    title: issue.title,
-    status: { id: issue.status, label: status?.label ?? issue.status, category },
-    kind: { id: issue.kind, label: kind?.label ?? issue.kind },
-    priority: issue.priority,
-    assignee: issue.assignee,
-    criteria,
-    gate,
-    decision: store.gateDecision(issue.id),
-    queuedBy: store.queuedBy(issue.id),
-    attempt: shown
-      ? {
-          ordinal: shown.ordinal,
-          agent: shown.agent,
-          state: shown.state,
-          current: summary.current !== null,
-          startedAt: shown.startedAt,
-          endedAt: shown.endedAt,
-          outcome: shown.outcome,
+  return store.readScope(() => {
+    const issue = store.getIssue(ref);
+    const status = store.getStatuses().find((candidate) => candidate.id === issue.status);
+    const kind = store.getKinds().find((candidate) => candidate.id === issue.kind);
+    const category = status?.category ?? issue.status;
+    const texts = issue.acceptanceCriteria ?? [];
+    let criteria: TicketCard["criteria"] = texts.map((text) => ({ text, mark: category === "done" ? "met" : "open" }));
+    if (texts.length > 0) {
+      try {
+        // A milestone's criteria are always its goal check; a ticket's are its marks, once it has one.
+        const check = issue.kind === MILESTONE_KIND ? store.milestones().get(issue.id).goal : criteriaMarks(store, issue);
+        if (check) {
+          criteria = check.criteria.map((criterion) => ({
+            text: criterion.text,
+            mark: criterion.verdict === "met" ? "met" : criterion.verdict === "unmet" ? "unmet" : "open",
+          }));
         }
-      : null,
-    branch: cardBranch(store, issue.id),
-    timing: {
-      estimatedSeconds: timing.subtreePlan?.estimatedSeconds ?? timing.estimatedSeconds,
-      elapsedSeconds: timing.activeSeconds,
-    },
-    url: preferredLink(destinations),
-    destinations,
-    actions: {
-      approve: gate?.state === "pending",
-      requestChanges: gate?.state === "pending",
-      restoreComments: comments.retracted.total > 0 && !issue.voided && store.labFlagState("retraction").effective,
-    },
-    pullRequests: store.externalLinks().pullRequests([issue.id]).get(issue.id) ?? [],
-    subtreePullRequests: subtreePullRequests(store, issue.id),
-    description: issue.description && issue.description.trim() !== "" ? issue.description : null,
-    comments,
-    person: cardPerson(),
-    voided: issue.voided ? cardVoid(store, issue, issue.voided) : null,
-    ...(opts.retracted ? { retracted: { documents: store.retractedDocuments(issue.id), restore: !issue.voided && store.labFlagState("retraction").effective } } : {}),
-    asOf: now,
-  };
+      } catch {
+        // A check that cannot be read still leaves the criteria, unmarked.
+      }
+    }
+    const gate = store.gate(issue.id);
+    const summary = store.attemptSummary(issue.id);
+    const shown = summary.current ?? summary.last;
+    const timing = store.timing(issue.id);
+    const destinations = ticketDestinations(ui, store.slug, issue.identifier, opensInPlan(issue));
+    const comments = cardComments(store, issue.id);
+    return {
+      workspace: store.slug,
+      identifier: issue.identifier,
+      title: issue.title,
+      status: { id: issue.status, label: status?.label ?? issue.status, category },
+      kind: { id: issue.kind, label: kind?.label ?? issue.kind },
+      priority: issue.priority,
+      assignee: issue.assignee,
+      criteria,
+      gate,
+      decision: store.gateDecision(issue.id),
+      queuedBy: store.queuedBy(issue.id),
+      attempt: shown
+        ? {
+            ordinal: shown.ordinal,
+            agent: shown.agent,
+            state: shown.state,
+            current: summary.current !== null,
+            startedAt: shown.startedAt,
+            endedAt: shown.endedAt,
+            outcome: shown.outcome,
+          }
+        : null,
+      branch: cardBranch(store, issue.id),
+      timing: {
+        estimatedSeconds: timing.subtreePlan?.estimatedSeconds ?? timing.estimatedSeconds,
+        elapsedSeconds: timing.activeSeconds,
+      },
+      url: preferredLink(destinations),
+      destinations,
+      actions: {
+        approve: gate?.state === "pending",
+        requestChanges: gate?.state === "pending",
+        restoreComments: comments.retracted.total > 0 && !issue.voided && store.labFlagState("retraction").effective,
+      },
+      pullRequests: store.externalLinks().pullRequests([issue.id]).get(issue.id) ?? [],
+      subtreePullRequests: subtreePullRequests(store, issue.id),
+      description: issue.description && issue.description.trim() !== "" ? issue.description : null,
+      comments,
+      person: cardPerson(),
+      voided: issue.voided ? cardVoid(store, issue, issue.voided) : null,
+      ...(opts.retracted ? { retracted: { documents: store.retractedDocuments(issue.id), restore: !issue.voided && store.labFlagState("retraction").effective } } : {}),
+      asOf: now,
+    };
+  });
 }
 
 /** `2h 05m`, `12m`, `40s`: how long, for a person. */
