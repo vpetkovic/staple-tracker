@@ -3808,7 +3808,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           json(res, 503, { error: message, message, code: "starting", retryable: true }, { "retry-after": "1" });
           return;
         }
-        if (req.method === "POST" || req.method === "PUT") {
+        if (req.method !== "GET" && req.method !== "HEAD") {
           res.once("finish", () => {
             if (res.statusCode >= 200 && res.statusCode < 300) clearResponseCache();
           });
