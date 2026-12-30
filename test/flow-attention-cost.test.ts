@@ -69,7 +69,7 @@ const everyGate = withStage("approval", {
 it("is what it was and two more, in a workspace with no flow", () => {
   const store = workspace();
   for (const title of ["One", "Two", "Three"]) store.createIssue({ title });
-  expect(cost(() => workspaceAttention(store))).toBe(19);
+  expect(cost(() => workspaceAttention(store))).toBe(18);
 });
 
 it.each([false, true])("does not grow with the tickets that wait on a person (coordination on: %s)", async (coordination) => {
@@ -118,5 +118,5 @@ it.each([false, true])("does not grow with the tickets that wait on a person (co
     ["findings-classified", "missing"], ["pr-linked", "met"], ["checks-passing", "met"], ["criteria-marked", "met"], ["sources-current", "met"], ["verified-current", "met"], ["checkpoints-met", "met"],
   ]);
   expect(cost(rows)).toBe(one);
-  expect(one).toBe(coordination ? 50 : 39);
+  expect(one).toBe(coordination ? 49 : 38);
 }, 60_000);

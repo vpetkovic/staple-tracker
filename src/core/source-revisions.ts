@@ -311,6 +311,109 @@ export function ticketRevision(store: TicketRevisionReader, id: string, kind: "m
     state: delta > 0 ? "behind" : delta < 0 ? "ahead" : "current", delta };
 }
 
+/** Batch version of `ticketRevision` (without a pin): reuses decoded manual bumps and batches event/PR queries. */
+export function ticketRevisions(
+  store: TicketRevisionReader,
+  items: ReadonlyArray<{ id: string; kind: "manual" | "outcome"; source?: ReturnType<typeof decodeSource> }>,
+): Map<string, SourceRevision> {
+  const result = new Map<string, SourceRevision>();
+  if (!items.length) return result;
+  const histories = new Map<string, RevisionEntry[]>();
+  const manualNeedSource: string[] = [];
+  const manualNeedEvents: string[] = [];
+  const outcomeIds: string[] = [];
+
+  for (const item of items) {
+    if (histories.has(item.id)) continue;
+    const history: RevisionEntry[] = [];
+    histories.set(item.id, history);
+    if (item.kind === "manual") {
+      if (item.source === undefined) {
+        manualNeedSource.push(item.id);
+      } else if (item.source?.bumps?.length) {
+        for (const bump of item.source.bumps) {
+          history.push({ at: bump.at, actor: bump.actor, message: bump.note, number: bump.number });
+        }
+      } else {
+        manualNeedEvents.push(item.id);
+      }
+    } else {
+      outcomeIds.push(item.id);
+    }
+  }
+
+  if (manualNeedSource.length) {
+    const rows = store.stmt("SELECT id, source FROM issues WHERE id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify(manualNeedSource)) as Array<{ id: string; source: string | null }>;
+    const byId = new Map(rows.map(r => [r.id, r.source]));
+    for (const id of manualNeedSource) {
+      const raw = byId.get(id);
+      const bumps = raw ? decodeSource(raw)?.bumps : undefined;
+      if (bumps?.length) {
+        const history = histories.get(id)!;
+        for (const bump of bumps) {
+          history.push({ at: bump.at, actor: bump.actor, message: bump.note, number: bump.number });
+        }
+      } else {
+        manualNeedEvents.push(id);
+      }
+    }
+  }
+
+  if (manualNeedEvents.length) {
+    const rows = store.stmt(`SELECT issue_id, created_at AS at, actor, json_extract(payload, '$.note') AS message
+      FROM events WHERE kind='source_revised' AND issue_id IN (SELECT value FROM json_each(?))
+      ORDER BY ${EVENT_ORDER}`).all(JSON.stringify(manualNeedEvents)) as Array<{
+        issue_id: string; at: string; actor: string; message: string;
+      }>;
+    for (const row of rows) {
+      histories.get(row.issue_id)?.push({ at: String(row.at), actor: String(row.actor), message: String(row.message) });
+    }
+  }
+
+  if (outcomeIds.length) {
+    const done = store.stmt(`SELECT issue_id, created_at AS at, actor FROM events
+      WHERE issue_id IN (SELECT value FROM json_each(?)) AND
+        kind IN ('issue_created', 'status_changed') AND
+        CASE kind WHEN 'issue_created' THEN json_extract(payload,'$.status') ELSE json_extract(payload,'$.to') END
+          IN (SELECT id FROM workspace_statuses WHERE category='done') AND
+        COALESCE(json_extract(payload,'$.from'), '') NOT IN (SELECT id FROM workspace_statuses WHERE category='done')
+      ORDER BY ${EVENT_ORDER}`).all(JSON.stringify(outcomeIds)) as Array<{
+        issue_id: string; at: string; actor: string;
+      }>;
+    for (const row of done) {
+      histories.get(row.issue_id)?.push({ at: String(row.at), actor: String(row.actor), message: "Done" });
+    }
+    const withFirst = outcomeIds.filter(id => (histories.get(id)?.length ?? 0) > 0);
+    if (withFirst.length) {
+      const prsByIssue = store.externalLinks().pullRequests(withFirst);
+      for (const id of withFirst) {
+        const history = histories.get(id)!;
+        const firstAt = Date.parse(history[0]!.at);
+        let added = false;
+        for (const pr of prsByIssue.get(id) ?? []) {
+          if (pr.state === "merged" && pr.mergedAt && Date.parse(pr.mergedAt) > firstAt) {
+            history.push({ at: pr.mergedAt, prNumber: pr.number ?? undefined, commit: pr.mergeCommit, message: pr.key + " merged" });
+            added = true;
+          }
+        }
+        if (added) history.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+      }
+    }
+  }
+
+  for (const [id, history] of histories) {
+    const number = history.length;
+    if (!number) {
+      result.set(id, { state: "current", message: "no revision yet", history });
+    } else {
+      history.forEach((entry, index) => { entry.number = index + 1; });
+      result.set(id, { number, label: "r" + number, history, newestAt: history.at(-1)?.at, state: "current", delta: 0 });
+    }
+  }
+  return result;
+}
+
 export async function readSourceRevision(store: WorkspaceStore, ref: string, pin?: SourcePin): Promise<SourceRevision> {
   const { id } = store.getIssue(ref);
   const fact = producerFact(store.db, id);

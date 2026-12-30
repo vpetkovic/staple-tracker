@@ -29,14 +29,14 @@ import { heldMarks, metCheckpointRevisions } from "../milestone-marks.js";
 import { readStoredRepositoryId } from "../repo-identity.js";
 import { sourceResolver, type SourceRepo } from "../source-repositories.js";
 import {
-  releases, resolveHistoricalRevision, revisionAt, sourceHistory, ticketReader, ticketRevision,
+  releases, resolveHistoricalRevision, revisionAt, sourceHistory, ticketReader, ticketRevisions,
   type GitSource, type RevisionEntry, type SourceRevision as GitReading,
 } from "../source-revisions.js";
 import {
   currentPins, hasRevision, listVerdicts, pinResolutionAt, resolvePendingPins, settleAwaitingAgreement,
   type SourceRevision as Revision, type SourceVerdict, type VerdictSource,
 } from "../source-verdicts.js";
-import { producerFact, type SourceDefinition } from "../sources.js";
+import { producerFacts, type ProducerFact, type SourceDefinition } from "../sources.js";
 import type { WorkspaceStore } from "../store.js";
 import { changedFilesBetween, narrowFiles } from "./source-change.js";
 import { readRegistered } from "../workspace-tickets.js";
@@ -111,7 +111,7 @@ const recordedKey = (revision: Partial<Revision>) => [revision.commit, revision.
 
 // ------------------------------------------------------------------ gathered facts
 
-type Producer = NonNullable<ReturnType<typeof producerFact>>;
+type Producer = ProducerFact;
 
 /** A ticket as standing reads it, from its own workspace. `workspace` null: not on this computer. */
 export interface TicketFact {
@@ -386,19 +386,31 @@ export function gatherStanding(store: Pick<WorkspaceStore, "db" | "slug">, reque
     }
     for (const [repositoryId, list] of byRepo) {
       const read = peers.read(repositoryId, (db, slug) => {
-        const tickets = readTickets(db, slug, repositoryId, list.map(s => s.issueId));
-        return list.map(ref => {
-          const fact = producerFact(db, ref.issueId);
+        const ids = list.map(s => s.issueId);
+        const tickets = readTickets(db, slug, repositoryId, ids);
+        const facts = producerFacts(db, ids);
+        const ticketItems: Array<{ id: string; kind: "manual" | "outcome"; source?: NonNullable<ProducerFact["source"]> | null }> = [];
+        for (const ref of list) {
+          const fact = facts.get(ref.issueId) ?? null;
           const definition = fact?.source?.definition;
-          const ticketReading = definition && !("repository" in definition)
-            ? ticketRevision(ticketReader(db), ref.issueId, definition.kind) : null;
+          if (definition && !("repository" in definition)) {
+            ticketItems.push({ id: ref.issueId, kind: definition.kind, source: fact?.source ?? null });
+          }
+        }
+        const readings = ticketItems.length ? ticketRevisions(ticketReader(db), ticketItems) : new Map<string, GitReading>();
+        const nodes = new Map<string, SourceNode>();
+        for (const ref of list) {
+          const key = ticketKey(ref);
+          const fact = facts.get(ref.issueId) ?? null;
+          const ticketReading = readings.get(ref.issueId) ?? null;
           const ticket = tickets.get(ref.issueId) ?? null;
-          return { key: ticketKey(ref), ref: { ...ref, identifier: ticket?.identifier ?? ref.identifier }, ticket, fact, ticketReading } satisfies SourceNode;
-        });
+          nodes.set(key, { key, ref: { ...ref, identifier: ticket?.identifier ?? ref.identifier }, ticket, fact, ticketReading });
+        }
+        return nodes;
       });
       for (const ref of list) {
-        const node = read?.find(item => item.key === ticketKey(ref));
-        input.sources.set(ticketKey(ref), node ?? { key: ticketKey(ref), ref, ticket: null, fact: null, ticketReading: null });
+        const key = ticketKey(ref);
+        input.sources.set(key, read?.get(key) ?? { key, ref, ticket: null, fact: null, ticketReading: null });
       }
     }
     return input;

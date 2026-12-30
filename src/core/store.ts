@@ -3420,16 +3420,13 @@ export class WorkspaceStore {
     return !!row.voided_at && isHidden(this.toIssue(row), this.categoryOf(row.status));
   }
 
-  /** The issues with these ids, by id, in one read per 500; an id with no issue is absent. */
+  /** The issues with these ids, by id, in one cached read; an id with no issue is absent. */
   issuesById(ids: readonly string[]): Map<string, Issue> {
     const out = new Map<string, Issue>();
-    for (let at = 0; at < ids.length; at += 500) {
-      const chunk = ids.slice(at, at + 500);
-      const rows = this.db
-        .prepare(`SELECT * FROM issues WHERE id IN (${chunk.map(() => "?").join(",")})`)
-        .all(...chunk) as unknown as IssueRow[];
-      for (const row of rows) out.set(row.id, this.toIssue(row));
-    }
+    if (ids.length === 0) return out;
+    const rows = this.stmt("SELECT * FROM issues WHERE id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify([...new Set(ids)])) as unknown as IssueRow[];
+    for (const row of rows) out.set(row.id, this.toIssue(row));
     return out;
   }
 
@@ -5131,30 +5128,28 @@ export class WorkspaceStore {
       kind: string;
       hidden: number;
     }>;
-    const nodes = new Map<string, GateWalkNode>(
-      rows.map((row) => [
-        row.id,
-        {
-          id: row.id,
-          parentId: row.parent_id,
-          identifier: row.identifier,
-          title: row.title,
-          status: row.status as IssueStatus,
-          // One left over on a ticket its flow has finished holds nothing: nobody could settle it (`assertGateHasSay`).
-          gateState: isActiveGate(row.gate_state) && row.flow_id && this.isResolvedStatus(row.status) ? null : row.gate_state,
-          gateOwner: row.gate_owner ?? "?",
-          // Only on a milestone: that is the one row the run path gates (`RunStore.ensureGoalGate`).
-          runGate: row.kind === MILESTONE_KIND && isGoalRunGate(row.gate_requested_by),
-          released: row.gate_released === 1,
-          recalledBy: row.gate_recalled_by ? JSON.parse(row.gate_recalled_by) : null,
-          startedAt: row.started_at,
-          claimedBy: row.checkout_agent,
-          hidden: row.hidden === 1,
-          hasChildren: false,
-          hasOpenDescendant: false,
-        },
-      ]),
-    );
+    const nodes = new Map<string, GateWalkNode>();
+    for (const row of rows) {
+      nodes.set(row.id, {
+        id: row.id,
+        parentId: row.parent_id,
+        identifier: row.identifier,
+        title: row.title,
+        status: row.status as IssueStatus,
+        // One left over on a ticket its flow has finished holds nothing: nobody could settle it (`assertGateHasSay`).
+        gateState: isActiveGate(row.gate_state) && row.flow_id && this.isResolvedStatus(row.status) ? null : row.gate_state,
+        gateOwner: row.gate_owner ?? "?",
+        // Only on a milestone: that is the one row the run path gates (`RunStore.ensureGoalGate`).
+        runGate: row.kind === MILESTONE_KIND && isGoalRunGate(row.gate_requested_by),
+        released: row.gate_released === 1,
+        recalledBy: row.gate_recalled_by ? JSON.parse(row.gate_recalled_by) : null,
+        startedAt: row.started_at,
+        claimedBy: row.checkout_agent,
+        hidden: row.hidden === 1,
+        hasChildren: false,
+        hasOpenDescendant: false,
+      });
+    }
 
     /** Child ids in insertion order, which is `createChild` order — see `gateQueueOf`. */
     const children = new Map<string, string[]>();
@@ -5171,16 +5166,10 @@ export class WorkspaceStore {
     /**
      * `hasOpenDescendant` for every node, in one pass — NOT one subtree walk per
      * node.
-     *
-     * Climb from each OPEN row marking its ancestors, and stop the moment an
-     * ancestor is already marked, because everything above it is already true.
-     * Every edge is therefore visited at most twice across the whole index,
-     * which is the budget this method has: `queuedByFor` runs on every list,
-     * every inbox and every checkout.
      */
     for (const node of nodes.values()) {
-      if (node.hidden || this.isResolvedStatus(node.status)) continue;
-      let cursor = node.parentId;
+      let cursor: string | null = node.parentId;
+      if (!cursor || node.hidden || this.isResolvedStatus(node.status)) continue;
       const seen = new Set<string>([node.id]);
       let hops = 0;
       while (cursor && hops < MAX_TREE_DEPTH && !seen.has(cursor)) {
@@ -5251,9 +5240,22 @@ export class WorkspaceStore {
    * Bounded by `MAX_TREE_DEPTH` with a `seen` set, like every other walk in this
    * file: a corrupt `parent_id` cycle must not be the thing that hangs a list.
    */
+  /** Whether any active-gated issue has a child. Uses partial `issues_gate_state_idx` + `issues_parent_idx`. */
+  private hasGatedParent(): boolean {
+    return this.inScope("hasGatedParent", () => {
+      const row = this.stmt(
+        `SELECT 1 FROM issues g
+          WHERE g.gate_state IN ('pending', 'changes_requested')
+            AND EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = g.id)
+          LIMIT 1`,
+      ).get();
+      return row !== undefined;
+    });
+  }
+
   queuedByFor(issueIds: readonly string[]): Map<string, QueuedBy> {
     const queued = new Map<string, QueuedBy>();
-    if (issueIds.length === 0) return queued;
+    if (issueIds.length === 0 || !this.hasGatedParent()) return queued;
     const index = this.gateWalkIndex();
     for (const id of issueIds) {
       const answer = this.queuedByIn(index, id);
@@ -5265,7 +5267,7 @@ export class WorkspaceStore {
   /** The walk itself, against an index the caller already built. */
   private queuedByIn(index: GateWalkIndex, id: string): QueuedBy | null {
     const self = index.nodes.get(id);
-    if (!self) return null;
+    if (!self || !self.parentId) return null;
     // Eligibility comes FIRST. A resolved row and an emptied-out parent are not
     // queued no matter what stands above them — see `isQueueEligible`.
     if (!this.isQueueEligible(self)) return null;
@@ -5274,7 +5276,7 @@ export class WorkspaceStore {
     let releaseDepth = self.released ? 0 : Infinity;
     let recalls: Map<string, number> | undefined;
     for (const gate of self.recalledBy ?? []) (recalls ??= new Map()).set(gate, 0);
-    let cursor = self.parentId;
+    let cursor: string | null = self.parentId;
     const seen = new Set<string>([id]);
     let hops = 0;
     while (cursor && hops < MAX_TREE_DEPTH && !seen.has(cursor)) {
@@ -6627,43 +6629,50 @@ export class WorkspaceStore {
   claimActivityFor(issueIds: string[]): Map<string, ClaimActivity> {
     const out = new Map<string, ClaimActivity>();
     if (issueIds.length === 0) return out;
-    const now = nowIso();
-    // ONE resolver for the whole page, for the same reason this method exists at
-    // all: per-row scope resolution would be one connection-file read and one
-    // `sync_leases` query per row, which is the N+1 the batching removes.
-    const scopes = claimScopeResolver(this.db);
-    // Every live claim, then the asked-for ones: claims are few, and an `IN` list of a whole
-    // page compiled a new statement on every call.
-    const wanted = new Set(issueIds);
-    const rows = (this.stmt(
-      // The holder's latest act on the issue (HOLDER_LAST_ACTIVITY), in the same query as the page.
-      `SELECT i.id AS id, i.checkout_agent AS holder, i.checkout_at AS checkout_at,
-              COALESCE(
-                ${HOLDER_LAST_ACTIVITY},
-                i.checkout_at
-              ) AS last_activity_at
-         FROM issues i
-        WHERE i.status IN ${sqlIdList(this.settings().active)}
-          AND i.checkout_agent IS NOT NULL
-          AND i.checkout_at IS NOT NULL`,
-    ).all() as Array<{ id: string }>).filter((row) => wanted.has(row.id)) as Array<{
-      id: string;
-      holder: string;
-      checkout_at: string;
-      last_activity_at: string;
-    }>;
-    for (const row of rows) {
-      const lastActivityAt =
-        row.last_activity_at > row.checkout_at ? row.last_activity_at : row.checkout_at;
-      out.set(row.id, {
-        heldBy: row.holder,
-        checkoutAt: row.checkout_at,
-        lastActivityAt,
-        heldSeconds: secondsBetween(row.checkout_at, now),
-        idleSeconds: secondsBetween(lastActivityAt, now),
-        scope: scopes.scopeOf(row.id),
-        lease: scopes.leaseOf(row.id),
-      });
+    const all = this.inScope("claimActivityAll", () => {
+      const now = nowIso();
+      // ONE resolver for the whole page, for the same reason this method exists at
+      // all: per-row scope resolution would be one connection-file read and one
+      // `sync_leases` query per row, which is the N+1 the batching removes.
+      const scopes = claimScopeResolver(this.db);
+      // Every live claim, then the asked-for ones: claims are few, and an `IN` list of a whole
+      // page compiled a new statement on every call.
+      const rows = this.stmt(
+        // The holder's latest act on the issue (HOLDER_LAST_ACTIVITY), in the same query as the page.
+        `SELECT i.id AS id, i.checkout_agent AS holder, i.checkout_at AS checkout_at,
+                COALESCE(
+                  ${HOLDER_LAST_ACTIVITY},
+                  i.checkout_at
+                ) AS last_activity_at
+           FROM issues i
+          WHERE i.status IN ${sqlIdList(this.settings().active)}
+            AND i.checkout_agent IS NOT NULL
+            AND i.checkout_at IS NOT NULL`,
+      ).all() as Array<{
+        id: string;
+        holder: string;
+        checkout_at: string;
+        last_activity_at: string;
+      }>;
+      const map = new Map<string, ClaimActivity>();
+      for (const row of rows) {
+        const lastActivityAt =
+          row.last_activity_at > row.checkout_at ? row.last_activity_at : row.checkout_at;
+        map.set(row.id, {
+          heldBy: row.holder,
+          checkoutAt: row.checkout_at,
+          lastActivityAt,
+          heldSeconds: secondsBetween(row.checkout_at, now),
+          idleSeconds: secondsBetween(lastActivityAt, now),
+          scope: scopes.scopeOf(row.id),
+          lease: scopes.leaseOf(row.id),
+        });
+      }
+      return map;
+    });
+    for (const id of issueIds) {
+      const activity = all.get(id);
+      if (activity) out.set(id, activity);
     }
     return out;
   }
@@ -10397,12 +10406,13 @@ export class WorkspaceStore {
     const planPositions = new Map(
       this.queue().entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition]),
     );
-    // The gate index already holds every issue's parent, read once for this whole view.
-    const gateNodes = this.gateWalkIndex().nodes;
+    // The gate index already holds every issue's parent, read once for this whole view when needed.
+    let gateNodes: Map<string, GateWalkNode> | null = null;
     const NOT_IN_PLAN = Number.MAX_SAFE_INTEGER;
     const planRank = new Map<string, number>();
     for (const row of effective.rows) {
       if (row.band === "unqueued") continue;
+      gateNodes ??= this.gateWalkIndex().nodes;
       let cursor: string | null = row.issueId;
       for (let hops = 0; cursor !== null && hops < MAX_TREE_DEPTH; hops += 1) {
         const seen = planRank.get(cursor);
