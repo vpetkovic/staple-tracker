@@ -1061,7 +1061,10 @@ export class QueueStore {
       const deferredRows = this.store.stmt("SELECT issue_id FROM overlap_decisions WHERE decision='defer' AND cleared_at IS NULL").all() as Array<{ issue_id: string }>;
       const deferrals = deferredRows.length ? activeDeferrals(this.store) : null;
       const gates = this.store.queuedByFor(ids);
-      const claims = this.store.claimActivityFor(ids);
+      const claimedIds = raw
+        .filter(({ node }) => node.checkout_agent !== null && this.store.isActiveStatus(node.status))
+        .map(({ node }) => node.id);
+      const claims = this.store.claimActivityFor(claimedIds);
       const checkoutStatuses = new Set(this.store.checkoutExpectedStatuses());
 
       /** The row's own id first, then its parent, then the grandparent — one walk, two paths. */

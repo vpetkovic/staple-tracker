@@ -10406,12 +10406,13 @@ export class WorkspaceStore {
     const planPositions = new Map(
       this.queue().entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition]),
     );
-    // The gate index already holds every issue's parent, read once for this whole view.
-    const gateNodes = this.gateWalkIndex().nodes;
+    // The gate index already holds every issue's parent, read once for this whole view when needed.
+    let gateNodes: Map<string, GateWalkNode> | null = null;
     const NOT_IN_PLAN = Number.MAX_SAFE_INTEGER;
     const planRank = new Map<string, number>();
     for (const row of effective.rows) {
       if (row.band === "unqueued") continue;
+      gateNodes ??= this.gateWalkIndex().nodes;
       let cursor: string | null = row.issueId;
       for (let hops = 0; cursor !== null && hops < MAX_TREE_DEPTH; hops += 1) {
         const seen = planRank.get(cursor);
