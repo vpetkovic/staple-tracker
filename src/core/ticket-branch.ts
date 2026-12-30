@@ -14,6 +14,7 @@
  * (`integrations/pr-discovery.ts`).
  */
 import { overlapFeedback, type OverlapFeedback } from "./coordination/overlap.js";
+import { stmt } from "./db.js";
 import { insertEvent } from "./event-log.js";
 import type { WorkspaceStore } from "./store.js";
 import { type IssueComment, StapleError } from "./types.js";
@@ -123,15 +124,11 @@ export function ticketBranches(store: Pick<WorkspaceStore, "db">, issueIds: read
   const result = new Map<string, TicketBranch>();
   if (issueIds.length === 0) return result;
   const ids = [...new Set(issueIds)];
-  const marks = ids.map(() => "?").join(", ");
-  const rows = store.db.prepare(`SELECT id, branch, base_commit FROM issues WHERE id IN (${marks}) AND ${visibleSql(store.db)}`).all(...ids) as unknown as BranchRow[];
+  const rows = stmt(store.db, `SELECT id, branch, base_commit FROM issues WHERE id IN (SELECT value FROM json_each(?)) AND ${visibleSql(store.db)}`).all(JSON.stringify(ids)) as unknown as BranchRow[];
   const set = rows.filter((row) => row.branch !== null);
   if (set.length > 0) {
-    const events = store.db
-      .prepare(
-        `SELECT issue_id, actor, created_at FROM events WHERE kind = '${BRANCH_SET_EVENT}' AND issue_id IN (${set.map(() => "?").join(", ")}) ORDER BY seq`,
-      )
-      .all(...set.map((row) => row.id)) as Array<{ issue_id: string; actor: string | null; created_at: string }>;
+    const events = stmt(store.db, `SELECT issue_id, actor, created_at FROM events WHERE kind = '${BRANCH_SET_EVENT}' AND issue_id IN (SELECT value FROM json_each(?)) ORDER BY seq`)
+      .all(JSON.stringify(set.map((row) => row.id))) as Array<{ issue_id: string; actor: string | null; created_at: string }>;
     const last = new Map(events.map((event) => [event.issue_id, event]));
     for (const row of set) {
       const event = last.get(row.id);
@@ -150,14 +147,12 @@ export function ticketBranches(store: Pick<WorkspaceStore, "db">, issueIds: read
 
 /** The comments that may point to a branch, oldest first. */
 function pointerComments(store: Pick<WorkspaceStore, "db">, issueIds: readonly string[]): Map<string, IssueComment[]> {
-  const comments = store.db
-    .prepare(
-      `SELECT issue_id, author, body, created_at FROM comments
-        WHERE deleted_at IS NULL AND issue_id IN (${issueIds.map(() => "?").join(", ")})
-          AND (ltrim(lower(body), ' *_' || char(9, 10, 13)) LIKE 'branch pointer%' OR ltrim(lower(body), ' *_' || char(9, 10, 13)) LIKE 'working on branch%')
-        ORDER BY created_at, rowid`,
-    )
-    .all(...issueIds) as Array<{ issue_id: string; author: string; body: string; created_at: string }>;
+  const comments = stmt(store.db,
+    `SELECT issue_id, author, body, created_at FROM comments
+      WHERE deleted_at IS NULL AND issue_id IN (SELECT value FROM json_each(?))
+        AND (ltrim(lower(body), ' *_' || char(9, 10, 13)) LIKE 'branch pointer%' OR ltrim(lower(body), ' *_' || char(9, 10, 13)) LIKE 'working on branch%')
+      ORDER BY created_at, rowid`,
+  ).all(JSON.stringify(issueIds)) as Array<{ issue_id: string; author: string; body: string; created_at: string }>;
   const byIssue = new Map<string, IssueComment[]>();
   for (const row of comments) {
     const list = byIssue.get(row.issue_id) ?? [];

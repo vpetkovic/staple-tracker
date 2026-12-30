@@ -208,9 +208,10 @@ export function scopeText(run: Pick<Run, "scope">): string {
  * progress is its detail's to say (leaves done over countable leaves); a run is not the
  * milestone. Null without facts (an ended run): the history shows its tickets instead.
  */
-export function progress(run: Pick<Run, "tickets" | "counts">, facts: Pick<RunFacts, "workable" | "waiting"> | null): { done: number; left: number } | null {
+export function progress(run: Pick<Run, "tickets" | "counts">, facts: Pick<RunFacts, "workable" | "waiting" | "counts"> | null): { done: number; left: number } | null {
   if (facts === null) return null;
   const done = new Set(run.tickets.filter((ticket) => ticket.outcome === "done").map((ticket) => ticket.issueId));
+  if (facts.counts) return { done: done.size, left: facts.counts.left };
   const left = new Set([...facts.workable, ...facts.waiting].map((row) => row.issueId));
   return { done: done.size, left: left.size };
 }

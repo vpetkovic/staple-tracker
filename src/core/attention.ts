@@ -227,33 +227,45 @@ function once<T>(context: AttentionContext, key: string, read: () => T): T {
  * update. One read per 500 issues, not one per issue.
  */
 function enteredStatusAt(context: AttentionContext, issues: readonly Issue[]): Map<string, string> {
+  if (issues.length === 0) return new Map();
   const latest = new Map<string, string>();
-  for (let at = 0; at < issues.length; at += 500) {
-    const chunk = issues.slice(at, at + 500);
-    const rows = context.store.db
-      .prepare(
-        `SELECT issue_id, json_extract(payload, '$.to') AS status, MAX(created_at) AS at FROM events
-          WHERE kind = 'status_changed' AND issue_id IN (${chunk.map(() => "?").join(",")})
-          GROUP BY issue_id, json_extract(payload, '$.to')`,
-      )
-      .all(...chunk.map((issue) => issue.id)) as Array<{ issue_id: string; status: unknown; at: string | null }>;
-    for (const row of rows) {
-      if (row.at !== null && typeof row.status === "string") latest.set(`${row.issue_id}\u0000${row.status}`, row.at);
-    }
+  const rows = context.store.stmt(
+    `SELECT issue_id, json_extract(payload, '$.to') AS status, MAX(created_at) AS at FROM events
+      WHERE kind = 'status_changed' AND issue_id IN (SELECT value FROM json_each(?))
+      GROUP BY issue_id, json_extract(payload, '$.to')`,
+  ).all(JSON.stringify(issues.map((issue) => issue.id))) as Array<{ issue_id: string; status: unknown; at: string | null }>;
+  for (const row of rows) {
+    if (row.at !== null && typeof row.status === "string") latest.set(`${row.issue_id}\u0000${row.status}`, row.at);
   }
   return new Map(issues.map((issue) => [issue.id, latest.get(`${issue.id}\u0000${issue.status}`) ?? issue.updatedAt]));
 }
 
-/** Is the issue's pending gate a resubmission: was the gate request before this one answered with changes requested? */
-function resubmitted(context: AttentionContext, issueId: string): boolean {
-  const kinds = (
-    context.store.db
-      .prepare(
-        "SELECT kind FROM events WHERE issue_id = ? AND kind IN ('gate_requested', 'gate_changes_requested', 'gate_approved') ORDER BY seq DESC LIMIT 2",
-      )
-      .all(issueId) as Array<{ kind: string }>
-  ).map((row) => row.kind);
-  return kinds[0] === "gate_requested" && kinds[1] === "gate_changes_requested";
+/** Which pending gate issues are resubmissions: the gate request before the latest one was answered with changes requested. */
+function resubmittedIssues(context: AttentionContext, issueIds: readonly string[]): Set<string> {
+  const result = new Set<string>();
+  if (issueIds.length === 0) return result;
+  const rows = context.store.stmt(
+    `SELECT issue_id, kind FROM events
+      WHERE kind IN ('gate_requested', 'gate_changes_requested', 'gate_approved')
+        AND issue_id IN (SELECT value FROM json_each(?))
+      ORDER BY issue_id, seq DESC`,
+  ).all(JSON.stringify(issueIds)) as Array<{ issue_id: string; kind: string }>;
+  let currentId: string | null = null;
+  let first: string | null = null;
+  let count = 0;
+  for (const row of rows) {
+    if (row.issue_id !== currentId) {
+      currentId = row.issue_id;
+      first = row.kind;
+      count = 1;
+    } else {
+      count += 1;
+      if (count === 2 && first === "gate_requested" && row.kind === "gate_changes_requested") {
+        result.add(currentId);
+      }
+    }
+  }
+  return result;
 }
 
 interface PendingGate {
@@ -277,18 +289,21 @@ function readPendingGates(context: AttentionContext): PendingGate[] {
   // A goal run's gate holds its milestone while the run works; it is the person's once the run ends.
   const liveRunScopes = new Set(
     (
-      context.store.db
-        .prepare(`SELECT scope_issue_id FROM runs WHERE scope_issue_id IS NOT NULL AND state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")})`)
+      context.store.stmt(`SELECT scope_issue_id FROM runs WHERE scope_issue_id IS NOT NULL AND state IN (${LIVE_RUN_STATES.map(() => "?").join(", ")})`)
         .all(...LIVE_RUN_STATES) as Array<{ scope_issue_id: string }>
     ).map((row) => row.scope_issue_id),
   );
-  const pending: PendingGate[] = [];
+  const candidates: Array<{ issue: Issue; gate: NonNullable<ReturnType<typeof gates.get>> }> = [];
   for (const issue of issues) {
     const gate = gates.get(issue.id);
     if (gate?.state !== "pending") continue;
     if (isGoalRunGate(gate.requestedBy) && liveRunScopes.has(issue.id)) continue;
-    const again = resubmitted(context, issue.id);
-    pending.push({
+    candidates.push({ issue, gate });
+  }
+  const resubmitted = resubmittedIssues(context, candidates.map(({ issue }) => issue.id));
+  return candidates.map(({ issue, gate }) => {
+    const again = resubmitted.has(issue.id);
+    return {
       resubmitted: again,
       row: {
         id: issue.identifier,
@@ -299,9 +314,8 @@ function readPendingGates(context: AttentionContext): PendingGate[] {
         triage: { owner: gate.owner, revision: gate.requestedAt, priority: issue.priority },
         action: { verb: "review", label: "Approve or request changes", command: `staple approve ${issue.identifier} ${ws(context)}` },
       },
-    });
-  }
-  return pending;
+    };
+  });
 }
 
 /** Every run of the workspace, read once for both run kinds. */
@@ -821,7 +835,6 @@ const normalize = (name: string): string => name.trim().toLowerCase();
 /** The person rule (see the file header), over one workspace. */
 export function personRule(store: WorkspaceStore, home: string = stapleHome()): (name: string) => boolean {
   const people = new Set<string>();
-  const agents = new Set<string>();
   try {
     const humanName = readConfig(home).config.humanName;
     if (humanName) people.add(normalize(humanName));
@@ -837,26 +850,43 @@ export function personRule(store: WorkspaceStore, home: string = stapleHome()): 
   if (process.env.USER) people.add(normalize(process.env.USER));
   const lens = store.members(home);
   if (lens) for (const member of currentMembers(lens.cache)) people.add(normalize(member.name));
-  const names = (sql: string): string[] => (store.db.prepare(sql).all() as Array<{ name: string | null }>).flatMap((row) => (row.name ? [row.name] : []));
-  for (const name of names("SELECT DISTINCT gate_owner AS name FROM issues WHERE gate_owner IS NOT NULL")) people.add(normalize(name));
-  for (const name of [
-    ...names("SELECT DISTINCT checkout_agent AS name FROM issues WHERE checkout_agent IS NOT NULL"),
-    ...names("SELECT DISTINCT agent AS name FROM attempts"),
-    ...names("SELECT DISTINCT actor AS name FROM runs"),
-    ...names("SELECT DISTINCT author AS name FROM comments WHERE author_type = 'agent'"),
-  ]) {
-    agents.add(normalize(name));
-  }
+
+  const readNames = (sql: string): Set<string> => {
+    const set = new Set<string>();
+    for (const row of store.stmt(sql).all() as Array<{ name: string | null }>) {
+      if (row.name) set.add(normalize(row.name));
+    }
+    return set;
+  };
+
+  // Lazy tiers: avoid scanning large tables when a name is already answered by config,
+  // members, indexed gate owners, or smaller agent tables.
+  let gateOwners: Set<string> | undefined;
+  let runActors: Set<string> | undefined;
+  let attemptAgents: Set<string> | undefined;
+  let checkoutAgents: Set<string> | undefined;
+  let commentAgents: Set<string> | undefined;
+
   return (name) => {
     const key = normalize(name);
     if (people.has(key)) return true;
-    return !agents.has(key);
+    // Partial index `issues_gate_state_idx` covers every row with a gate.
+    gateOwners ??= readNames("SELECT DISTINCT gate_owner AS name FROM issues WHERE gate_state IS NOT NULL AND gate_owner IS NOT NULL");
+    if (gateOwners.has(key)) return true;
+    runActors ??= readNames("SELECT DISTINCT actor AS name FROM runs");
+    if (runActors.has(key)) return false;
+    attemptAgents ??= readNames("SELECT DISTINCT agent AS name FROM attempts");
+    if (attemptAgents.has(key)) return false;
+    checkoutAgents ??= readNames("SELECT DISTINCT checkout_agent AS name FROM issues WHERE checkout_agent IS NOT NULL");
+    if (checkoutAgents.has(key)) return false;
+    commentAgents ??= readNames("SELECT DISTINCT author AS name FROM comments WHERE author_type = 'agent'");
+    return !commentAgents.has(key);
   };
 }
 
 function dismissedKeys(store: WorkspaceStore): Set<string> {
-  const rows = store.db
-    .prepare(`SELECT issue_id, json_extract(payload, '$.key') AS key FROM events WHERE kind = '${ATTENTION_DISMISSED_EVENT}'`)
+  const rows = store
+    .stmt(`SELECT issue_id, json_extract(payload, '$.key') AS key FROM events WHERE kind = '${ATTENTION_DISMISSED_EVENT}'`)
     .all() as Array<{ issue_id: string | null; key: string | null }>;
   // Older dismissals saved the display number before the sequence, but already had the issue ID.
   return new Set(rows.flatMap(({ issue_id, key }) => {
@@ -1081,22 +1111,29 @@ function workspaceAttentionInScope(
   return sortAttention(rows, options.position);
 }
 
+const EN_NUMERIC = new Intl.Collator("en", { numeric: true });
+
 /** Kind order first; within a kind the longest waiting first, and of two that came together the one with the lower ticket number. */
 export function sortAttention(rows: AttentionRow[], position: AttentionOptions["position"] = "first"): AttentionRow[] {
   const rank = (kind: AttentionKind) => kind !== "external_issue" ? KIND_RANK.get(kind)! :
     position === "last" ? ATTENTION_KINDS.length : position === "checks" ? KIND_RANK.get("pr_checks_failing")! + 0.5 : KIND_RANK.get(kind)!;
   // By the instant and not by the age, whose whole seconds two rows a moment apart share on one read and not on the next.
-  const since = (row: AttentionRow) => Date.parse(row.since) || Infinity;
-  return [...rows].sort(
+  const decorated = rows.map((row) => ({
+    row,
+    rank: rank(row.kind),
+    since: Date.parse(row.since) || Infinity,
+  }));
+  decorated.sort(
     (a, b) =>
-      rank(a.kind) - rank(b.kind) ||
-      (since(a) === since(b) ? 0 : since(a) - since(b)) ||
-      a.workspace.localeCompare(b.workspace) ||
+      a.rank - b.rank ||
+      (a.since === b.since ? 0 : a.since - b.since) ||
+      a.row.workspace.localeCompare(b.row.workspace) ||
       // What a person can see of them. A key can hold a random id, so it settles only what these leave equal.
-      (a.ref ?? "").localeCompare(b.ref ?? "", "en", { numeric: true }) ||
-      a.title.localeCompare(b.title, "en", { numeric: true }) ||
-      a.key.localeCompare(b.key),
+      EN_NUMERIC.compare(a.row.ref ?? "", b.row.ref ?? "") ||
+      EN_NUMERIC.compare(a.row.title, b.row.title) ||
+      a.row.key.localeCompare(b.row.key),
   );
+  return decorated.map((entry) => entry.row);
 }
 
 export interface AttentionList {
@@ -1115,21 +1152,21 @@ export type AttentionSource = { slug: string; store: WorkspaceStore } | { slug: 
  * Every available workspace this machine's hub knows, each opened only when it is read, so a
  * workspace whose database cannot be opened lands in `failed` instead of failing the list.
  */
-export function hubAttentionSources(open: (slug: string) => WorkspaceStore): AttentionSource[] {
-  const hub = Hub.open();
+export function hubAttentionSources(open: (slug: string) => WorkspaceStore, borrowedHub?: Hub): AttentionSource[] {
+  const hub = borrowedHub ?? Hub.open();
   try {
     return hub.list().filter((entry) => entry.available).map((entry) => ({ slug: entry.slug, open: () => open(entry.slug) }));
   } finally {
-    hub.close();
+    if (!borrowedHub) hub.close();
   }
 }
 
 /** A narrowed query still needs applicable links in peers, never the foreign tickets. */
-export function scopedAttention(store: WorkspaceStore, open: (slug: string) => WorkspaceStore): AttentionList {
+export function scopedAttention(store: WorkspaceStore, open: (slug: string) => WorkspaceStore, borrowedHub?: Hub): AttentionList {
   const scoped = [{ store, slug: store.slug }];
   const records = new InboxRecords(store);
   if (!storedMapping(store).some(t => records.config(targetKey(t))?.route === "everywhere")) return attentionList(scoped);
-  const peers = hubAttentionSources(open).flatMap(source => {
+  const peers = hubAttentionSources(open, borrowedHub).flatMap(source => {
     if (source.slug === store.slug) return [];
     try { return [{ slug: source.slug, store: "store" in source ? source.store : source.open() }]; }
     catch { return []; }

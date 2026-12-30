@@ -29,8 +29,9 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import type { StatusCategory } from "../types.js";
-import { attemptsOfIssue } from "../telemetry/attempt-records.js";
-import { issueEffort } from "../telemetry/effort.js";
+import { attemptsWhere } from "../telemetry/attempt-records.js";
+import type { IssueFacts } from "../telemetry/attempt-derive.js";
+import { batchEffortsForAttempts } from "../telemetry/effort.js";
 import { standingSql, visibleSql, voidedSql } from "../visibility.js";
 
 export interface AnalyticsIssue {
@@ -129,6 +130,7 @@ interface IssueRow {
   completed_at: string | null;
   cancelled_at: string | null;
   estimated_seconds: number | null;
+  checkout_agent: string | null;
   horizon: number;
 }
 
@@ -154,38 +156,51 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
   const rows = db
     .prepare(
       `SELECT i.id, i.identifier, i.title, i.kind, i.status, s.category, i.priority, i.parent_id, i.labels,
-              i.created_at, i.started_at, i.completed_at, i.cancelled_at, i.estimated_seconds,
+              i.created_at, i.started_at, i.completed_at, i.cancelled_at, i.estimated_seconds, i.checkout_agent,
               (i.kind = 'milestone' AND i.plan_rank IS NOT NULL) AS horizon
          FROM issues i LEFT JOIN workspace_statuses s ON s.id = i.status
         WHERE ${visibleSql(db, "i")}
         ORDER BY i.created_at, i.id`,
     )
     .all() as unknown as IssueRow[];
-  const issues: AnalyticsIssue[] = rows.map((row) => ({
-    id: row.id,
-    identifier: row.identifier,
-    title: row.title,
-    kind: row.kind,
-    status: row.status,
-    category: (row.category as StatusCategory | null) ?? null,
-    priority: row.priority,
-    parentId: row.parent_id,
-    labels: labelsOf(row.labels),
-    createdAt: row.created_at,
-    startedAt: row.started_at,
-    completedAt: row.completed_at,
-    cancelledAt: row.cancelled_at,
-    estimatedSeconds: row.estimated_seconds,
-    ...(row.horizon ? { horizon: true } : {}),
-  }));
+  const factsByIssue = new Map<string, IssueFacts>();
+  const issues: AnalyticsIssue[] = rows.map((row) => {
+    factsByIssue.set(row.id, {
+      exists: true,
+      active: row.category === "active",
+      checkoutAgent: row.checkout_agent,
+      category: row.category,
+      completedAt: row.completed_at,
+      cancelledAt: row.cancelled_at,
+    });
+    return {
+      id: row.id,
+      identifier: row.identifier,
+      title: row.title,
+      kind: row.kind,
+      status: row.status,
+      category: (row.category as StatusCategory | null) ?? null,
+      priority: row.priority,
+      parentId: row.parent_id,
+      labels: labelsOf(row.labels),
+      createdAt: row.created_at,
+      startedAt: row.started_at,
+      completedAt: row.completed_at,
+      cancelledAt: row.cancelled_at,
+      estimatedSeconds: row.estimated_seconds,
+      ...(row.horizon ? { horizon: true } : {}),
+    };
+  });
 
   /** Written on a record that is not voided. */
   const onVisible = (column: string): string => `${column} NOT IN (SELECT id FROM issues WHERE ${voidedSql(db)})`;
-  const withAttempts = (db.prepare(`SELECT DISTINCT issue_id AS id FROM attempts WHERE ${onVisible("issue_id")}`).all() as Array<{ id: string }>).map((row) => row.id);
+  const fetched = attemptsWhere(db, onVisible("issue_id"));
+  const batch = batchEffortsForAttempts(db, fetched.attempts, fetched.transitions, factsByIssue);
   const attempts: AnalyticsAttempt[] = [];
-  for (const issueId of withAttempts) {
-    const records = new Map(attemptsOfIssue(db, issueId).map((record) => [record.id, record]));
-    const effort = issueEffort(db, issueId);
+  for (const [issueId, issueAttempts] of batch.attemptsByIssue) {
+    const records = new Map(issueAttempts.map((record) => [record.id, record]));
+    const effort = batch.effortByIssue.get(issueId);
+    if (!effort) continue;
     for (const lane of [effort.workers, effort.orchestrators]) {
       for (const read of lane.attempts) {
         const record = records.get(read.id);

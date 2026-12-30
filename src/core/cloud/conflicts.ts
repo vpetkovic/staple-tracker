@@ -121,6 +121,7 @@ import { WorkspaceStore } from "../store.js";
 import { writeEventRow } from "../event-row.js";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "../db.js";
 import { stapleHome } from "../../config/home.js";
 import { carryIdentifierMovesToHub } from "../hub-follow.js";
 import { moveIdentifier } from "../identifier-moves.js";
@@ -374,21 +375,21 @@ function readField(
   name: string,
 ): { present: boolean; value: unknown } {
   const scalar = (table: string, key: string, column: string): { present: boolean; value: unknown } => {
-    const row = db.prepare(`SELECT ${column} AS v FROM ${table} WHERE ${key} = ?`).get(entityId) as
+    const row = stmt(db, `SELECT ${column} AS v FROM ${table} WHERE ${key} = ?`).get(entityId) as
       | { v: unknown }
       | undefined;
     return row === undefined ? { present: false, value: null } : { present: true, value: row.v };
   };
   const list = (sql: string, ...params: unknown[]): { present: boolean; value: unknown } => ({
     present: true,
-    value: (db.prepare(sql).all(...(params as never[])) as Array<{ id: string }>).map((r) => r.id),
+    value: (stmt(db, sql).all(...(params as never[])) as Array<{ id: string }>).map((r) => r.id),
   });
 
   switch (entity) {
     case "externalStack":
       return { present: true, value: stackPayload(db, entityId) };
     case "externalResource": {
-      const row = db.prepare("SELECT * FROM external_resources WHERE id=?").get(entityId) as unknown as ResourceRow | undefined;
+      const row = stmt(db, "SELECT * FROM external_resources WHERE id=?").get(entityId) as unknown as ResourceRow | undefined;
       return row ? { present: true, value: resourcePayload(row)[name === "updated_at" ? "updatedAt" : name] } : { present: false, value: null };
     }
     case "flow":
@@ -413,8 +414,7 @@ function readField(
       return scalar("projects", "id", name);
     case "document": {
       const [issueId, key] = splitDocumentKey(entityId);
-      const row = db
-        .prepare(`SELECT ${name} AS v FROM documents WHERE issue_id = ? AND key = ?`)
+      const row = stmt(db, `SELECT ${name} AS v FROM documents WHERE issue_id = ? AND key = ?`)
         .get(issueId, key) as { v: unknown } | undefined;
       return row === undefined ? { present: false, value: null } : { present: true, value: row.v };
     }
@@ -433,19 +433,19 @@ function readField(
       }
       if (criterionMarkPosition(name) !== null) {
         // The mark as the wire carries it, so the comparison is value to value; none is null.
-        if (!db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?").get(entityId)) return { present: false, value: null };
+        if (!stmt(db, "SELECT 1 AS hit FROM issues WHERE id = ?").get(entityId)) return { present: false, value: null };
         return { present: true, value: criterionMarkFields(db, entityId)[name] ?? null };
       }
       if (planLinkIssue(name) !== null) {
-        if (!db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?").get(entityId)) return { present: false, value: null };
+        if (!stmt(db, "SELECT 1 AS hit FROM issues WHERE id = ?").get(entityId)) return { present: false, value: null };
         return { present: true, value: planLinkFields(db, entityId)[name] ?? null };
       }
       if (planRowId(name) !== null) {
-        if (!db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?").get(entityId)) return { present: false, value: null };
+        if (!stmt(db, "SELECT 1 AS hit FROM issues WHERE id = ?").get(entityId)) return { present: false, value: null };
         return { present: true, value: planRowFields(db, entityId)[name] ?? null };
       }
       if (planBlockerId(name) !== null) {
-        if (!db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?").get(entityId)) return { present: false, value: null };
+        if (!stmt(db, "SELECT 1 AS hit FROM issues WHERE id = ?").get(entityId)) return { present: false, value: null };
         return { present: true, value: planBlockerFields(db, entityId)[name] ?? null };
       }
       return scalar("milestone_meta", "issue_id", name);
@@ -458,7 +458,7 @@ function readField(
       return scalar(table, "id", name);
     }
     case "setting": {
-      const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(settingMetaKey(entityId)) as
+      const row = stmt(db, "SELECT value FROM meta WHERE key = ?").get(settingMetaKey(entityId)) as
         | { value: unknown }
         | undefined;
       // The setting's VALUE, not the envelope it is stored in: the record holds what a
@@ -468,8 +468,7 @@ function readField(
     }
     case "attempt": {
       if (name !== "end") return { present: false, value: null };
-      const row = db
-        .prepare("SELECT state, outcome, end_reason, end_detection, ended_by, ended_at, ended_at_source FROM attempts WHERE id = ?")
+      const row = stmt(db, "SELECT state, outcome, end_reason, end_detection, ended_by, ended_at, ended_at_source FROM attempts WHERE id = ?")
         .get(entityId) as Record<string, unknown> | undefined;
       if (row === undefined) return { present: false, value: null };
       return {
@@ -555,7 +554,7 @@ function assertFlowChoice(conflict: ConflictRecord, { person, choice }: ResolveR
  * could pick one would finish it with no gate asked.
  */
 function assertFlowStatusChoice(db: DatabaseSync, conflict: ConflictRecord, { person }: ResolveRequest): void {
-  if (person || (db.prepare("SELECT flow_id FROM issues WHERE id = ?").get(conflict.entityId) as { flow_id: string | null } | undefined)?.flow_id == null) return;
+  if (person || (stmt(db, "SELECT flow_id FROM issues WHERE id = ?").get(conflict.entityId) as { flow_id: string | null } | undefined)?.flow_id == null) return;
   const enable = `staple cloud resolve ${conflict.id} --take local|remote --person`;
   throw new StapleError("validation", `Only a person can settle where a ticket on a flow stands: in the web UI, or with \`${enable}\`.`, { id: conflict.id, enable });
 }
@@ -668,7 +667,7 @@ interface LocalSide {
 /** Whether this device's own operation was a ticket's conversion into an idea: its update carries the kept ticket number. */
 function conversionOp(db: DatabaseSync, opId: string | null): boolean {
   if (opId === null) return false;
-  const row = db.prepare("SELECT payload FROM sync_outbox WHERE op_id = ?").get(opId) as { payload: string } | undefined;
+  const row = stmt(db, "SELECT payload FROM sync_outbox WHERE op_id = ?").get(opId) as { payload: string } | undefined;
   if (row === undefined) return false;
   try {
     return "planTicketNumber" in (JSON.parse(row.payload) as Record<string, unknown>);
@@ -719,8 +718,7 @@ function localFieldWrites(
   entityId: string,
   baseVersion: number,
 ): Map<string, LocalSide> {
-  const rows = db
-    .prepare(
+  const rows = stmt(db, 
       `SELECT field, op_id, device_id, written_at FROM sync_field_writes
         WHERE entity = ? AND entity_id = ? AND base_version >= ?
         ORDER BY base_version`,
@@ -766,8 +764,7 @@ function baseValueFor(
   baseVersion: number,
   field: string,
 ): unknown {
-  const rows = db
-    .prepare(
+  const rows = stmt(db, 
       `SELECT payload FROM sync_outbox
         WHERE entity = ? AND entity_id = ? AND (base_version IS NULL OR base_version < ?)
         ORDER BY client_seq DESC`,
@@ -820,7 +817,7 @@ export function screenForConflicts(
   }
   if (op.entity === "issue" && op.baseVersion !== null) {
     const key = separateLifecycleField(op.payload);
-    if (key && db.prepare(`SELECT 1 FROM sync_field_writes
+    if (key && stmt(db, `SELECT 1 FROM sync_field_writes
       WHERE entity = 'issue' AND entity_id = ? AND field = 'status' AND base_version >= ?`).get(op.entityId, op.baseVersion)) {
       const { [key]: ignored, ...payload } = op.payload;
       op = { ...op, payload };
@@ -970,7 +967,7 @@ function contest(
   // Independent steals name a different predecessor and still contest each other.
   if (op.entity === "issue" && typeof op.payload.previousCheckoutAt === "string" &&
       typeof op.payload.previousHolder === "string" && typeof op.payload.status === "string" &&
-      db.prepare("SELECT 1 FROM issues WHERE id = ? AND status = ? AND checkout_agent = ? AND checkout_at = ?")
+      stmt(db, "SELECT 1 FROM issues WHERE id = ? AND status = ? AND checkout_agent = ? AND checkout_at = ?")
         .get(op.entityId, op.payload.status, op.payload.previousHolder, op.payload.previousCheckoutAt)) {
     localWrites.delete("checkout_agent");
     localWrites.delete("checkout_at");
@@ -997,11 +994,11 @@ function contest(
       // latest alternatives should need a decision, even across page breaks.
       if (previous && side.opId) {
         const earlier = conflictId(op.entity, op.entityId, field, side.opId, previous);
-        const removed = db.prepare(`DELETE FROM sync_conflicts WHERE id = ? AND resolved_at IS NULL
+        const removed = stmt(db, `DELETE FROM sync_conflicts WHERE id = ? AND resolved_at IS NULL
           AND remote_device_id = ? AND remote_op_id = ?`).run(earlier, op.deviceId, previous);
         if (removed.changes) {
           withheld ??= takeWithheldStatus(db, earlier);
-          db.prepare("DELETE FROM meta WHERE key = ?").run(entriesKey(earlier));
+          stmt(db, "DELETE FROM meta WHERE key = ?").run(entriesKey(earlier));
         }
       }
     }
@@ -1188,7 +1185,7 @@ function contest(
    * on every device, whichever place it holds meanwhile.
    */
   if (contested.has(TICKET_FLOW) && typeof op.payload.flowStateVersion === "number") {
-    db.prepare("UPDATE issues SET flow_state_version = MAX(COALESCE(flow_state_version, 0), ?) WHERE id = ?").run(op.payload.flowStateVersion, op.entityId);
+    stmt(db, "UPDATE issues SET flow_state_version = MAX(COALESCE(flow_state_version, 0), ?) WHERE id = ?").run(op.payload.flowStateVersion, op.entityId);
   }
 
   // The queue is one list. A milestone can also carry independent fields, so
@@ -1243,15 +1240,15 @@ function entriesKey(conflictId: string): string {
 function heldEntries(db: DatabaseSync, entity: string, entityId: string): Entries {
   const rows = (
     entity === "queue"
-      ? db.prepare("SELECT issue_id, added_by, added_at, note FROM queue_entries").all()
-      : db.prepare("SELECT issue_id, added_by, added_at, note FROM milestone_members WHERE milestone_id = ?").all(entityId)
+      ? stmt(db, "SELECT issue_id, added_by, added_at, note FROM queue_entries").all()
+      : stmt(db, "SELECT issue_id, added_by, added_at, note FROM milestone_members WHERE milestone_id = ?").all(entityId)
   ) as Array<{ issue_id: string; added_by: string; added_at: string; note: string | null }>;
   return Object.fromEntries(rows.map((row) => [row.issue_id, { addedBy: row.added_by, addedAt: row.added_at, note: row.note }]));
 }
 
 function keepEntries(db: DatabaseSync, conflictId: string, local: Entries, remote: unknown, streams?: unknown): void {
   const theirs = remote !== null && typeof remote === "object" && !Array.isArray(remote) ? remote : {};
-  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(
+  stmt(db, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(
     entriesKey(conflictId),
     JSON.stringify({ local, remote: theirs, streams }),
   );
@@ -1272,7 +1269,7 @@ function entriesFor(
   at: string,
 ): Entries | null {
   if (!Array.isArray(chosen)) return null;
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(entriesKey(conflict.id)) as { value: string } | undefined;
+  const row = stmt(db, "SELECT value FROM meta WHERE key = ?").get(entriesKey(conflict.id)) as { value: string } | undefined;
   const kept = row === undefined ? { local: {} as Entries, remote: {} as Entries } : (JSON.parse(row.value) as { local: Entries; remote: Entries });
   const from = choice === "local" ? kept.local : choice === "remote" ? kept.remote : { ...kept.remote, ...kept.local };
   const picked: Entries = {};
@@ -1284,19 +1281,19 @@ function entriesFor(
 
 /** Forget the entries, the status owners, the companions and the withheld status of every record that is closed now. */
 function forgetClosedEntries(db: DatabaseSync): void {
-  db.prepare(
+  stmt(db, 
     `DELETE FROM meta WHERE key LIKE 'conflict_entries:%'
        AND substr(key, 18) IN (SELECT id FROM sync_conflicts WHERE resolved_at IS NOT NULL)`,
   ).run();
-  db.prepare(
+  stmt(db, 
     `DELETE FROM meta WHERE key LIKE 'conflict_status_owner:%'
        AND substr(key, 23) IN (SELECT id FROM sync_conflicts WHERE resolved_at IS NOT NULL)`,
   ).run();
-  db.prepare(
+  stmt(db, 
     `DELETE FROM meta WHERE key LIKE 'conflict_companions:%'
        AND substr(key, 21) IN (SELECT id FROM sync_conflicts WHERE resolved_at IS NOT NULL)`,
   ).run();
-  db.prepare(
+  stmt(db, 
     `DELETE FROM meta WHERE key LIKE 'withheld_status:%'
        AND substr(key, 17) IN (SELECT id FROM sync_conflicts WHERE resolved_at IS NOT NULL)`,
   ).run();
@@ -1314,10 +1311,10 @@ function statusOwnerKey(conflictId: string): string {
 }
 
 function keepStatusOwners(db: DatabaseSync, id: string, issueId: string, local: unknown, remote: unknown, payload: Record<string, unknown>): void {
-  const held = db.prepare("SELECT derived_status FROM issues WHERE id = ?").get(issueId) as { derived_status: string | null } | undefined;
+  const held = stmt(db, "SELECT derived_status FROM issues WHERE id = ?").get(issueId) as { derived_status: string | null } | undefined;
   const carried = "derivedStatus" in payload ? payload.derivedStatus : "derived_status" in payload ? payload.derived_status : undefined;
   const remoteOwned = carried !== undefined ? carried === remote : typeof payload.derived === "string";
-  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(
+  stmt(db, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(
     statusOwnerKey(id),
     JSON.stringify({ local: held?.derived_status != null && held.derived_status === local, remote: remoteOwned }),
   );
@@ -1339,7 +1336,7 @@ function keepStatusOwners(db: DatabaseSync, id: string, issueId: string, local: 
  */
 function derivedHorizonWrite(db: DatabaseSync, issueId: string, payload: Record<string, unknown>): boolean {
   if (!("status" in payload)) return false;
-  const row = db.prepare("SELECT * FROM issues WHERE id = ?").get(issueId) as
+  const row = stmt(db, "SELECT * FROM issues WHERE id = ?").get(issueId) as
     | { kind: string; status: string; plan_rank?: number | null; derived_status: string | null }
     | undefined;
   if (row === undefined || row.kind !== MILESTONE_KIND || row.plan_rank == null) return false;
@@ -1361,7 +1358,7 @@ const DERIVATION_COMPANIONS: readonly string[] = [
 /** The `derived_status` a resolution to `chosen` writes: the chosen value when the side it came from was derivation's. */
 function ownerFor(db: DatabaseSync, conflict: ConflictRecord, chosen: unknown): string | null {
   if (typeof chosen !== "string") return null;
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(statusOwnerKey(conflict.id)) as { value: string } | undefined;
+  const row = stmt(db, "SELECT value FROM meta WHERE key = ?").get(statusOwnerKey(conflict.id)) as { value: string } | undefined;
   if (row === undefined) return null;
   const kept = JSON.parse(row.value) as { local: boolean; remote: boolean };
   if (sameValue(chosen, conflict.localValue) && kept.local) return chosen;
@@ -1396,7 +1393,7 @@ function keepCompanions(db: DatabaseSync, id: string, entity: string, entityId: 
     }
   }
   for (const { key } of unit.companions) remote[key] ??= null;
-  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(companionsKey(id), JSON.stringify({ local, remote }));
+  stmt(db, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(companionsKey(id), JSON.stringify({ local, remote }));
 }
 
 /**
@@ -1406,7 +1403,7 @@ function keepCompanions(db: DatabaseSync, id: string, entity: string, entityId: 
  */
 function companionsFor(db: DatabaseSync, conflict: ConflictRecord, unit: MarkedUnit, chosen: unknown): Companions {
   const described = Object.fromEntries(unit.companions.map(({ key }) => [key, null]));
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(companionsKey(conflict.id)) as { value: string } | undefined;
+  const row = stmt(db, "SELECT value FROM meta WHERE key = ?").get(companionsKey(conflict.id)) as { value: string } | undefined;
   if (row === undefined) return described;
   const kept = JSON.parse(row.value) as { local: Companions; remote: Companions };
   if (sameValue(chosen, conflict.localValue)) return kept.local;
@@ -1416,7 +1413,7 @@ function companionsFor(db: DatabaseSync, conflict: ConflictRecord, unit: MarkedU
 
 function retainedCheckout(db: DatabaseSync, id: string, decision: Companions) {
   if (typeof decision.checkoutSourceOp !== "string") return;
-  const held = db.prepare(`SELECT i.status, i.checkout_agent AS checkoutAgent, i.checkout_at AS checkoutAt, w.op_id
+  const held = stmt(db, `SELECT i.status, i.checkout_agent AS checkoutAgent, i.checkout_at AS checkoutAt, w.op_id
     FROM issues i JOIN sync_field_writes w ON w.entity = 'issue' AND w.entity_id = i.id
     WHERE i.id = ? AND w.field IN ('checkoutAgent', 'checkout_agent') ORDER BY w.base_version DESC LIMIT 1`).get(id);
   if (typeof held?.op_id === "string" && keepsCheckout(held, held.op_id, decision)) {
@@ -1430,7 +1427,7 @@ function retainedCheckout(db: DatabaseSync, id: string, decision: Companions) {
  * A later checkout at the chosen status stands. A void leaves any claim visible until release.
  */
 function lifecycleFor(db: DatabaseSync, conflict: ConflictRecord, status: string, picked: unknown, at: string): Companions {
-  const row = db.prepare(`SELECT status, completed_at AS completedAt, checkout_agent AS checkoutAgent,
+  const row = stmt(db, `SELECT status, completed_at AS completedAt, checkout_agent AS checkoutAgent,
     checkout_at AS checkoutAt, voided_at, (SELECT category FROM workspace_statuses WHERE id = ?) AS category
     FROM issues WHERE id = ?`).get(status, conflict.entityId);
   const side: Companions = row?.status === status ? row : companionsFor(db, conflict, STATUS_UNIT, picked);
@@ -1441,7 +1438,7 @@ function lifecycleFor(db: DatabaseSync, conflict: ConflictRecord, status: string
   // Older records kept the contested checkout fields separately. Recover only the pair
   // carried by the chosen operation, never another claim made at the same instant.
   if ((!side.checkoutAgent || !side.checkoutAt) && picked === conflict.remoteValue && conflict.remoteOpId !== null) {
-    const fields = db.prepare(`SELECT field, remote_value FROM sync_conflicts
+    const fields = stmt(db, `SELECT field, remote_value FROM sync_conflicts
       WHERE entity = 'issue' AND entity_id = ? AND remote_op_id = ? AND field IN ('checkout_agent', 'checkout_at')`)
       .all(conflict.entityId, conflict.remoteOpId);
     for (const field of fields) side[wireKey(String(field.field))] = decodeValue(field.remote_value as string | null);
@@ -1489,8 +1486,7 @@ export function withoutOpenContests(
 ): { input: ApplyInput | null; keeps: (key: string) => boolean } {
   const contested = new Set(
     (
-      db
-        .prepare("SELECT field FROM sync_conflicts WHERE entity = ? AND entity_id = ? AND resolved_at IS NULL")
+      stmt(db, "SELECT field FROM sync_conflicts WHERE entity = ? AND entity_id = ? AND resolved_at IS NULL")
         .all(input.entity, input.entityId) as Array<{ field: string }>
     ).map((row) => row.field),
   );
@@ -1507,8 +1503,7 @@ export function withoutOpenContests(
 }
 
 function entityVersion(db: DatabaseSync, entity: string, entityId: string): number {
-  const row = db
-    .prepare("SELECT version FROM sync_entity_versions WHERE entity = ? AND entity_id = ?")
+  const row = stmt(db, "SELECT version FROM sync_entity_versions WHERE entity = ? AND entity_id = ?")
     .get(entity, entityId) as { version: number } | undefined;
   return row?.version ?? 0;
 }
@@ -1540,7 +1535,7 @@ interface NewConflict {
  * `detected_at`, and must certainly not reopen something already resolved.
  */
 function record(db: DatabaseSync, conflict: NewConflict): void {
-  db.prepare(
+  stmt(db, 
     `INSERT INTO sync_conflicts
        (id, entity, entity_id, field, base_value, local_value, remote_value,
         local_op_id, remote_op_id, local_device_id, remote_device_id,
@@ -1592,7 +1587,7 @@ export interface ResolutionEvent {
 }
 
 function writeResolutionEvent(db: DatabaseSync, event: ResolutionEvent, conflictId: string, dedupKey: string | null, originSeq: number | null | undefined): number | null {
-  const identifier = (db.prepare("SELECT identifier FROM issues WHERE id = ?").get(event.issueId) as { identifier: string } | undefined)?.identifier;
+  const identifier = (stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(event.issueId) as { identifier: string } | undefined)?.identifier;
   if (identifier === undefined) return null;
   return writeEventRow(db, {
     kind: "status_changed",
@@ -1682,20 +1677,19 @@ export function listConflicts(
   options: { includeResolved?: boolean } = {},
 ): ConflictRecord[] {
   const where = options.includeResolved ? "" : " WHERE resolved_at IS NULL";
-  const rows = db
-    .prepare(`${SELECT_CONFLICT}${where} ORDER BY detected_at, id`)
+  const rows = stmt(db, `${SELECT_CONFLICT}${where} ORDER BY detected_at, id`)
     .all() as unknown as ConflictRow[];
   return rows.map(view);
 }
 
 export function getConflict(db: DatabaseSync, id: string): ConflictRecord | null {
-  const row = db.prepare(`${SELECT_CONFLICT} WHERE id = ?`).get(id) as ConflictRow | undefined;
+  const row = stmt(db, `${SELECT_CONFLICT} WHERE id = ?`).get(id) as ConflictRow | undefined;
   return row === undefined ? null : view(row);
 }
 
 export function countOpenConflicts(db: DatabaseSync): number {
   return (
-    db.prepare("SELECT COUNT(*) AS n FROM sync_conflicts WHERE resolved_at IS NULL").get() as {
+    stmt(db, "SELECT COUNT(*) AS n FROM sync_conflicts WHERE resolved_at IS NULL").get() as {
       n: number;
     }
   ).n;
@@ -1718,7 +1712,7 @@ export function countOpenConflicts(db: DatabaseSync): number {
  */
 function stamped(db: DatabaseSync, entity: string, entityId: string): boolean {
   if (entity !== "milestone") return entity === "issue" || entity === "project" || entity === "flow" || entity === "flowProposal";
-  return db.prepare("SELECT 1 FROM issues WHERE id = ? AND kind = ?").get(entityId, MILESTONE_KIND) !== undefined;
+  return stmt(db, "SELECT 1 FROM issues WHERE id = ? AND kind = ?").get(entityId, MILESTONE_KIND) !== undefined;
 }
 
 function resolutionVerb(entity: string, field: string): SyncVerb {
@@ -1733,13 +1727,13 @@ const HORIZON_INSTRUCTION_COLUMNS = new Set(["plan_run_mode", "acceptance_criter
 export function instructionMoveRoots(db: DatabaseSync, entity: string, id: string, payload: Record<string, unknown>): string[] {
   if (entity === "kind" && (id === IDEA_KIND || id === MILESTONE_KIND)) return horizonInstructionRoots(db);
   if (entity === "issue" && Object.keys(payload).some(key => HORIZON_INSTRUCTION_COLUMNS.has(ISSUE_COLUMNS[key]?.column ?? ""))) {
-    const milestone = db.prepare("SELECT plan_rank FROM issues WHERE id = ? AND kind = ?").get(id, MILESTONE_KIND);
+    const milestone = stmt(db, "SELECT plan_rank FROM issues WHERE id = ? AND kind = ?").get(id, MILESTONE_KIND);
     if (milestone && (milestone.plan_rank !== null || "planRank" in payload || "plan_rank" in payload)) return horizonInstructionRoots(db, id);
   }
   if (entity === "issue" && ("parentId" in payload || "parent_id" in payload)) return [id];
   if (entity !== "milestone" || !Array.isArray(payload.members)) return [];
   const changed = new Set(payload.members.filter((member): member is string => typeof member === "string"));
-  const prior = db.prepare("SELECT issue_id FROM milestone_members WHERE milestone_id = ?").all(id) as Array<{ issue_id: string }>;
+  const prior = stmt(db, "SELECT issue_id FROM milestone_members WHERE milestone_id = ?").all(id) as Array<{ issue_id: string }>;
   for (const { issue_id } of prior) if (!changed.delete(issue_id)) changed.add(issue_id);
   return [...changed];
 }
@@ -1830,7 +1824,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     }
 
     if (conflict.entity === "issue" && STATUS_UNIT.riders.some(r => r.column === conflict.field) &&
-        db.prepare("SELECT 1 FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ? AND field = 'status' AND resolved_at IS NULL")
+        stmt(db, "SELECT 1 FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ? AND field = 'status' AND resolved_at IS NULL")
           .get(conflict.entityId)) {
       throw new StapleError("validation", "Resolve the status conflict first. It decides completion and checkout together.");
     }
@@ -1842,7 +1836,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     // written even when no status is in dispute on this device: a third one can hold another.
     const status = conflict.entity !== "issue" ? null : ticketFlow ? flowStatus : conflict.field === "status" && typeof chosen === "string" ? chosen : null;
     const statusBefore =
-      status !== null ? ((db.prepare("SELECT status FROM issues WHERE id = ?").get(conflict.entityId) as { status: string } | undefined)?.status ?? null) : null;
+      status !== null ? ((stmt(db, "SELECT status FROM issues WHERE id = ?").get(conflict.entityId) as { status: string } | undefined)?.status ?? null) : null;
     const verb = resolutionVerb(conflict.entity, conflict.field);
 
     /**
@@ -1876,7 +1870,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     if (conflict.entity === "milestone" && (conflict.field === "members" || conflict.field === "refs")) {
       // Each writer may have pruned a different rule. Restore the definitions
       // supported by the chosen list and send that same result to every reader.
-      const evidence = db.prepare("SELECT value FROM meta WHERE key = ?").get(entriesKey(conflict.id));
+      const evidence = stmt(db, "SELECT value FROM meta WHERE key = ?").get(entriesKey(conflict.id));
       const context = evidence && JSON.parse(String(evidence.value)).streams;
       const other = milestoneFields.streams(context?.rules);
       const current = localFieldWrites(db, "milestone", conflict.entityId, 0).get("streams")?.opId ?? null;
@@ -1911,7 +1905,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
      */
     if (stamped(db, conflict.entity, conflict.entityId)) companions.updatedAt = at;
     if (conflict.entity === "issue" && status !== null) {
-      const row = db.prepare("SELECT status_version FROM issues WHERE id = ?").get(conflict.entityId) as { status_version: number } | undefined;
+      const row = stmt(db, "SELECT status_version FROM issues WHERE id = ?").get(conflict.entityId) as { status_version: number } | undefined;
       if (row !== undefined) companions.statusVersion = row.status_version + 1;
       // And who wrote the status chosen, withheld with it while the record was open.
       companions.derivedStatus = ticketFlow ? null : ownerFor(db, conflict, chosen);
@@ -2025,12 +2019,12 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
  * issue holds it.
  */
 function numberForKind(db: DatabaseSync, issueId: string, kind: unknown): { identifier?: string } {
-  const row = db.prepare("SELECT identifier, plan_idea_number AS idea, plan_ticket_number AS ticket FROM issues WHERE id = ? AND plan_maturity IS NOT NULL").get(issueId) as
+  const row = stmt(db, "SELECT identifier, plan_idea_number AS idea, plan_ticket_number AS ticket FROM issues WHERE id = ? AND plan_maturity IS NOT NULL").get(issueId) as
     | { identifier: string; idea: string | null; ticket: string | null }
     | undefined;
   if (row === undefined || isIdeaNumber(row.identifier) === (kind === IDEA_KIND)) return {};
   const number = kind === IDEA_KIND ? row.idea : row.ticket;
-  if (number === null || db.prepare("SELECT 1 AS hit FROM issues WHERE identifier = ?").get(number) !== undefined) return {};
+  if (number === null || stmt(db, "SELECT 1 AS hit FROM issues WHERE identifier = ?").get(number) !== undefined) return {};
   return { identifier: number };
 }
 
@@ -2055,7 +2049,7 @@ function close(
   value: unknown,
   seq: number | null,
 ): void {
-  db.prepare(
+  stmt(db, 
     "UPDATE sync_conflicts SET resolved_at = ?, resolved_by = ?, resolution = ?, decided_seq = ? WHERE id = ?",
   ).run(at, actor, JSON.stringify(value ?? null), seq, id);
 }
@@ -2096,7 +2090,7 @@ function settleOpenFor(
   companions: Companions,
   seq: number | null,
 ): void {
-  const settle = db.prepare(
+  const settle = stmt(db, 
     `UPDATE sync_conflicts SET resolved_at = ?, resolved_by = ?, resolution = ?, decided_seq = ?
       WHERE entity = ? AND entity_id = ? AND field = ? AND resolved_at IS NULL`,
   );
@@ -2128,7 +2122,7 @@ function otherIdentifierAssignment(
 
   const other = sameValue(chosen, conflict.localValue) ? conflict.remoteValue : conflict.localValue;
   if (typeof other !== "string") return [];
-  const holder = db.prepare("SELECT id FROM issues WHERE identifier = ?").get(other) as
+  const holder = stmt(db, "SELECT id FROM issues WHERE identifier = ?").get(other) as
     | { id: string }
     | undefined;
   if (holder === undefined || holder.id === conflict.entityId) return [];
@@ -2154,7 +2148,7 @@ function freeIdentifier(
   if (conflict.entity !== "issue" || conflict.field !== "identifier") return [];
   if (typeof chosen !== "string") return [];
 
-  const holder = db.prepare("SELECT id FROM issues WHERE identifier = ?").get(chosen) as
+  const holder = stmt(db, "SELECT id FROM issues WHERE identifier = ?").get(chosen) as
     | { id: string }
     | undefined;
   if (holder === undefined || holder.id === conflict.entityId) return [];
@@ -2162,7 +2156,7 @@ function freeIdentifier(
   let replacement: string | null = null;
   for (let n = 1; n < 1000; n += 1) {
     const candidate = `${chosen}+${n}`;
-    const taken = db.prepare("SELECT 1 AS hit FROM issues WHERE identifier = ?").get(candidate);
+    const taken = stmt(db, "SELECT 1 AS hit FROM issues WHERE identifier = ?").get(candidate);
     if (taken === undefined) {
       replacement = candidate;
       break;
@@ -2286,7 +2280,7 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
     if (op.deviceId === localDevice(db)) {
       if (decided === null) {
         // Only fill pending positions. Two decisions can share a timestamp.
-        const note = db.prepare(`UPDATE sync_conflicts SET decided_seq = ?
+        const note = stmt(db, `UPDATE sync_conflicts SET decided_seq = ?
           WHERE entity = ? AND entity_id = ? AND field = ? AND resolved_at = ? AND decided_seq IS NULL`);
         for (const [name] of decidedFields(entity, field, value, payload)) note.run(op.seq, entity, targetId, name, resolvedAt);
       }
@@ -2301,7 +2295,7 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
   // its base. Its conflict record has no issue base of its own. Only reapply it
   // when a dispute here actually withheld the field, never over a settled status.
   if (entity === "issue" && STATUS_UNIT.riders.some(r => r.column === field) &&
-      !db.prepare(`SELECT 1 FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ?
+      !stmt(db, `SELECT 1 FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ?
         AND field = ? AND resolved_at IS NULL`).get(targetId, field)) return false;
 
   const current = readField(db, entity, targetId, field);
@@ -2354,8 +2348,7 @@ function isEntries(value: unknown): value is Entries {
 
 /** Exported for the surfaces, which all render the same summary line. */
 export function conflictsSummary(db: DatabaseSync): { open: number; resolved: number } {
-  const row = db
-    .prepare(
+  const row = stmt(db, 
       `SELECT SUM(CASE WHEN resolved_at IS NULL THEN 1 ELSE 0 END) AS open,
               SUM(CASE WHEN resolved_at IS NULL THEN 0 ELSE 1 END) AS resolved
          FROM sync_conflicts`,
@@ -2370,7 +2363,7 @@ function localDevice(db: DatabaseSync): string | null {
 }
 
 function decidedSeq(db: DatabaseSync, id: string): number | null {
-  const row = db.prepare("SELECT decided_seq FROM sync_conflicts WHERE id = ?").get(id) as { decided_seq: number | null } | undefined;
+  const row = stmt(db, "SELECT decided_seq FROM sync_conflicts WHERE id = ?").get(id) as { decided_seq: number | null } | undefined;
   return row?.decided_seq ?? null;
 }
 
@@ -2380,7 +2373,7 @@ function decidedSeq(db: DatabaseSync, id: string): number | null {
  * writes survive acknowledgement and compaction, and name the riders it sent.
  */
 function pendingLocalDecision(db: DatabaseSync, record: ConflictRecord): boolean {
-  const writes = db.prepare(
+  const writes = stmt(db, 
     `SELECT c.field, w.field AS key FROM sync_conflicts c
        JOIN sync_field_writes w ON w.entity = 'conflict' AND w.entity_id = c.id
       WHERE c.entity = ? AND c.entity_id = ? AND c.resolved_at = ? AND c.resolved_by IS ?
@@ -2404,7 +2397,7 @@ function settleAttemptEnds(db: DatabaseSync, status: ConflictRecord, side: "loca
   const issueId = status.entityId;
   const open = listConflicts(db).filter((record) => {
     if (record.entity !== "attempt" || record.field !== "end" || record.resolvedAt !== null) return false;
-    const attempt = db.prepare("SELECT issue_id, role FROM attempts WHERE id = ?").get(record.entityId) as { issue_id: string; role: string | null } | undefined;
+    const attempt = stmt(db, "SELECT issue_id, role FROM attempts WHERE id = ?").get(record.entityId) as { issue_id: string; role: string | null } | undefined;
     if (attempt === undefined || attempt.issue_id !== issueId || (attempt.role ?? "worker") === "orchestrator") return false;
     /**
      * Only the dispute those two status writes made: each end was journaled by the same mutation
@@ -2419,7 +2412,7 @@ function settleAttemptEnds(db: DatabaseSync, status: ConflictRecord, side: "loca
     // Follow the steal only when that very successor ended in the status mutation.
     const end = record.localValue as { endReason?: string; endedBy?: string } | null;
     return status.field === "status" && end?.endReason === "claim_stolen" && typeof end.endedBy === "string" &&
-      !!db.prepare(`SELECT 1 FROM attempts WHERE issue_id = ? AND opened_by = 'steal'
+      !!stmt(db, `SELECT 1 FROM attempts WHERE issue_id = ? AND opened_by = 'steal'
         AND agent = ? AND started_at = ? AND ended_at = ? AND device_id = ? AND end_reason = 'done'`)
         .get(issueId, end.endedBy, record.localAt, status.localAt, status.localDeviceId);
   });
@@ -2440,8 +2433,7 @@ function settleAttemptEnds(db: DatabaseSync, status: ConflictRecord, side: "loca
 function statusOfSide(db: DatabaseSync, conflict: ConflictRecord, choice: ResolutionChoice, value: unknown, here: string | null): string | null {
   const reached = ticketFlowFrom(value)?.flowStatus ?? null;
   if (choice === "custom") return reached;
-  const row = db
-    .prepare(
+  const row = stmt(db, 
       `SELECT i.status, s.device_id AS device, s.op_id AS op, s.written_at AS at, f.device_id AS mover FROM issues i
          LEFT JOIN sync_field_writes s ON s.entity = 'issue' AND s.entity_id = i.id AND s.field = 'status'
          LEFT JOIN sync_field_writes f ON f.entity = 'issue' AND f.entity_id = i.id AND f.field = 'flowStateVersion'
@@ -2465,8 +2457,7 @@ function statusOfSide(db: DatabaseSync, conflict: ConflictRecord, choice: Resolu
  * first one where this device was not told which.
  */
 function whileVoided(db: DatabaseSync, issueId: string, status: string | null): string | null {
-  const row = db
-    .prepare(
+  const row = stmt(db, 
       `SELECT s.id FROM issues i JOIN workspace_statuses s ON s.category = 'cancelled'
         WHERE i.id = ? AND i.voided_at IS NOT NULL ORDER BY s.id = ? DESC, s.id = i.status DESC, s.sort_order LIMIT 1`,
     )
@@ -2480,8 +2471,7 @@ function whileVoided(db: DatabaseSync, issueId: string, status: string | null): 
  */
 function statusOfOpenPlace(db: DatabaseSync, op: RemoteOperation): RemoteOperation {
   if (op.entity !== "issue" || op.verb !== "update" || typeof op.payload.status !== "string" || "flowStateVersion" in op.payload) return op;
-  const records = db
-    .prepare(
+  const records = stmt(db, 
       `UPDATE sync_conflicts SET remote_value = json_set(remote_value, '$.flowStatus', ?)
         WHERE entity = 'issue' AND entity_id = ? AND field = ? AND remote_device_id = ? AND resolved_at IS NULL RETURNING id`,
     )
@@ -2511,7 +2501,7 @@ interface WithheldStatus {
 const withheldStatusKey = (conflictId: string): string => `withheld_status:${conflictId}`;
 
 const statusWriter = (db: DatabaseSync, issueId: string): string | null =>
-  (db.prepare("SELECT op_id FROM sync_field_writes WHERE entity = 'issue' AND entity_id = ? AND field = 'status'").get(issueId) as { op_id: string | null } | undefined)
+  (stmt(db, "SELECT op_id FROM sync_field_writes WHERE entity = 'issue' AND entity_id = ? AND field = 'status'").get(issueId) as { op_id: string | null } | undefined)
     ?.op_id ?? null;
 
 function withheldStatusOf(db: DatabaseSync, op: RemoteOperation): WithheldStatus | null {
@@ -2527,11 +2517,11 @@ function withheldStatusOf(db: DatabaseSync, op: RemoteOperation): WithheldStatus
 
 function keepWithheldStatus(db: DatabaseSync, id: string, withheld: WithheldStatus | null): void {
   if (withheld === null) return;
-  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(withheldStatusKey(id), JSON.stringify(withheld));
+  stmt(db, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(withheldStatusKey(id), JSON.stringify(withheld));
 }
 
 function takeWithheldStatus(db: DatabaseSync, id: string): WithheldStatus | null {
-  const row = db.prepare("DELETE FROM meta WHERE key = ? RETURNING value").get(withheldStatusKey(id)) as { value: string } | undefined;
+  const row = stmt(db, "DELETE FROM meta WHERE key = ? RETURNING value").get(withheldStatusKey(id)) as { value: string } | undefined;
   return row === undefined ? null : (JSON.parse(row.value) as WithheldStatus);
 }
 

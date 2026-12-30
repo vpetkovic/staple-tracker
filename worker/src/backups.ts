@@ -80,12 +80,16 @@ import { SyncError, json } from "./errors.js";
 import { type BackupEntity, forBackup, materializedVerb } from "./fold.js";
 import {
   type FoldBudget,
+  type MarkRow,
   advanceFold,
   entityCount,
   foldBehind,
+  markAtOrBelowStatement,
+  parseMarkRow,
   pinMark,
   reachFold,
   restorePage,
+  restorePageHeadFast,
   stageWork,
   utf8Bytes,
 } from "./fold-store.js";
@@ -98,6 +102,7 @@ import {
   RESTORE_PAGE_WORK,
   PROTOCOL_MIN,
   ROW_BYTES,
+  foldStepsPerRequest,
   planOf,
   requestFoldBudget,
   restoreStageEntities,
@@ -345,11 +350,11 @@ async function captureBackup(
   schemaVersion: number;
   createdAt: number;
 }> {
-  await reachFold(env, session.repoId, repo.epoch, repo.last_seq, { budget });
+  const reached = await reachFold(env, session.repoId, repo.epoch, repo.last_seq, { budget });
   // Reached, so this is a mark already — unless a concurrent request's step carried the
   // checkpoint past the cutoff, when the tail is folded and written. Either way every restore
   // turn pages the backup in stage order without folding anything on top.
-  const summary = await pinMark(env, session.repoId, repo.epoch, repo.last_seq);
+  const summary = await pinMark(env, session.repoId, repo.epoch, repo.last_seq, reached);
   const entities = entityCount(summary);
   const backupId = newId();
   const createdAt = Date.now();
@@ -527,6 +532,17 @@ export async function deleteBackup(
  * counted above the restore's `guard_seq`, so it costs what the restore wrote and not a
  * read of the whole log (`stagedCount`).
  */
+interface StageBackupRow {
+  content: string;
+  epoch: number;
+  cutoff_seq: number;
+  schema_version: number;
+  state: string | null;
+  summary: string | null;
+  total: number;
+  registry: number;
+}
+
 export async function restoreBackup(
   request: Request,
   env: Env,
@@ -537,26 +553,60 @@ export async function restoreBackup(
 ): Promise<Response> {
   // In a repository with members, every turn of a restore is the owner's.
   await assertOwnerForRecovery(env, session, "restore");
-  const repo = await readRepo(env, session.repoId);
-  assertBackupConsent(repo);
 
   const body = await readJson(request);
   const restoreId = body.restoreId;
 
   if (restoreId === undefined || restoreId === null) {
+    const repo = await readRepo(env, session.repoId);
+    assertBackupConsent(repo);
     return beginRestore(env, session, protocol, repo, backupId, body, startedAt);
   }
   if (typeof restoreId !== "string" || restoreId.length === 0) {
+    const repo = await readRepo(env, session.repoId);
+    assertBackupConsent(repo);
     throw new SyncError("validation", "restoreId must be a non-empty string");
   }
 
-  const restore = await env.DB.prepare(
-    `SELECT restore_id, from_backup_id, pre_restore_backup_id, from_epoch, to_epoch,
-            guard_seq, entity_count, status, staged_count, staged_seq
-       FROM restores WHERE repo_id = ?1 AND restore_id = ?2`,
-  )
-    .bind(session.repoId, restoreId)
-    .first<RestoreRow>();
+  // Load repository consent/epoch, restore progress (including delta staged count and last staged key),
+  // and backup metadata + vocabulary counts in ONE atomic round trip instead of six sequential reads.
+  const [repoRes, restoreRes, backupRes] = await env.DB.batch<Record<string, unknown>>([
+    env.DB.prepare(
+      `SELECT epoch, last_seq, backup_enabled, vocabulary FROM repos WHERE repo_id = ?1`,
+    ).bind(session.repoId),
+    env.DB.prepare(
+      `SELECT restore_id, from_backup_id, pre_restore_backup_id, from_epoch, to_epoch,
+              guard_seq, entity_count, status, staged_count, staged_seq,
+              (SELECT COUNT(*) FROM ops o
+                WHERE o.repo_id = restores.repo_id AND o.epoch = restores.to_epoch
+                  AND o.seq > COALESCE(restores.staged_seq, restores.guard_seq)) AS extra_staged,
+              (SELECT o.entity || ' ' || o.entity_id FROM ops o
+                WHERE o.repo_id = restores.repo_id AND o.epoch = restores.to_epoch
+                  AND o.seq > restores.guard_seq
+                ORDER BY o.seq DESC LIMIT 1) AS last_staged_key
+         FROM restores WHERE repo_id = ?1 AND restore_id = ?2`,
+    ).bind(session.repoId, restoreId),
+    env.DB.prepare(
+      `SELECT b.content, b.epoch, b.cutoff_seq, b.schema_version,
+              CASE WHEN b.content = 'inline' THEN b.state END AS state,
+              CASE WHEN b.content = 'fold' THEN b.state END AS summary,
+              CASE WHEN b.content = 'inline' THEN (SELECT COUNT(*) FROM json_each(b.state, '$.entities')) ELSE 0 END AS total,
+              CASE WHEN b.content = 'inline'
+                   THEN (SELECT COALESCE(SUM(json_extract(e.value, '$.entity') IN (SELECT value FROM json_each(?3))), 0)
+                           FROM json_each(b.state, '$.entities') e)
+                   ELSE 0 END AS registry
+         FROM backups b
+        WHERE b.repo_id = ?1 AND b.backup_id = ?2`,
+    ).bind(session.repoId, backupId, registryEntitiesJson()),
+  ]);
+
+  const repo = repoRes?.results[0] as RepoRow | undefined;
+  if (!repo) throw new SyncError("not_found", "no such repository");
+  assertBackupConsent(repo);
+
+  const restore = restoreRes?.results[0] as
+    | (RestoreRow & { extra_staged: number; last_staged_key: string | null })
+    | undefined;
   if (!restore) throw new SyncError("not_found", "no such restore");
   if (restore.from_backup_id !== backupId) {
     throw new SyncError("validation", "this restore is not restoring that backup");
@@ -578,38 +628,12 @@ export async function restoreBackup(
     throw new SyncError("conflict", `this restore was ${restore.status}`);
   }
 
-  const staged = await stagedCount(env, session.repoId, restore);
+  const staged = (restore.staged_seq === null ? 0 : restore.staged_count) + (restore.extra_staged ?? 0);
   if (staged < restore.entity_count) {
-    return stageRestore(env, session, protocol, repo, restore, staged, startedAt);
+    const source = backupRes?.results[0] as StageBackupRow | undefined;
+    return stageRestore(env, session, protocol, repo, restore, source ?? null, staged, restore.last_staged_key ?? null, startedAt);
   }
   return commitRestore(env, session, protocol, repo, restore, startedAt);
-}
-
-/**
- * How much of the new epoch already exists. The authority on progress.
- *
- * Counted from the rows themselves, so it is what happened rather than what was recorded — but
- * not counted again from the start on every turn. Every stage turn records, in the same batch as
- * the rows it writes, how many staged rows there are up to the seq it reserved to
- * (`restores.staged_count` at `restores.staged_seq`, `stageRestore`), so a turn counts only the
- * rows above that: the ones a turn wrote after it, which is none unless a turn is in flight
- * beside this one. Counting every staged row on every turn read the whole restore once per
- * turn — rows read growing with the square of the restore, against the free plan's 5 million a
- * day.
- *
- * A restore begun before `staged_seq` existed has none, and is counted once from `guard_seq`.
- * Above `guard_seq` is every row a restore staged — a stage reserves its seqs after `begin` read
- * the high-water mark — and never the rest of the log; `beginRestore` refuses while the target
- * epoch holds rows from before.
- */
-async function stagedCount(env: Env, repoId: string, restore: RestoreRow): Promise<number> {
-  const counted = restore.staged_seq === null ? 0 : restore.staged_count;
-  const row = await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM ops WHERE repo_id = ?1 AND seq > ?3 AND epoch = ?2`,
-  )
-    .bind(repoId, restore.to_epoch, restore.staged_seq ?? restore.guard_seq)
-    .first<{ n: number }>();
-  return counted + (row?.n ?? 0);
 }
 
 /**
@@ -638,10 +662,10 @@ async function holdsAttachmentBytes(env: Env, repoId: string, source: BackupRow)
         ).bind(repoId, source.backup_id)
       : env.DB.prepare(
           `SELECT 1 AS hit WHERE
-             EXISTS (SELECT 1 FROM fold_versions
+             EXISTS (SELECT 1 FROM fold_versions INDEXED BY fold_versions_attachment
                       WHERE repo_id = ?1 AND epoch = ?2 AND seq <= ?3 AND entity = 'attachment'
                         AND json_extract(state, '$.bytes') IS NOT NULL)
-             OR EXISTS (SELECT 1 FROM ops
+             OR EXISTS (SELECT 1 FROM ops INDEXED BY ops_attachment_create
                          WHERE repo_id = ?1 AND epoch = ?2 AND seq <= ?3 AND entity = 'attachment'
                            AND verb = 'create' AND json_extract(payload, '$.bytes') IS NOT NULL)`,
         ).bind(repoId, source.epoch, source.cutoff_seq);
@@ -833,7 +857,18 @@ async function beginRestore(
       session.repoId,
       toEpoch,
     ),
+    env.DB.prepare(`DELETE FROM fold_current WHERE repo_id = ?1 AND epoch = ?2`).bind(
+      session.repoId,
+      toEpoch,
+    ),
+    env.DB.prepare(`DELETE FROM fold_current_head WHERE repo_id = ?1 AND epoch = ?2`).bind(
+      session.repoId,
+      toEpoch,
+    ),
     env.DB.prepare(`DELETE FROM fold_marks WHERE repo_id = ?1 AND epoch = ?2`).bind(session.repoId, toEpoch),
+    env.DB.prepare(
+      `INSERT INTO fold_current_head (repo_id, epoch, seq) VALUES (?1, ?2, ?3)`,
+    ).bind(session.repoId, toEpoch, repo.last_seq),
     env.DB.prepare(
       `INSERT INTO fold_marks (repo_id, epoch, seq, op_count, schema_version, kinds)
        VALUES (?1, ?2, ?3, 0, 0, '{}')`,
@@ -918,19 +953,23 @@ async function assertRestorableVocabulary(
   repoId: string,
   backupId: string,
   repo: RepoRow,
+  prefetched?: { summary: string | null; total: number; registry: number } | null,
 ): Promise<void> {
   // An inline backup is counted over its entities in SQL; a fold backup from the counts
   // of each kind it recorded when it was taken. Neither is parsed whole in the Worker.
-  const counted = await env.DB.prepare(
-    `SELECT CASE WHEN b.content = 'fold' THEN b.state END AS summary,
-            (SELECT COUNT(*) FROM json_each(b.state, '$.entities')) AS total,
-            (SELECT COALESCE(SUM(json_extract(e.value, '$.entity') IN (SELECT value FROM json_each(?3))), 0)
-               FROM json_each(b.state, '$.entities') e) AS registry
-       FROM backups b
-      WHERE b.repo_id = ?1 AND b.backup_id = ?2`,
-  )
-    .bind(repoId, backupId, registryEntitiesJson())
-    .first<{ summary: string | null; total: number; registry: number }>();
+  const counted =
+    prefetched !== undefined
+      ? prefetched
+      : await env.DB.prepare(
+          `SELECT CASE WHEN b.content = 'fold' THEN b.state END AS summary,
+                  (SELECT COUNT(*) FROM json_each(b.state, '$.entities')) AS total,
+                  (SELECT COALESCE(SUM(json_extract(e.value, '$.entity') IN (SELECT value FROM json_each(?3))), 0)
+                     FROM json_each(b.state, '$.entities') e) AS registry
+             FROM backups b
+            WHERE b.repo_id = ?1 AND b.backup_id = ?2`,
+        )
+          .bind(repoId, backupId, registryEntitiesJson())
+          .first<{ summary: string | null; total: number; registry: number }>();
   let total = counted?.total ?? 0;
   let registry = counted?.registry ?? 0;
   if (typeof counted?.summary === "string") {
@@ -981,9 +1020,9 @@ async function assertRestorableVocabulary(
 async function nextChunk(
   env: Env,
   repoId: string,
-  restore: RestoreRow,
   source: { content: string; epoch: number; cutoff_seq: number; state: string | null },
   staged: number,
+  afterKey: string | null,
   budget: FoldBudget,
 ): Promise<BackupEntity[]> {
   const size = restoreStageEntities(planOf(env));
@@ -1006,21 +1045,21 @@ async function nextChunk(
     }
     return chunk;
   }
-  // Normally a no-op: `beginRestore` folded the source to its cutoff and the backup made it a
-  // mark, and a checkpoint only moves forward. Not after an operator cleared it mid-restore
-  // (README, "The fold checkpoint"), when this folds it back a turn at a time instead of
-  // wedging the restore.
-  await reachFold(env, repoId, source.epoch, source.cutoff_seq, { budget });
-  await pinMark(env, repoId, source.epoch, source.cutoff_seq);
-  const last = await env.DB.prepare(
-    `SELECT entity, entity_id FROM ops WHERE repo_id = ?1 AND seq > ?3 AND epoch = ?2 ORDER BY seq DESC LIMIT 1`,
-  )
-    .bind(repoId, restore.to_epoch, restore.guard_seq)
-    .first<{ entity: string; entity_id: string }>();
-  const after = last ? entityKey(last.entity, last.entity_id) : null;
-  const page = await restorePage(env, repoId, source.epoch, source.cutoff_seq, after, size, PAGE_BYTES, {
+  // Fast path: when the backup's cutoff is the live `fold_current` head, verify the mark and
+  // read the bounded stage-order page in ONE atomic round trip.
+  const fast = await restorePageHeadFast(env, repoId, source.epoch, source.cutoff_seq, afterKey, size, PAGE_BYTES, {
+    work: room,
+    atLeastOne: true,
+  });
+  if (fast !== null) return fast.map(forBackup);
+
+  // Fallback for historical backup cutoffs or a checkpoint cleared mid-restore.
+  const reached = await reachFold(env, repoId, source.epoch, source.cutoff_seq, { budget });
+  const pinned = await pinMark(env, repoId, source.epoch, source.cutoff_seq, reached);
+  const page = await restorePage(env, repoId, source.epoch, source.cutoff_seq, afterKey, size, PAGE_BYTES, {
     work: Math.min(RESTORE_PAGE_WORK, budget.work ?? RESTORE_PAGE_WORK),
     atLeastOne: budget.folded !== true,
+    knownMark: pinned,
   });
   // Folding the backup's epoch took this turn's room, so it stages nothing and says so; asked again,
   // there is nothing left to fold and the turn stages.
@@ -1084,7 +1123,9 @@ async function stageRestore(
   protocol: number,
   repo: RepoRow,
   restore: RestoreRow,
+  source: StageBackupRow | null,
   staged: number,
+  afterKey: string | null,
   startedAt: number,
 ): Promise<Response> {
   if (repo.epoch !== restore.from_epoch) {
@@ -1094,27 +1135,15 @@ async function stageRestore(
   }
 
   /**
-   * Checked again on every turn, not only at begin. For a restore that began after
-   * migration 0005 this is a no-op — begin already claimed or matched the vocabulary,
-   * and a claimed vocabulary is never rewritten. It exists for a restore that BEGAN
-   * before 0005 and is still staging: nothing checked that one, and without this it
-   * would stage a contaminated backup into a workspace's next epoch with the rule in
-   * force. Refused, it stays `staging`; worker/README.md's recovery recipe says how to
-   * abandon it.
+   * Checked again on every turn, not only at begin — using the backup row already loaded by
+   * `restoreBackup` so it costs zero extra round trips once the vocabulary is claimed.
    */
-  await assertRestorableVocabulary(env, session.repoId, restore.from_backup_id, repo);
+  await assertRestorableVocabulary(env, session.repoId, restore.from_backup_id, repo, source);
 
-  const source = await env.DB.prepare(
-    `SELECT content, epoch, cutoff_seq, schema_version,
-            CASE WHEN content = 'inline' THEN state END AS state
-       FROM backups WHERE repo_id = ?1 AND backup_id = ?2`,
-  )
-    .bind(session.repoId, restore.from_backup_id)
-    .first<{ content: string; epoch: number; cutoff_seq: number; schema_version: number; state: string | null }>();
   if (!source) throw new SyncError("not_found", "the backup being restored no longer exists");
 
   const budget: FoldBudget = requestFoldBudget(planOf(env));
-  const chunk = await nextChunk(env, session.repoId, restore, source, staged, budget);
+  const chunk = await nextChunk(env, session.repoId, source, staged, afterKey, budget);
   if (chunk.length === 0) {
     throw new SyncError("conflict", "the backup holds fewer entities than the restore expects");
   }
@@ -1276,38 +1305,48 @@ async function stageRestore(
     ).bind(session.repoId, restore.restore_id),
   );
 
-  const [reserved] = await env.DB.batch<{ last_seq: number }>(statements);
+  const progressIndex = statements.length;
+  statements.push(
+    env.DB.prepare(
+      `SELECT staged_count, staged_seq,
+              (SELECT COUNT(*) FROM ops o
+                WHERE o.repo_id = ?1 AND o.epoch = restores.to_epoch
+                  AND o.seq > COALESCE(restores.staged_seq, restores.guard_seq)) AS extra_staged
+         FROM restores WHERE repo_id = ?1 AND restore_id = ?2`,
+    ).bind(session.repoId, restore.restore_id),
+  );
+  const toMarkIndex = statements.length;
+  statements.push(markAtOrBelowStatement(env, session.repoId, restore.to_epoch, Number.MAX_SAFE_INTEGER));
+
+  const batchResults = await env.DB.batch<Record<string, unknown>>(statements);
+  const reserved = batchResults[0]?.results[0] as { last_seq: number } | undefined;
+  const recorded = batchResults[progressIndex]?.results[0] as
+    | { staged_count: number; staged_seq: number | null; extra_staged: number }
+    | undefined;
+  const toEpochMark = parseMarkRow(batchResults[toMarkIndex]?.results[0] as MarkRow | undefined);
 
   /**
    * Fold what this turn staged, so the new epoch's checkpoint is complete by the commit and
    * every device re-bootstrapping onto it is served its snapshot at once, not told to wait
-   * while the whole epoch is folded. Twice a turn's worth folds this turn's rows and catches
-   * up any a failed turn left behind. The seqs a turn reserved are above every row already in
-   * the new epoch and committed with them, so the mark it writes claims only rows that exist.
-   * Nothing reads the new epoch until the flip.
+   * while the whole epoch is folded.
    */
-  const stagedTo = reserved?.results[0]?.last_seq;
+  const stagedTo = reserved?.last_seq;
   if (typeof stagedTo === "number") {
+    const plan = planOf(env);
     await advanceFold(env, session.repoId, restore.to_epoch, stagedTo, {
+      initialMark: toEpochMark,
       budget: {
-        remaining: 2 * restoreStageEntities(planOf(env)),
+        remaining: 2 * restoreStageEntities(plan),
         bytes: 2 * (PAGE_BYTES + ROW_BYTES),
         work: Math.max(0, (budget.work ?? 0) - spent),
+        steps: foldStepsPerRequest(plan),
         folded: true,
       },
     });
   }
 
-  const recorded = await env.DB.prepare(
-    `SELECT staged_count, staged_seq FROM restores WHERE repo_id = ?1 AND restore_id = ?2`,
-  )
-    .bind(session.repoId, restore.restore_id)
-    .first<{ staged_count: number; staged_seq: number | null }>();
-  const nowStaged = await stagedCount(env, session.repoId, {
-    ...restore,
-    staged_count: recorded?.staged_count ?? 0,
-    staged_seq: recorded?.staged_seq ?? null,
-  });
+  const nowStaged =
+    (recorded && recorded.staged_seq !== null ? recorded.staged_count : 0) + (recorded?.extra_staged ?? 0);
 
   log({
     event: "restore.stage",
@@ -1369,7 +1408,7 @@ async function commitRestore(
   await foldWhatWasStaged(env, session.repoId, restore, requestFoldBudget(planOf(env)));
 
   const intruder = await env.DB.prepare(
-    `SELECT seq FROM ops
+    `SELECT seq FROM ops INDEXED BY ops_epoch_seq
       WHERE repo_id = ?1 AND epoch = ?2 AND seq > ?3
       ORDER BY seq LIMIT 1`,
   )
@@ -1503,6 +1542,8 @@ export async function purgeRepository(
     env.DB.prepare(`DELETE FROM backups WHERE repo_id = ?1`).bind(session.repoId),
     env.DB.prepare(`DELETE FROM restores WHERE repo_id = ?1`).bind(session.repoId),
     env.DB.prepare(`DELETE FROM fold_versions WHERE repo_id = ?1`).bind(session.repoId),
+    env.DB.prepare(`DELETE FROM fold_current WHERE repo_id = ?1`).bind(session.repoId),
+    env.DB.prepare(`DELETE FROM fold_current_head WHERE repo_id = ?1`).bind(session.repoId),
     env.DB.prepare(`DELETE FROM fold_marks WHERE repo_id = ?1`).bind(session.repoId),
     env.DB.prepare(`DELETE FROM repos WHERE repo_id = ?1`).bind(session.repoId),
     env.DB.prepare(`DELETE FROM join_requests WHERE repo_id = ?1`).bind(session.repoId),

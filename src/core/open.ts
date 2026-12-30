@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { openSqlite } from "./sqlite.js";
 import { resolveHome } from "../config/index.js";
-import { defaultBinDir } from "../install/launcher.js";
+import { defaultBinDir } from "../install/bin-dir.js";
 import { schemaRepairGuidance } from "../install/schema-repair.js";
 import { openDb, tx } from "./db.js";
 import { isCheckoutBacked, tryReconcileWorkspaceIdentity } from "./repo-identity.js";

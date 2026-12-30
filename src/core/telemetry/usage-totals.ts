@@ -38,15 +38,91 @@ export function sumCosts(rows: readonly UsageCostTotal[]): UsageCostTotal[] {
 }
 
 /** ACP reports whole turns. Native requests and host corrections have finer granularity. */
-function reconciledRequests(requests: readonly UsageRequest[]) {
-  const sources = new Set(requests.filter(hasTokens).map(r => r.tokenSource ?? r.source));
-  const explicit = sources.has("host") || sources.has("claude_transcript") || sources.has("codex_rollout");
-  return requests.filter(r => {
+function reconciledRequests(requests: readonly UsageRequest[]): readonly UsageRequest[] {
+  let hasHost = false;
+  let hasExplicit = false;
+  let hasAcp = false;
+  let hasCodexCumulative = false;
+  let anyAcpRow = false;
+  let anyCodexCumRow = false;
+  for (let i = 0; i < requests.length; i++) {
+    const r = requests[i]!;
     const source = r.tokenSource ?? r.source;
-    if (source === "acp") return !explicit;
-    if (source === "codex_cumulative") return !sources.has("host") && !sources.has("acp");
+    if (source === "acp") anyAcpRow = true;
+    else if (source === "codex_cumulative") anyCodexCumRow = true;
+    if (hasTokens(r)) {
+      if (source === "host") {
+        hasHost = true;
+        hasExplicit = true;
+      } else if (source === "claude_transcript" || source === "codex_rollout") {
+        hasExplicit = true;
+      } else if (source === "acp") {
+        hasAcp = true;
+      } else if (source === "codex_cumulative") {
+        hasCodexCumulative = true;
+      }
+    }
+  }
+  const dropAcp = anyAcpRow && hasExplicit;
+  const dropCodexCum = anyCodexCumRow && (hasHost || hasAcp);
+  if (!dropAcp && !dropCodexCum && !hasCodexCumulative) return requests;
+  if (!dropAcp && !dropCodexCum) return requests;
+  return requests.filter((r) => {
+    const source = r.tokenSource ?? r.source;
+    if (source === "acp") return !hasExplicit;
+    if (source === "codex_cumulative") return !hasHost && !hasAcp;
     return true;
   });
+}
+
+/** Reconcile one session's requests against its lifetime snapshots without building unused summary objects.
+ * Returns true when a session-lifetime snapshot wins for the session. */
+export function reconcileSessionRequests(
+  requests: readonly UsageRequest[],
+  snapshots: readonly UsageSessionCost[],
+  onRequest: (row: UsageRequest, pricing: "request" | "session" | "none") => void,
+): boolean {
+  let snapshotPriority = -Infinity;
+  for (let i = 0; i < snapshots.length; i++) {
+    const p = sourcePriority[snapshots[i]!.source];
+    if (p > snapshotPriority) snapshotPriority = p;
+  }
+  const rows = reconciledRequests(requests);
+  const hasSnapshot = snapshots.length > 0;
+  const preferSnapshot =
+    hasSnapshot &&
+    !rows.every(
+      (r) =>
+        r.source === rows[0]!.source &&
+        sourcePriority[r.source] > snapshotPriority &&
+        r.costAmount != null &&
+        r.costCurrency &&
+        r.costProvenance,
+    );
+  let winningPriority = hasSnapshot ? snapshotPriority : -Infinity;
+  let sessionLifetimeWon = hasSnapshot;
+  if (!preferSnapshot) {
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i]!;
+      if (r.costAmount != null && r.costCurrency && r.costProvenance) {
+        const p = sourcePriority[r.source];
+        if (p > winningPriority) {
+          winningPriority = p;
+          sessionLifetimeWon = false;
+        }
+      }
+    }
+  }
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    const priced =
+      row.costAmount != null &&
+      row.costCurrency &&
+      row.costProvenance &&
+      sourcePriority[row.source] === winningPriority;
+    onRequest(row, preferSnapshot ? "session" : priced ? "request" : "none");
+  }
+  return sessionLifetimeWon;
 }
 
 /** Fallback is per session. Never add a lifetime snapshot to its underlying requests. */

@@ -11,7 +11,7 @@ import { issueOf, RefText, TicketChip } from "@/components/ticket/TicketChip";
 import { AgentSessionStatus } from "@/components/AgentSessionStatus";
 import { Button } from "@/components/ui/button";
 import { CriterionRow } from "@/detail/MilestoneGoal";
-import { getOverlaps, type AuthError } from "@/lib/api";
+import { getOverlaps, getRun, type AuthError } from "@/lib/api";
 import { useRuns } from "@/lib/runs";
 import { useResource } from "@/lib/useStaple";
 import { attentionLabel, stopAttention } from "@/lib/run-stops";
@@ -397,11 +397,21 @@ function TicketsBlock({ entry, open, now }: { entry: RunEntry; open: Open; now: 
 
 function UpNext({ entry, open }: { entry: RunEntry; open: Open }) {
   const [all, setAll] = useState(false);
-  if (!entry.facts) return null;
-  const { ready, waiting } = upNextRows(entry.facts);
-  if (ready.length === 0 && waiting === 0) return null;
+  const [expanded, setExpanded] = useState<RunEntry | null>(null);
+  const source = all && expanded && expanded.run.id === entry.run.id ? expanded : entry;
+  if (!source.facts) return null;
+  const { ready, readyCount, waiting } = upNextRows(source.facts);
+  if (readyCount === 0 && waiting === 0) return null;
   const shown = all ? ready : ready.slice(0, UP_NEXT_SHOWN);
-  const more = ready.length - shown.length;
+  const more = Math.max(0, readyCount - shown.length);
+  const showAll = () => {
+    setAll(true);
+    if (entry.facts?.truncated && (!expanded || expanded.run.id !== entry.run.id)) {
+      void getRun({ id: entry.run.id, ws: entry.workspace })
+        .then((full) => setExpanded(full))
+        .catch(() => undefined);
+    }
+  };
   return (
     <section aria-label="Up next" data-run-next="">
       <BlockHeading count="in pickup order">Up next</BlockHeading>
@@ -410,14 +420,14 @@ function UpNext({ entry, open }: { entry: RunEntry; open: Open }) {
           <li key={row.issueId} className="grid min-h-[34px] grid-cols-[22px_minmax(0,1fr)] items-center gap-x-2.5 border-b px-3.5 last:border-b-0 hover:bg-surface-hover @max-[900px]/auto:min-h-10">
             <span className="text-right text-caption text-text-tertiary tabular-nums">{index + 1}</span>
             <span className="flex min-w-0">
-              <TicketChip issue={issueOf(entry, row.issueId)} fallbackRef={row.identifier} onOpen={open} />
+              <TicketChip issue={issueOf(source, row.issueId)} fallbackRef={row.identifier} onOpen={open} />
             </span>
           </li>
         ))}
         {more > 0 || waiting > 0 ? (
           <li className="flex min-h-[34px] flex-wrap items-center gap-x-1 bg-surface-sunken px-3.5 text-label text-text-tertiary">
             {more > 0 ? (
-              <button type="button" data-run-next-more="" onClick={() => setAll(true)} className="focus-ring rounded-sm font-medium text-foreground hover:underline pointer-coarse:min-h-11">
+              <button type="button" data-run-next-more="" onClick={showAll} className="focus-ring rounded-sm font-medium text-foreground hover:underline pointer-coarse:min-h-11">
                 {more} more ready
               </button>
             ) : null}

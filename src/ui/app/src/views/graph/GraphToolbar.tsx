@@ -49,8 +49,9 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useBackToClose } from "@/lib/back-to-close";
+import { onOpenRelate } from "@/lib/shell-events";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -647,6 +648,10 @@ export function GraphOverflow({
   const [open, setOpen] = useState(false);
   useBackToClose(open, () => setOpen(false));
   const close = () => setOpen(false);
+  // Folded `relateSlot` calls `openRelate` without a direct handle to this menu; close
+  // immediately so the popover doesn't linger (or pop Relate's Back entry) while the lazy
+  // dialog chunk loads.
+  useEffect(() => (open ? onOpenRelate(close) : undefined), [open]);
   const folded = compact && (epicsSlot || relateSlot || (showListToggle && onAsList));
   return (
     <Popover open={open} onOpenChange={setOpen}>

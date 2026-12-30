@@ -619,7 +619,7 @@ describe("what it costs and keeps", () => {
     for (const title of ["Two", "Three", "Four", "Five"]) await finished(title);
     expect(cost()).toBe(one);
     expect(test().tickets).toHaveLength(5);
-    expect(one).toBe(23);
+    expect(one).toBe(20);
     vi.restoreAllMocks();
   });
 

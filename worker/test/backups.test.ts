@@ -997,7 +997,7 @@ describe("staging is chunked", () => {
 
 describe("purge", () => {
   /** Every table purge deletes from, which is every table this Worker has. */
-  const TABLES = ["ops", "backups", "restores", "repos", "devices", "leases"] as const;
+  const TABLES = ["ops", "backups", "restores", "repos", "devices", "leases", "fold_versions", "fold_current", "fold_current_head", "fold_marks"] as const;
 
   /**
    * Its own device per test, for the reason `device-prov` above gives: the rate

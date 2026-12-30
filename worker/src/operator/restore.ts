@@ -56,7 +56,7 @@ function changeEpoch(db: DatabaseSync, current: string) {
       // A staged cloud restore may already occupy epoch + 1. The clock also
       // distinguishes restores after loss of the original server's disk.
       const next = Math.max(Date.now(), epoch + 2, Number(old?.epoch ?? 0) + 1);
-      for (const table of ["ops", "fold_marks", "fold_versions", "backups"]) {
+      for (const table of ["ops", "fold_marks", "fold_versions", "fold_current", "fold_current_head", "backups"]) {
         db.prepare(`UPDATE ${table} SET epoch = ? WHERE repo_id = ? AND epoch = ?`).run(next, id, epoch);
       }
       db.prepare(`UPDATE repos SET epoch = ?, last_seq = max(last_seq, ?),

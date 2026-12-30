@@ -51,7 +51,7 @@ import { connectionPath } from "./cloud/connection.js";
 import { readDeviceId } from "./cloud/device.js";
 import { cloudError } from "./cloud/errors.js";
 import { armRowCapture, ensureRowCapture, takeRowChanges, type RowChange } from "./cloud/row-diff.js";
-import { tx } from "./db.js";
+import { stmt, tx } from "./db.js";
 import { normalizeTitle, nowIso } from "./types.js";
 
 /**
@@ -437,7 +437,8 @@ export function recordFieldWrites(db: DatabaseSync, record: FieldWriteRecord): v
     (field) => !isOperationContext(record.entity, field),
   );
   if (fields.length === 0) return;
-  const insert = db.prepare(
+  const insert = stmt(
+    db,
     `INSERT INTO sync_field_writes
        (entity, entity_id, field, base_version, op_id, device_id, written_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -501,7 +502,8 @@ export function recordInheritedFieldWrites(
   if (entity === "issue") writes = writes.filter((write) => !DERIVED_ISSUE_KEYS.has(write.field));
   writes = writes.filter((write) => !isOperationContext(entity, write.field));
   if (writes.length === 0) return;
-  const insert = db.prepare(
+  const insert = stmt(
+    db,
     `INSERT INTO sync_field_writes
        (entity, entity_id, field, base_version, op_id, device_id, written_at)
      VALUES (?, ?, ?, ?, ?, NULL, ?)
@@ -579,14 +581,13 @@ export function recordInheritedFieldWrites(
  * device has not yet sent, so this device's un-sent work is the last word.
  */
 export function replayOutboxFieldWrites(db: DatabaseSync): void {
-  const rows = db
-    .prepare(
-      `SELECT op_id, entity, entity_id, base_version, payload, created_at
-         FROM sync_outbox
-        WHERE base_version IS NOT NULL AND acknowledged_seq IS NULL
-        ORDER BY client_seq`,
-    )
-    .all() as Array<{
+  const rows = stmt(
+    db,
+    `SELECT op_id, entity, entity_id, base_version, payload, created_at
+       FROM sync_outbox
+      WHERE base_version IS NOT NULL AND acknowledged_seq IS NULL
+      ORDER BY client_seq`,
+  ).all() as Array<{
     op_id: string;
     entity: string;
     entity_id: string;
@@ -656,9 +657,10 @@ export class Journal {
   }
 
   private state(): SyncStateRow | null {
-    const row = this.db
-      .prepare("SELECT repository_id, epoch, cursor FROM sync_state WHERE id = 1")
-      .get() as SyncStateRow | undefined;
+    const row = stmt(
+      this.db,
+      "SELECT repository_id, epoch, cursor FROM sync_state WHERE id = 1",
+    ).get() as SyncStateRow | undefined;
     return row ?? null;
   }
 
@@ -804,14 +806,16 @@ export class Journal {
    */
   applyRemote<T>(op: { opId: string; seq: number }, apply: () => T): T | null {
     return tx(this.db, () => {
-      const seen = this.db
-        .prepare("SELECT 1 AS hit FROM sync_applied WHERE op_id = ?")
-        .get(op.opId) as { hit: number } | undefined;
+      const seen = stmt(
+        this.db,
+        "SELECT 1 AS hit FROM sync_applied WHERE op_id = ?",
+      ).get(op.opId) as { hit: number } | undefined;
       if (seen) return null;
 
-      this.db
-        .prepare("INSERT INTO sync_applied (op_id, seq, applied_at) VALUES (?, ?, ?)")
-        .run(op.opId, op.seq, nowIso());
+      stmt(
+        this.db,
+        "INSERT INTO sync_applied (op_id, seq, applied_at) VALUES (?, ?, ?)",
+      ).run(op.opId, op.seq, nowIso());
 
       const outer = this.scope;
       const scope = new JournalScope(op.opId, true);
@@ -906,7 +910,7 @@ export class Journal {
         const fields = trackedFields(intent.entity).filter(field =>
           field in intent.payload || (field === "streams" && "streamContext" in intent.payload));
         if (fields.length) {
-          const prior = this.db.prepare("SELECT op_id FROM sync_field_writes WHERE entity = ? AND entity_id = ? AND field = ?");
+          const prior = stmt(this.db, "SELECT op_id FROM sync_field_writes WHERE entity = ? AND entity_id = ? AND field = ?");
           intent.payload.collectionBases = Object.fromEntries(fields.map(field => [field, prior.get(intent.entity, intent.entityId, field)?.op_id ?? null]));
         }
       }
@@ -925,13 +929,12 @@ export class Journal {
       const baseVersion = this.bumpEntityVersion(intent.entity, intent.entityId);
       const clientSeq = this.allocateClientSeq();
       const opId = deriveOpId(state.repository_id, state.epoch, this.deviceId, clientSeq);
-      this.db
-        .prepare(
-          `INSERT INTO sync_outbox
-             (op_id, client_seq, entity, entity_id, verb, base_version, payload, actor, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
+      stmt(
+        this.db,
+        `INSERT INTO sync_outbox
+           (op_id, client_seq, entity, entity_id, verb, base_version, payload, actor, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
           opId,
           clientSeq,
           intent.entity,
@@ -978,13 +981,12 @@ export class Journal {
        * create lifts the tombstone when it comes back, as on every other device.
        */
       if (intent.verb === "delete") {
-        this.db
-          .prepare(
-            `INSERT INTO sync_tombstones (entity, entity_id, deleted_at, device_id, op_id)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT (entity, entity_id) DO NOTHING`,
-          )
-          .run(intent.entity, intent.entityId, createdAt, this.deviceId, opId);
+        stmt(
+          this.db,
+          `INSERT INTO sync_tombstones (entity, entity_id, deleted_at, device_id, op_id)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (entity, entity_id) DO NOTHING`,
+        ).run(intent.entity, intent.entityId, createdAt, this.deviceId, opId);
       }
     }
   }
@@ -1002,9 +1004,9 @@ export class Journal {
     const own = [unit.mark, ...unit.companions];
     if (!own.some(({ key }) => key in intent.payload)) return;
     const table = intent.entity === "issue" ? "issues" : "comments";
-    const row = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(intent.entityId) as Record<string, unknown> | undefined;
+    const row = stmt(this.db, `SELECT * FROM ${table} WHERE id = ?`).get(intent.entityId) as Record<string, unknown> | undefined;
     if (row === undefined) return;
-    const writer = this.db.prepare("SELECT op_id FROM sync_field_writes WHERE entity = ? AND entity_id = ? AND field = ?");
+    const writer = stmt(this.db, "SELECT op_id FROM sync_field_writes WHERE entity = ? AND entity_id = ? AND field = ?");
     const wrote = (key: string) => (writer.get(intent.entity, intent.entityId, key) as { op_id: string | null } | undefined)?.op_id ?? null;
     const marked = wrote(unit.mark.key);
     const riders = unit.riders.filter(({ key }) => marked !== null && wrote(key) === marked);
@@ -1045,13 +1047,13 @@ export class Journal {
       if (intent.entity !== "issue" || intent.verb === "delete") continue;
       // The status that goes with a place in a flow is the one the whole mutation left.
       if ("flowStateVersion" in intent.payload) {
-        this.db.prepare("UPDATE issues SET flow_status = status WHERE id = ?").run(intent.entityId);
-        intent.payload.flowStatus = (this.db.prepare("SELECT status FROM issues WHERE id = ?").get(intent.entityId) as { status: string } | undefined)?.status ?? null;
+        stmt(this.db, "UPDATE issues SET flow_status = status WHERE id = ?").run(intent.entityId);
+        intent.payload.flowStatus = (stmt(this.db, "SELECT status FROM issues WHERE id = ?").get(intent.entityId) as { status: string } | undefined)?.status ?? null;
       }
       const payload = Object.fromEntries(Object.entries(intent.payload).filter(([field]) => !DERIVED_FIELDS.has(field)));
       if (typeof payload.title === "string") payload.normalizedTitle = normalizeTitle(payload.title);
       if (intent.verb === "create") {
-        const row = this.db.prepare("SELECT depth FROM issues WHERE id = ?").get(intent.entityId) as { depth: number } | undefined;
+        const row = stmt(this.db, "SELECT depth FROM issues WHERE id = ?").get(intent.entityId) as { depth: number } | undefined;
         if (row) payload.depth = row.depth;
       }
       scope.intents.set(key, { ...intent, payload });
@@ -1061,7 +1063,7 @@ export class Journal {
   /** True when this entity's last word, here, was a delete. */
   isTombstoned(entity: SyncEntity, entityId: string): boolean {
     return (
-      this.db.prepare("SELECT 1 AS hit FROM sync_tombstones WHERE entity = ? AND entity_id = ?").get(entity, entityId) !==
+      stmt(this.db, "SELECT 1 AS hit FROM sync_tombstones WHERE entity = ? AND entity_id = ?").get(entity, entityId) !==
       undefined
     );
   }
@@ -1074,13 +1076,12 @@ export class Journal {
    * whether it is applying in order.
    */
   private bumpEntityVersion(entity: SyncEntity, entityId: string): number {
-    const row = this.db
-      .prepare(
-        `INSERT INTO sync_entity_versions (entity, entity_id, version) VALUES (?, ?, 1)
-         ON CONFLICT (entity, entity_id) DO UPDATE SET version = version + 1
-         RETURNING version`,
-      )
-      .get(entity, entityId) as { version: number };
+    const row = stmt(
+      this.db,
+      `INSERT INTO sync_entity_versions (entity, entity_id, version) VALUES (?, ?, 1)
+       ON CONFLICT (entity, entity_id) DO UPDATE SET version = version + 1
+       RETURNING version`,
+    ).get(entity, entityId) as { version: number };
     return row.version - 1;
   }
 
@@ -1101,13 +1102,12 @@ export class Journal {
    * column. This is that column being used.
    */
   private allocateClientSeq(): number {
-    const row = this.db
-      .prepare(
-        `UPDATE sync_state SET client_seq_high_water = client_seq_high_water + 1
-          WHERE id = 1
-      RETURNING client_seq_high_water`,
-      )
-      .get() as { client_seq_high_water: number } | undefined;
+    const row = stmt(
+      this.db,
+      `UPDATE sync_state SET client_seq_high_water = client_seq_high_water + 1
+        WHERE id = 1
+    RETURNING client_seq_high_water`,
+    ).get() as { client_seq_high_water: number } | undefined;
     if (!row) {
       throw new Error("sync_state has no row: the journal is armed without an identity.");
     }
@@ -1159,14 +1159,17 @@ export class Journal {
     if (!state?.repository_id) {
       throw new Error("journal.seed on a workspace with no repository identity.");
     }
-    const setVersion = this.db.prepare(
+    const setVersion = stmt(
+      this.db,
       `INSERT INTO sync_entity_versions (entity, entity_id, version) VALUES (?, ?, ?)
        ON CONFLICT (entity, entity_id) DO UPDATE SET version = excluded.version`,
     );
-    const clearProvenance = this.db.prepare(
+    const clearProvenance = stmt(
+      this.db,
       "DELETE FROM sync_field_writes WHERE entity = ? AND entity_id = ?",
     );
-    const insert = this.db.prepare(
+    const insert = stmt(
+      this.db,
       `INSERT INTO sync_outbox
          (op_id, client_seq, entity, entity_id, verb, base_version, payload, actor, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1213,8 +1216,8 @@ export class Journal {
    * it described is untouched.
    */
   withhold(opId: string): void {
-    this.db.prepare("DELETE FROM sync_field_writes WHERE op_id = ?").run(opId);
-    this.db.prepare("DELETE FROM sync_outbox WHERE op_id = ? AND acknowledged_seq IS NULL").run(opId);
+    stmt(this.db, "DELETE FROM sync_field_writes WHERE op_id = ?").run(opId);
+    stmt(this.db, "DELETE FROM sync_outbox WHERE op_id = ? AND acknowledged_seq IS NULL").run(opId);
   }
 
   // ------------------------------------------------------------- compaction
@@ -1305,12 +1308,14 @@ export class Journal {
   /** Pending operations in allocation order — what a push would send. */
   pending(limit = 500): OperationEnvelope[] {
     const state = this.state();
-    const rows = this.db
-      .prepare(
-        `SELECT op_id, client_seq, entity, entity_id, verb, base_version, payload, actor, created_at
-           FROM sync_outbox WHERE acknowledged_seq IS NULL ORDER BY client_seq LIMIT ?`,
-      )
-      .all(limit) as Array<{
+    const schema = this.schemaVersion();
+    const repoId = state?.repository_id ?? "";
+    const deviceId = this.deviceId ?? "";
+    const rows = stmt(
+      this.db,
+      `SELECT op_id, client_seq, entity, entity_id, verb, base_version, payload, actor, created_at
+         FROM sync_outbox WHERE acknowledged_seq IS NULL ORDER BY client_seq LIMIT ?`,
+    ).all(limit) as Array<{
       op_id: string;
       client_seq: number;
       entity: string;
@@ -1323,15 +1328,15 @@ export class Journal {
     }>;
     return rows.map((row) => ({
       opId: row.op_id,
-      repoId: state?.repository_id ?? "",
+      repoId,
       protocol: SYNC_PROTOCOL,
-      schema: this.schemaVersion(),
+      schema,
       entity: row.entity as SyncEntity,
       entityId: row.entity_id,
       verb: row.verb as SyncVerb,
       baseVersion: row.base_version,
       payload: JSON.parse(row.payload) as Record<string, unknown>,
-      deviceId: this.deviceId ?? "",
+      deviceId,
       actor: row.actor,
       clientSeq: row.client_seq,
       createdAt: row.created_at,
@@ -1348,17 +1353,19 @@ export class Journal {
    * can understand the payload, which is the opposite of adopting it.
    */
   private schemaVersion(): number {
-    const row = this.db
-      .prepare("SELECT value FROM meta WHERE key = 'schema_version'")
-      .get() as { value: string } | undefined;
+    const row = stmt(
+      this.db,
+      "SELECT value FROM meta WHERE key = 'schema_version'",
+    ).get() as { value: string } | undefined;
     return Number(row?.value ?? 0);
   }
 
   /** The version an entity is at locally. 0 when it has never been journaled. */
   entityVersion(entity: SyncEntity, entityId: string): number {
-    const row = this.db
-      .prepare("SELECT version FROM sync_entity_versions WHERE entity = ? AND entity_id = ?")
-      .get(entity, entityId) as { version: number } | undefined;
+    const row = stmt(
+      this.db,
+      "SELECT version FROM sync_entity_versions WHERE entity = ? AND entity_id = ?",
+    ).get(entity, entityId) as { version: number } | undefined;
     return row?.version ?? 0;
   }
 }

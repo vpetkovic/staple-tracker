@@ -23,6 +23,7 @@ import { IntegrationOperations, integrationCommandSchema, INTEGRATION_READ_ACTIO
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { enableListToolsCache } from "./mcp-tools-cache.js";
 import { findLaunchWorkspace, initWorkspace, normalizePath, resolveWorkspace } from "./core/workspace.js";
 import type { OpenedWorkspace } from "./core/workspace.js";
 import { compareWorkspaceGuide } from "./core/guide-check.js";
@@ -38,6 +39,7 @@ import { CRITERION_VERDICTS, EVIDENCE_KINDS, PACE_VERDICTS, type GoalCriterion }
 import { KIND_APPEARANCE_SOURCES, type KindWithAppearance } from "./core/kind-appearance.js";
 import { writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { McpWorkspaceCache } from "./mcp-workspace-cache.js";
 import { readInputFile } from "./core/input-file.js";
 import { stapleHome } from "./config/home.js";
 import { readWorkspaceManifest } from "./core/repo-identity.js";
@@ -173,22 +175,6 @@ function requireActor(actor?: string, alias?: string): string {
 }
 
 /**
- * Lazily resolved workspaces, cached two ways:
- *
- *  - byAlias: keyed by the literal `ws` argument ("" = the default, i.e.
- *    STAPLE_DB / STAPLE_WS / walk up from cwd). Keying on the alias rather than
- *    on a resolved path is what keeps the walked-up default from leaking into a
- *    ws-targeted call, and vice versa.
- *  - byPath: keyed by the resolved db file, so two aliases naming the same
- *    workspace share ONE open handle instead of racing two.
- *
- * Net cost: at most one resolveWorkspace() (one file open) per distinct alias,
- * once for the life of the process.
- */
-const byAlias = new Map<string, OpenedWorkspace>();
-const byPath = new Map<string, OpenedWorkspace>();
-
-/**
  * Core's resolution errors are phrased for the CLI ("run staple init", --ws).
  * An MCP caller has no shell, so point it at the tools it actually has.
  */
@@ -213,51 +199,52 @@ function asMcpResolutionError(error: unknown, ws?: string): unknown {
   );
 }
 
+/**
+ * Lazily resolved workspaces, held in a bounded LRU cache (max 16 open SQLite handles)
+ * with `(dev, ino)` existence validation so deleted or replaced DBs are evicted immediately
+ * and never served from stale unlinked inodes, plus a lazy persistent `Hub` handle.
+ */
+const workspaceCache = new McpWorkspaceCache({
+  resolve: (ws) => {
+    try {
+      // STAPLE_DB pins the default workspace, but an explicit per-call ws must
+      // never be silently redirected into the pinned file: a write landing in a
+      // workspace other than the one named is the failure class per-call
+      // targeting exists to remove. Explicit ws resolves through the hub alone.
+      return ws
+        ? resolveWorkspace({ ws })
+        : resolveWorkspace({ db: process.env.STAPLE_DB, ws: process.env.STAPLE_WS });
+    } catch (error) {
+      throw asMcpResolutionError(error, ws);
+    }
+  },
+  isRepositoryBusy: (repositoryId) => autoSync.isRepositoryBusy(repositoryId),
+});
+
 /** Resolve (and cache) the workspace a single tool call should operate on. */
 function workspaceFor(ws?: string): OpenedWorkspace {
-  const alias = ws ?? "";
-  const cached = byAlias.get(alias);
-  if (cached) return cached;
-
-  let opened: OpenedWorkspace;
-  try {
-    // STAPLE_DB pins the default workspace, but an explicit per-call ws must
-    // never be silently redirected into the pinned file: a write landing in a
-    // workspace other than the one named is the failure class per-call
-    // targeting exists to remove. Explicit ws resolves through the hub alone.
-    opened = ws
-      ? resolveWorkspace({ ws })
-      : resolveWorkspace({ db: process.env.STAPLE_DB, ws: process.env.STAPLE_WS });
-  } catch (error) {
-    throw asMcpResolutionError(error, ws);
-  }
-
-  const sameFile = byPath.get(opened.dbPath);
-  if (sameFile) {
-    opened.store.db.close(); // one handle per db file
-    byAlias.set(alias, sameFile);
-    return sameFile;
-  }
-  byPath.set(opened.dbPath, opened);
-  byAlias.set(alias, opened);
-  return opened;
+  return workspaceCache.workspaceFor(ws);
 }
 
 function storeFor(ws?: string): WorkspaceStore {
   return workspaceFor(ws).store;
 }
 
+function sharedHub(): Hub {
+  return workspaceCache.sharedHub();
+}
+
+function sharedHubSafe(): Hub | null {
+  return workspaceCache.sharedHubSafe();
+}
+
+function sharedHubDb() {
+  return sharedHubSafe()?.db;
+}
+
 /** Drop cached handles so the next call re-resolves (a new workspace may exist). */
 function resetWorkspaceCache(): void {
-  for (const opened of byPath.values()) {
-    try {
-      opened.store.db.close();
-    } catch {
-      // a handle we are discarding anyway
-    }
-  }
-  byPath.clear();
-  byAlias.clear();
+  workspaceCache.reset();
 }
 
 /** Replaced at build time by scripts/build-package.ts. Absent when run from source. */
@@ -267,6 +254,7 @@ const STAPLE_VERSION = typeof __STAPLE_VERSION__ === "string" ? __STAPLE_VERSION
 const server = new McpServer({ name: "staple", version: STAPLE_VERSION }, {
   instructions: "Every workspace has planning: ideas, horizons and the Plan view. Ideas have their own numbers, I-<PREFIX>-<n>, and are never pickup work. A brainstorm or a new, unplanned capability found while working a ticket is an idea (capture_idea), a defect is a ticket (create_task), and what the ticket you hold needs is fixed in that ticket. In the rare workspace where issues already use the kind idea for other work, planning is not set up and plan tools refuse; show_about says so.",
 });
+const toolsListCache = enableListToolsCache(server);
 const PLANNING_TOOLS = new Set(["list_ideas", "get_idea", "list_horizons", "capture_idea", "import_idea", "update_idea", "scaffold_idea", "start_idea", "unlink_idea", "convert_to_idea", "reset_idea_baseline"]);
 
 /**
@@ -423,7 +411,12 @@ const MACHINE_LOCAL_WRITES = new Set(["disable_plugin", "configure_integration",
       const result = cb(...args);
       return result instanceof Promise ? result.then(attach) : attach(result);
     };
-  const answering = (cb: ToolCallback): ToolCallback => withRestartNotice(published(withNotices(cb)));
+  const withCallPins =
+    (cb: ToolCallback): ToolCallback =>
+    (...args: unknown[]) =>
+      workspaceCache.runWithCallScope(() => cb(...args));
+
+  const answering = (cb: ToolCallback): ToolCallback => withCallPins(withRestartNotice(published(withNotices(cb))));
 
   /**
    * Every write takes `acknowledgeRenumber`: the caller knows a number it uses may have moved
@@ -586,7 +579,9 @@ function notifyHubIfResolved(store: WorkspaceStore, ref: string, status?: string
   // `shipped` must still wake its cross-workspace dependents.
   if (!status || !store.isResolvedStatus(status)) return;
   try {
-    notifyHubResolvedSafe(store.slug, store.getIssue(ref).identifier);
+    const hub = sharedHubSafe();
+    if (hub) hub.notifyResolved(store.slug, store.getIssue(ref).identifier);
+    else notifyHubResolvedSafe(store.slug, store.getIssue(ref).identifier);
   } catch {
     // hub is optional at runtime
   }
@@ -1740,7 +1735,7 @@ for (const spec of [
       // The fields name environment variables that a program Staple did not write will read.
       if (command.action === "configure" && command.providerId?.includes("/"))
         throw new StapleError("forbidden", "A person connects a plugin provider, in Settings > Integrations or with staple integrations configure --provider " + command.providerId + ". Existing connections can be read, mapped, searched and linked here.");
-      return ok({result: await new IntegrationOperations(storeFor(ws), { workspaces: () => { try { return hubWorkspaces(storeFor); } catch { const store = storeFor(ws); return [{ slug: store.slug, store }]; } } }).execute({ ...command, actor: command.actor ?? process.env.STAPLE_AGENT })}); }
+      return ok({result: await new IntegrationOperations(storeFor(ws), { workspaces: () => { try { return hubWorkspaces(storeFor, sharedHub()); } catch { const store = storeFor(ws); return [{ slug: store.slug, store }]; } } }).execute({ ...command, actor: command.actor ?? process.env.STAPLE_AGENT })}); }
     catch(error) { return fail(error); }
   });
 }
@@ -1840,34 +1835,36 @@ server.registerTool(
         ISSUE_PAGE_LIMITS,
       );
       const store = storeFor(ws);
-      const excludeAssignees = mine ? store.otherMemberAssignees(requireMineLens(store.members(), "mine")) : undefined;
-      const { items, hasMore } = store.listIssuesPage(
-        { status, kind, assignee, q, includeResolved: include_resolved, voided, ...(excludeAssignees ? { excludeAssignees } : {}) },
-        window,
-      );
-      // One batched query per fact for the whole page, never one per row.
-      const ids = items.map((i) => i.id);
-      const claims = store.claimActivityFor(ids);
-      const gates = store.gateFor(ids);
-      const queued = store.queuedByFor(ids);
-      return {
-        items: items.map((i) => ({
-          identifier: i.identifier,
-          title: i.title,
-          status: i.status,
-          kind: i.kind,
-          priority: i.priority,
-          assignee: i.assignee,
-          parentId: i.parentId,
-          estimatedSeconds: i.estimatedSeconds,
-          claim: claims.get(i.id) ?? null,
-          gate: gates.get(i.id) ?? null,
-          queuedBy: queued.get(i.id) ?? null,
-          ...(i.voided ? { voided: i.voided } : {}),
-        })),
-        nextCursor: nextCursorFor(window, items.length, hasMore),
-        hasMore,
-      };
+      return store.readScope(() => {
+        const excludeAssignees = mine ? store.otherMemberAssignees(requireMineLens(store.members(), "mine")) : undefined;
+        const { items, hasMore } = store.listIssuesPage(
+          { status, kind, assignee, q, includeResolved: include_resolved, voided, ...(excludeAssignees ? { excludeAssignees } : {}) },
+          window,
+        );
+        // One batched query per fact for the whole page, never one per row.
+        const ids = items.map((i) => i.id);
+        const claims = store.claimActivityFor(ids);
+        const gates = store.gateFor(ids);
+        const queued = store.queuedByFor(ids);
+        return {
+          items: items.map((i) => ({
+            identifier: i.identifier,
+            title: i.title,
+            status: i.status,
+            kind: i.kind,
+            priority: i.priority,
+            assignee: i.assignee,
+            parentId: i.parentId,
+            estimatedSeconds: i.estimatedSeconds,
+            claim: claims.get(i.id) ?? null,
+            gate: gates.get(i.id) ?? null,
+            queuedBy: queued.get(i.id) ?? null,
+            ...(i.voided ? { voided: i.voided } : {}),
+          })),
+          nextCursor: nextCursorFor(window, items.length, hasMore),
+          hasMore,
+        };
+      });
     }),
 );
 
@@ -2022,38 +2019,41 @@ server.registerTool(
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store, ref);
-      const context = store.context(ref, {
-        includeDocuments: include_documents,
-        runId: run_id === undefined ? null : store.runs().get(run_id).id,
-        recordsBefore: records_before,
+      return store.readScope(() => {
+        const context = store.context(ref, {
+          includeDocuments: include_documents,
+          runId: run_id === undefined ? null : store.runs().get(run_id).id,
+          recordsBefore: records_before,
+          readers: workspaceCache.peerReaders(),
+        });
+        return {
+          ...context,
+          ...store.agentContextCoordination(context.issue),
+          claim: store.claimActivity(context.issue.id),
+          /*
+           * NO `kindAppearance` HERE, unlike `staple show --json` (R5e, STA-185).
+           *
+           * Not an oversight and not a disagreement about what an agent needs: this
+           * payload is held byte-equal to /api/agent-context by the test below, and the
+           * pane's whole claim is that it shows exactly what an agent receives. A field
+           * added here alone would break that claim, and the appearance an agent would
+           * use it for is already one `list_kinds` call away — a record about the KIND,
+           * fetched once, not repeated on every issue payload.
+           */
+          // Expression-for-expression identical to the /api/agent-context handler
+          // in src/ui/server.ts — test/ui-agent-context.test.ts asserts deep
+          // equality between the two, so these two lines must be added in both
+          // places or in neither.
+          gate: store.gate(context.issue.id),
+          queuedBy: store.queuedBy(context.issue.id),
+          ...store.detailTiming(context.issue.id),
+          attempts: store.attemptSummary(context.issue.id),
+          orchestration: store.orchestrationSummary(context.issue.id),
+          planSummary: store.planSummary(context.issue.id),
+          ...subtreePullRequestsField(store, context.issue.id),
+          ...(retracted ? { retracted: store.retractedOutput(context.issue.id) } : {}),
+        };
       });
-      return {
-        ...context,
-        ...store.agentContextCoordination(context.issue),
-        claim: store.claimActivity(context.issue.id),
-        /*
-         * NO `kindAppearance` HERE, unlike `staple show --json` (R5e, STA-185).
-         *
-         * Not an oversight and not a disagreement about what an agent needs: this
-         * payload is held byte-equal to /api/agent-context by the test below, and the
-         * pane's whole claim is that it shows exactly what an agent receives. A field
-         * added here alone would break that claim, and the appearance an agent would
-         * use it for is already one `list_kinds` call away — a record about the KIND,
-         * fetched once, not repeated on every issue payload.
-         */
-        // Expression-for-expression identical to the /api/agent-context handler
-        // in src/ui/server.ts — test/ui-agent-context.test.ts asserts deep
-        // equality between the two, so these two lines must be added in both
-        // places or in neither.
-        gate: store.gate(context.issue.id),
-        queuedBy: store.queuedBy(context.issue.id),
-        ...store.detailTiming(context.issue.id),
-        attempts: store.attemptSummary(context.issue.id),
-        orchestration: store.orchestrationSummary(context.issue.id),
-        planSummary: store.planSummary(context.issue.id),
-        ...subtreePullRequestsField(store, context.issue.id),
-        ...(retracted ? { retracted: store.retractedOutput(context.issue.id) } : {}),
-      };
     }),
 );
 
@@ -2076,7 +2076,10 @@ server.registerTool(
     },
     annotations: { title: "Explain blockers", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, ws }) => run(() => explainBlockers(storeFor(ws), ref)),
+  ({ ref, ws }) => run(() => {
+    const store = storeFor(ws);
+    return store.readScope(() => explainBlockers(store, ref, workspaceCache.peerReaders()));
+  }),
 );
 
 server.registerTool(
@@ -2260,7 +2263,7 @@ server.registerTool(
         createdBy: requireActor(input.actor),
       });
       // A replay is the original write answered again: it follows nothing new.
-      const thread = trackWrite(store, input.thread, issue, "created", replayed ? "replayed" : undefined);
+      const thread = trackWrite(store, input.thread, issue, "created", replayed ? "replayed" : undefined, sharedHubDb());
       return { ...issue, replayed, ...(thread ? { thread } : {}) };
     }),
 );
@@ -2364,7 +2367,7 @@ server.registerTool(
 /** What this server knows of whoever calls it, for a write that carries an outcome. Never a person's decision. */
 const recorderFor = (store: WorkspaceStore, actor: string): OutcomeRecorder => ({
   actor, stamp: () => sessionStamp({ clientName: server.server.getClientVersion()?.name }),
-  operations: () => new IntegrationOperations(store, { workspaces: () => { try { return hubWorkspaces(storeFor); } catch { return [{ slug: store.slug, store }]; } } }),
+  operations: () => new IntegrationOperations(store, { workspaces: () => { try { return hubWorkspaces(storeFor, sharedHub()); } catch { return [{ slug: store.slug, store }]; } } }),
 });
 
 server.registerTool(
@@ -2728,7 +2731,7 @@ server.registerTool(
       });
       // A re-claim follows too: another conversation may be resuming the work, and a retry in
       // this one finds the item held and adds nothing.
-      const thread = trackWrite(store, threadInput, issue, "claimed");
+      const thread = trackWrite(store, threadInput, issue, "claimed", undefined, sharedHubDb());
       return {
         ...withAttemptResult(store, issue),
         instructions: store.instructions(issue.id),
@@ -4174,14 +4177,7 @@ server.registerTool(
     },
   },
   ({ blocker_identifier, blocked_identifier }) =>
-    run(() => {
-      const hub = Hub.open();
-      try {
-        return hub.addCrossLink(blocker_identifier, blocked_identifier);
-      } finally {
-        hub.close();
-      }
-    }),
+    run(() => sharedHub().addCrossLink(blocker_identifier, blocked_identifier)),
 );
 
 server.registerTool(
@@ -4204,24 +4200,20 @@ server.registerTool(
       // skips. This is a snapshot view: for continuous polling use events_since.
       const limit = clampLimit(events_limit, HUB_EVENT_PAGE_LIMITS);
       const since = events_cursor ? decodeSeqCursor(events_cursor) : 0;
-      const hub = Hub.open();
-      try {
-        const rows = hub.listHubEvents(since, limit + 1);
-        const items = rows.slice(0, limit);
-        const hasMore = rows.length > limit;
-        return {
-          workspaces: hub.list(),
-          crossLinks: hub.shownCrossLinks(),
-          crossBlockers: ref ? hub.crossBlockersOf(ref) : undefined,
-          hubEvents: {
-            items,
-            nextCursor: hasMore ? encodeSeqCursor(items[items.length - 1]!.seq) : null,
-            hasMore,
-          },
-        };
-      } finally {
-        hub.close();
-      }
+      const hub = sharedHub();
+      const rows = hub.listHubEvents(since, limit + 1);
+      const items = rows.slice(0, limit);
+      const hasMore = rows.length > limit;
+      return {
+        workspaces: hub.list(),
+        crossLinks: hub.shownCrossLinks(),
+        crossBlockers: ref ? hub.crossBlockersOf(ref) : undefined,
+        hubEvents: {
+          items,
+          nextCursor: hasMore ? encodeSeqCursor(items[items.length - 1]!.seq) : null,
+          hasMore,
+        },
+      };
     }),
 );
 
@@ -4260,14 +4252,7 @@ server.registerTool(
     },
   },
   ({ workspace, remove_cross_links }) =>
-    run(() => {
-      const hub = Hub.open();
-      try {
-        return hub.unregister(workspace, { withLinks: remove_cross_links === true });
-      } finally {
-        hub.close();
-      }
-    }),
+    run(() => sharedHub().unregister(workspace, { withLinks: remove_cross_links === true })),
 );
 
 server.registerTool(
@@ -4297,14 +4282,7 @@ server.registerTool(
     },
   },
   ({ apply, remove_cross_links }) =>
-    run(() => {
-      const hub = Hub.open();
-      try {
-        return hub.prune({ apply: apply === true, withLinks: remove_cross_links === true });
-      } finally {
-        hub.close();
-      }
-    }),
+    run(() => sharedHub().prune({ apply: apply === true, withLinks: remove_cross_links === true })),
 );
 
 server.registerTool(
@@ -4326,20 +4304,15 @@ server.registerTool(
   },
   ({ blocker_identifier, blocked_identifier }) =>
     run(() => {
-      const hub = Hub.open();
-      try {
-        const removed = hub.removeCrossLink(blocker_identifier, blocked_identifier);
-        if (!removed) {
-          throw new StapleError(
-            "not_found",
-            `No cross-workspace link where ${blocker_identifier.toUpperCase()} blocks ${blocked_identifier.toUpperCase()}. ` +
-              "Call hub_overview to see the links that exist.",
-          );
-        }
-        return removed;
-      } finally {
-        hub.close();
+      const removed = sharedHub().removeCrossLink(blocker_identifier, blocked_identifier);
+      if (!removed) {
+        throw new StapleError(
+          "not_found",
+          `No cross-workspace link where ${blocker_identifier.toUpperCase()} blocks ${blocked_identifier.toUpperCase()}. ` +
+            "Call hub_overview to see the links that exist.",
+        );
       }
+      return removed;
     }),
 );
 
@@ -4691,7 +4664,7 @@ server.registerTool(
           requireActor(actor),
         );
       if (created.preview) return created;
-      const thread = trackWrite(store, threadInput, created.milestone, "created");
+      const thread = trackWrite(store, threadInput, created.milestone, "created", undefined, sharedHubDb());
       return { ...created, ...(thread ? { thread } : {}) };
     }),
 );
@@ -4963,7 +4936,7 @@ server.registerTool(
       const plan = store.plan();
       const captured = plan.capture({ title, brief: brief ?? null, parent: parent ?? null, sparkedBy: sparked_by ?? null }, requireActor(actor));
       const detail = plan.detail(captured.id);
-      const thread = trackWrite(store, threadInput, { id: captured.id, identifier: captured.number ?? captured.id }, "created");
+      const thread = trackWrite(store, threadInput, { id: captured.id, identifier: captured.number ?? captured.id }, "created", undefined, sharedHubDb());
       return { ...detail, ...(thread ? { thread } : {}) };
     }),
 );
@@ -5003,7 +4976,7 @@ server.registerTool(
       if (!name) throw new StapleError("validation", "import_idea needs a filename when the file is given as content or bytes_base64.");
       const store = storeFor(ws);
       const imported = store.plan().importPlan({ name, content: bytes }, { parent: parent ?? null }, requireActor(actor));
-      const thread = trackWrite(store, threadInput, { id: imported.idea.idea.id, identifier: imported.idea.idea.number ?? imported.idea.idea.id }, "created");
+      const thread = trackWrite(store, threadInput, { id: imported.idea.idea.id, identifier: imported.idea.idea.number ?? imported.idea.idea.id }, "created", undefined, sharedHubDb());
       return { ...imported, ...(thread ? { thread } : {}) };
     }),
 );
@@ -6522,13 +6495,13 @@ server.registerTool(
           const s = storeFor(slug);
           opened.push(s);
           return s;
-        });
+        }, sharedHub());
         await primeStanding(opened);
         list = attentionList(sources);
       } else {
         const store = storeFor(ws);
         await primeStanding([store]);
-        list = scopedAttention(store, storeFor);
+        list = scopedAttention(store, storeFor, sharedHubSafe() ?? undefined);
       }
       return { content: [{ type: "text" as const, text: attentionText(list) }], structuredContent: { ...list } };
     } catch (error) {
@@ -6734,7 +6707,7 @@ server.registerTool(
     outputSchema: followOutputShape,
     annotations: { title: "Follow items", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
-  ({ thread, refs, ws }) => run(() => followItems(storeFor(ws), thread, refs)),
+  ({ thread, refs, ws }) => run(() => followItems(storeFor(ws), thread, refs, sharedHubDb())),
 );
 
 server.registerTool(
@@ -6751,7 +6724,7 @@ server.registerTool(
     outputSchema: unfollowOutputShape,
     annotations: { title: "Unfollow items", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ thread, refs, all, ws }) => run(() => unfollowItems(storeFor(ws), thread, refs, all === true)),
+  ({ thread, refs, all, ws }) => run(() => unfollowItems(storeFor(ws), thread, refs, all === true, sharedHubDb())),
 );
 
 server.registerTool(
@@ -6769,18 +6742,19 @@ server.registerTool(
     outputSchema: threadListOutputShape,
     annotations: { title: "List thread", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ thread, refs, after, limit, ws }) => run(() => listThread(storeFor(ws), { thread, refs, after, limit })),
+  ({ thread, refs, after, limit, ws }) => run(() => listThread(storeFor(ws), { thread, refs, after, limit }, sharedHubDb())),
 );
 
 registerBudgetTools(server, { run });
 registerTelemetryReadTools(server, { run, storeFor, wsSchema, refSchema });
-registerThreadSnapshotTools(server, { storeFor, wsSchema, fail, destinationsShape: openDestinationsShape });
+registerThreadSnapshotTools(server, { storeFor, sharedHubDb, wsSchema, fail, destinationsShape: openDestinationsShape });
 registerPlanViewActions(server, { storeFor, wsSchema, refSchema, run, runTracked });
 registerFlowTools(server, { storeFor, requireActor, run, wsSchema, actorSchema });
 
 registerPluginTools(server, { storeFor, requireActor, runAsync, wsSchema, actorSchema });
 
 const transport = new StdioServerTransport();
+toolsListCache.attachStdioTransport(transport);
 await server.connect(transport);
 /**
  * S10: startup and the long-running-session tick, after the transport is up.

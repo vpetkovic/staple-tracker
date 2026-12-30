@@ -35,6 +35,7 @@ import { typedEdges } from "./coordination-fields.js";
 import { holdsCollection, milestoneOwners, milestoneTables, relationOwners } from "./coordination.js";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "../db.js";
 import { writeEventRow } from "../event-row.js";
 import type { Journal, SyncEntity } from "../journal.js";
 import { moveIdentifier, recordRemovedHolder } from "../identifier-moves.js";
@@ -475,10 +476,109 @@ export function reconcileAfterRead(db: DatabaseSync, journal: Journal, plan: Rec
  * before it. Otherwise the allocation order stands. A cycle — two creates naming each other —
  * keeps it too, for what it cannot order.
  */
+function heapPush(heap: number[], value: number): void {
+  let i = heap.length;
+  heap.push(value);
+  while (i > 0) {
+    const parent = (i - 1) >> 1;
+    if (heap[parent]! <= value) break;
+    heap[i] = heap[parent]!;
+    i = parent;
+  }
+  heap[i] = value;
+}
+
+function heapPop(heap: number[]): number {
+  const top = heap[0]!;
+  const last = heap.pop()!;
+  const n = heap.length;
+  if (n > 0) {
+    let i = 0;
+    for (;;) {
+      const left = (i << 1) + 1;
+      if (left >= n) break;
+      const right = left + 1;
+      const smallest = right < n && heap[right]! < heap[left]! ? right : left;
+      if (last <= heap[smallest]!) break;
+      heap[i] = heap[smallest]!;
+      i = smallest;
+    }
+    heap[i] = last;
+  }
+  return top;
+}
+
+/**
+ * Deterministic topological order with earliest-index tie-breaking (and earliest-index
+ * cycle breaking), using Kahn's algorithm with a min-heap in O(N log N + E).
+ *
+ * Produces the exact same permutation as scanning `0..N-1` for the first unplaced index
+ * whose dependencies in `after[index]` are all placed (or the first unplaced index when
+ * only cycles remain).
+ */
+export function orderReferentsFirst(after: readonly (readonly number[])[]): number[] {
+  const n = after.length;
+  const inDegree = new Int32Array(n);
+  const dependents: number[][] = Array.from({ length: n }, () => []);
+  for (let index = 0; index < n; index += 1) {
+    const deps = after[index]!;
+    if (deps.length === 0) continue;
+    if (deps.length === 1) {
+      const at = deps[0]!;
+      if (at !== index) {
+        inDegree[index] = 1;
+        dependents[at]!.push(index);
+      }
+      continue;
+    }
+    const seen = new Set<number>();
+    for (const at of deps) {
+      if (at === index || seen.has(at)) continue;
+      seen.add(at);
+      dependents[at]!.push(index);
+    }
+    inDegree[index] = seen.size;
+  }
+
+  const ready: number[] = [];
+  for (let index = 0; index < n; index += 1) {
+    if (inDegree[index] === 0) ready.push(index);
+  }
+
+  const placed = new Uint8Array(n);
+  const order: number[] = [];
+  let firstUnplaced = 0;
+  while (order.length < n) {
+    let next = -1;
+    while (ready.length > 0) {
+      const candidate = heapPop(ready);
+      if (!placed[candidate]) {
+        next = candidate;
+        break;
+      }
+    }
+    if (next === -1) {
+      while (firstUnplaced < n && placed[firstUnplaced]) firstUnplaced += 1;
+      next = firstUnplaced;
+    }
+    placed[next] = 1;
+    order.push(next);
+    const unlocked = dependents[next]!;
+    for (let i = 0; i < unlocked.length; i += 1) {
+      const dep = unlocked[i]!;
+      if (placed[dep]) continue;
+      const remaining = (inDegree[dep]! -= 1);
+      if (remaining === 0) heapPush(ready, dep);
+    }
+  }
+  return order;
+}
+
 function sendReferentsFirst(db: DatabaseSync, journal: Journal): void {
-  const pending = db
-    .prepare("SELECT op_id AS opId, entity, entity_id AS entityId, verb, payload FROM sync_outbox WHERE acknowledged_seq IS NULL ORDER BY client_seq")
-    .all() as Array<{ opId: string; entity: string; entityId: string; verb: string; payload: string }>;
+  const pending = stmt(
+    db,
+    "SELECT op_id AS opId, entity, entity_id AS entityId, verb, payload FROM sync_outbox WHERE acknowledged_seq IS NULL ORDER BY client_seq",
+  ).all() as Array<{ opId: string; entity: string; entityId: string; verb: string; payload: string }>;
   const creates = new Map<Key, number>();
   pending.forEach((op, index) => {
     const key = keyOf(op.entity, op.entityId);
@@ -494,22 +594,7 @@ function sendReferentsFirst(db: DatabaseSync, journal: Journal): void {
   });
   if (after.every((deps, index) => deps.every((at) => at < index))) return;
 
-  const placed = new Set<number>();
-  const order: number[] = [];
-  while (order.length < pending.length) {
-    // The earliest operation whose referents are all placed; in a cycle, the earliest left.
-    let next = -1;
-    for (let index = 0; index < pending.length; index += 1) {
-      if (placed.has(index)) continue;
-      if (next === -1) next = index;
-      if (after[index]!.every((at) => placed.has(at))) {
-        next = index;
-        break;
-      }
-    }
-    placed.add(next);
-    order.push(next);
-  }
+  const order = orderReferentsFirst(after);
   journal.reorderPending(order.map((index) => pending[index]!.opId));
 }
 

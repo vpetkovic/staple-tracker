@@ -46,7 +46,7 @@ export function applyAttempt(db: DatabaseSync, input: ApplyInput): boolean {
   const held = readAttempt(db, input.entityId);
   if (held === null) {
     if (input.verb !== "create") {
-      throw new ReferentMissing(`the create of attempt ${input.entityId}, which no operation so far has carried`);
+      throw new ReferentMissing(`the create of attempt ${input.entityId}, which no operation so far has carried`, `attempt ${input.entityId}`);
     }
     const record = recordFromPayload(input.entityId, input.payload);
     if (record === null) {
@@ -72,7 +72,7 @@ export function applyAttemptTransition(db: DatabaseSync, input: ApplyInput): boo
   }
   const attempt = readAttempt(db, transition.attemptId);
   if (attempt === null) {
-    throw new ReferentMissing(`attempt ${transition.attemptId}, which transition ${input.entityId} belongs to`);
+    throw new ReferentMissing(`attempt ${transition.attemptId}, which transition ${input.entityId} belongs to`, `attempt ${transition.attemptId}`);
   }
   insertTransition(db, transition);
   // The operation's device, else the device that opened the attempt (a snapshot entity has

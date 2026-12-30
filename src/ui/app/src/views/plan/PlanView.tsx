@@ -294,6 +294,9 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
   const [dragging, setDragging] = useState<UnifiedRow | null>(null);
 
   const plan = written ?? resource.data;
+  const text = session.filters.text;
+  const shown = useMemo(() => (plan?.enabled ? focusPlan(plan, focus, text) : null), [plan, focus, text]);
+  const roadmapFold = useMemo(() => (plan?.enabled && unified && lens === "horizons" ? foldAll(plan, folded, visit, true) : null), [plan, unified, lens, folded, visit]);
   if (!plan) return resource.error ? <ErrorState error={resource.error} /> : <PlanSkeleton lens={lens} unified={unified} />;
   if (!plan.enabled) return <PlanNotSetUp workspace={workspace} unified={unified} />;
 
@@ -306,7 +309,6 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
   // A plain epic (Features › Roadmap) opens by its ticket number.
   const openFeature = (feature: PlainEpicFeatureData) => session.open(workspace, feature.identifier);
   const selected = session.selection && session.selection.workspace === workspace ? (plan.ideas.find((idea) => idea.id === session.selection!.ref || idea.identifier === session.selection!.ref || namesIdeaNumber(idea, session.selection!.ref))?.id ?? plainEpicSelected(plan, session.selection)) : null;
-  const text = session.filters.text;
   const setText = (next: string) => session.setFilters({ ...session.filters, text: next });
   // A fold is remembered with the rest; a horizon that is gone takes its fold with it. It ends the
   // visit's unfold of each section it names: one section's own fold, or all of them.
@@ -320,11 +322,12 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
   // Capture never moves the page: the idea lands in Raw, and the toolbar offers a way there.
   const capture = (title: string) => write("capture", { title });
   const filtering = focusing(focus, text);
+  const filteredPlan = shown ?? plan;
   // Features (unified workflow): what the Roadmap, its sub-views and Ideas' notice draw from.
   const kit: FeaturesKit | undefined = unified
     ? {
         plan,
-        shown: focusPlan(plan, focus, text),
+        shown: filteredPlan,
         send,
         write,
         notify: setNotice,
@@ -344,7 +347,6 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
     : undefined;
   // A sub-view is the Roadmap's (the Horizons lens's); on any other lens the address's is ignored.
   const subView = lens === "horizons" ? sub : null;
-  const roadmapFold = unified && lens === "horizons" ? foldAll(plan, folded, visit, true) : null;
   return (
     <div ref={frame} className="@container/plan relative flex h-full min-h-0 flex-col" data-plan-view={workspace} data-touch-reach={unified ? "" : undefined} onScrollCapture={event => rememberScroll(event.target as HTMLElement)}>
       <Tabs value={lens} onValueChange={value => chooseLens(value as Lens)} className="min-h-0 flex-1 gap-0">
@@ -400,6 +402,7 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
         <PlanLens
           lens={lens}
           plan={plan}
+          shown={filteredPlan}
           focus={focus}
           text={text}
           onClear={() => { setFocus("all"); setText(""); }}
@@ -432,8 +435,8 @@ function plainEpicSelected(plan: PlanData, selection: { ref: string; id?: string
 }
 
 /** The active lens, drawn from the plan narrowed to the focus and the filter text. */
-export function PlanLens({ lens, plan, focus, text, onClear, ...board }: Omit<BoardProps, "filtering"> & { lens: Lens; focus: PlanFocus; text: string; onClear: () => void }) {
-  const shown = useMemo(() => focusPlan(plan, focus, text), [plan, focus, text]);
+export function PlanLens({ lens, plan, shown: prefiltered, focus, text, onClear, ...board }: Omit<BoardProps, "filtering"> & { lens: Lens; shown?: PlanData; focus: PlanFocus; text: string; onClear: () => void }) {
+  const shown = useMemo(() => prefiltered ?? focusPlan(plan, focus, text), [prefiltered, plan, focus, text]);
   const filtering = focusing(focus, text);
   // The Roadmap's search finds horizons by name and what History holds, too.
   const finds = board.kit !== undefined && lens === "horizons" && roadmapFinds(plan, text);

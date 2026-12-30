@@ -278,7 +278,7 @@ function pageOriginHeader(path: string): Record<string, string> {
   return path === "/api/bootstrap" && typeof location !== "undefined" ? { "x-staple-page-origin": location.origin } : {};
 }
 
-async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function fetchJsonWithResponse<T>(path: string, init?: RequestInit): Promise<{ body: T; res: Response }> {
   const res = await fetch(path, {
     ...init,
     headers: { ...(init?.headers ?? {}), ...pageOriginHeader(path), "x-staple-token": token },
@@ -317,7 +317,11 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
     return {};
   })) as unknown;
   if (!res.ok) throw new ApiError(res.status, body as Partial<ErrorEnvelope>);
-  return body as T;
+  return { body: body as T, res };
+}
+
+async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await fetchJsonWithResponse<T>(path, init)).body;
 }
 
 function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -391,7 +395,13 @@ const qs = (params: Record<string, string | number | undefined>): string => {
 
 export const getBootstrap = (signal?: AbortSignal) => request<Bootstrap>("/api/bootstrap", signal ? { signal } : undefined);
 
-export const getPoll = (signal?: AbortSignal) => request<Poll>("/api/poll", { signal });
+export const getPoll = async (signal?: AbortSignal): Promise<Poll> => {
+  const { body, res } = await fetchJsonWithResponse<Poll>("/api/poll", { signal });
+  const header = res.headers?.get?.("x-staple-clock") ?? null;
+  if (header === null || header === "") return body;
+  const parsed = Number(header);
+  return Number.isFinite(parsed) ? { ...body, clock: parsed } : body;
+};
 
 /**
  * This machine's cloud state — the same `CloudSurfaceReport` the CLI prints and
@@ -863,9 +873,68 @@ export const restoreHubRegistry = (backup: Pick<RemoteBackup, "backupId" | "epoc
 export const adoptHubRegistry = (digest?: string) =>
   hubWrite<HubAdoptResult>("/api/hub/registry/adopt", digest ? { apply: true, digest } : {});
 
-/** The page's rows; with `voided`, the voided tickets instead of the rest. */
-export const getIssues = (params: { ws?: string; assignee?: string; voided?: "1" } = {}, signal?: AbortSignal) =>
-  request<IssueRow[]>(`/api/issues${qs(params)}`, signal ? { signal } : undefined);
+const EMPTY_DEPS = { blockedBy: [] as string[], blocks: [] as string[] };
+
+/** Restore default null/empty fields stripped on the wire by `GET /api/issues?view=list`. */
+function hydrateListRow(raw: IssueRow): IssueRow {
+  const src = raw.issue as unknown as Record<string, unknown>;
+  const issue = {
+    id: src.id as string,
+    identifier: src.identifier as string,
+    ...(src.draft !== undefined ? { draft: src.draft as boolean } : {}),
+    ...(src.ideaNumber !== undefined ? { ideaNumber: src.ideaNumber as string } : {}),
+    ...(src.ticketNumber !== undefined ? { ticketNumber: src.ticketNumber as string } : {}),
+    title: src.title as string,
+    description: (src.description as string | null | undefined) ?? null,
+    status: src.status as IssueRow["issue"]["status"],
+    statusVersion: (src.statusVersion as number | undefined) ?? 1,
+    kind: src.kind as IssueRow["issue"]["kind"],
+    priority: src.priority as IssueRow["issue"]["priority"],
+    parentId: (src.parentId as string | null | undefined) ?? null,
+    depth: (src.depth as number | undefined) ?? 0,
+    assignee: (src.assignee as string | null | undefined) ?? null,
+    createdBy: (src.createdBy as string | null | undefined) ?? null,
+    labels: (src.labels as string[] | undefined) ?? [],
+    acceptanceCriteria: (src.acceptanceCriteria as string[] | null | undefined) ?? null,
+    blockParentUntilDone: (src.blockParentUntilDone as boolean | undefined) ?? false,
+    ...(src.pickupHold !== undefined ? { pickupHold: src.pickupHold as IssueRow["issue"]["pickupHold"] } : {}),
+    ...(src.voided !== undefined ? { voided: src.voided as IssueRow["issue"]["voided"] } : {}),
+    ...(src.paths !== undefined ? { paths: src.paths as string[] } : {}),
+    unblockOwner: (src.unblockOwner as string | null | undefined) ?? null,
+    unblockAction: (src.unblockAction as string | null | undefined) ?? null,
+    originKind: (src.originKind as string | undefined) ?? "manual",
+    originId: (src.originId as string | null | undefined) ?? null,
+    idempotencyKey: (src.idempotencyKey as string | null | undefined) ?? null,
+    checkoutAgent: (src.checkoutAgent as string | null | undefined) ?? null,
+    checkoutAt: (src.checkoutAt as string | null | undefined) ?? null,
+    blockedTransitionAt: (src.blockedTransitionAt as string | null | undefined) ?? null,
+    estimatedSeconds: (src.estimatedSeconds as number | null | undefined) ?? null,
+    projectId: (src.projectId as string | null | undefined) ?? null,
+    startedAt: (src.startedAt as string | null | undefined) ?? null,
+    completedAt: (src.completedAt as string | null | undefined) ?? null,
+    cancelledAt: (src.cancelledAt as string | null | undefined) ?? null,
+    createdAt: src.createdAt as string,
+    updatedAt: src.updatedAt as string,
+  } as IssueRow["issue"];
+  return {
+    ...raw,
+    issue,
+    claim: raw.claim ?? null,
+    gate: raw.gate ?? null,
+    queuedBy: raw.queuedBy ?? null,
+    worklog: raw.worklog ?? null,
+    deps: raw.deps ?? EMPTY_DEPS,
+    milestoneId: raw.milestoneId ?? null,
+    horizon: raw.horizon ?? null,
+    ...(raw.milestones !== undefined ? { milestones: raw.milestones } : {}),
+  };
+}
+
+/** The page's rows; with `voided`, the voided tickets instead of the rest; `view: "list"` omits body fields and null defaults on the wire. */
+export const getIssues = (params: { ws?: string; assignee?: string; voided?: "1"; view?: "list" } = {}, signal?: AbortSignal) =>
+  request<IssueRow[]>(`/api/issues${qs(params)}`, signal ? { signal } : undefined).then((rows) =>
+    params.view === "list" ? rows.map(hydrateListRow) : rows,
+  );
 
 /** The toolbar search, answered by the store's `q` match (the one `staple ls -q` uses): ids only. */
 export const searchIssues = (params: { ws?: string; q: string }, signal?: AbortSignal) =>
@@ -1586,7 +1655,7 @@ export const resolveCloudConflict = (body: { ws: string; id: string; take: "loca
  * Every live run and the recent ended ones, each the object `staple run status --json`
  * prints plus its workspace. With no `ws` in hub mode, every workspace's.
  */
-export const getRuns = (params: { ws?: string; limit?: number; scopeId?: string } = {}, signal?: AbortSignal) =>
+export const getRuns = (params: { ws?: string; limit?: number; scopeId?: string; summary?: "1" } = {}, signal?: AbortSignal) =>
   request<{ runs: RunEntry[]; groups?: MilestoneRunGroup[]; now: string }>(`/api/runs${qs(params)}`, signal ? { signal } : undefined);
 
 /**

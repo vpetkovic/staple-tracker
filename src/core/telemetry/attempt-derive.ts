@@ -103,6 +103,21 @@ export function newerOrchestratorAttempt(db: DatabaseSync, attempt: AttemptRecor
   return row ? { id: row.id, startedAt: row.started_at } : null;
 }
 
+/** {@link evaluateOrchestrator} with a pre-fetched `newer` orchestrator attempt (for batched reads). */
+export function evaluateOrchestratorWithNext(
+  attempt: AttemptRecord,
+  facts: IssueFacts,
+  newer: { id: string; startedAt: string } | null,
+): Evaluation {
+  if (attempt.state === "ended") return { orphanReason: null, contested: false, limit: null };
+  const removed = !facts.exists;
+  const resolved = facts.exists && (facts.category === "done" || facts.category === "cancelled");
+  const reason = removed ? "issue_removed" : resolved ? "issue_resolved" : newer !== null ? "superseded_by_newer" : null;
+  if (reason === null) return { orphanReason: null, contested: false, limit: null };
+  const limit = earliest(resolved ? rowBoundOf(facts) : null, newer?.startedAt ?? null);
+  return { orphanReason: reason, contested: false, limit };
+}
+
 /**
  * The orchestrator lane's read-time clauses, from replicated rows only, so every device reads
  * the same answer. A stored-open orchestrator attempt is effectively ended when:
@@ -118,13 +133,54 @@ export function newerOrchestratorAttempt(db: DatabaseSync, attempt: AttemptRecor
  */
 export function evaluateOrchestrator(db: DatabaseSync, attempt: AttemptRecord, facts: IssueFacts): Evaluation {
   if (attempt.state === "ended") return { orphanReason: null, contested: false, limit: null };
-  const removed = !facts.exists;
-  const resolved = facts.exists && (facts.category === "done" || facts.category === "cancelled");
-  const newer = newerOrchestratorAttempt(db, attempt);
-  const reason = removed ? "issue_removed" : resolved ? "issue_resolved" : newer !== null ? "superseded_by_newer" : null;
-  if (reason === null) return { orphanReason: null, contested: false, limit: null };
-  const limit = earliest(resolved ? rowBoundOf(facts) : null, newer?.startedAt ?? null);
-  return { orphanReason: reason, contested: false, limit };
+  return evaluateOrchestratorWithNext(attempt, facts, newerOrchestratorAttempt(db, attempt));
+}
+
+/**
+ * Batch version of {@link newerOrchestratorAttempt} for a set of attempts: one query covering all
+ * orchestrator agents present (zero queries when no orchestrator attempts are passed).
+ */
+export function batchNewerOrchestrators(
+  db: DatabaseSync,
+  attempts: readonly AttemptRecord[],
+): Map<string, { id: string; startedAt: string } | null> {
+  const out = new Map<string, { id: string; startedAt: string } | null>();
+  const orchestrators = attempts.filter((attempt) => !isWorkerAttempt(attempt));
+  if (orchestrators.length === 0) return out;
+  const agents = [...new Set(orchestrators.map((attempt) => attempt.agent))];
+  const rows = stmt(
+    db,
+    `SELECT id, agent, started_at FROM attempts
+      WHERE role = 'orchestrator' AND agent IN (SELECT value FROM json_each(?))
+      ORDER BY agent, started_at, id`,
+  ).all(JSON.stringify(agents)) as Array<{ id: string; agent: string; started_at: string }>;
+  const byAgent = new Map<string, Array<{ id: string; startedAt: string }>>();
+  const indexById = new Map<string, number>();
+  for (const row of rows) {
+    let list = byAgent.get(row.agent);
+    if (!list) byAgent.set(row.agent, (list = []));
+    indexById.set(row.id, list.length);
+    list.push({ id: row.id, startedAt: row.started_at });
+  }
+  for (const attempt of orchestrators) {
+    const list = byAgent.get(attempt.agent);
+    if (!list) {
+      out.set(attempt.id, null);
+      continue;
+    }
+    const idx = indexById.get(attempt.id);
+    if (idx !== undefined) {
+      out.set(attempt.id, idx + 1 < list.length ? list[idx + 1]! : null);
+    } else {
+      const next = list.find(
+        (candidate) =>
+          candidate.id !== attempt.id &&
+          (candidate.startedAt > attempt.startedAt || (candidate.startedAt === attempt.startedAt && candidate.id > attempt.id)),
+      );
+      out.set(attempt.id, next ?? null);
+    }
+  }
+  return out;
 }
 
 const newestFirst = (a: AttemptRecord, b: AttemptRecord): number =>
@@ -196,20 +252,55 @@ export function effectivelyOpenOrchestrators(db: DatabaseSync, issueId: string, 
     .sort(newestFirst);
 }
 
+const COUNT_OPEN_WORKERS_SQL = `SELECT
+  (SELECT COUNT(*) FROM (
+    SELECT a.issue_id
+      FROM attempts a
+      JOIN issues i ON i.id = a.issue_id
+      JOIN workspace_statuses s ON s.id = i.status AND s.category = 'active'
+     WHERE a.state <> 'ended'
+       AND COALESCE(a.role, 'worker') <> 'orchestrator'
+     GROUP BY a.issue_id
+    HAVING MAX(
+             CASE
+               WHEN (i.checkout_agent IS NOT NULL AND a.agent = i.checkout_agent)
+                 OR (i.checkout_agent IS NULL AND a.claim_scope = 'none')
+               THEN 1 ELSE 0
+             END
+           ) = 1
+        OR COUNT(DISTINCT CASE WHEN a.claim_scope <> 'none' THEN a.agent END) >= 2
+  )) AS worker,
+  EXISTS (
+    SELECT 1 FROM attempts WHERE state <> 'ended' AND role = 'orchestrator'
+  ) AS has_orch`;
+
+const COUNT_OPEN_ORCHESTRATORS_SQL = `WITH open_agents AS (
+  SELECT DISTINCT agent FROM attempts WHERE state <> 'ended' AND role = 'orchestrator'
+),
+ranked AS (
+  SELECT a.state, a.issue_id,
+         ROW_NUMBER() OVER (PARTITION BY a.agent ORDER BY a.started_at DESC, a.id DESC) AS rn
+    FROM attempts a
+   WHERE a.role = 'orchestrator'
+     AND a.agent IN (SELECT agent FROM open_agents)
+)
+SELECT COUNT(*) AS n
+  FROM ranked r
+  JOIN issues i ON i.id = r.issue_id
+  LEFT JOIN workspace_statuses s ON s.id = i.status
+ WHERE r.rn = 1
+   AND r.state <> 'ended'
+   AND COALESCE(s.category, '') NOT IN ('done', 'cancelled')`;
+
 /**
  * Effectively open attempts in this workspace database, pulled ones included: the
  * concurrency context's `openAttemptsInWorkspace`, both lanes (both spend provider budget),
  * with the split by `role` beside it. Read-mode, as every surface reads.
  */
 export function countEffectivelyOpenByRole(db: DatabaseSync): { all: number; worker: number; orchestrator: number } {
-  const issues = (stmt(db, "SELECT DISTINCT issue_id AS id FROM attempts WHERE state <> 'ended'").all() as Array<{ id: string }>).map((row) => row.id);
-  let worker = 0;
-  let orchestrator = 0;
-  for (const issueId of issues) {
-    const facts = issueFacts(db, issueId);
-    worker += effectivelyOpen(db, issueId, "read", facts).length;
-    orchestrator += effectivelyOpenOrchestrators(db, issueId, facts).length;
-  }
+  const row = stmt(db, COUNT_OPEN_WORKERS_SQL).get() as { worker: number; has_orch: number };
+  const worker = row.worker;
+  const orchestrator = row.has_orch ? (stmt(db, COUNT_OPEN_ORCHESTRATORS_SQL).get() as { n: number }).n : 0;
   return { all: worker + orchestrator, worker, orchestrator };
 }
 
@@ -284,9 +375,11 @@ const seconds = (from: string, to: string): number => Math.max(0, Math.floor((Da
  * measured zero, not a missing value.
  */
 export function pausedSecondsOf(transitions: readonly AttemptTransition[], start: string, end: string): number {
+  if (transitions.length === 0) return 0;
   let total = 0;
   let pausedAt: string | null = null;
-  for (const transition of transitions) {
+  for (let i = 0; i < transitions.length; i++) {
+    const transition = transitions[i]!;
     if (transition.kind === "attempt_paused" && pausedAt === null) pausedAt = transition.at;
     else if (transition.kind === "attempt_resumed" && pausedAt !== null) {
       total += seconds(pausedAt < start ? start : pausedAt, transition.at > end ? end : transition.at);
@@ -299,6 +392,7 @@ export function pausedSecondsOf(transitions: readonly AttemptTransition[], start
 
 /** The attempts linked to this one by `resumesAttemptId`, oldest first. */
 export function chainOf(attempts: readonly AttemptRecord[], id: string): string[] {
+  if (attempts.length <= 1) return [id];
   const byId = new Map(attempts.map((attempt) => [attempt.id, attempt]));
   let root = byId.get(id);
   const seen = new Set<string>();
@@ -383,7 +477,6 @@ function viewOf(
   siblings: readonly AttemptRecord[],
   now: string,
 ): AttemptView {
-  const missing: Record<string, string> = { ...attempt.missing };
   const storedOpen = attempt.state !== "ended";
   const orphaned = storedOpen && evaluation.orphanReason !== null;
   const orchestrator = laneOf(attempt) === "orchestrator";
@@ -398,12 +491,36 @@ function viewOf(
   else if (orchestrator && orphaned) lastActivityAt = evidenceBefore(replicatedEvidence(db, attempt, transitions), attempt.startedAt, evaluation.limit ?? null);
   else if (orchestrator) lastActivityAt = lastActivityOfSubtree(db, attempt.issueId, attempt.agent, attempt.startedAt);
   else lastActivityAt = lastActivityOf(db, attempt.issueId, attempt.agent, attempt.startedAt);
+  return buildAttemptView(attempt, ordinal, evaluation, identifier, siblings, transitions, lastActivityAt, now);
+}
+
+/** Pure builder for one {@link AttemptView} once transitions and `lastActivityAt` are known. */
+export function buildAttemptView(
+  attempt: AttemptRecord,
+  ordinal: number,
+  evaluation: Evaluation,
+  identifier: string | null,
+  siblings: readonly AttemptRecord[],
+  transitions: readonly AttemptTransition[],
+  lastActivityAt: string,
+  now: string,
+): AttemptView {
+  const missing: Record<string, string> = { ...attempt.missing };
+  const storedOpen = attempt.state !== "ended";
+  const orphaned = storedOpen && evaluation.orphanReason !== null;
   const clockEnd = lastActivityAt;
   const pausedSeconds = pausedSecondsOf(transitions, attempt.startedAt, clockEnd);
   const activeSeconds = Math.max(0, seconds(attempt.startedAt, clockEnd) - pausedSeconds);
   // Enrich the read model only. The checkout record and its predictions are immutable.
-  const hooks = transitions.filter(t => t.kind === "attempt_session_added" && t.detail.source === "hook");
-  const identity = hooks[0]?.detail;
+  let identity: Readonly<Record<string, unknown>> | undefined;
+  let bindingValue: unknown;
+  for (let i = 0; i < transitions.length; i++) {
+    const t = transitions[i]!;
+    if (t.kind === "attempt_session_added" && t.detail.source === "hook") {
+      if (identity === undefined) identity = t.detail;
+      if (bindingValue === undefined && t.detail.providerBinding) bindingValue = t.detail.providerBinding;
+    }
+  }
   let harness = attempt.harness;
   let providerBinding = attempt.providerBinding;
   if (identity && typeof identity.harness === "string" && typeof identity.sessionRef === "string") {
@@ -415,7 +532,7 @@ function viewOf(
     delete missing.harness;
     delete missing["harness.sessionRef"];
     if (harness.model) delete missing["harness.model"];
-    const binding = hooks.find(t => t.detail.providerBinding)?.detail.providerBinding;
+    const binding = bindingValue;
     if (!providerBinding && binding && typeof binding === "object" && "accountRef" in binding && typeof binding.accountRef === "string" &&
         "provider" in binding && typeof binding.provider === "string") {
       providerBinding = { provider: binding.provider, accountRef: binding.accountRef, source: "machine_binding" };
@@ -423,12 +540,14 @@ function viewOf(
     }
   }
   if (orphaned) missing.endedAt = "end_not_observed";
+  const myLane = laneOf(attempt);
+  const chain = siblings.length <= 1 ? [attempt.id] : chainOf(siblings.filter((sibling) => laneOf(sibling) === myLane), attempt.id);
   return {
     id: attempt.id,
     issueId: attempt.issueId,
     identifier,
     agent: attempt.agent,
-    role: laneOf(attempt),
+    role: myLane,
     ordinal,
     state: orphaned ? "ended" : attempt.state,
     storedState: attempt.state,
@@ -455,7 +574,7 @@ function viewOf(
     countedThrough: storedOpen && !orphaned ? lastActivityAt : null,
     idleSeconds: storedOpen && !orphaned ? seconds(lastActivityAt, now) : null,
     contested: evaluation.contested,
-    chain: chainOf(siblings.filter((sibling) => laneOf(sibling) === laneOf(attempt)), attempt.id),
+    chain,
     missing,
   };
 }
@@ -472,6 +591,56 @@ export function subtreeIds(db: DatabaseSync, issueId: string): string[] {
          ) SELECT id FROM sub`)
       .all(issueId) as Array<{ id: string }>
   ).map((row) => row.id);
+}
+
+/** Batch version of {@link subtreeIds} for multiple root issues in one recursive CTE. */
+export function batchSubtreeIds(db: DatabaseSync, rootIds: readonly string[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  if (rootIds.length === 0) return out;
+  const rows = stmt(
+    db,
+    `WITH RECURSIVE sub(root, id, depth) AS (
+       SELECT value, value, 0 FROM json_each(?)
+       UNION
+       SELECT sub.root, i.id, sub.depth + 1
+         FROM issues i JOIN sub ON i.parent_id = sub.id
+        WHERE sub.depth < 64
+     ) SELECT DISTINCT root, id FROM sub`,
+  ).all(JSON.stringify(rootIds)) as Array<{ root: string; id: string }>;
+  for (const row of rows) {
+    let list = out.get(row.root);
+    if (!list) out.set(row.root, (list = []));
+    list.push(row.id);
+  }
+  return out;
+}
+
+/**
+ * Batch version of {@link lastActivityOf} across many issues: returns a map keyed by
+ * `${issueId}\0${actor}` -> newest `created_at` across events, comments and document revisions.
+ */
+export function batchLastActivity(db: DatabaseSync, issueIds: readonly string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  if (issueIds.length === 0) return out;
+  const jsonIds = JSON.stringify(issueIds);
+  const rows = stmt(
+    db,
+    `SELECT issue_id, actor, MAX(t) AS t FROM (
+       SELECT issue_id, actor, MAX(created_at) AS t FROM events
+        WHERE actor IS NOT NULL AND issue_id IN (SELECT value FROM json_each(?))
+        GROUP BY issue_id, actor
+       UNION ALL
+       SELECT issue_id, author AS actor, MAX(created_at) AS t FROM comments
+        WHERE issue_id IN (SELECT value FROM json_each(?))
+        GROUP BY issue_id, author
+       UNION ALL
+       SELECT issue_id, author AS actor, MAX(created_at) AS t FROM document_revisions
+        WHERE author IS NOT NULL AND issue_id IN (SELECT value FROM json_each(?))
+        GROUP BY issue_id, author
+     ) GROUP BY issue_id, actor`,
+  ).all(jsonIds, jsonIds, jsonIds) as Array<{ issue_id: string; actor: string; t: string | null }>;
+  for (const row of rows) if (row.t !== null) out.set(`${row.issue_id}\0${row.actor}`, row.t);
+  return out;
 }
 
 /** `lastActivityOf` over an issue and its descendants: an orchestrator's local last activity. */

@@ -5,6 +5,7 @@
  * epics in them. Pure, and it computes no percent: every one is the server's.
  */
 import type { ActiveWorkData, FeatureState, HorizonData, IdeaData, PlainEpicFeatureData, PlanData } from "../../lib/plan-types.js";
+import { getIdeasIndex, inHorizonsLens } from "./plan-model";
 import { planTree, type TreeRow } from "./plan-tree";
 
 /** A plain epic as a Roadmap row, with the plain epics under it on the same section. */
@@ -13,9 +14,30 @@ export interface FeatureRow {
   children: FeatureRow[];
 }
 
-/** The plain epics a section lists: on that horizon (`null`, Not scheduled: on none), not dropped. */
-function onSection(features: readonly PlainEpicFeatureData[], horizonId: string | null): PlainEpicFeatureData[] {
-  return features.filter((feature) => feature.state !== "dropped" && feature.horizonId === horizonId);
+interface FeaturesIndex {
+  readonly length: number;
+  readonly byHorizon: ReadonlyMap<string | null, PlainEpicFeatureData[]>;
+}
+
+const featuresIndexCache = new WeakMap<readonly PlainEpicFeatureData[], FeaturesIndex>();
+
+function getFeaturesIndex(features: readonly PlainEpicFeatureData[]): FeaturesIndex {
+  const cached = featuresIndexCache.get(features);
+  if (cached && cached.length === features.length) return cached;
+  const byHorizon = new Map<string | null, PlainEpicFeatureData[]>();
+  for (let i = 0; i < features.length; i++) {
+    const feature = features[i]!;
+    if (feature.state === "dropped") continue;
+    let bucket = byHorizon.get(feature.horizonId);
+    if (!bucket) {
+      bucket = [];
+      byHorizon.set(feature.horizonId, bucket);
+    }
+    bucket.push(feature);
+  }
+  const index: FeaturesIndex = { length: features.length, byHorizon };
+  featuresIndexCache.set(features, index);
+  return index;
 }
 
 /**
@@ -23,13 +45,45 @@ function onSection(features: readonly PlainEpicFeatureData[], horizonId: string 
  * the same section, else a top row. In the payload's order (oldest first).
  */
 export function plainEpicTree(features: readonly PlainEpicFeatureData[], horizonId: string | null): FeatureRow[] {
-  const here = onSection(features, horizonId);
-  const ids = new Set(here.map((feature) => feature.id));
-  const row = (feature: PlainEpicFeatureData, seen: ReadonlySet<string>): FeatureRow => ({
-    feature,
-    children: seen.has(feature.id) ? [] : here.filter((child) => child.parentId === feature.id).map((child) => row(child, new Set([...seen, feature.id]))),
-  });
-  return here.filter((feature) => feature.parentId === null || !ids.has(feature.parentId)).map((feature) => row(feature, new Set()));
+  const here = getFeaturesIndex(features).byHorizon.get(horizonId);
+  if (!here || here.length === 0) return [];
+  const ids = new Set<string>();
+  const childrenByParent = new Map<string, PlainEpicFeatureData[]>();
+  for (let i = 0; i < here.length; i++) {
+    const feature = here[i]!;
+    ids.add(feature.id);
+    if (feature.parentId !== null) {
+      let children = childrenByParent.get(feature.parentId);
+      if (!children) {
+        children = [];
+        childrenByParent.set(feature.parentId, children);
+      }
+      children.push(feature);
+    }
+  }
+  const seen = new Set<string>();
+  const row = (feature: PlainEpicFeatureData): FeatureRow => {
+    let children: FeatureRow[];
+    if (seen.has(feature.id)) {
+      children = [];
+    } else {
+      const rawChildren = childrenByParent.get(feature.id);
+      if (!rawChildren || rawChildren.length === 0) {
+        children = [];
+      } else {
+        seen.add(feature.id);
+        children = rawChildren.map((child) => row(child));
+        seen.delete(feature.id);
+      }
+    }
+    return { feature, children };
+  };
+  const out: FeatureRow[] = [];
+  for (let i = 0; i < here.length; i++) {
+    const feature = here[i]!;
+    if (feature.parentId === null || !ids.has(feature.parentId)) out.push(row(feature));
+  }
+  return out;
 }
 
 /** A section's top rows split in two: what it lists, and the shipped ones its shelf holds until shown. */
@@ -112,8 +166,17 @@ export function hasFeatures(plan: Pick<PlanData, "ideas" | "features">): boolean
 
 /** A horizon section holds something to list on All workspaces: an idea it carries or a plain epic on it. */
 export function sectionHolds(plan: Pick<PlanData, "ideas" | "horizons" | "features">, horizonId: string | null): boolean {
-  const rows = sectionRows(plan, horizonId);
-  return rows.ideas.length > 0 || rows.features.length > 0;
+  const carried = getIdeasIndex(plan.ideas).liveByCarriedBy.get(horizonId);
+  if (carried && carried.length > 0) {
+    if (horizonId !== null) return true;
+    for (let i = 0; i < carried.length; i++) if (inHorizonsLens(carried[i]!)) return true;
+  }
+  const features = plan.features;
+  if (features && features.length > 0) {
+    const onHorizon = getFeaturesIndex(features).byHorizon.get(horizonId);
+    if (onHorizon && onHorizon.length > 0) return true;
+  }
+  return false;
 }
 
 /** "Dec 1 → Jan 9", "from Dec 1": a plain epic's window as its work ran; empty before any started, and while it is not started. */

@@ -41,6 +41,8 @@ export const BLOB_FETCH_BYTES = 64 * 1024 * 1024;
 export const BUDGETED_BLOB_BYTES = 1024 * 1024;
 /** Syncs on which the service did not serve a file's bytes before the file is taken for `local`. */
 export const BLOB_MISS_LIMIT = 3;
+/** Maximum concurrent blob uploads or downloads in one sync. */
+export const BLOB_CONCURRENCY = 8;
 
 export interface BlobUploads {
   /** The batch as it goes out: attachment creates without bytes, up to any deferred one. */
@@ -62,26 +64,59 @@ export interface BlobUploads {
 export async function uploadAttachmentBytes(
   db: DatabaseSync,
   ops: readonly OperationEnvelope[],
-  limits: { maxBytes: number; budgeted: boolean },
+  limits: { maxBytes: number; budgeted: boolean; concurrency?: number },
   upload: (sha256: string, bytes: Uint8Array) => Promise<void>,
 ): Promise<BlobUploads> {
   const out: OperationEnvelope[] = [];
   const uploaded: string[] = [];
-  const sent = new Set<string>();
+  const queued = new Set<string>();
+  const toUpload: Array<{ readonly sha256: string; readonly bytes: Uint8Array }> = [];
+  let deferred = false;
   for (const op of ops) {
     const file = op.entity === "attachment" && op.verb === "create" ? fileOf(db, op.payload) : null;
     if (file === null || file.bytes.byteLength > limits.maxBytes) {
       out.push(op);
       continue;
     }
-    if (limits.budgeted && file.bytes.byteLength > BUDGETED_BLOB_BYTES) return { ops: out, uploaded, deferred: true };
-    if (!sent.has(file.sha256)) await upload(file.sha256, file.bytes);
-    sent.add(file.sha256);
+    if (limits.budgeted && file.bytes.byteLength > BUDGETED_BLOB_BYTES) {
+      deferred = true;
+      break;
+    }
+    if (!queued.has(file.sha256)) {
+      queued.add(file.sha256);
+      toUpload.push(file);
+    }
     const { bytes: _sent, ...metadata } = op.payload;
     out.push({ ...op, payload: { ...metadata, byteSync: "inline" } });
     uploaded.push(op.entityId);
   }
-  return { ops: out, uploaded, deferred: false };
+  if (toUpload.length > 0) {
+    const concurrency = Math.max(1, Math.floor(limits.concurrency ?? BLOB_CONCURRENCY));
+    let next = 0;
+    let failed = false;
+    let firstError: unknown;
+    const workerCount = Math.min(concurrency, toUpload.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (!failed) {
+          const index = next++;
+          if (index >= toUpload.length) return;
+          const item = toUpload[index]!;
+          try {
+            await upload(item.sha256, item.bytes);
+          } catch (error) {
+            if (!failed) {
+              failed = true;
+              firstError = error;
+            }
+            return;
+          }
+        }
+      }),
+    );
+    if (failed) throw firstError;
+  }
+  return { ops: out, uploaded, deferred };
 }
 
 /**
@@ -144,7 +179,7 @@ const missKey = (sha256: string): string => `blob_miss:${sha256}`;
 export async function fetchMissingAttachmentBytes(
   db: DatabaseSync,
   download: (sha256: string) => Promise<Uint8Array>,
-  options: { budgeted: boolean },
+  options: { budgeted: boolean; concurrency?: number },
 ): Promise<BlobFetch> {
   const sizeCap = options.budgeted ? BUDGETED_BLOB_BYTES : Number.MAX_SAFE_INTEGER;
   const byteCap = options.budgeted ? BUDGETED_BLOB_BYTES : BLOB_FETCH_BYTES;
@@ -167,7 +202,10 @@ export async function fetchMissingAttachmentBytes(
   let fetched = 0;
   let missed = 0;
   let unavailable = 0;
-  let spent = 0;
+  let attempted = 0;
+  let reservedBytes = 0;
+  let stopped = false;
+  let next = 0;
   const miss = (file: { sha256: string; misses: number }): void => {
     if (file.misses + 1 < BLOB_MISS_LIMIT) {
       writeMisses.run(missKey(file.sha256), String(file.misses + 1));
@@ -178,24 +216,44 @@ export async function fetchMissingAttachmentBytes(
     forget.run(missKey(file.sha256));
     unavailable += 1;
   };
-  for (const file of missing) {
-    if (fetched + missed + unavailable > 0 && spent + file.size > byteCap) break;
-    let bytes: Uint8Array;
-    try {
-      bytes = await download(file.sha256);
-    } catch (error) {
-      if (cloudCodeOf(error) !== "not_found") break;
-      miss(file);
-      continue;
-    }
-    spent += bytes.byteLength;
-    if (bytes.byteLength !== file.size || sha256Hex(bytes) !== file.sha256) {
-      miss(file);
-      continue;
-    }
-    insertAttachmentBytes(db, file.sha256, bytes);
-    forget.run(missKey(file.sha256));
-    fetched += 1;
-  }
+  const concurrency = Math.max(1, Math.floor(options.concurrency ?? BLOB_CONCURRENCY));
+  const workerCount = Math.min(concurrency, missing.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (!stopped) {
+        const index = next;
+        if (index >= missing.length) return;
+        const file = missing[index]!;
+        if (attempted > 0 && reservedBytes + file.size > byteCap) {
+          stopped = true;
+          return;
+        }
+        next = index + 1;
+        attempted += 1;
+        reservedBytes += file.size;
+
+        let bytes: Uint8Array;
+        try {
+          bytes = await download(file.sha256);
+        } catch (error) {
+          reservedBytes -= file.size;
+          if (cloudCodeOf(error) !== "not_found") {
+            stopped = true;
+            return;
+          }
+          miss(file);
+          continue;
+        }
+        reservedBytes += bytes.byteLength - file.size;
+        if (bytes.byteLength !== file.size || sha256Hex(bytes) !== file.sha256) {
+          miss(file);
+          continue;
+        }
+        insertAttachmentBytes(db, file.sha256, bytes);
+        forget.run(missKey(file.sha256));
+        fetched += 1;
+      }
+    }),
+  );
   return { fetched, missed, unavailable, remaining: total - fetched - unavailable };
 }

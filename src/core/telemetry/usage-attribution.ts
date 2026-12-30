@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "../db.js";
 
 export interface UsageAttribution {
   providerId?: string | null;
@@ -16,7 +17,7 @@ interface Binding extends Required<UsageAttribution> {
  * Index it once per batch. Never reinterpret past usage using today's harness settings. */
 export function usageBindings(db: DatabaseSync, refs?: readonly string[]) {
   const index = new Map<string, Binding[]>();
-  const rows = db.prepare(`SELECT s.value AS sessionRef, p.workspace AS workspaceSlug,
+  const rows = stmt(db, `SELECT s.value AS sessionRef, p.workspace AS workspaceSlug,
     p.provider AS providerId, p.account_ref AS accountId, p.started_at AS startedAt, p.ended_at AS endedAt
     FROM attempt_presence p, json_each(p.session_refs) s
     ${refs ? "WHERE s.value IN (SELECT value FROM json_each(?))" : ""}`);
@@ -31,6 +32,7 @@ export function usageBindings(db: DatabaseSync, refs?: readonly string[]) {
 /** Keep only facts the overlapping bindings agree on. A partial host identity
  * cannot acquire the missing half from a different provider or account. */
 export function attributeRequest<T extends UsageAttribution & { observedAt: string }>(row: T, bindings: readonly Binding[]): T {
+  if (bindings.length === 0) return row;
   const active = bindings.filter(b => b.startedAt <= row.observedAt && (!b.endedAt || row.observedAt <= b.endedAt));
   const first = active[0];
   if (!first) return row;

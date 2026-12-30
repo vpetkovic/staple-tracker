@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { SourceDialog } from "@/detail/SourceCard";
 import { personActor } from "@/detail/parts/person";
 import { checkRelation, getConnections, getIssue, getIssues, saveRelation, type Connections } from "@/lib/api";
+import { useBackToClose } from "@/lib/back-to-close";
 import { isTyping } from "@/lib/keyboard";
 import { labEnabled } from "@/lib/labs";
 import { describeRefusal } from "@/lib/refusal";
@@ -50,6 +51,7 @@ function TicketPicker({ tickets, label, pick }: { tickets: IssueRow[]; label: st
 }
 
 export function RelateDialog({ initial, close }: { initial: RelateRequest; close: () => void }) {
+  useBackToClose(true, close);
   const session = useSession();
   const issues = useResource(signal => getIssues({}, signal), [session.version], () => undefined);
   const tickets = (issues.data ?? []).filter(({ issue }) => issue.identifier && issue.kind !== "idea" && issue.kind !== "milestone");

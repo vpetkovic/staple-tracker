@@ -702,6 +702,38 @@ describe("connected in AUTOMATIC mode: the trigger fires, at the endpoint and no
   });
 
   /**
+   * CLI automatic sync spawns a detached background child so the foreground command
+   * exits immediately. Positive tests wait for that detached child to hit the spy
+   * and persist its backoff clock before asserting (and before the next test clears
+   * the log).
+   */
+  async function waitForDetachedAutoSync(timeoutMs = 5_000) {
+    const clockPath = join(cloudDir, `${repositoryId}.autosync`);
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const violations = readViolations();
+      if (violations.length > 0 && existsSync(clockPath)) {
+        try {
+          const clock = JSON.parse(readFileSync(clockPath, "utf8")) as {
+            consecutiveFailures?: number;
+            nextEligibleAt?: string | null;
+          };
+          if ((clock.consecutiveFailures ?? 0) > 0 && clock.nextEligibleAt) {
+            return { violations, clock };
+          }
+        } catch {
+          // mid-write; retry
+        }
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return {
+      violations: readViolations(),
+      clock: existsSync(clockPath) ? (JSON.parse(readFileSync(clockPath, "utf8")) as { consecutiveFailures: number; nextEligibleAt: string | null }) : null,
+    };
+  }
+
+  /**
    * THE POSITIVE ANCHOR for this whole block, and the strongest single statement
    * this lane can make: a read command, on a machine that consented, really does
    * reach the network — and the spy really does see it.
@@ -711,20 +743,22 @@ describe("connected in AUTOMATIC mode: the trigger fires, at the endpoint and no
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("a task");
 
-    expect(result.violations.length).toBeGreaterThan(0);
-    for (const violation of result.violations) {
+    const { violations } = await waitForDetachedAutoSync();
+    expect(violations.length).toBeGreaterThan(0);
+    for (const violation of violations) {
       expect(violation.destination, JSON.stringify(violation)).toBe(ENDPOINT_HOST);
     }
     // One host, and the first thing a sync does is the capabilities handshake, so
     // the call that was caught is the transport's and not something else's.
-    expect(new Set(result.violations.map((v) => v.destination))).toEqual(new Set([ENDPOINT_HOST]));
+    expect(new Set(violations.map((v) => v.destination))).toEqual(new Set([ENDPOINT_HOST]));
   });
 
   it("an ordinary WRITE does too, and nothing it touched leaked into the destination", async () => {
     const result = await staple(["new", "a task made while automatic"]);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.violations.length).toBeGreaterThan(0);
-    expect(new Set(result.violations.map((v) => v.destination))).toEqual(new Set([ENDPOINT_HOST]));
+    const { violations } = await waitForDetachedAutoSync();
+    expect(violations.length).toBeGreaterThan(0);
+    expect(new Set(violations.map((v) => v.destination))).toEqual(new Set([ENDPOINT_HOST]));
   });
 
   /**
@@ -738,15 +772,13 @@ describe("connected in AUTOMATIC mode: the trigger fires, at the endpoint and no
    * after every command.
    */
   it("backs off across processes: the next command inside the window attempts nothing", async () => {
-    const first = await staple(["ls"]);
-    expect(first.violations.length).toBeGreaterThan(0);
+    await staple(["ls"]);
+    const { violations, clock } = await waitForDetachedAutoSync();
+    expect(violations.length).toBeGreaterThan(0);
 
-    const clock = JSON.parse(readFileSync(join(cloudDir, `${repositoryId}.autosync`), "utf8")) as {
-      consecutiveFailures: number;
-      nextEligibleAt: string | null;
-    };
-    expect(clock.consecutiveFailures).toBeGreaterThan(0);
-    expect(Date.parse(clock.nextEligibleAt!)).toBeGreaterThan(Date.now());
+    expect(clock).not.toBeNull();
+    expect(clock!.consecutiveFailures).toBeGreaterThan(0);
+    expect(Date.parse(clock!.nextEligibleAt!)).toBeGreaterThan(Date.now());
 
     // Same machine, new process, inside the window. Silent.
     const second = await staple(["ls"]);
@@ -821,9 +853,10 @@ describe("connected in AUTOMATIC mode: the trigger fires, at the endpoint and no
   it("`cloud auto on` gives it back, and the consent is the only thing that changed", async () => {
     expect((await staple(["cloud", "auto", "on"])).violations).toHaveLength(0);
     freshDevice();
-    const result = await staple(["ls"]);
-    expect(result.violations.length).toBeGreaterThan(0);
-    expect(new Set(result.violations.map((v) => v.destination))).toEqual(new Set([ENDPOINT_HOST]));
+    await staple(["ls"]);
+    const { violations } = await waitForDetachedAutoSync();
+    expect(violations.length).toBeGreaterThan(0);
+    expect(new Set(violations.map((v) => v.destination))).toEqual(new Set([ENDPOINT_HOST]));
   });
 
   /**

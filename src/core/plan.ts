@@ -45,6 +45,8 @@ export function isDraftIdentifier(identifier: string | null | undefined): boolea
 // ---------- what a surface shows instead of a draft identifier ----------
 
 const DRAFT_IN_TEXT = /~([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})(?![0-9a-f])/g;
+const DRAFT_IN_TEXT_TEST = /~[0-9a-f]{32}(?![0-9a-f])/;
+const DRAFT_IN_OUTPUT_TEST = /~[0-9a-f]{32}(?![0-9a-f])|"identifier"\s*:\s*"~/;
 
 /**
  * Text with every draft identifier in it written as its idea's id, which is how the CLI, the MCP
@@ -69,9 +71,35 @@ export function hideDraftIdentifiers(key: string, value: unknown): unknown {
   return value;
 }
 
+/**
+ * Fast structural scan: true only when `value` actually carries a draft identifier (or a custom
+ * `toJSON` object) that `hideDraftIdentifiers` would rewrite. Avoids unconditional double-JSON
+ * roundtrips on every MCP response.
+ */
+function needsDraftRedaction(value: unknown): boolean {
+  if (typeof value === "string") return value.includes("~") && DRAFT_IN_TEXT_TEST.test(value);
+  if (value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      if (needsDraftRedaction(value[i])) return true;
+    }
+    return false;
+  }
+  if (typeof (value as { toJSON?: unknown }).toJSON === "function") return true;
+  const record = value as Record<string, unknown>;
+  for (const key in record) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    const child = record[key];
+    if (key === "identifier" && typeof child === "string" && isDraftIdentifier(child)) return true;
+    if (needsDraftRedaction(child)) return true;
+  }
+  return false;
+}
+
 /** A value as a surface sends it (`hideDraftIdentifiers`), still a value. */
 export function publicValue<T>(value: T): T {
   if (value === undefined) return value;
+  if (!needsDraftRedaction(value)) return value;
   return JSON.parse(JSON.stringify(value, hideDraftIdentifiers)) as T;
 }
 
@@ -80,7 +108,7 @@ export function publicValue<T>(value: T): T {
  * with drafts hidden as `hideDraftIdentifiers` hides them; any other text names an idea by its id.
  */
 export function publicOutput(text: string): string {
-  if (!text.includes("~")) return text;
+  if (!text.includes("~") || !DRAFT_IN_OUTPUT_TEST.test(text)) return text;
   const trimmed = text.trimStart();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     try {

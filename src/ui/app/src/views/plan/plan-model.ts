@@ -37,17 +37,95 @@ export function isStarted(idea: IdeaData): boolean {
   return idea.stage === "started" || idea.stage === "shipped";
 }
 
-function byId(plan: PlanData): Map<string, IdeaData> {
-  return new Map(plan.ideas.map((idea) => [idea.id, idea]));
+export interface IdeasIndex {
+  readonly length: number;
+  readonly byId: ReadonlyMap<string, IdeaData>;
+  readonly childrenByParent: ReadonlyMap<string, IdeaData[]>;
+  readonly liveChildrenByParent: ReadonlyMap<string, IdeaData[]>;
+  readonly liveByCarriedBy: ReadonlyMap<string | null, IdeaData[]>;
+}
+
+const ideasIndexCache = new WeakMap<readonly IdeaData[], IdeasIndex>();
+const horizonNamesCache = new WeakMap<ReadonlyArray<{ id: string; name: string }>, { length: number; map: ReadonlyMap<string, string> }>();
+const horizonsByIdCache = new WeakMap<readonly HorizonData[], { length: number; map: ReadonlyMap<string, HorizonData> }>();
+
+/** Single-pass WeakMap-cached indexes over `ideas` (O(N) once per array reference). */
+export function getIdeasIndex(ideas: readonly IdeaData[]): IdeasIndex {
+  const cached = ideasIndexCache.get(ideas);
+  if (cached && cached.length === ideas.length) return cached;
+  const byId = new Map<string, IdeaData>();
+  const childrenByParent = new Map<string, IdeaData[]>();
+  const liveChildrenByParent = new Map<string, IdeaData[]>();
+  const liveByCarriedBy = new Map<string | null, IdeaData[]>();
+  for (let i = 0; i < ideas.length; i++) {
+    const idea = ideas[i]!;
+    byId.set(idea.id, idea);
+    if (idea.parentId !== null) {
+      let children = childrenByParent.get(idea.parentId);
+      if (!children) {
+        children = [];
+        childrenByParent.set(idea.parentId, children);
+      }
+      children.push(idea);
+    }
+    if (idea.state !== "dropped") {
+      if (idea.parentId !== null) {
+        let liveChildren = liveChildrenByParent.get(idea.parentId);
+        if (!liveChildren) {
+          liveChildren = [];
+          liveChildrenByParent.set(idea.parentId, liveChildren);
+        }
+        liveChildren.push(idea);
+      }
+      let carried = liveByCarriedBy.get(idea.carriedBy);
+      if (!carried) {
+        carried = [];
+        liveByCarriedBy.set(idea.carriedBy, carried);
+      }
+      carried.push(idea);
+    }
+  }
+  const index: IdeasIndex = { length: ideas.length, byId, childrenByParent, liveChildrenByParent, liveByCarriedBy };
+  ideasIndexCache.set(ideas, index);
+  return index;
+}
+
+/** WeakMap-cached horizon id -> name map. */
+export function getHorizonNames(horizons: ReadonlyArray<{ id: string; name: string }>): ReadonlyMap<string, string> {
+  const cached = horizonNamesCache.get(horizons);
+  if (cached && cached.length === horizons.length) return cached.map;
+  const map = new Map<string, string>();
+  for (let i = 0; i < horizons.length; i++) {
+    const h = horizons[i]!;
+    map.set(h.id, h.name);
+  }
+  horizonNamesCache.set(horizons, { length: horizons.length, map });
+  return map;
+}
+
+function horizonsById(horizons: readonly HorizonData[]): ReadonlyMap<string, HorizonData> {
+  const cached = horizonsByIdCache.get(horizons);
+  if (cached && cached.length === horizons.length) return cached.map;
+  const map = new Map<string, HorizonData>();
+  for (let i = 0; i < horizons.length; i++) {
+    const h = horizons[i]!;
+    map.set(h.id, h);
+  }
+  horizonsByIdCache.set(horizons, { length: horizons.length, map });
+  return map;
 }
 
 /** The idea's ancestors, nearest first. */
 export function ancestorsOf(plan: PlanData, idea: IdeaData): IdeaData[] {
-  const index = byId(plan);
+  const index = getIdeasIndex(plan.ideas).byId;
   const out: IdeaData[] = [];
+  let seen: Set<IdeaData> | null = null;
   let cursor = idea.parentId === null ? undefined : index.get(idea.parentId);
-  while (cursor && !out.includes(cursor)) {
+  while (cursor) {
+    if (seen ? seen.has(cursor) : out.includes(cursor)) break;
     out.push(cursor);
+    if (seen) seen.add(cursor);
+    else if (out.length === 8) seen = new Set(out);
     cursor = cursor.parentId === null ? undefined : index.get(cursor.parentId);
   }
   return out;
@@ -55,10 +133,16 @@ export function ancestorsOf(plan: PlanData, idea: IdeaData): IdeaData[] {
 
 /** Every idea under this one, in plan order. */
 export function descendantsOf(plan: PlanData, idea: IdeaData): IdeaData[] {
+  const { childrenByParent } = getIdeasIndex(plan.ideas);
   const out: IdeaData[] = [];
+  const seen = new Set<IdeaData>();
   const walk = (id: string) => {
-    for (const child of plan.ideas.filter((candidate) => candidate.parentId === id)) {
-      if (out.includes(child)) continue;
+    const children = childrenByParent.get(id);
+    if (!children) return;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i]!;
+      if (seen.has(child)) continue;
+      seen.add(child);
       out.push(child);
       walk(child.id);
     }
@@ -114,11 +198,22 @@ export function droppedIdeas(plan: PlanData): IdeaData[] {
  * (`plan-tree.ts`), which adds its reserved rows and dimmed sub-ideas.
  */
 export function horizonsColumns(plan: PlanData): BoardColumn[] {
+  const byCarrier = new Map<string | null, IdeaData[]>();
+  for (let i = 0; i < plan.ideas.length; i++) {
+    const idea = plan.ideas[i]!;
+    if (!inHorizonsLens(idea)) continue;
+    let bucket = byCarrier.get(idea.carriedBy);
+    if (!bucket) {
+      bucket = [];
+      byCarrier.set(idea.carriedBy, bucket);
+    }
+    bucket.push(idea);
+  }
   const unscheduled: BoardColumn = {
     key: "h:",
     title: "Unscheduled",
     hint: "Ready, no horizon yet",
-    ideas: plan.ideas.filter((idea) => idea.carriedBy === null && inHorizonsLens(idea)),
+    ideas: byCarrier.get(null) ?? [],
     drop: { horizon: null },
   };
   return [
@@ -127,7 +222,7 @@ export function horizonsColumns(plan: PlanData): BoardColumn[] {
       key: `h:${horizon.id}`,
       title: horizon.name,
       hint: horizon.date ? "" : "no date",
-      ideas: plan.ideas.filter((idea) => idea.carriedBy === horizon.id && inHorizonsLens(idea)),
+      ideas: byCarrier.get(horizon.id) ?? [],
       drop: { horizon: horizon.id },
       horizon,
     })),
@@ -193,18 +288,46 @@ export interface BoardEntry {
 }
 
 export function columnEntries(plan: PlanData, column: BoardColumn): BoardEntry[] {
-  const here = new Set(column.ideas.map((idea) => idea.id));
-  const index = byId(plan);
-  const top = column.ideas.filter((idea) => !ancestorsOf(plan, idea).some((ancestor) => here.has(ancestor.id)));
-  return top.map((idea) => {
+  const here = new Set<string>();
+  for (let i = 0; i < column.ideas.length; i++) here.add(column.ideas[i]!.id);
+  const { byId } = getIdeasIndex(plan.ideas);
+  const hasAncestorHere = (idea: IdeaData): boolean => {
+    let seen: Set<string> | null = null;
+    let steps = 0;
+    let cursor = idea.parentId === null ? undefined : byId.get(idea.parentId);
+    while (cursor) {
+      if (here.has(cursor.id)) return true;
+      steps++;
+      if (seen) {
+        if (seen.has(cursor.id)) break;
+        seen.add(cursor.id);
+      } else if (steps > 8) {
+        seen = new Set([idea.id, cursor.id]);
+      } else if (cursor.id === idea.id) {
+        break;
+      }
+      cursor = cursor.parentId === null ? undefined : byId.get(cursor.parentId);
+    }
+    return false;
+  };
+  const entries: BoardEntry[] = [];
+  for (let i = 0; i < column.ideas.length; i++) {
+    const idea = column.ideas[i]!;
+    if (hasAncestorHere(idea)) continue;
     const descendants = descendantsOf(plan, idea);
-    return {
+    const nested: IdeaData[] = [];
+    for (let j = 0; j < descendants.length; j++) {
+      const child = descendants[j]!;
+      if (here.has(child.id)) nested.push(child);
+    }
+    entries.push({
       idea,
-      nested: descendants.filter((child) => here.has(child.id)),
+      nested,
       descendants,
-      parentTitle: idea.parentId === null ? null : (index.get(idea.parentId)?.title ?? null),
-    };
-  });
+      parentTitle: idea.parentId === null ? null : (byId.get(idea.parentId)?.title ?? null),
+    });
+  }
+  return entries;
 }
 
 /**
@@ -220,19 +343,29 @@ export function dropBody(target: DropTarget): Record<string, unknown> {
   return "maturity" in target ? { maturity: target.maturity } : { horizon: target.horizon };
 }
 
+const DAY_FMT_WITH_YEAR = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+const DAY_FMT_SHORT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+const dayLabelCache = new Map<string, string>();
+
 /** `Dec 31, 2026`: a calendar day, read in UTC as the store writes it. */
 export function dayLabel(day: string | null, withYear = true): string {
   if (!day) return "";
+  const key = withYear ? `y:${day}` : `s:${day}`;
+  const cached = dayLabelCache.get(key);
+  if (cached !== undefined) return cached;
   const date = new Date(`${day}T00:00:00.000Z`);
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(withYear ? { year: "numeric" } : {}), timeZone: "UTC" });
+  const formatted = (withYear ? DAY_FMT_WITH_YEAR : DAY_FMT_SHORT).format(date);
+  if (dayLabelCache.size > 4096) dayLabelCache.clear();
+  dayLabelCache.set(key, formatted);
+  return formatted;
 }
 
 export function horizonOf(plan: PlanData, idea: IdeaData): HorizonData | null {
-  return idea.horizonId === null ? null : (plan.horizons.find((horizon) => horizon.id === idea.horizonId) ?? null);
+  return idea.horizonId === null ? null : (horizonsById(plan.horizons).get(idea.horizonId) ?? null);
 }
 
 export function parentOf(plan: PlanData, idea: IdeaData): IdeaData | null {
-  return idea.parentId === null ? null : (plan.ideas.find((other) => other.id === idea.parentId) ?? null);
+  return idea.parentId === null ? null : (getIdeasIndex(plan.ideas).byId.get(idea.parentId) ?? null);
 }
 
 // ---------------------------------------------------------------- the timeline
@@ -276,32 +409,62 @@ function hasWindow(idea: IdeaData): boolean {
  * hide their rows. Dropped ideas are left out.
  */
 export function timelineGroups(plan: PlanData, folded: ReadonlySet<string> = new Set()): TimelineGroup[] {
+  const byCarrier = new Map<string | null, IdeaData[]>();
+  for (let i = 0; i < plan.ideas.length; i++) {
+    const idea = plan.ideas[i]!;
+    if (idea.maturity === "dropped") continue;
+    let bucket = byCarrier.get(idea.carriedBy);
+    if (!bucket) {
+      bucket = [];
+      byCarrier.set(idea.carriedBy, bucket);
+    }
+    bucket.push(idea);
+  }
   const groups: Array<{ key: string; title: string; date: string | null; horizon: HorizonData | null; ideas: IdeaData[] }> = [
     ...plan.horizons.map((horizon) => ({
       key: horizon.id,
       title: horizon.name,
       date: horizon.date,
       horizon,
-      ideas: plan.ideas.filter((idea) => idea.carriedBy === horizon.id && idea.maturity !== "dropped"),
+      ideas: byCarrier.get(horizon.id) ?? [],
     })),
-    { key: "", title: "No horizon", date: null, horizon: null, ideas: plan.ideas.filter((idea) => idea.carriedBy === null && idea.maturity !== "dropped") },
+    { key: "", title: "No horizon", date: null, horizon: null, ideas: byCarrier.get(null) ?? [] },
   ];
-  return groups
-    .map((group) => {
-      const here = new Set(group.ideas.map((idea) => idea.id));
-      const rows: TimelineRow[] = [];
-      const undated: IdeaData[] = [];
-      const place = (idea: IdeaData, depth: number) => {
-        const children = group.ideas.filter((child) => child.parentId === idea.id);
-        if (hasWindow(idea) || children.some(hasWindow)) rows.push({ idea, depth, folds: children.length > 0 });
-        else undated.push(idea);
-        if (folded.has(idea.id)) return;
-        for (const child of children) place(child, depth + 1);
-      };
-      for (const idea of group.ideas.filter((candidate) => candidate.parentId === null || !here.has(candidate.parentId))) place(idea, 0);
-      return { key: group.key, title: group.title, date: group.date, horizon: group.horizon, rows, undated };
-    })
-    .filter((group) => group.rows.length > 0 || group.undated.length > 0 || (group.horizon !== null && (group.horizon.memberCount > 0 || group.horizon.awaitingApproval || group.horizon.shipped)));
+  const result: TimelineGroup[] = [];
+  for (let g = 0; g < groups.length; g++) {
+    const group = groups[g]!;
+    const here = new Set<string>();
+    const childrenByParent = new Map<string, IdeaData[]>();
+    for (let i = 0; i < group.ideas.length; i++) {
+      const idea = group.ideas[i]!;
+      here.add(idea.id);
+      if (idea.parentId !== null) {
+        let children = childrenByParent.get(idea.parentId);
+        if (!children) {
+          children = [];
+          childrenByParent.set(idea.parentId, children);
+        }
+        children.push(idea);
+      }
+    }
+    const rows: TimelineRow[] = [];
+    const undated: IdeaData[] = [];
+    const place = (idea: IdeaData, depth: number) => {
+      const children = childrenByParent.get(idea.id) ?? [];
+      if (hasWindow(idea) || children.some(hasWindow)) rows.push({ idea, depth, folds: children.length > 0 });
+      else undated.push(idea);
+      if (folded.has(idea.id)) return;
+      for (let i = 0; i < children.length; i++) place(children[i]!, depth + 1);
+    };
+    for (let i = 0; i < group.ideas.length; i++) {
+      const candidate = group.ideas[i]!;
+      if (candidate.parentId === null || !here.has(candidate.parentId)) place(candidate, 0);
+    }
+    if (rows.length > 0 || undated.length > 0 || (group.horizon !== null && (group.horizon.memberCount > 0 || group.horizon.awaitingApproval || group.horizon.shipped))) {
+      result.push({ key: group.key, title: group.title, date: group.date, horizon: group.horizon, rows, undated });
+    }
+  }
+  return result;
 }
 
 /** The days the timeline spans: every planned, baseline and actual day, today and every dated horizon, padded. */
@@ -358,20 +521,31 @@ export interface DependencyEdge {
 
 /** Every dependency between two rows the timeline shows, each once. */
 export function dependencyEdges(plan: PlanData, shown: ReadonlySet<string>): DependencyEdge[] {
-  const parentOf = new Map(plan.ideas.map((idea) => [idea.id, idea.parentId]));
+  const { byId } = getIdeasIndex(plan.ideas);
   // A record and its ancestor never wait on each other: the parent's work holds the child's.
   const isAncestor = (ancestor: string, of: string): boolean => {
-    const seen = new Set<string>();
-    for (let at = parentOf.get(of) ?? null; at !== null && !seen.has(at); at = parentOf.get(at) ?? null) {
+    let seen: Set<string> | null = null;
+    let steps = 0;
+    for (let at = byId.get(of)?.parentId ?? null; at !== null; at = byId.get(at)?.parentId ?? null) {
       if (at === ancestor) return true;
-      seen.add(at);
+      steps++;
+      if (seen) {
+        if (seen.has(at)) break;
+        seen.add(at);
+      } else if (steps > 8) {
+        seen = new Set([of, at]);
+      } else if (at === of) {
+        break;
+      }
     }
     return false;
   };
   const edges: DependencyEdge[] = [];
-  for (const idea of plan.ideas) {
-    if (!shown.has(idea.id)) continue;
-    for (const from of idea.dependsOn) {
+  for (let i = 0; i < plan.ideas.length; i++) {
+    const idea = plan.ideas[i]!;
+    if (!shown.has(idea.id) || idea.dependsOn.length === 0) continue;
+    for (let j = 0; j < idea.dependsOn.length; j++) {
+      const from = idea.dependsOn[j]!;
       if (shown.has(from) && from !== idea.id && !isAncestor(from, idea.id) && !isAncestor(idea.id, from)) edges.push({ from, to: idea.id });
     }
   }

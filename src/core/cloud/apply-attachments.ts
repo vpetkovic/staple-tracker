@@ -10,13 +10,14 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { bytesFromPayload, insertAttachment, metaFromPayload, readAttachment, readAttachmentBytes, sha256Hex } from "../attachments.js";
+import { stmt } from "../db.js";
 import { StapleError } from "../types.js";
 import { ReferentMissing, type ApplyInput } from "./apply.js";
 
 export function applyAttachment(db: DatabaseSync, input: ApplyInput): boolean {
   if (input.verb === "delete") {
     writeTombstone(db, input);
-    db.prepare("DELETE FROM attachments WHERE id = ?").run(input.entityId);
+    stmt(db, "DELETE FROM attachments WHERE id = ?").run(input.entityId);
     return true;
   }
   if (input.verb !== "create") return false;
@@ -27,8 +28,8 @@ export function applyAttachment(db: DatabaseSync, input: ApplyInput): boolean {
       `An attachment create for ${input.entityId} is missing its issue, filename, media type, size, SHA-256 or time.`,
     );
   }
-  const issue = db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?").get(meta.issueId) as { hit: number } | undefined;
-  if (!issue) throw new ReferentMissing(`issue ${meta.issueId} (subject of attachment ${input.entityId})`);
+  const issue = stmt(db, "SELECT 1 AS hit FROM issues WHERE id = ?").get(meta.issueId) as { hit: number } | undefined;
+  if (!issue) throw new ReferentMissing(`issue ${meta.issueId} (subject of attachment ${input.entityId})`, `issue ${meta.issueId}`);
   const bytes = bytesFromPayload(input.payload, meta);
   const held = readAttachment(db, input.entityId);
   if (held !== null) {
@@ -48,7 +49,8 @@ export function applyAttachment(db: DatabaseSync, input: ApplyInput): boolean {
 }
 
 function writeTombstone(db: DatabaseSync, input: ApplyInput): void {
-  db.prepare(
+  stmt(
+    db,
     `INSERT INTO sync_tombstones (entity, entity_id, deleted_at, device_id, op_id)
      VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (entity, entity_id) DO NOTHING`,

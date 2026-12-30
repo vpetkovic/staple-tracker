@@ -4,7 +4,7 @@
  * and where the built view files are read from. The views rendering in a host is
  * test/mcp-views-host.test.ts.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -83,5 +83,36 @@ describe("where the view files are read from", () => {
     expect(error).toBeInstanceOf(StapleError);
     expect((error as StapleError).code).toBe("not_found");
     expect((error as StapleError).message).toContain("npm run build:views");
+  });
+
+  it("caches view HTML by mtimeMs and size, invalidating on rebuild or removal", () => {
+    dir = mkdtempSync(join(tmpdir(), "staple-views-cache-"));
+    const file = join(dir, "about.html");
+    const v1 = "<!doctype html><p>version-1</p>";
+    writeFileSync(file, v1);
+
+    const first = readViewHtml("about", dir);
+    const second = readViewHtml("about", dir);
+    expect(first).toBe(v1);
+    expect(second).toBe(first);
+
+    // Rebuild with a different mtimeMs (same byte length): cache invalidates.
+    const origStat = statSync(file);
+    const v2 = "<!doctype html><p>version-2</p>";
+    expect(Buffer.byteLength(v2)).toBe(Buffer.byteLength(v1));
+    writeFileSync(file, v2);
+    const later = new Date(origStat.mtimeMs + 5_000);
+    utimesSync(file, later, later);
+    expect(readViewHtml("about", dir)).toBe(v2);
+
+    // Rebuild with the exact same mtimeMs but a different byte length: cache still invalidates.
+    const v3 = "<!doctype html><p>version-3-longer</p>";
+    writeFileSync(file, v3);
+    utimesSync(file, later, later);
+    expect(readViewHtml("about", dir)).toBe(v3);
+
+    // Deleting the file evicts the cache entry and throws StapleError(not_found).
+    rmSync(file);
+    expect(() => readViewHtml("about", dir)).toThrow(StapleError);
   });
 });

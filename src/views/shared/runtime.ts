@@ -3,7 +3,7 @@
  *
  * A view is one HTML file the host renders in a sandboxed frame inside the agent's thread. It
  * cannot reach the network: everything it shows arrives through the host, over the MCP Apps
- * bridge (`App` from `@modelcontextprotocol/ext-apps`). This module does the parts every view
+ * JSON-RPC 2.0 `postMessage` bridge (`McpAppBridge` in `./mcp-bridge.ts`). This module does the parts every view
  * needs, so a view only turns a tool result into DOM:
  *
  *   - connect to the host, and render the tool result the host forwards (and an error result
@@ -14,14 +14,14 @@
  *   - report the content size, so the host sizes the frame (`autoResize`);
  *   - mark `<body data-ready>` once a result has painted, which tests and captures wait for.
  */
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
-  App,
+  McpAppBridge,
   applyDocumentTheme,
   applyHostFonts,
   applyHostStyleVariables,
   type McpUiHostContext,
-} from "@modelcontextprotocol/ext-apps";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+} from "./mcp-bridge.js";
 
 /** What a view can ask of the host it renders in. */
 export interface ViewHost {
@@ -125,7 +125,7 @@ function markReady(): void {
 
 /** Connect a view to its host and render every tool result it is given. */
 export function startView<T>(options: ViewOptions<T>): ViewHost {
-  const app = new App({ name: `staple-${options.name}`, version: "1" }, {}, { autoResize: true });
+  const app = new McpAppBridge({ name: `staple-${options.name}`, version: "1" }, {}, { autoResize: true });
   let toolArguments: Record<string, unknown> = {};
   const teardownListeners: Array<() => void> = [];
 

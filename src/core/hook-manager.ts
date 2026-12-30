@@ -17,7 +17,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../config/atomic.js";
 import { stapleHome, userHome as osUserHome } from "../config/home.js";
-import { defaultBinDir, launcherPath } from "../install/launcher.js";
+import { defaultBinDir, launcherPath } from "../install/bin-dir.js";
 import { commandOnPath } from "../install/path.js";
 import { fileDigest, hookReadiness, readHookLog, readSettingsObject, recordProbe, type HookReadinessState, type HookRequirement, type StoredProbe } from "./hook-health.js";
 import { forgetInstall, managedEntry, rememberInstall, type HookMode } from "./hook-installation.js";

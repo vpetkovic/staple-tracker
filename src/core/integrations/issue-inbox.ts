@@ -58,6 +58,7 @@ export class IssueInbox {
 
   sources(): Source[] {
     const connections = this.ops.connections.list();
+    if (connections.length === 0) return [];
     return this.workspaces().flatMap(handle => {
       const records = new InboxRecords(handle.store);
       return storedMapping(handle.store).map(t => {
@@ -293,8 +294,10 @@ export class IssueInbox {
 
   /** Only the reader that can see all participating workspaces publishes the suppression bit. */
   reconcile() {
+    const sources = this.sources();
+    if (!sources.length) return;
     const handles = this.registry();
-    for (const { store, target, records, policy } of this.sources()) {
+    for (const { store, target, records, policy } of sources) {
       if (policy?.route !== "everywhere" || !policy.receives || records.access().current !== policy.reader) continue;
       const peers = receivingPeers(store, target.key, handles);
       if (peers.length + 1 < (policy.destinations ?? 1)) continue;

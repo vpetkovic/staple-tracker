@@ -4,7 +4,7 @@ import { activeDeferralFor, detectObservedOverlaps, overlapFeedback, predictOver
 import { startGateSql } from "./coordination/gates.js";
 import { agentCoordination, crossBlockerSummary, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import { assertReviewAnswered, reviewBrief, SOURCE_REVIEW_ORIGIN_KIND } from "./coordination/review-tasks.js";
-import { localCloseDecision } from "./coordination/verify.js";
+import { localCloseDecision } from "./coordination/close-decision.js";
 import { pinAtCheckout } from "./source-verdicts.js";
 import { pathsOverlap } from "./coordination/overlap-paths.js";
 import { producerFact } from "./sources.js";
@@ -182,7 +182,7 @@ import {
   viewAttempt,
 } from "./telemetry/attempts.js";
 import { reconstructAttempts, type ReconstructReport } from "./telemetry/reconstruct.js";
-import { hasCaptureGap, inferredEndsOf, issueEffort, pausesOf } from "./telemetry/effort.js";
+import { EMPTY_ISSUE_EFFORT, batchIssueTelemetry, hasCaptureGap, inferredEndsOf, issueEffort, pausesOf, type BatchIssueTelemetry } from "./telemetry/effort.js";
 import { WORK_REASON_LEVEL, WORK_STATES, wallQuality, workQuality, type EffortInput, type WorkMissingReason, type WorkState } from "./telemetry/quality.js";
 import { WORK_ORDER, cohortKey, cohortReport, type CohortMember, type TimingQualityReport } from "./telemetry/cohort.js";
 import { parseSince } from "./telemetry/read-budget.js";
@@ -561,6 +561,10 @@ function parseCriteria(stored: string | null): string[] {
 const NO_MARK_MOVES: CriterionMarkMoves = { kept: [], reworded: [], cleared: [] };
 
 function rowToIssue(row: IssueRow): Issue {
+  return rowToIssueWithLabels(row, row.labels === "[]" ? [] : (JSON.parse(row.labels) as string[]));
+}
+
+function rowToIssueWithLabels(row: IssueRow, labels: string[]): Issue {
   return {
     id: row.id,
     identifier: row.identifier,
@@ -574,7 +578,7 @@ function rowToIssue(row: IssueRow): Issue {
     depth: row.depth,
     assignee: row.assignee,
     createdBy: row.created_by,
-    labels: JSON.parse(row.labels) as string[],
+    labels,
     acceptanceCriteria: row.acceptance_criteria
       ? (JSON.parse(row.acceptance_criteria) as string[])
       : null,
@@ -1365,6 +1369,8 @@ export class WorkspaceStore {
   private readonly scopeMemo = new Map<string, unknown>();
   /** This connection's `total_changes()` when `scopeMemo` was last known good. */
   private scopeMemoChanges = -1;
+  /** True once `scopeMemoChanges` has been stamped in the current read scope. */
+  private scopeMemoStamped = false;
 
   /**
    * Run a read-only computation against one view of this workspace's settings and prefix.
@@ -1390,6 +1396,7 @@ export class WorkspaceStore {
         this.scopePrefix = null;
         this.scopeSettingsChecked = false;
         this.scopeMemo.clear();
+        this.scopeMemoStamped = false;
       }
     }
   }
@@ -1408,14 +1415,29 @@ export class WorkspaceStore {
     return this.readScopeDepth > 0;
   }
 
-  inScope<T>(key: string, compute: () => T): T {
-    if (this.readScopeDepth === 0) return compute();
+  private refreshScopeMemo(): void {
     const changes = (this.stmt("SELECT total_changes() AS n").get() as { n: number }).n;
-    if (changes !== this.scopeMemoChanges) {
+    if (!this.scopeMemoStamped || changes !== this.scopeMemoChanges) {
       this.scopeMemo.clear();
       this.scopeMemoChanges = changes;
+      this.scopeMemoStamped = true;
     }
-    if (this.scopeMemo.has(key)) return this.scopeMemo.get(key) as T;
+  }
+
+  private stampScopeMemo(): void {
+    if (!this.scopeMemoStamped) {
+      this.scopeMemoChanges = (this.stmt("SELECT total_changes() AS n").get() as { n: number }).n;
+      this.scopeMemoStamped = true;
+    }
+  }
+
+  inScope<T>(key: string, compute: () => T): T {
+    if (this.readScopeDepth === 0) return compute();
+    if (this.scopeMemo.has(key)) {
+      this.refreshScopeMemo();
+      if (this.scopeMemo.has(key)) return this.scopeMemo.get(key) as T;
+    }
+    this.stampScopeMemo();
     const value = compute();
     this.scopeMemo.set(key, value);
     return value;
@@ -2033,7 +2055,7 @@ export class WorkspaceStore {
   }
 
   /** `('done','cancelled')` for the seeded seven — configured ids otherwise. */
-  private resolvedSql(): string {
+  resolvedSql(): string {
     return sqlIdList(this.settings().resolved);
   }
 
@@ -3420,16 +3442,13 @@ export class WorkspaceStore {
     return !!row.voided_at && isHidden(this.toIssue(row), this.categoryOf(row.status));
   }
 
-  /** The issues with these ids, by id, in one read per 500; an id with no issue is absent. */
+  /** The issues with these ids, by id, in one cached read; an id with no issue is absent. */
   issuesById(ids: readonly string[]): Map<string, Issue> {
     const out = new Map<string, Issue>();
-    for (let at = 0; at < ids.length; at += 500) {
-      const chunk = ids.slice(at, at + 500);
-      const rows = this.db
-        .prepare(`SELECT * FROM issues WHERE id IN (${chunk.map(() => "?").join(",")})`)
-        .all(...chunk) as unknown as IssueRow[];
-      for (const row of rows) out.set(row.id, this.toIssue(row));
-    }
+    if (ids.length === 0) return out;
+    const rows = this.stmt("SELECT * FROM issues WHERE id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify([...new Set(ids)])) as unknown as IssueRow[];
+    for (const row of rows) out.set(row.id, this.toIssue(row));
     return out;
   }
 
@@ -4126,6 +4145,18 @@ export class WorkspaceStore {
   openDependentsFor(issueIds: readonly string[]): Map<string, string[]> {
     const byIssue = new Map<string, string[]>(issueIds.map((id) => [id, []]));
     if (issueIds.length === 0) return byIssue;
+    if (this.readScopeDepth > 0) {
+      const all = this.inScope("openDependents", () =>
+        this.stmt(
+          `SELECT r.blocker_id AS blocker_id, d.identifier AS identifier
+             FROM relations r JOIN issues d ON d.id = r.blocked_id
+            WHERE r.type = 'blocks' AND d.status NOT IN ${this.resolvedSql()}
+            ORDER BY d.identifier`,
+        ).all() as Array<{ blocker_id: string; identifier: string }>,
+      );
+      for (const row of all) byIssue.get(row.blocker_id)?.push(row.identifier);
+      return byIssue;
+    }
     const rows = this.db
       .prepare(
         `SELECT r.blocker_id AS blocker_id, d.identifier AS identifier
@@ -5113,6 +5144,7 @@ export class WorkspaceStore {
   }
 
   private readGateWalkIndex(): GateWalkIndex {
+    return this.readScope(() => {
     const rows = this.stmt(`SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released, gate_recalled_by, started_at, checkout_agent, flow_id, ${voidedSql(this.db)} AS hidden FROM issues`)
       .all() as Array<{
       id: string;
@@ -5131,30 +5163,28 @@ export class WorkspaceStore {
       kind: string;
       hidden: number;
     }>;
-    const nodes = new Map<string, GateWalkNode>(
-      rows.map((row) => [
-        row.id,
-        {
-          id: row.id,
-          parentId: row.parent_id,
-          identifier: row.identifier,
-          title: row.title,
-          status: row.status as IssueStatus,
-          // One left over on a ticket its flow has finished holds nothing: nobody could settle it (`assertGateHasSay`).
-          gateState: isActiveGate(row.gate_state) && row.flow_id && this.isResolvedStatus(row.status) ? null : row.gate_state,
-          gateOwner: row.gate_owner ?? "?",
-          // Only on a milestone: that is the one row the run path gates (`RunStore.ensureGoalGate`).
-          runGate: row.kind === MILESTONE_KIND && isGoalRunGate(row.gate_requested_by),
-          released: row.gate_released === 1,
-          recalledBy: row.gate_recalled_by ? JSON.parse(row.gate_recalled_by) : null,
-          startedAt: row.started_at,
-          claimedBy: row.checkout_agent,
-          hidden: row.hidden === 1,
-          hasChildren: false,
-          hasOpenDescendant: false,
-        },
-      ]),
-    );
+    const nodes = new Map<string, GateWalkNode>();
+    for (const row of rows) {
+      nodes.set(row.id, {
+        id: row.id,
+        parentId: row.parent_id,
+        identifier: row.identifier,
+        title: row.title,
+        status: row.status as IssueStatus,
+        // One left over on a ticket its flow has finished holds nothing: nobody could settle it (`assertGateHasSay`).
+        gateState: isActiveGate(row.gate_state) && row.flow_id && this.isResolvedStatus(row.status) ? null : row.gate_state,
+        gateOwner: row.gate_owner ?? "?",
+        // Only on a milestone: that is the one row the run path gates (`RunStore.ensureGoalGate`).
+        runGate: row.kind === MILESTONE_KIND && isGoalRunGate(row.gate_requested_by),
+        released: row.gate_released === 1,
+        recalledBy: row.gate_recalled_by ? JSON.parse(row.gate_recalled_by) : null,
+        startedAt: row.started_at,
+        claimedBy: row.checkout_agent,
+        hidden: row.hidden === 1,
+        hasChildren: false,
+        hasOpenDescendant: false,
+      });
+    }
 
     /** Child ids in insertion order, which is `createChild` order — see `gateQueueOf`. */
     const children = new Map<string, string[]>();
@@ -5171,16 +5201,10 @@ export class WorkspaceStore {
     /**
      * `hasOpenDescendant` for every node, in one pass — NOT one subtree walk per
      * node.
-     *
-     * Climb from each OPEN row marking its ancestors, and stop the moment an
-     * ancestor is already marked, because everything above it is already true.
-     * Every edge is therefore visited at most twice across the whole index,
-     * which is the budget this method has: `queuedByFor` runs on every list,
-     * every inbox and every checkout.
      */
     for (const node of nodes.values()) {
-      if (node.hidden || this.isResolvedStatus(node.status)) continue;
-      let cursor = node.parentId;
+      let cursor: string | null = node.parentId;
+      if (!cursor || node.hidden || this.isResolvedStatus(node.status)) continue;
       const seen = new Set<string>([node.id]);
       let hops = 0;
       while (cursor && hops < MAX_TREE_DEPTH && !seen.has(cursor)) {
@@ -5194,6 +5218,7 @@ export class WorkspaceStore {
     }
 
     return { nodes, children };
+    });
   }
 
   /**
@@ -5251,10 +5276,197 @@ export class WorkspaceStore {
    * Bounded by `MAX_TREE_DEPTH` with a `seen` set, like every other walk in this
    * file: a corrupt `parent_id` cycle must not be the thing that hangs a list.
    */
+  /** Whether any active-gated issue has a child. Uses partial `issues_gate_state_idx` + `issues_parent_idx`. */
+  private queryHasGatedParent(): boolean {
+    const row = this.stmt(
+      `SELECT 1 FROM issues g
+        WHERE g.gate_state IN ('pending', 'changes_requested')
+          AND EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = g.id)
+        LIMIT 1`,
+    ).get();
+    return row !== undefined;
+  }
+
+  /**
+   * Direct recursive SQL ancestor walk for small batches (`issueIds.length <= 64`) when
+   * `gateWalkIndex` has not already been materialized in the current `readScope`.
+   * Preserves exact `isQueueEligible` + `gate_released` + `gate_recalled_by` + `runGate`
+   * + resolved-flow-gate semantics without scanning the entire `issues` table.
+   */
+  private queuedByForSmallBatch(issueIds: readonly string[]): Map<string, QueuedBy> {
+    const queued = new Map<string, QueuedBy>();
+    const uniqueIds = [...new Set(issueIds)];
+    const rows = this.stmt(
+      `WITH RECURSIVE anc(id, depth) AS (
+         SELECT id, 0 FROM issues WHERE id IN (SELECT value FROM json_each(?))
+         UNION
+         SELECT i.parent_id, a.depth + 1
+           FROM anc a
+           JOIN issues i ON i.id = a.id
+          WHERE i.parent_id IS NOT NULL AND a.depth < ?
+       )
+       SELECT DISTINCT i.id, i.parent_id, i.identifier, i.kind, i.status,
+              i.gate_state, i.gate_owner, i.gate_requested_by,
+              i.gate_released, i.gate_recalled_by, i.flow_id,
+              ${voidedSql(this.db, "i")} AS hidden,
+              EXISTS (
+                SELECT 1 FROM issues c
+                 WHERE c.parent_id = i.id AND ${visibleSql(this.db, "c")}
+              ) AS has_children
+         FROM anc
+         JOIN issues i ON i.id = anc.id`,
+    ).all(JSON.stringify(uniqueIds), MAX_TREE_DEPTH) as Array<{
+      id: string;
+      parent_id: string | null;
+      identifier: string;
+      kind: string;
+      status: string;
+      gate_state: string | null;
+      gate_owner: string | null;
+      gate_requested_by: string | null;
+      gate_released: number;
+      gate_recalled_by: string | null;
+      flow_id: string | null;
+      hidden: number;
+      has_children: number;
+    }>;
+
+    const nodes = new Map(
+      rows.map((row) => [
+        row.id,
+        {
+          id: row.id,
+          parentId: row.parent_id,
+          identifier: row.identifier,
+          status: row.status as IssueStatus,
+          gateState:
+            isActiveGate(row.gate_state) && row.flow_id && this.isResolvedStatus(row.status)
+              ? null
+              : row.gate_state,
+          gateOwner: row.gate_owner ?? "?",
+          runGate: row.kind === MILESTONE_KIND && isGoalRunGate(row.gate_requested_by),
+          released: row.gate_released === 1,
+          recalledBy: row.gate_recalled_by ? (JSON.parse(row.gate_recalled_by) as string[]) : null,
+          hidden: row.hidden === 1,
+          hasChildren: row.has_children === 1,
+        },
+      ]),
+    );
+
+    const candidates = new Map<string, QueuedBy>();
+    for (const id of uniqueIds) {
+      const self = nodes.get(id);
+      if (!self || self.hidden || this.isResolvedStatus(self.status)) continue;
+      let releaseDepth = self.released ? 0 : Infinity;
+      let recalls: Map<string, number> | undefined;
+      for (const gate of self.recalledBy ?? []) (recalls ??= new Map()).set(gate, 0);
+      let cursor = self.parentId;
+      const seen = new Set<string>([id]);
+      let hops = 0;
+      while (cursor && hops < MAX_TREE_DEPTH && !seen.has(cursor)) {
+        seen.add(cursor);
+        const node = nodes.get(cursor);
+        if (!node) break;
+        if (isActiveGate(node.gateState) && !node.runGate) {
+          if (releaseDepth >= (recalls?.get(node.id) ?? Infinity)) {
+            candidates.set(id, { identifier: node.identifier, owner: node.gateOwner });
+            break;
+          }
+          releaseDepth = Infinity;
+        } else if (node.released && releaseDepth === Infinity) {
+          releaseDepth = hops + 1;
+        }
+        for (const gate of node.recalledBy ?? []) {
+          if (!recalls?.has(gate)) (recalls ??= new Map()).set(gate, hops + 1);
+        }
+        cursor = node.parentId;
+        hops += 1;
+      }
+    }
+
+    if (candidates.size === 0) return queued;
+
+    // Enforce rule 2 of isQueueEligible: a parent that has non-hidden children but no open
+    // non-hidden descendant within MAX_TREE_DEPTH is not queued. Leaves skip recursion.
+    const parentCandidates: string[] = [];
+    for (const [id, gate] of candidates) {
+      if (!nodes.get(id)!.hasChildren) {
+        queued.set(id, gate);
+      } else {
+        parentCandidates.push(id);
+      }
+    }
+
+    if (parentCandidates.length > 0) {
+      const resolvedJson = JSON.stringify(this.settings().resolved);
+      const openRoots = new Set(
+        (
+          this.stmt(
+            `WITH RECURSIVE sub(root_id, id, depth) AS (
+               SELECT parent_id, id, 1
+                 FROM issues
+                WHERE parent_id IN (SELECT value FROM json_each(?))
+               UNION
+               SELECT s.root_id, i.id, s.depth + 1
+                 FROM issues i
+                 JOIN sub s ON i.parent_id = s.id
+                WHERE s.depth < ?
+             )
+             SELECT DISTINCT s.root_id
+               FROM sub s
+               JOIN issues i ON i.id = s.id
+              WHERE ${visibleSql(this.db, "i")}
+                AND i.id != s.root_id
+                AND i.status NOT IN (SELECT value FROM json_each(?))`,
+          ).all(JSON.stringify(parentCandidates), MAX_TREE_DEPTH, resolvedJson) as Array<{ root_id: string }>
+        ).map((row) => row.root_id),
+      );
+      for (const id of parentCandidates) {
+        if (openRoots.has(id)) queued.set(id, candidates.get(id)!);
+      }
+    }
+
+    return queued;
+  }
+
   queuedByFor(issueIds: readonly string[]): Map<string, QueuedBy> {
     const queued = new Map<string, QueuedBy>();
     if (issueIds.length === 0) return queued;
-    const index = this.gateWalkIndex();
+    if (this.readScopeDepth === 0) {
+      if (!this.queryHasGatedParent()) return queued;
+      return this.readScope(() => {
+        if (issueIds.length <= 64) return this.queuedByForSmallBatch(issueIds);
+        const index = this.readGateWalkIndex();
+        for (const id of issueIds) {
+          const answer = this.queuedByIn(index, id);
+          if (answer) queued.set(id, answer);
+        }
+        return queued;
+      });
+    }
+    // Only validate `total_changes()` when one of the memo keys is already cached;
+    // a cold miss stamps once for the whole scope without redundant round-trips.
+    if (this.scopeMemo.has("gateWalkIndex") || this.scopeMemo.has("hasGatedParent")) {
+      this.refreshScopeMemo();
+    }
+    const existing = this.scopeMemo.get("gateWalkIndex") as GateWalkIndex | undefined;
+    if (existing) {
+      for (const id of issueIds) {
+        const answer = this.queuedByIn(existing, id);
+        if (answer) queued.set(id, answer);
+      }
+      return queued;
+    }
+    let active = this.scopeMemo.get("hasGatedParent") as boolean | undefined;
+    if (active === undefined) {
+      this.stampScopeMemo();
+      active = this.queryHasGatedParent();
+      this.scopeMemo.set("hasGatedParent", active);
+    }
+    if (!active) return queued;
+    if (issueIds.length <= 64) return this.queuedByForSmallBatch(issueIds);
+    const index = this.readGateWalkIndex();
+    this.scopeMemo.set("gateWalkIndex", index);
     for (const id of issueIds) {
       const answer = this.queuedByIn(index, id);
       if (answer) queued.set(id, answer);
@@ -5265,7 +5477,7 @@ export class WorkspaceStore {
   /** The walk itself, against an index the caller already built. */
   private queuedByIn(index: GateWalkIndex, id: string): QueuedBy | null {
     const self = index.nodes.get(id);
-    if (!self) return null;
+    if (!self || !self.parentId) return null;
     // Eligibility comes FIRST. A resolved row and an emptied-out parent are not
     // queued no matter what stands above them — see `isQueueEligible`.
     if (!this.isQueueEligible(self)) return null;
@@ -5274,7 +5486,7 @@ export class WorkspaceStore {
     let releaseDepth = self.released ? 0 : Infinity;
     let recalls: Map<string, number> | undefined;
     for (const gate of self.recalledBy ?? []) (recalls ??= new Map()).set(gate, 0);
-    let cursor = self.parentId;
+    let cursor: string | null = self.parentId;
     const seen = new Set<string>([id]);
     let hops = 0;
     while (cursor && hops < MAX_TREE_DEPTH && !seen.has(cursor)) {
@@ -6627,43 +6839,50 @@ export class WorkspaceStore {
   claimActivityFor(issueIds: string[]): Map<string, ClaimActivity> {
     const out = new Map<string, ClaimActivity>();
     if (issueIds.length === 0) return out;
-    const now = nowIso();
-    // ONE resolver for the whole page, for the same reason this method exists at
-    // all: per-row scope resolution would be one connection-file read and one
-    // `sync_leases` query per row, which is the N+1 the batching removes.
-    const scopes = claimScopeResolver(this.db);
-    // Every live claim, then the asked-for ones: claims are few, and an `IN` list of a whole
-    // page compiled a new statement on every call.
-    const wanted = new Set(issueIds);
-    const rows = (this.stmt(
-      // The holder's latest act on the issue (HOLDER_LAST_ACTIVITY), in the same query as the page.
-      `SELECT i.id AS id, i.checkout_agent AS holder, i.checkout_at AS checkout_at,
-              COALESCE(
-                ${HOLDER_LAST_ACTIVITY},
-                i.checkout_at
-              ) AS last_activity_at
-         FROM issues i
-        WHERE i.status IN ${sqlIdList(this.settings().active)}
-          AND i.checkout_agent IS NOT NULL
-          AND i.checkout_at IS NOT NULL`,
-    ).all() as Array<{ id: string }>).filter((row) => wanted.has(row.id)) as Array<{
-      id: string;
-      holder: string;
-      checkout_at: string;
-      last_activity_at: string;
-    }>;
-    for (const row of rows) {
-      const lastActivityAt =
-        row.last_activity_at > row.checkout_at ? row.last_activity_at : row.checkout_at;
-      out.set(row.id, {
-        heldBy: row.holder,
-        checkoutAt: row.checkout_at,
-        lastActivityAt,
-        heldSeconds: secondsBetween(row.checkout_at, now),
-        idleSeconds: secondsBetween(lastActivityAt, now),
-        scope: scopes.scopeOf(row.id),
-        lease: scopes.leaseOf(row.id),
-      });
+    const all = this.inScope("claimActivityAll", () => {
+      const now = nowIso();
+      // ONE resolver for the whole page, for the same reason this method exists at
+      // all: per-row scope resolution would be one connection-file read and one
+      // `sync_leases` query per row, which is the N+1 the batching removes.
+      const scopes = claimScopeResolver(this.db);
+      // Every live claim, then the asked-for ones: claims are few, and an `IN` list of a whole
+      // page compiled a new statement on every call.
+      const rows = this.stmt(
+        // The holder's latest act on the issue (HOLDER_LAST_ACTIVITY), in the same query as the page.
+        `SELECT i.id AS id, i.checkout_agent AS holder, i.checkout_at AS checkout_at,
+                COALESCE(
+                  ${HOLDER_LAST_ACTIVITY},
+                  i.checkout_at
+                ) AS last_activity_at
+           FROM issues i
+          WHERE i.status IN ${sqlIdList(this.settings().active)}
+            AND i.checkout_agent IS NOT NULL
+            AND i.checkout_at IS NOT NULL`,
+      ).all() as Array<{
+        id: string;
+        holder: string;
+        checkout_at: string;
+        last_activity_at: string;
+      }>;
+      const map = new Map<string, ClaimActivity>();
+      for (const row of rows) {
+        const lastActivityAt =
+          row.last_activity_at > row.checkout_at ? row.last_activity_at : row.checkout_at;
+        map.set(row.id, {
+          heldBy: row.holder,
+          checkoutAt: row.checkout_at,
+          lastActivityAt,
+          heldSeconds: secondsBetween(row.checkout_at, now),
+          idleSeconds: secondsBetween(lastActivityAt, now),
+          scope: scopes.scopeOf(row.id),
+          lease: scopes.leaseOf(row.id),
+        });
+      }
+      return map;
+    });
+    for (const id of issueIds) {
+      const activity = all.get(id);
+      if (activity) out.set(id, activity);
     }
     return out;
   }
@@ -7083,129 +7302,142 @@ export class WorkspaceStore {
        * issue has none. Read by calibration, whose model and evidence must describe that sum.
        */
       contributing?: Map<string, string[]>;
+      /**
+       * Filled, when given, with every fetched `AttemptRecord` keyed by attempt id so callers
+       * reading `contributing` do not re-query attempts one by one.
+       */
+      attemptRecords?: Map<string, AttemptRecord>;
+      /**
+       * `wall: false` skips event-log interval replay, attempt views, blocker edge history and
+       * elapsed-wall partitioning (only work/orchestration effort & `subtreePlan` are computed).
+       * Used by `calibrationBasis` and `remainingForecasts`, which never read `wall`.
+       */
+      wall?: boolean;
     } = {},
   ): Map<string, IssueTiming> {
+    return this.readScope(() => {
     const out = new Map<string, IssueTiming>();
     if (issueIds.length === 0) return out;
     const now = asOf;
     const telemetry = opts.telemetry !== false;
-    const roots = issueIds.map(() => "?").join(",");
+    const computeWall = opts.wall !== false;
+    const jsonRoots = JSON.stringify(issueIds);
 
     // 1/4 — the descendant closure. UNION (not UNION ALL) dedupes, so a corrupt
     // parent cycle terminates on its own; the depth cap is the belt to that
     // braces.
-    const rows = this.db
-      .prepare(
-        `WITH RECURSIVE closure(id, depth) AS (
-             SELECT id, 0 FROM issues WHERE id IN (${roots})
-             UNION
-             SELECT i.id, closure.depth + 1
-               FROM issues i JOIN closure ON i.parent_id = closure.id
-              WHERE closure.depth < ? AND ${visibleSql(this.db, "i")}
-           )
-           SELECT i.id AS id, i.parent_id AS parent_id, i.status AS status,
-                  i.estimated_seconds AS estimated_seconds,
-                  i.started_at AS started_at, i.completed_at AS completed_at,
-                  i.cancelled_at AS cancelled_at, i.created_at AS created_at, i.identifier AS identifier,
-                  MAX(closure.depth) AS depth
-             FROM closure JOIN issues i ON i.id = closure.id
-            GROUP BY i.id`,
-      )
-      .all(...(issueIds as never[]), MAX_TREE_DEPTH) as Array<
+    const rows = this.stmt(
+      `WITH RECURSIVE closure(id, depth) AS (
+           SELECT id, 0 FROM issues WHERE id IN (SELECT value FROM json_each(?))
+           UNION
+           SELECT i.id, closure.depth + 1
+             FROM issues i JOIN closure ON i.parent_id = closure.id
+            WHERE closure.depth < ? AND ${visibleSql(this.db, "i")}
+         )
+         SELECT i.id AS id, i.parent_id AS parent_id, i.status AS status,
+                i.estimated_seconds AS estimated_seconds,
+                i.started_at AS started_at, i.completed_at AS completed_at,
+                i.cancelled_at AS cancelled_at, i.created_at AS created_at, i.identifier AS identifier,
+                i.checkout_agent AS checkout_agent,
+                MAX(closure.depth) AS depth
+           FROM closure JOIN issues i ON i.id = closure.id
+          GROUP BY i.id`,
+    ).all(jsonRoots, MAX_TREE_DEPTH) as Array<
       Pick<
         IssueRow,
-        "id" | "parent_id" | "status" | "estimated_seconds" | "started_at" | "completed_at" | "cancelled_at" | "created_at" | "identifier"
+        "id" | "parent_id" | "status" | "estimated_seconds" | "started_at" | "completed_at" | "cancelled_at" | "created_at" | "identifier" | "checkout_agent"
       > & { depth: number }
     >;
     if (rows.length === 0) return out;
     const ids = rows.map((row) => row.id);
-    const placeholders = ids.map(() => "?").join(",");
+    const jsonIds = JSON.stringify(ids);
 
-    /**
-     * 2/4 — every status-moving event over the closure, in time order, then `seq`. Time, and
-     * not `seq` alone, because a pulled operation re-emits its events dated at the ORIGIN's
-     * instant (`cloud/reemit.ts`): applied after this device's own later change, such an event
-     * has a higher `seq` and an earlier time, and only the time order is the one every device
-     * that holds the same events replays alike. Within one database the two agree. The birth
-     * is first whatever its instant: nothing happens to an issue before it exists, and a clock
-     * on another device that reads earlier than the creating one does not change that.
-     */
-    const eventRows = this.db
-      .prepare(
+    const resolvedSpans = new Set<string>();
+    const ownTimings = new Map<string, OwnTiming>();
+    if (computeWall) {
+      /**
+       * 2/4 — every status-moving event over the closure, in time order, then `seq`. Time, and
+       * not `seq` alone, because a pulled operation re-emits its events dated at the ORIGIN's
+       * instant (`cloud/reemit.ts`): applied after this device's own later change, such an event
+       * has a higher `seq` and an earlier time, and only the time order is the one every device
+       * that holds the same events replays alike. Within one database the two agree. The birth
+       * is first whatever its instant: nothing happens to an issue before it exists, and a clock
+       * on another device that reads earlier than the creating one does not change that.
+       */
+      const eventRows = this.stmt(
         `SELECT issue_id, kind, payload, created_at
            FROM events
-          WHERE issue_id IN (${placeholders})
+          WHERE issue_id IN (SELECT value FROM json_each(?))
             AND ${STATUS_MOVING_SQL}
           ORDER BY issue_id, kind <> 'issue_created', ${EVENT_ORDER}`,
-      )
-      .all(...(ids as never[])) as Array<{
-      issue_id: string;
-      kind: string;
-      payload: string;
-      created_at: string;
-    }>;
-    const eventsByIssue = new Map<
-      string,
-      Array<{ kind: string; createdAt: string; payload: Record<string, unknown> }>
-    >();
-    for (const row of eventRows) {
-      let list = eventsByIssue.get(row.issue_id);
-      if (!list) eventsByIssue.set(row.issue_id, (list = []));
-      let payload: Record<string, unknown> = {};
-      try {
-        payload = JSON.parse(row.payload) as Record<string, unknown>;
-      } catch {
-        // A payload that will not parse is a payload the replay cannot read;
-        // `statusAfterEvent` sees {} and refuses, routing to the fallback.
+      ).all(jsonIds) as Array<{
+        issue_id: string;
+        kind: string;
+        payload: string;
+        created_at: string;
+      }>;
+      const eventsByIssue = new Map<
+        string,
+        Array<{ kind: string; createdAt: string; payload: Record<string, unknown> }>
+      >();
+      for (const row of eventRows) {
+        let list = eventsByIssue.get(row.issue_id);
+        if (!list) eventsByIssue.set(row.issue_id, (list = []));
+        let payload: Record<string, unknown> = {};
+        try {
+          payload = JSON.parse(row.payload) as Record<string, unknown>;
+        } catch {
+          // A payload that will not parse is a payload the replay cannot read;
+          // `statusAfterEvent` sees {} and refuses, routing to the fallback.
+        }
+        list.push({ kind: row.kind, createdAt: row.created_at, payload });
       }
-      list.push({ kind: row.kind, createdAt: row.created_at, payload });
-    }
-    // A status two devices disagreed about reads as the decision from where the disagreement began.
-    const resolvedSpans = new Set<string>();
-    for (const [issueId, list] of eventsByIssue) {
-      const settled = settleResolvedSpans(list);
-      if (settled.resolved) resolvedSpans.add(issueId);
-      eventsByIssue.set(issueId, settled.events);
-    }
+      // A status two devices disagreed about reads as the decision from where the disagreement began.
+      for (const [issueId, list] of eventsByIssue) {
+        const settled = settleResolvedSpans(list);
+        if (settled.resolved) resolvedSpans.add(issueId);
+        eventsByIssue.set(issueId, settled.events);
+      }
 
-    /**
-     * 3/4 — the no-holder clamp: the newest event of ANY kind on the issue, or comment or
-     * document revision by anyone. Comments and revisions replicate and their events do not,
-     * so without them a device that read the tail would stop an unheld issue's open interval
-     * at its last re-emitted status change, where the writer counts through the latest
-     * comment. The held clamp below reads both for the same reason. A deleted comment still
-     * counts, as its event on the writer does.
-     */
-    const newestEvent = new Map<string, string>();
-    for (const row of this.db
-      .prepare(
+      /**
+       * 3/4 — the no-holder clamp: the newest event of ANY kind on the issue, or comment or
+       * document revision by anyone. Comments and revisions replicate and their events do not,
+       * so without them a device that read the tail would stop an unheld issue's open interval
+       * at its last re-emitted status change, where the writer counts through the latest
+       * comment. The held clamp below reads both for the same reason. A deleted comment still
+       * counts, as its event on the writer does.
+       */
+      const newestEvent = new Map<string, string>();
+      for (const row of this.stmt(
         `SELECT issue_id, MAX(t) AS t FROM (
-           SELECT issue_id, created_at AS t FROM events WHERE issue_id IN (${placeholders})
+           SELECT issue_id, created_at AS t FROM events WHERE issue_id IN (SELECT value FROM json_each(?))
            UNION ALL
-           SELECT issue_id, created_at AS t FROM comments WHERE issue_id IN (${placeholders})
+           SELECT issue_id, created_at AS t FROM comments WHERE issue_id IN (SELECT value FROM json_each(?))
            UNION ALL
-           SELECT issue_id, created_at AS t FROM document_revisions WHERE issue_id IN (${placeholders})
+           SELECT issue_id, created_at AS t FROM document_revisions WHERE issue_id IN (SELECT value FROM json_each(?))
          ) GROUP BY issue_id`,
-      )
-      .all(...([...ids, ...ids, ...ids] as never[])) as Array<{ issue_id: string; t: string | null }>) {
-      if (row.t) newestEvent.set(row.issue_id, row.t);
-    }
+      ).all(jsonIds, jsonIds, jsonIds) as Array<{ issue_id: string; t: string | null }>) {
+        if (row.t) newestEvent.set(row.issue_id, row.t);
+      }
 
-    // 4/4 — the held clamp, from C1 itself.
-    const claims = this.claimActivityFor(ids);
+      // 4/4 — the held clamp, from C1 itself.
+      const claims = this.claimActivityFor(ids);
 
-    const ownTimings = new Map<string, OwnTiming>();
-    for (const row of rows) {
-      const clampAt = claims.get(row.id)?.lastActivityAt ?? newestEvent.get(row.id) ?? now;
-      ownTimings.set(
-        row.id,
-        this.reconstructIntervals(row.status, eventsByIssue.get(row.id) ?? [], clampAt, asOf) ?? {
-          ownActiveSeconds: this.approximateActiveOf(row, now),
-          reviewSeconds: null,
-          approximate: true,
-          countedThrough: null,
-        },
-      );
+      for (const row of rows) {
+        const clampAt = claims.get(row.id)?.lastActivityAt ?? newestEvent.get(row.id) ?? now;
+        ownTimings.set(
+          row.id,
+          this.reconstructIntervals(row.status, eventsByIssue.get(row.id) ?? [], clampAt, asOf) ?? {
+            ownActiveSeconds: this.approximateActiveOf(row, now),
+            reviewSeconds: null,
+            approximate: true,
+            countedThrough: null,
+          },
+        );
+      }
+    } else {
+      const skippedOwn: OwnTiming = { ownActiveSeconds: null, reviewSeconds: null, approximate: true, countedThrough: null };
+      for (const row of rows) ownTimings.set(row.id, skippedOwn);
     }
 
     const childrenOf = new Map<string, typeof rows>();
@@ -7229,6 +7461,36 @@ export class WorkspaceStore {
     // One settings read for the whole walk: `categoryOf` re-checks the settings revision per call.
     const byStatus = this.settings().byId;
     const isCancelled = (status: string): boolean => byStatus.get(status)?.category === "cancelled";
+
+    // Batch-fetch all telemetry data (attempts, transitions, evidence, views, blocker histories) once for the closure.
+    let batchTelemetry: BatchIssueTelemetry | null = null;
+    let edgeHistories: Map<string, { blocked: Array<[number, number]>; unexplained: Array<[number, number]>; settled: boolean }> | null = null;
+    if (telemetry) {
+      const factsByIssue = new Map<string, IssueFacts>();
+      const identifiersByIssue = new Map<string, string | null>();
+      const wallIssueIds: string[] = [];
+      for (const row of rows) {
+        const category = byStatus.get(row.status)?.category ?? null;
+        factsByIssue.set(row.id, {
+          exists: true,
+          active: category === "active",
+          checkoutAgent: row.checkout_agent,
+          category,
+          completedAt: row.completed_at,
+          cancelledAt: row.cancelled_at,
+        });
+        identifiersByIssue.set(row.id, row.identifier);
+        if (computeWall) {
+          const own = ownTimings.get(row.id)!;
+          if (!own.approximate && own.path !== undefined) wallIssueIds.push(row.id);
+        }
+      }
+      batchTelemetry = batchIssueTelemetry(this.db, ids, factsByIssue, identifiersByIssue, asOf, computeWall);
+      if (opts.attemptRecords) {
+        for (const [id, record] of batchTelemetry.attemptsById) opts.attemptRecords.set(id, record);
+      }
+      edgeHistories = computeWall ? this.batchEdgeHistories(wallIssueIds, asOf) : new Map();
+    }
     for (const row of [...rows].sort((a, b) => b.depth - a.depth)) {
       const own = ownTimings.get(row.id)!;
       const children = childrenOf.get(row.id) ?? [];
@@ -7327,7 +7589,22 @@ export class WorkspaceStore {
       });
       if (telemetry) {
         const timing = timings.get(row.id)!;
-        Object.assign(timing, this.telemetryOf(row, own, children, timings, effortOf, asOf, timing, resolvedSpans.has(row.id), opts.contributing));
+        Object.assign(
+          timing,
+          this.telemetryOf(
+            row,
+            own,
+            children,
+            timings,
+            effortOf,
+            asOf,
+            timing,
+            resolvedSpans.has(row.id),
+            opts.contributing,
+            batchTelemetry!,
+            edgeHistories!,
+          ),
+        );
       }
     }
 
@@ -7336,6 +7613,7 @@ export class WorkspaceStore {
       if (timing) out.set(id, timing);
     }
     return out;
+    });
   }
 
   /**
@@ -7354,12 +7632,14 @@ export class WorkspaceStore {
     conflictResolved = false,
     /** See `timingFor`'s `contributing`: filled with the attempts behind `workSeconds`. */
     contributing?: Map<string, string[]>,
+    batchTelemetry?: BatchIssueTelemetry,
+    edgeHistories?: ReadonlyMap<string, { blocked: Array<[number, number]>; unexplained: Array<[number, number]>; settled: boolean }>,
   ): Partial<IssueTiming> {
     const missing: Record<string, string> = {};
     const category = this.categoryOf(row.status);
     const cancelled = category === "cancelled";
     const parent = children.length > 0;
-    const effort = issueEffort(this.db, row.id);
+    const effort = batchTelemetry ? (batchTelemetry.effortByIssue.get(row.id) ?? EMPTY_ISSUE_EFFORT) : issueEffort(this.db, row.id);
     effortOf.set(row.id, { orchestration: effort.orchestrators.seconds });
 
     // ---- work
@@ -7433,19 +7713,19 @@ export class WorkspaceStore {
     if (orchestrationSeconds === null) missing.orchestrationSeconds = "no_orchestrator_attempt";
 
     // ---- the elapsed partition, device-local
-    const views = viewsOfIssue(this.db, row.id, asOf);
+    const views = batchTelemetry ? (batchTelemetry.viewsByIssue.get(row.id) ?? []) : viewsOfIssue(this.db, row.id, asOf);
     const inferredEnds = inferredEndsOf(views, effort.workers);
     let wall: WallTiming | null = null;
     const wallInputs = new Set<string>();
     if (own.approximate || own.path === undefined) {
       missing.wall = "replay_unavailable";
     } else {
-      const edges = this.edgeHistory(row.id, asOf);
+      const edges = edgeHistories?.get(row.id) ?? this.edgeHistory(row.id, asOf);
       const result = partition({
         parent,
         path: own.path,
         asOf,
-        attempts: parent ? [] : this.coverageOf(views, asOf, inferredEnds),
+        attempts: parent ? [] : this.coverageOf(views, asOf, inferredEnds, batchTelemetry?.transitionsByAttempt),
         blocked: edges.blocked,
         unexplainedBlocked: edges.unexplained,
       });
@@ -7497,7 +7777,12 @@ export class WorkspaceStore {
    * each one's end (stored, the orphan's `endedAtBound`, or `asOf` while open), its evidence
    * limit, and its pauses.
    */
-  private coverageOf(views: readonly AttemptView[], asOf: string, inferredEnds: ReadonlyMap<string, string>): CoverageAttempt[] {
+  private coverageOf(
+    views: readonly AttemptView[],
+    asOf: string,
+    inferredEnds: ReadonlyMap<string, string>,
+    transitionsByAttempt?: ReadonlyMap<string, readonly AttemptTransition[]>,
+  ): CoverageAttempt[] {
     return views
       .filter((view) => view.role === "worker")
       .map((view) => {
@@ -7512,6 +7797,7 @@ export class WorkspaceStore {
          */
         const stolenOrReleased = view.storedState === "ended" && view.endDetection === "inferred" && (view.endReason === "claim_stolen" || view.endReason === "released_stale");
         const end = open ? asOf : ((stolenOrReleased ? inferredEnds.get(view.id) : undefined) ?? view.endedAt ?? view.endedAtBound ?? view.startedAt);
+        const transitions = transitionsByAttempt ? (transitionsByAttempt.get(view.id) ?? []) : transitionsOf(this.db, view.id);
         return {
           id: view.id,
           resumesAttemptId: view.resumesAttemptId,
@@ -7521,9 +7807,185 @@ export class WorkspaceStore {
           countedThrough: open ? (view.countedThrough ?? view.startedAt) : end,
           open,
           interruptedOrOrphaned: view.outcome === "interrupted" || view.outcome === "orphaned",
-          pauses: pausesOf(transitionsOf(this.db, view.id), view.startedAt, end),
+          pauses: pausesOf(transitions, view.startedAt, end),
         };
       });
+  }
+
+  /**
+   * Batched version of {@link edgeHistory} for all issues in a `timingFor` closure that compute
+   * wall time: 2 SQL queries when no blockers exist, 4-5 when blockers exist, instead of N+1.
+   */
+  private batchEdgeHistories(
+    issueIds: readonly string[],
+    asOf: string,
+  ): Map<string, { blocked: Array<[number, number]>; unexplained: Array<[number, number]>; settled: boolean }> {
+    const out = new Map<string, { blocked: Array<[number, number]>; unexplained: Array<[number, number]>; settled: boolean }>();
+    if (issueIds.length === 0) return out;
+    const forever = Math.max(Date.parse(asOf), nowMs()) + 1;
+    const jsonIds = JSON.stringify(issueIds);
+
+    const rawEvents = this.stmt(
+      `SELECT issue_id, payload, created_at FROM events
+        WHERE issue_id IN (SELECT value FROM json_each(?)) AND kind = 'blockers_changed'
+        ORDER BY issue_id, ${EVENT_ORDER}`,
+    ).all(jsonIds) as Array<{ issue_id: string; payload: string; created_at: string }>;
+
+    const parsedByIssue = new Map<string, Array<{ at: number; byId: string[] | null; byIdent: string[] }>>();
+    const neededIdentifiers = new Set<string>();
+    for (const row of rawEvents) {
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = JSON.parse(row.payload) as Record<string, unknown>;
+      } catch {
+        // Unreadable: an empty set, which the relations below then explain or do not.
+      }
+      const byId = Array.isArray(payload.blockedByIds) ? payload.blockedByIds.filter((id): id is string => typeof id === "string") : null;
+      const byIdent =
+        byId === null && Array.isArray(payload.blockedBy)
+          ? payload.blockedBy.filter((identifier): identifier is string => typeof identifier === "string")
+          : [];
+      for (const ident of byIdent) neededIdentifiers.add(ident);
+      let list = parsedByIssue.get(row.issue_id);
+      if (!list) parsedByIssue.set(row.issue_id, (list = []));
+      list.push({ at: Date.parse(row.created_at), byId, byIdent });
+    }
+
+    const idByIdentifier = new Map<string, string>();
+    if (neededIdentifiers.size > 0) {
+      const identRows = this.stmt("SELECT id, identifier FROM issues WHERE identifier IN (SELECT value FROM json_each(?))").all(
+        JSON.stringify([...neededIdentifiers]),
+      ) as Array<{ id: string; identifier: string }>;
+      for (const row of identRows) idByIdentifier.set(row.identifier, row.id);
+    }
+
+    const relationRows = this.stmt(
+      "SELECT blocked_id, blocker_id, created_at FROM relations WHERE blocked_id IN (SELECT value FROM json_each(?)) AND type = 'blocks'",
+    ).all(jsonIds) as Array<{ blocked_id: string; blocker_id: string; created_at: string }>;
+    const heldByIssue = new Map<string, Array<{ blocker_id: string; created_at: string }>>();
+    for (const row of relationRows) {
+      let list = heldByIssue.get(row.blocked_id);
+      if (!list) heldByIssue.set(row.blocked_id, (list = []));
+      list.push({ blocker_id: row.blocker_id, created_at: row.created_at });
+    }
+
+    const allBlockerIds = new Set<string>();
+    const issuePresence = new Map<string, { presence: Map<string, Array<[number, number]>>; unexplainedIds: Set<string> }>();
+    for (const issueId of issueIds) {
+      const raw = parsedByIssue.get(issueId);
+      const held = heldByIssue.get(issueId) ?? [];
+      if (!raw && held.length === 0) {
+        out.set(issueId, { blocked: [], unexplained: [], settled: false });
+        continue;
+      }
+      const events = (raw ?? []).map((ev) => {
+        const ids =
+          ev.byId ??
+          ev.byIdent.map((identifier) => idByIdentifier.get(identifier)).filter((id): id is string => id !== undefined);
+        return { at: ev.at, ids: new Set(ids) };
+      });
+      const presence = new Map<string, Array<[number, number]>>();
+      const add = (id: string, from: number, to: number): void => {
+        let list = presence.get(id);
+        if (!list) presence.set(id, (list = []));
+        list.push([from, to]);
+        allBlockerIds.add(id);
+      };
+      events.forEach((event, index) => {
+        const to = index + 1 < events.length ? events[index + 1]!.at : forever;
+        for (const id of event.ids) add(id, event.at, to);
+      });
+      const lastSet = events.length > 0 ? events[events.length - 1]!.ids : new Set<string>();
+      const unexplainedIds = new Set<string>();
+      for (const edge of held) {
+        if (lastSet.has(edge.blocker_id)) continue;
+        unexplainedIds.add(edge.blocker_id);
+        add(edge.blocker_id, Date.parse(edge.created_at), forever);
+      }
+      const heldIds = new Set(held.map((edge) => edge.blocker_id));
+      for (const id of lastSet) if (!heldIds.has(id)) unexplainedIds.add(id);
+      issuePresence.set(issueId, { presence, unexplainedIds });
+    }
+
+    const unresolvedByBlocker = new Map<string, { intervals: Array<[number, number]>; settled: boolean }>();
+    if (allBlockerIds.size > 0) {
+      const jsonBlockers = JSON.stringify([...allBlockerIds]);
+      const blockerRows = this.stmt(
+        "SELECT id, status, created_at, completed_at, cancelled_at, updated_at FROM issues WHERE id IN (SELECT value FROM json_each(?))",
+      ).all(jsonBlockers) as Array<{
+        id: string;
+        status: string;
+        created_at: string;
+        completed_at: string | null;
+        cancelled_at: string | null;
+        updated_at: string;
+      }>;
+      const blockerEvents = this.stmt(
+        `SELECT issue_id, kind, payload, created_at FROM events
+          WHERE issue_id IN (SELECT value FROM json_each(?)) AND ${STATUS_MOVING_SQL}
+          ORDER BY issue_id, ${EVENT_ORDER}`,
+      ).all(jsonBlockers) as Array<{ issue_id: string; kind: string; payload: string; created_at: string }>;
+      const eventsByBlocker = new Map<string, Array<{ kind: string; createdAt: string; payload: Record<string, unknown> }>>();
+      for (const ev of blockerEvents) {
+        let list = eventsByBlocker.get(ev.issue_id);
+        if (!list) eventsByBlocker.set(ev.issue_id, (list = []));
+        let payload: Record<string, unknown> = {};
+        try {
+          payload = JSON.parse(ev.payload) as Record<string, unknown>;
+        } catch {
+          // unreadable: the replay below skips it
+        }
+        list.push({ kind: ev.kind, createdAt: ev.created_at, payload });
+      }
+      const byStatus = this.settings().byId;
+      const resolvedCategory = (status: string | null): boolean => {
+        const category = status === null ? null : (byStatus.get(status)?.category ?? null);
+        return category === "done" || category === "cancelled";
+      };
+      for (const row of blockerRows) {
+        const settled = settleResolvedSpans(eventsByBlocker.get(row.id) ?? []);
+        const events = settled.events;
+        let intervals: Array<[number, number]>;
+        if (events.length === 0) {
+          if (!resolvedCategory(row.status)) intervals = [[Number.MIN_SAFE_INTEGER, forever]];
+          else {
+            const at = row.completed_at ?? row.cancelled_at ?? row.updated_at;
+            intervals = [[Number.MIN_SAFE_INTEGER, Date.parse(at)]];
+          }
+        } else {
+          const spans: Array<[number, number]> = [];
+          let openFrom: number | null = Number.MIN_SAFE_INTEGER;
+          for (const event of events) {
+            const status = this.statusAfterEvent(event.kind, event.payload);
+            if (status === null) continue;
+            const at = Date.parse(event.createdAt);
+            if (resolvedCategory(status)) {
+              if (openFrom !== null) spans.push([openFrom, at]);
+              openFrom = null;
+            } else if (openFrom === null) openFrom = at;
+          }
+          if (openFrom !== null) spans.push([openFrom, forever]);
+          intervals = union(spans);
+        }
+        unresolvedByBlocker.set(row.id, { intervals, settled: settled.resolved });
+      }
+    }
+
+    for (const [issueId, { presence, unexplainedIds }] of issuePresence) {
+      const blocked: Array<[number, number]> = [];
+      const unexplained: Array<[number, number]> = [];
+      let anySettled = false;
+      for (const [blockerId, spans] of presence) {
+        const resolved = unresolvedByBlocker.get(blockerId);
+        if (!resolved) continue;
+        if (resolved.settled) anySettled = true;
+        const both = intersect(union(spans), resolved.intervals);
+        blocked.push(...both);
+        if (unexplainedIds.has(blockerId)) unexplained.push(...both);
+      }
+      out.set(issueId, { blocked: union(blocked), unexplained: union(unexplained), settled: anySettled });
+    }
+    return out;
   }
 
   /**
@@ -7683,6 +8145,7 @@ export class WorkspaceStore {
     timing: IssueTiming;
     childrenTiming: Record<string, IssueTiming>;
   } {
+    return this.readScope(() => {
     const row = this.requireRow(ref);
     const children = this.stmt(`SELECT id, identifier FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} ORDER BY created_at`)
       .all(row.id) as Array<{ id: string; identifier: string }>;
@@ -7703,6 +8166,7 @@ export class WorkspaceStore {
       forecastSeconds: positive(start?.forecastSeconds),
     };
     return { timing, childrenTiming, predictionsAtStart };
+    });
   }
 
   /**
@@ -7768,6 +8232,7 @@ export class WorkspaceStore {
    * them, since the CLI, MCP and HTTP all answer them.
    */
   timingQuality(query: TimingQualityQuery = {}, asOf: string = nowIso()): TimingQualityReport {
+    return this.readScope(() => {
     const kinds = query.kind === undefined || query.kind.length === 0 ? null : [...new Set(query.kind)];
     for (const kind of kinds ?? []) this.assertConfiguredKind(kind);
     const states = (field: string, values: readonly string[] | undefined): WorkState[] => {
@@ -7840,6 +8305,7 @@ export class WorkspaceStore {
       limit,
       scope,
     });
+    });
   }
 
   /**
@@ -7854,6 +8320,7 @@ export class WorkspaceStore {
    * (resolved at or after). Errors name the fields, not a surface's spelling of them.
    */
   calibration(query: CalibrationQuery = {}, asOf: string = nowIso()): CalibrationReport {
+    return this.readScope(() => {
     const kinds = query.kind === undefined || query.kind.length === 0 ? null : [...new Set(query.kind)].sort();
     for (const kind of kinds ?? []) this.assertConfiguredKind(kind);
     const priorities = query.priority === undefined || query.priority.length === 0 ? null : [...new Set(query.priority)].sort();
@@ -7903,6 +8370,7 @@ export class WorkspaceStore {
         dimensions: forecastKey(row),
       })),
     });
+    });
   }
 
   /**
@@ -7916,16 +8384,14 @@ export class WorkspaceStore {
    * from changes (`forecastPopulation`).
    */
   remainingForecasts(ids: readonly string[], asOf: string = nowIso()): Map<string, { estimateSeconds: number | null; seconds: number | null }> {
+    return this.readScope(() => {
     const out = new Map<string, { estimateSeconds: number | null; seconds: number | null }>();
     if (ids.length === 0) return out;
     // One read for the rows and one for the statuses: a list asks about every open task of every
     // milestone at once, and a lookup per id was most of that read's cost.
     const byId = new Map<string, IssueRow>();
-    for (let at = 0; at < ids.length; at += 500) {
-      const chunk = ids.slice(at, at + 500);
-      for (const row of this.db.prepare(`SELECT * FROM issues WHERE id IN (${chunk.map(() => "?").join(",")})`).all(...chunk) as unknown as IssueRow[]) {
-        byId.set(row.id, row);
-      }
+    for (const row of this.stmt("SELECT * FROM issues WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(ids)) as unknown as IssueRow[]) {
+      byId.set(row.id, row);
     }
     const rows = ids.map((id) => byId.get(id) ?? this.requireRow(id));
     const statuses = this.settings().byId;
@@ -7946,13 +8412,13 @@ export class WorkspaceStore {
       weighed.length === 0
         ? []
         : (
-            this.db
-              .prepare(`SELECT DISTINCT issue_id FROM attempts WHERE issue_id IN (${weighed.map(() => "?").join(",")})`)
-              .all(...weighed.map((row) => row.id)) as Array<{ issue_id: string }>
+            this.stmt("SELECT DISTINCT issue_id FROM attempts WHERE issue_id IN (SELECT value FROM json_each(?))")
+              .all(JSON.stringify(weighed.map((row) => row.id))) as Array<{ issue_id: string }>
           ).map((row) => row.issue_id),
     );
     const behind = new Map<string, string[]>();
-    const timings = held.size === 0 ? new Map<string, IssueTiming>() : this.timingFor([...held], asOf, { contributing: behind });
+    const attemptRecords = new Map<string, AttemptRecord>();
+    const timings = held.size === 0 ? new Map<string, IssueTiming>() : this.timingFor([...held], asOf, { contributing: behind, attemptRecords, wall: false });
     for (const row of rows) {
       const category = categoryOf(row.status);
       const node: PlanNode = {
@@ -7968,7 +8434,7 @@ export class WorkspaceStore {
       const needsDuration = !node.done && category !== "review" && category !== "gated";
       let duration: DurationForecast | null = null;
       if (needsDuration) {
-        const key = this.forecastKeyOf(row, behind, null);
+        const key = this.forecastKeyOf(row, behind, null, attemptRecords);
         const memo = `${JSON.stringify(key)}|${row.estimated_seconds ?? ""}`;
         duration = durations.get(memo) ?? null;
         if (duration === null) {
@@ -7990,6 +8456,7 @@ export class WorkspaceStore {
       out.set(row.id, { estimateSeconds: row.estimated_seconds ?? null, seconds: unit.seconds });
     }
     return out;
+    });
   }
 
 
@@ -8003,6 +8470,7 @@ export class WorkspaceStore {
    * "Forecasts"). A pure read.
    */
   forecast(query: ForecastQuery, asOf: string = nowIso(), home: string = stapleHome()): ForecastReport {
+    return this.readScope(() => {
     if (typeof query.ref !== "string" || query.ref.trim() === "") throw new StapleError("validation", "forecast needs ref: the issue to forecast (identifier or id).");
     const root = this.requireRow(query.ref.trim());
     const reserve = parseReserve(query.reserve);
@@ -8013,7 +8481,15 @@ export class WorkspaceStore {
     const rootTiming = this.timingFor([root.id], asOf).get(root.id) ?? this.emptyTiming();
     const { nodes, edges, outside, labor } = this.planInputsOf(root.id, rootTiming);
     const graph = planGraphOf(root.id, nodes, edges);
-    const unitRows = graph.units.map((unit) => this.requireRow(unit.id));
+    const unitById = new Map<string, IssueRow>();
+    if (graph.units.length > 0) {
+      for (const row of this.stmt("SELECT * FROM issues WHERE id IN (SELECT value FROM json_each(?))").all(
+        JSON.stringify(graph.units.map((unit) => unit.id)),
+      ) as unknown as IssueRow[]) {
+        unitById.set(row.id, row);
+      }
+    }
+    const unitRows = graph.units.map((unit) => unitById.get(unit.id) ?? this.requireRow(unit.id));
 
     // ---- every unit's calibrated duration, from the unfiltered calibration `staple calibrate` reads
     const { members, forecastKey, timings } = this.calibrationBasis(
@@ -8123,12 +8599,17 @@ export class WorkspaceStore {
       completion: published,
       budget,
     };
+    });
   }
 
   /** The worker attempts behind an issue's `workSeconds` (`timingFor`'s `contributing`), oldest first. */
-  private contributingAttempts(behind: ReadonlyMap<string, readonly string[]>, issueId: string): AttemptRecord[] {
+  private contributingAttempts(
+    behind: ReadonlyMap<string, readonly string[]>,
+    issueId: string,
+    attemptRecords?: ReadonlyMap<string, AttemptRecord>,
+  ): AttemptRecord[] {
     return (behind.get(issueId) ?? [])
-      .map((id) => readAttempt(this.db, id))
+      .map((id) => attemptRecords?.get(id) ?? readAttempt(this.db, id))
       .filter((attempt): attempt is AttemptRecord => attempt !== null)
       .sort((x, y) => (x.startedAt === y.startedAt ? (x.id < y.id ? -1 : 1) : x.startedAt < y.startedAt ? -1 : 1));
   }
@@ -8142,8 +8623,9 @@ export class WorkspaceStore {
     row: { id: string; kind: string; priority: string; labels: string },
     behind: ReadonlyMap<string, readonly string[]>,
     pinnedModel: string | null,
+    attemptRecords?: ReadonlyMap<string, AttemptRecord>,
   ): CohortKey {
-    const contributing = this.contributingAttempts(behind, row.id);
+    const contributing = this.contributingAttempts(behind, row.id, attemptRecords);
     const key = cohortDimensions(row, contributing);
     if (pinnedModel !== null) return { ...key, model: pinnedModel };
     return contributing.length === 0 ? { ...key, model: ANY } : key;
@@ -8210,11 +8692,12 @@ export class WorkspaceStore {
     const parentIds = new Set(ratioParentRows.map((row) => row.id));
     /** The worker attempts behind each member's `workSeconds`, by the rule that sums it. */
     const behind = new Map<string, string[]>();
-    const timings = this.timingFor([...new Set([...ratioRows, ...forRows].map((row) => row.id))], asOf, { contributing: behind });
-    const contributingTo = (issueId: string): AttemptRecord[] => this.contributingAttempts(behind, issueId);
+    const attemptRecords = new Map<string, AttemptRecord>();
+    const timings = this.timingFor([...new Set([...ratioRows, ...forRows].map((row) => row.id))], asOf, { contributing: behind, attemptRecords, wall: false });
+    const contributingTo = (issueId: string): AttemptRecord[] => this.contributingAttempts(behind, issueId, attemptRecords);
     const dimensionsOf = (row: { kind: string; priority: string; labels: string }, contributing: readonly AttemptRecord[]): CohortKey =>
       cohortDimensions(row, contributing);
-    const forecastKey = (row: AnalyticsRow | IssueRow): CohortKey => this.forecastKeyOf(row, behind, pinnedModel);
+    const forecastKey = (row: AnalyticsRow | IssueRow): CohortKey => this.forecastKeyOf(row, behind, pinnedModel, attemptRecords);
     const members: CalibrationMember[] = ratioRows.map((row) => {
       const timing = timings.get(row.id)!;
       const contributing = contributingTo(row.id);
@@ -9943,10 +10426,42 @@ export class WorkspaceStore {
     });
   }
 
-  listIssues(filters: IssueFilters = {}): Issue[] {
+  /** SQL + params for iterating open issues in presentation order with a custom column list. */
+  presentationQuery(columns: string): { sql: string; params: unknown[] } {
+    return this.issuesQuery({}, columns);
+  }
+
+  private bodylessIssueColumnsCache: string | null = null;
+
+  private bodylessIssueColumns(): string {
+    if (this.bodylessIssueColumnsCache === null) {
+      const cols = (this.db.prepare("PRAGMA table_info(issues)").all() as Array<{ name: string }>).map((row) =>
+        row.name === "description" || row.name === "acceptance_criteria" ? `NULL AS ${row.name}` : row.name,
+      );
+      this.bodylessIssueColumnsCache = cols.join(", ");
+    }
+    return this.bodylessIssueColumnsCache;
+  }
+
+  listIssues(filters: IssueFilters = {}, options?: { omitBody?: boolean }): Issue[] {
     return this.readScope(() => {
-      const { sql, params } = this.issuesQuery(filters);
-      return (this.db.prepare(sql).all(...(params as never[])) as unknown as IssueRow[]).map(this.toIssue);
+      const { sql, params } = this.issuesQuery(filters, options?.omitBody ? this.bodylessIssueColumns() : "*");
+      const rows = this.stmt(sql).all(...(params as never[])) as unknown as IssueRow[];
+      if (rows.length <= 16) return rows.map(this.toIssue);
+      // Labels repeat heavily across large workspaces; memoize parsed label arrays per call
+      // (copying on read isn't needed for read-only list projections, but slice to keep distinct arrays).
+      const labelCache = new Map<string, string[]>();
+      const out = new Array<Issue>(rows.length);
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i]!;
+        let labels = labelCache.get(row.labels);
+        if (labels === undefined) {
+          labels = row.labels === "[]" ? [] : (JSON.parse(row.labels) as string[]);
+          labelCache.set(row.labels, labels);
+        }
+        out[i] = rowToIssueWithLabels(row, labels.length === 0 ? [] : labels.slice());
+      }
+      return out;
     });
   }
 
@@ -10133,12 +10648,14 @@ export class WorkspaceStore {
     const planPositions = new Map(
       this.queue().entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition]),
     );
-    // The gate index already holds every issue's parent, read once for this whole view.
-    const gateNodes = this.gateWalkIndex().nodes;
+    // Load the gate index only when at least one row sits in the plan band; an empty queue
+    // skips the full-table scan entirely.
+    let gateNodes: Map<string, GateWalkNode> | null = null;
     const NOT_IN_PLAN = Number.MAX_SAFE_INTEGER;
     const planRank = new Map<string, number>();
     for (const row of effective.rows) {
       if (row.band === "unqueued") continue;
+      gateNodes ??= this.gateWalkIndex().nodes;
       let cursor: string | null = row.issueId;
       for (let hops = 0; cursor !== null && hops < MAX_TREE_DEPTH; hops += 1) {
         const seen = planRank.get(cursor);

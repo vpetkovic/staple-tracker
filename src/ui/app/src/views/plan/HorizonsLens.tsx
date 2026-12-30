@@ -7,7 +7,7 @@
  * would refuse is never marked as a target.
  */
 import { ChevronsDownUp, ChevronsUpDown, Plus } from "lucide-react";
-import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ChevronRight } from "lucide-react";
@@ -222,10 +222,15 @@ export function RoadmapBoard({ kit, landing = null, visit = NO_VISIT, onLand = (
   const [landed, setLanded] = useState<string | null>(null);
   const board = useRef<HTMLDivElement>(null);
   useLanding(target, board, onLand, setLanded);
-  const groups = roadmapHorizons(kit.plan);
-  const archived = groups.archived.length + groups.unused.length;
-  const history = archived + (shippedWithoutHorizon(kit.plan).length > 0 ? 1 : 0);
-  const waiting = notScheduledBuckets(kit.plan).totalOpen;
+  const { archived, history, waiting } = useMemo(() => {
+    const groups = roadmapHorizons(kit.plan);
+    const archivedCount = groups.archived.length + groups.unused.length;
+    return {
+      archived: archivedCount,
+      history: archivedCount + (shippedWithoutHorizon(kit.plan).length > 0 ? 1 : 0),
+      waiting: notScheduledBuckets(kit.plan).totalOpen,
+    };
+  }, [kit.plan]);
   const jump = "focus-ring pointer-events-auto inline-flex min-h-0 items-center gap-1 rounded text-text-secondary hover:text-foreground hover:underline";
   return (
     <div className="relative flex h-full min-h-0 flex-col">
@@ -259,13 +264,19 @@ export function RoadmapBoard({ kit, landing = null, visit = NO_VISIT, onLand = (
  * workspaces) leaves out a horizon holding nothing.
  */
 export function RoadmapSections({ kit, visit = NO_VISIT, landed = null, hideEmpty = false }: { kit: FeaturesKit; visit?: ReadonlySet<string>; landed?: string | null; hideEmpty?: boolean }) {
-  const groups = roadmapHorizons(kit.plan);
+  const { groups, archived, history } = useMemo(() => {
+    const grouped = roadmapHorizons(kit.plan);
+    const archivedCount = grouped.archived.length + grouped.unused.length;
+    return {
+      groups: grouped,
+      archived: archivedCount,
+      history: archivedCount + (shippedWithoutHorizon(kit.plan).length > 0 ? 1 : 0),
+    };
+  }, [kit.plan]);
   const searching = kit.text.trim() !== "";
   // A filter shows each horizon holding a match, or whose name it is (then all of it).
   const open = groups.open.filter((horizon) => (!kit.filtering || nameHolds(horizon, kit.text) || sectionHolds(kit.shown, horizon.id)) && (!hideEmpty || sectionHolds(kit.plan, horizon.id)));
   const finished = kit.filtering ? groups.finished.filter((horizon) => nameHolds(horizon, kit.text) || sectionHolds(kit.shown, horizon.id)) : groups.finished;
-  const archived = groups.archived.length + groups.unused.length;
-  const history = archived + (shippedWithoutHorizon(kit.plan).length > 0 ? 1 : 0);
   return (
     <>
       {open.map((horizon, index) => {
