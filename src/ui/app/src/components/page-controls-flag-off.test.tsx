@@ -58,6 +58,7 @@ function at(width: number, node: ReactElement, over: Partial<StapleSession> = {}
 
 function idea(id: string, extra: Partial<IdeaData> = {}): IdeaData {
   return {
+    underway: false, activeWork: null, moving: false, lastActivityAt: "2026-01-01T00:00:00.000Z",
     id, identifier: null, number: null, promoted: false, kind: "idea", title: `Idea ${id}`, description: null, briefLine: null,
     maturity: "shaped", stage: "scheduled", parentId: null, horizonId: "now", planned: { start: "2026-11-01", target: "2026-12-15" },
     baseline: null, rank: 0, links: [], explorations: [], missingLinks: [], linkCount: 0, resolvedLinks: 0,
@@ -69,6 +70,7 @@ function idea(id: string, extra: Partial<IdeaData> = {}): IdeaData {
   };
 }
 const NOW_HORIZON: HorizonData = {
+  openWork: 0, held: 0, queued: false, archived: false, effectivelyArchived: false, reopened: false, shippedAt: null,
   id: "now", identifier: "APP-1", name: "Now", date: "2027-03-05", rank: 1, status: "todo", shipped: false, memberCount: 2, ideaCount: 2,
   lateCount: 1, notStartedCount: 0, shippedCount: 0, units: { done: 1, open: 1, planned: 1, total: 3 }, unsizedCount: 0,
   records: { leaves: 2, shipped: 0, started: 1, shaped: 1, exploring: 0, raw: 0, parentCount: 0 }, progress: 0.33, percent: 33, complete: false,

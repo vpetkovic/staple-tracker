@@ -11,6 +11,7 @@ const text = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " "
 
 function horizon(extra: Partial<HorizonData> = {}): HorizonData {
   return {
+    openWork: 0, held: 0, queued: false, archived: false, effectivelyArchived: false, reopened: false, shippedAt: null,
     id: "launch",
     identifier: "LAR-7",
     name: "Launch",

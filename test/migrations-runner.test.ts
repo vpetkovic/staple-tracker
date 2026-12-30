@@ -148,7 +148,8 @@ describe("version detection", () => {
     // ... and on to 29 (029-plan-explored, an idea made more complete while raw), hub still 8.
     // ... and 30 (030-plan-blockers, edges between plan records), hub still 8.
     // Then hub 8 -> 9 (009-thread-selections, what each conversation follows, machine state).
-    expect(latestVersion(WORKSPACE_TARGET)).toBe(40);
+    // ... and on to 41 (041-horizon-archive, the person's archive flag on a horizon).
+    expect(latestVersion(WORKSPACE_TARGET)).toBe(41);
     expect(latestVersion(HUB_TARGET)).toBe(12); // 012-usage-attribution
   });
 });

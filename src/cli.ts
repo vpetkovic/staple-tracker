@@ -1754,11 +1754,13 @@ Next, which are milestones, are set up when a workspace is first opened)
               dropped, acceptance criteria, and every question answered or deferred)
   idea decide <ref> <decision>          record a decision
   idea reset-baseline <ref> --person    the current planned window becomes the baseline
-  horizon ls
+  horizon ls [--archived]               the Roadmap's horizons; --archived lists the archived ones
   horizon new <name> [--date D] --person
   horizon set <ref> [--name N] [--date D|none] [--run work|goal|epic|none] [--goal TEXT]... [--no-goal] --person
   horizon mv <ref> (--before H|--end) --person
-  horizon rm <ref> --person             cancels the horizon; its ideas become unscheduled.
+  horizon archive <ref> --person        done with it: moves to History; what it carries stays on it
+  horizon unarchive <ref> --person      back on the Roadmap
+  horizon rm <ref> --person             cancels the horizon; what it has not delivered becomes unscheduled.
               A horizon is a milestone: its ideas' work is its membership
               --person records a steering write as the person's, under the machine's
               configured humanName; maturity, horizons, dates and the baseline need it

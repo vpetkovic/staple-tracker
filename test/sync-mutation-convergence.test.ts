@@ -669,6 +669,19 @@ const SCENARIOS: readonly Scenario[] = [
     name: "set how agents run a horizon, and its goal",
     run: (w) => void w.a.store.plan().setHorizonRun(w.ids["Q2"]!, { mode: "goal", goal: ["Checkout works end to end"] }, "alice", { person: { via: "test" } }),
   },
+  { method: "PlanStore.archiveHorizon", name: "archive a horizon the person is done with", run: (w) => void w.a.store.plan().archiveHorizon(w.ids["Q2"]!, "alice", { person: { via: "test" } }) },
+  { method: "PlanStore.unarchiveHorizon", name: "restore an archived horizon to the Roadmap", run: (w) => void w.a.store.plan().unarchiveHorizon(w.ids["Q2"]!, "alice", { person: { via: "test" } }) },
+  {
+    method: "PlanStore.archiveHorizons",
+    name: "archive the visible horizons an Archive all names",
+    prep: (w) => void (w.ids["Spare"] = w.a.store.plan().createHorizon({ name: "Spare" }, "alice", { person: { via: "test" } }).id),
+    run: (w) => void w.a.store.plan().archiveHorizons([w.ids["Spare"]!], "alice", { person: { via: "test" } }),
+  },
+  {
+    method: "PlanStore.bulkSchedule",
+    name: "move ideas onto a horizon in one batch",
+    run: (w) => void w.a.store.plan().bulkSchedule([w.ids["Child idea"]!], w.ids["Q2"]!, "alice", { person: { via: "test" } }),
+  },
   {
     method: "PlanStore.removeHorizon",
     name: "remove a horizon an idea sat on",
