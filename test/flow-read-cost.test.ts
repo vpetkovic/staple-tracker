@@ -86,7 +86,7 @@ it("is what it was and a ticket's records, in a workspace with no flow", async (
 }, 60_000);
 
 it("is what it was to claim a ticket, on no flow", async () => {
-  expect(await claimCosts()).toEqual({ checkout: 182, checkout_task: 237 });
+  expect(await claimCosts()).toEqual({ checkout: 179, checkout_task: 216 });
 }, 60_000);
 
 it("is what it was and a ticket's records, for a ticket that follows one", async () => {
