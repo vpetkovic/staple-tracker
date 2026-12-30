@@ -149,7 +149,8 @@ describe("version detection", () => {
     // ... and 30 (030-plan-blockers, edges between plan records), hub still 8.
     // Then hub 8 -> 9 (009-thread-selections, what each conversation follows, machine state).
     // ... and on to 41 (041-horizon-archive, the person's archive flag on a horizon).
-    expect(latestVersion(WORKSPACE_TARGET)).toBe(41);
+    // 042 adds local pages, links, revisions and search.
+    expect(latestVersion(WORKSPACE_TARGET)).toBe(42);
     expect(latestVersion(HUB_TARGET)).toBe(12); // 012-usage-attribution
   });
 });

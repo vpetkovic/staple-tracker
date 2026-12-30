@@ -1,14 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
+import { replayableSchema } from "./migrations/dump.js";
 import { openSqlite } from "./sqlite.js";
 import { StapleError } from "./types.js";
 
 const quote = (name: string) => '"' + name.replaceAll('"', '""') + '"';
-
-function schema(db: DatabaseSync, database: "main" | "replacement") {
-  return db.prepare(`SELECT type, name, sql FROM ${database}.sqlite_schema
-    WHERE name NOT GLOB 'sqlite_*' AND sql IS NOT NULL ORDER BY rowid`).all() as
-    Array<{ type: string; name: string; sql: string }>;
-}
 
 function copyRows(db: DatabaseSync, table: string) {
   const columns = db.prepare("SELECT name FROM pragma_table_xinfo(?, 'replacement') WHERE hidden=0")
@@ -26,8 +21,8 @@ function copyRows(db: DatabaseSync, table: string) {
 }
 
 function replaceContents(db: DatabaseSync): void {
-  const previous = schema(db, "main");
-  const next = schema(db, "replacement");
+  const previous = replayableSchema(db, "main");
+  const next = replayableSchema(db, "replacement");
   for (const type of ["trigger", "view", "table"]) {
     for (const item of previous) {
       if (item.type === type) db.exec(`DROP ${type.toUpperCase()} main.${quote(item.name)}`);
@@ -48,7 +43,7 @@ function replaceContents(db: DatabaseSync): void {
     const value = Number(db.prepare(`PRAGMA replacement.${key}`).get()![key]);
     db.exec(`PRAGMA main.${key}=${value}`);
   }
-  const actual = new Map(schema(db, "main").map(item => [item.type + ":" + item.name, item.sql]));
+  const actual = new Map(replayableSchema(db, "main").map(item => [item.type + ":" + item.name, item.sql]));
   if (actual.size !== next.length || next.some(item => actual.get(item.type + ":" + item.name) !== item.sql)) {
     throw new StapleError("conflict", "The restored schema differs from the prepared copy. Nothing was replaced.");
   }

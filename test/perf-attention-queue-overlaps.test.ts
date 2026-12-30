@@ -188,9 +188,9 @@ describe("overlap inverted index and batch parity", () => {
 });
 
 describe("attention, queue, standing, and flow-attention batching and scaling", () => {
-  it("keeps schema version unchanged at 41", () => {
+  it("keeps schema version unchanged at 42", () => {
     const store = makeStore();
-    expect(describeSchema(store.db, WORKSPACE_TARGET).current).toBe(41);
+    expect(describeSchema(store.db, WORKSPACE_TARGET).current).toBe(42);
   });
 
   it("classifies resubmitted vs fresh pending gates accurately in one batched query", () => {

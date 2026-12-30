@@ -27,10 +27,16 @@ export function schemaRows(db: DatabaseSync): SchemaRow[] {
  * replayed to reproduce the schema. Internal objects are excluded because
  * SQLite recreates them itself, at the same point, from the statements below.
  */
+export function replayableSchema(db: DatabaseSync, database: "main" | "replacement") {
+  // Virtual tables manage their own shadow tables on both CREATE and DROP.
+  return db.prepare(`SELECT type, name, sql FROM ${database}.sqlite_schema
+    WHERE name NOT GLOB 'sqlite_*' AND sql IS NOT NULL
+      AND tbl_name NOT IN (SELECT name FROM pragma_table_list WHERE schema = ? AND type = 'shadow')
+    ORDER BY rowid`).all(database) as Array<{ type: string; name: string; sql: string }>;
+}
+
 export function replayableStatements(db: DatabaseSync): string[] {
-  return schemaRows(db)
-    .filter((row) => row.sql !== null && !row.name.startsWith("sqlite_"))
-    .map((row) => `${row.sql};`);
+  return replayableSchema(db, "main").map((row) => `${row.sql};`);
 }
 
 /**

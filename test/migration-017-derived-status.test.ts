@@ -16,6 +16,7 @@ import { describeSchema } from "../src/core/migrations/runner.js";
 import { WORKSPACE_TARGET, migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { undoFlows } from "./fixtures/undo-flows.js";
+import { undoPages } from "./fixtures/undo-pages.js";
 
 describe("workspace migration 017", () => {
   it("backfills derivation's ownership from the event log, and owes the service what it found", () => {
@@ -53,6 +54,7 @@ describe("workspace migration 017", () => {
     ]);
 
     // The same history on a version-16 file.
+    undoPages(db);
     undoFlows(db);
     // 041's column. Dropped so the walk from 16 can add it again.
     db.exec("ALTER TABLE issues DROP COLUMN plan_archived");
@@ -101,10 +103,10 @@ describe("workspace migration 017", () => {
     // 030's table. Dropped so the walk from 16 can create it again.
     db.exec("DROP TABLE IF EXISTS plan_blockers");
     db.prepare("UPDATE meta SET value = '16' WHERE key = 'schema_version'").run();
-    expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
+    expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42]);
 
     migrateWorkspace(db);
-    expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 41, pending: [] });
+    expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 42, pending: [] });
     expect(owned()).toEqual(recorded);
     expect(db.prepare("SELECT value FROM meta WHERE key = 'derived_status_publish_owed'").get()).toEqual({ value: "1" });
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all()).toEqual([
@@ -119,6 +121,7 @@ describe("workspace migration 017", () => {
     migrateWorkspace(db);
     const store = new WorkspaceStore(db, "legacy", "LEG");
     store.createIssue({ title: "a leaf" });
+    undoPages(db);
     undoFlows(db);
     // 041's column. Dropped so the walk from 16 can add it again.
     db.exec("ALTER TABLE issues DROP COLUMN plan_archived");

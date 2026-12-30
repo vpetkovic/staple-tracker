@@ -16,6 +16,7 @@ import {
   encodeSeqCursor,
 } from "../src/core/types.js";
 import { undoFlows } from "./fixtures/undo-flows.js";
+import { undoPages } from "./fixtures/undo-pages.js";
 
 function memStore(): WorkspaceStore {
   const db = openDb(":memory:");
@@ -535,6 +536,7 @@ describe("schema migration against a live database", () => {
       // 028's column and its index.
       legacyDb.exec("DROP INDEX IF EXISTS issues_plan_ticket_number");
       legacyDb.exec("ALTER TABLE issues DROP COLUMN plan_ticket_number");
+      undoPages(legacyDb);
       undoFlows(legacyDb);
       // 041's column.
       legacyDb.exec("ALTER TABLE issues DROP COLUMN plan_archived");
