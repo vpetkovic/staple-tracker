@@ -31,7 +31,7 @@ beforeAll(async () => {
     pages.putPage("old", "Margin");
     pages.archivePage("old", { person });
     pages.putPage("wrong", "Margin");
-    pages.retractPage("wrong", { person, reason: "Wrong", baseRevision: 1 });
+    pages.retractPage("wrong", { person, author: "Pat", reason: "Wrong", baseRevision: 1 });
   } finally {
     store.db.close();
   }
@@ -55,7 +55,7 @@ async function get(path: string) {
 it.each(["?ws=test", "/search?q=margin", "/get?name=guide", "/diff?name=guide&from=1&to=2"])("checks auth then the computer gate before resolving a workspace on %s", async path => {
   overrideLabsEnvForTests("pages=off");
   expect((await fetch(origin + path)).status).toBe(401);
-  expect(await get(path)).toMatchObject({ status: 404, body: { code: "feature_off", detail: { flag: "pages" } } });
+  expect(await get(path)).toMatchObject({ status: 409, body: { code: "feature_off", detail: { flag: "pages" } } });
 });
 
 it("lists active pages separately from folds and filters within one workspace", async () => {
@@ -83,6 +83,18 @@ it("reads a revision, counts behind only for open work, and annotates pins", asy
     revisions: [{ revision: 2 }, { revision: 1, pinnedBy: [{ identifier: ticket }, { title: "Finished" }] }],
   });
   expect(body.links[0]).not.toHaveProperty("body");
+});
+
+it("offers the last standing body for inspection only in the retracted page reader", async () => {
+  const path = "/get?ws=test&name=wrong";
+  const ordinary = (await get(path)).body;
+  expect(ordinary).toMatchObject({ body: "", tokens: 0 });
+  expect(ordinary).not.toHaveProperty("inspection");
+  expect((await get(path + "&reader=1")).body).toMatchObject({
+    body: "", author: "Pat", retractedReason: "Wrong", inspection: { revision: 1, body: "Margin" },
+  });
+  expect((await get(path + "&reader=1&rev=1")).body).not.toHaveProperty("inspection");
+  expect((await get("/get?ws=test&name=guide&reader=1")).body).not.toHaveProperty("inspection");
 });
 
 it("compares two revisions and refuses invalid or missing revisions", async () => {

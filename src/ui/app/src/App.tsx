@@ -1179,13 +1179,14 @@ export function App() {
       setAnalyticsLanding(landing.analytics);
       // Back or Forward to a page other than Tasks' lenses forgets the rows the list kept checked.
       if (next.view !== "tree" && next.view !== "graph") forgetCheckedRows();
+      const wasPages = lastSynced.current?.view === "pages";
       lastSynced.current = next;
       if (hubMode && (next.ws === "" || knownWorkspaces?.some((workspace) => workspace.slug === next.ws))) {
         rememberLastWorkspace(next.ws);
       }
       setWsState(next.ws);
       showView(next.view);
-      if (next.view === "pages" || view === "pages") setPagesPlace(readPagesPlace(window.location.search));
+      if (next.view === "pages" || wasPages) setPagesPlace(readPagesPlace(window.location.search));
       if (next.view === "flows") setFlowsPlace(readFlowsPlace(window.location.search));
       setMilestoneFocus(next.focus);
       setRun(next.run);
@@ -1196,7 +1197,7 @@ export function App() {
     watchTraversals();
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [shellOptions, unified, hubMode, knownWorkspaces, view]);
+  }, [shellOptions, unified, hubMode, knownWorkspaces]);
 
   /**
    * A workspace this hub does not have (named by a link from another machine, or unregistered

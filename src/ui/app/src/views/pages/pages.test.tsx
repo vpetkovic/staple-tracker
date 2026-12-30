@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { Markdown } from "@/lib/markdown";
 import { holdLeaving } from "@/lib/leave-guard";
-import { finishPagesNavigation, readPagesPlace, returnToRecord, setPagesPlace, withPagesPlace } from "@/lib/pages-place";
+import { finishPagesNavigation, goPage, readPagesPlace, returnToRecord, setPagesPlace, withPagesPlace } from "@/lib/pages-place";
 import { SessionContext } from "@/lib/session";
 import { withShellState } from "@/lib/session-url";
 import { emptyFilters } from "@/lib/filters";
@@ -68,12 +68,37 @@ it("keeps five revisions, pinned records and word-level comparisons", () => {
   expect(diff).toContain("Side by side");
 });
 
+it("updates search without asking to discard unsaved work, but guards opening a page", () => {
+  const ask = vi.fn();
+  const release = holdLeaving(ask);
+  try {
+    goPage({ query: "mar" });
+    expect(ask).not.toHaveBeenCalled();
+    goPage({ open: { ws: "acme", name: "other" } });
+    expect(ask).toHaveBeenCalledOnce();
+  } finally { release(); }
+});
+
+it("shows the retraction author, time, reason and last standing body in the reader", () => {
+  const html = reader({
+    state: "retracted", retractedReason: "Out of date", body: "", tokens: 0,
+    inspection: { revision: 5, body: "# Guide\n\nLast standing text" },
+    revisions: [{ ...page.revisions[0]!, retracted: true, author: "Pat", revisionAt: "2026-05-01" }],
+  });
+  expect(html).toMatch(/Retracted by Pat.*<time dateTime="2026-05-01".*Out of date.*Last standing text/);
+  expect(html).not.toContain("<h1");
+});
+
 it("round-trips a record origin across history, asks before leaving and reopens Documents with the page selected", () => {
   const url = withPagesPlace("https://example.test/?view=pages", {
     open: { ws: "acme", name: "guide" }, mode: "history", from: 2, to: 6,
-    back: { ws: "acme", ref: "EX-2", view: "tree", full: false },
+    back: { ws: "acme", ref: "EX-2", view: "tree", full: false, title: "Paid plans" },
   });
+  expect(new URL(url).searchParams.get("back-view")).toBe("tasks");
+  expect(new URL(url).searchParams.get("back-title")).toBe("Paid plans");
   const place = readPagesPlace(new URL(url).search);
+  expect(place.back?.title).toBe("Paid plans");
+  expect(new URL(withPagesPlace(url, { ...place, back: { ...place.back!, view: "attention" } })).searchParams.get("back-view")).toBe("inbox");
   expect(place).toMatchObject({ open: { ws: "acme", name: "guide" }, mode: "history", from: 2, to: 6 });
   setPagesPlace(place);
   expect(reader()).toMatch(/Back to EX-2.*Paid plans/);

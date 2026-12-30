@@ -1,6 +1,3 @@
-import { featureOffError, surfaceFlagSources } from "../core/labs-gates.js";
-import { flagState } from "../core/labs-registry.js";
-import { PAGES_LAB, pagesOn } from "../core/pages-flag.js";
 import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
 
@@ -12,10 +9,8 @@ function revision(params: URLSearchParams, key: string): number {
   return Number(raw);
 }
 
-/** Auth and GET enforcement belong to the UI server. Gate before even resolving a workspace. */
+/** The UI server enforces auth, GET and the Labs gate before dispatch. */
 export function readPages(url: URL, resolve: (ws?: string) => { store: WorkspaceStore }) {
-  const sources = surfaceFlagSources();
-  if (!pagesOn(sources)) throw featureOffError(flagState(PAGES_LAB, sources), sources);
   const params = url.searchParams;
   const { store } = resolve(params.get("ws") ?? undefined);
   const pages = store.pages();
@@ -48,11 +43,16 @@ export function readPages(url: URL, resolve: (ws?: string) => { store: Workspace
       };
     }
     const page = pages.getPage(name, params.has("rev") ? revision(params, "rev") : undefined);
+    const revisions = pages.listRevisions(name);
+    // A retraction stays empty. Only the human reader asks to inspect the previous text alongside it.
+    const previous = params.get("reader") === "1" && page.state === "retracted" && page.revisionId === page.headRevisionId
+      ? revisions.find(r => !r.retracted) : undefined;
     return {
       ...page,
+      inspection: previous ? { revision: previous.revision, body: pages.getPage(name, previous.revisionId).body } : undefined,
       project: page.projectId ? store.projects().get(page.projectId).name : null,
       links: pages.listPageLinks(name).map(({ body, missedRevisions, ...link }) => link),
-      revisions: pages.listRevisions(name),
+      revisions,
     };
   }
   throw new StapleError("not_found", "Unknown Pages route.");

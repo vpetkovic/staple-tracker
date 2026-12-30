@@ -2,9 +2,9 @@ import { useSyncExternalStore } from "react";
 import { openTabOnArrival } from "@/detail/tabs/open-tab";
 import { pushPage, replaceUrl, whenHistoryIsFree } from "./back-to-close";
 import { leaving } from "./leave-guard";
-import { askRecordPage, bindRecordPage } from "./record-page";
+import { askRecordPage, bindRecordPage, forgetRecordPage } from "./record-page";
 import type { StapleSession, ViewName } from "./session";
-import { PAGES_PARAMS, viewFromSlug } from "./session-url";
+import { PAGES_PARAMS, VIEW_SLUGS, viewFromSlug } from "./session-url";
 
 export interface PageOrigin {
   ws: string;
@@ -54,7 +54,7 @@ export function withPagesPlace(href: string, place: PagesPlace): string {
   const words: Record<typeof PAGES_PARAMS[number], string | number | undefined> = {
     open: open?.name, "open-ws": open?.ws, mode: open ? mode ?? "read" : undefined, rev,
     from: mode === "history" ? from : undefined, to: mode === "history" ? to : undefined, "pages-q": query,
-    back: back && `${back.ws}:${back.ref}`, "back-view": back?.view, "back-full": back?.full ? "1" : undefined,
+    back: back && `${back.ws}:${back.ref}`, "back-view": back ? VIEW_SLUGS[back.view] : undefined, "back-full": back?.full ? "1" : undefined,
     "back-under": back?.under, "back-title": back?.title,
   };
   for (const [key, value] of Object.entries(words)) {
@@ -79,7 +79,7 @@ export const usePagesPlace = () => useSyncExternalStore(subscribe, snapshot, sna
 
 /** Changing mode replaces this entry. Opening a different page starts a visit without a return address. */
 export function goPage(next: PagesPlace, push = "open" in next) {
-  leaving(() => {
+  const update = () => {
     const target = "open" in next ? { query: place.query, ...next } : { ...place, ...next };
     setPagesPlace(target);
     whenHistoryIsFree(() => {
@@ -87,13 +87,20 @@ export function goPage(next: PagesPlace, push = "open" in next) {
       const href = withPagesPlace(location.href, target);
       if (href !== location.href) (push ? pushPage : replaceUrl)(href);
     });
-  });
+  };
+  // Typing in the index leaves the current page (and any unsaved work) in place.
+  if ("query" in next && Object.keys(next).length === 1) update();
+  else leaving(update);
 }
 
-export function visitPages(session: Pick<StapleSession, "view" | "setView">, next: PagesPlace) {
+export function visitPages(session: Pick<StapleSession, "view" | "setView" | "close">, next: PagesPlace) {
   leaving(() => {
-    if (session.view === "pages") goPage({ open: undefined, query: undefined, ...next });
-    else {
+    if (session.view === "pages") {
+      // A same-view command skips the shell's usual selection cleanup.
+      forgetRecordPage();
+      session.close();
+      goPage({ open: undefined, query: undefined, ...next });
+    } else {
       setPagesPlace(next);
       session.setView("pages");
     }

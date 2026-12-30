@@ -6948,7 +6948,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         return;
       }
 
-      if (url.pathname === "/api/pages" || url.pathname.startsWith("/api/pages/")) {
+      if (url.pathname === "/api/pages" || url.pathname === "/api/pages/search"
+        || url.pathname === "/api/pages/get" || url.pathname === "/api/pages/diff") {
         json(res, 200, readPages(url, handleFor));
         return;
       }
@@ -8950,9 +8951,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     } catch (error) {
       const envelope = errorEnvelope(error);
       if (error instanceof StapleError) {
-        // The browser reserves 403 for authentication failures. A disabled page is unavailable.
-        const pagesOff = error.code === "feature_off" && error.detail?.flag === "pages";
-        const status = error.code === "not_found" || pagesOff ? 404 : error.code === "payload_too_large" ? 413 : 409;
+        const status = error.code === "not_found" ? 404 : error.code === "payload_too_large" ? 413 : 409;
         json(res, status, {
           error: envelope.message,
           message: envelope.message,

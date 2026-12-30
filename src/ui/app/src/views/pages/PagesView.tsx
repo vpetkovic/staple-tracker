@@ -241,7 +241,7 @@ function Pill({ label, value, options, onChange }: { label: string; value: strin
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-40">
           {options.map((option) => (
-            <DropdownMenuItem key={option} className="text-body" onSelect={() => onChange(option === value ? null : option)}>
+            <DropdownMenuItem key={option} className="text-body pointer-coarse:min-h-11 max-md:min-h-11" onSelect={() => onChange(option === value ? null : option)}>
               <span className="min-w-0 flex-1 truncate">{option}</span>
               {option === value ? <Check aria-hidden className="size-3.5" /> : null}
             </DropdownMenuItem>

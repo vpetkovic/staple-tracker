@@ -33,6 +33,7 @@ export interface PageDetail extends PageSummary {
   revisionAt: string;
   body: string;
   tokens: number;
+  inspection?: { revision: number; body: string };
   links: {
     identifier: string; issueTitle: string; status: string; kind: string;
     mode: "live" | "pinned"; revision: number; behind: number;

@@ -223,4 +223,6 @@ export function KindSegments({
  * headings are a medium-weight line, not a new level of hierarchy.
  */
 export const LINK_PROSE =
-  "text-body wrap-anywhere text-muted-foreground [&_p]:m-0 [&_p+p]:mt-1.5 [&_p.font-semibold]:mt-2 [&_p.font-semibold]:text-body [&_p.font-semibold]:font-medium [&_p.font-semibold]:text-foreground [&_ul]:my-1 [&_ol]:my-1 [&>:first-child]:mt-0";
+  "text-body wrap-anywhere text-muted-foreground [&_p]:m-0 [&_:is(p,h1,h2,h3,h4)+p]:mt-1.5 " +
+  "[&_:is(h1,h2,h3,h4)]:mt-2 [&_:is(h1,h2,h3,h4)]:mb-0 [&_:is(h1,h2,h3,h4)]:text-body " +
+  "[&_:is(h1,h2,h3,h4)]:font-medium [&_:is(h1,h2,h3,h4)]:text-foreground [&_ul]:my-1 [&_ol]:my-1 [&>:first-child]:mt-0";

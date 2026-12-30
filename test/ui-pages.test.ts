@@ -16,6 +16,7 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
   let home: string;
   let browser: Browser;
   let ui: UiHandle;
+  let hub: UiHandle;
   let ref: string;
   let epic: string;
   beforeAll(async () => {
@@ -38,6 +39,17 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
     } finally {
       store.db.close();
     }
+    const other = initWorkspace({ global: true, slug: "other" }).store;
+    try {
+      other.pages().putPage("notes", "Unfiled", { tags: ["internal"] });
+      other.pages().putPage("retired", "Older guidance");
+      other.pages().putPage("retired", "Final guidance", { baseRevision: 1 });
+      other.pages().retractPage("retired", { baseRevision: 2, author: "Pat", reason: "Superseded", person: { via: "test" } });
+    } finally {
+      other.db.close();
+    }
+    hub = startUiServer({ port: 0, hub: true });
+    await once(hub.server, "listening");
     ui = startUiServer({ port: 0, hub: false, db: dbPath });
     await once(ui.server, "listening");
     browser = await chromium.launch();
@@ -45,19 +57,20 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
   afterAll(async () => {
     await browser?.close();
     ui?.close();
+    hub?.close();
     if (home) rmSync(home, { recursive: true, force: true });
     overrideLabsEnvForTests(null);
     vi.unstubAllEnvs();
   });
 
-  async function visit(query: string, run: (page: Page) => Promise<void>, flags = "pages", phone = false) {
+  async function visit(query: string, run: (page: Page) => Promise<void>, flags = "pages", phone = false, server = ui) {
     overrideLabsEnvForTests(flags);
     const page = await browser.newPage(phone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width: 1440, height: 900 } });
     const errors: string[] = [];
     page.on("pageerror", err => errors.push(err.message));
     page.setDefaultTimeout(6500);
     try {
-      await page.goto(`http://127.0.0.1:${(ui.server.address() as AddressInfo).port}/?${query}&token=${ui.token}`);
+      await page.goto(`http://127.0.0.1:${(server.server.address() as AddressInfo).port}/?${query}&token=${server.token}`);
       await page.locator("[data-shell]").waitFor();
       await run(page);
       expect(errors).toEqual([]);
@@ -97,6 +110,10 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
       await page.getByRole("menuitem", { name: "Sales" }).click();
       expect(await page.locator("[data-page-row]").count()).toBe(1);
       await page.getByRole("button", { name: "Clear project" }).click();
+      await page.locator("[data-pages-filter=Tag]").click();
+      await page.getByRole("menuitem", { name: "sales" }).click();
+      expect(await page.locator("[data-page-row]").evaluateAll(rows => rows.map(row => row.getAttribute("data-page-row")))).toEqual(["guide"]);
+      await page.getByRole("button", { name: "Clear tag" }).click();
       await page.locator('[data-page-row="handbook"]').click();
       await page.locator('[data-page="handbook"]').waitFor();
       expect(await back.count()).toBe(0);
@@ -118,7 +135,7 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
       await search.waitFor();
       await page.keyboard.press("/");
       await expect.poll(() => search.evaluate(el => el === document.activeElement)).toBe(true);
-      await page.keyboard.type("margin");
+      await page.keyboard.type("mar");
       await page.locator("[data-page-row] mark").first().waitFor();
       expect(await page.locator("[data-pages-fold]").first().getAttribute("aria-expanded")).toBe("false");
       await page.keyboard.press("ArrowDown");
@@ -153,6 +170,74 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
     });
   });
 
+  it("shows who retracted the page, when, why and only the last standing body", async () => {
+    await visit("ws=other&view=pages&open=retired&open-ws=other", async page => {
+      const notice = page.locator("[data-detail-notice]");
+      expect(await notice.innerText()).toContain("Retracted by Pat");
+      expect(await notice.innerText()).toContain("Superseded");
+      expect(await notice.locator("time").getAttribute("datetime")).toBeTruthy();
+      expect(await page.locator(".staple-page-prose").innerText()).toBe("Final guidance");
+      await page.getByRole("button", { name: /History/ }).click();
+      await page.getByRole("button", { name: "Revision 1", exact: true }).click();
+      expect(await page.locator(".staple-page-prose").innerText()).toBe("Older guidance");
+      expect(await notice.first().innerText()).toContain("Retracted by Pat");
+    }, "pages", false, hub);
+  });
+
+  it.each(["drawer", "full record", "phone record"])("reveals a palette selection over an open %s on Pages", async kind => {
+    const full = kind !== "drawer";
+    const phone = kind === "phone record";
+    await visit(`view=pages&open=guide&open-ws=acme${full ? `&issue=${epic}&page=full&tab=overview` : ""}`, async page => {
+      if (!full) await page.locator(`[data-linked="${ref}"] button`).click();
+      await page.locator(full ? "[data-record-page]" : "[data-detail-overlay]").waitFor();
+      await page.keyboard.press("Control+k");
+      await page.locator("[cmdk-input]").fill("handbook");
+      await page.locator("[data-palette-group=pages]").getByText("Staff manual").click();
+      await page.locator('[data-page="handbook"]').waitFor();
+      await expect.poll(() => page.locator("[data-record-page], [data-detail-overlay]").count()).toBe(0);
+      await expect.poll(() => new URL(page.url()).searchParams.get("open")).toBe("handbook");
+      const params = new URL(page.url()).searchParams;
+      for (const key of ["issue", "page", "tab"]) expect(params.has(key), key).toBe(false);
+      if (phone) expect(await page.locator("#pages-phone-title h1").innerText()).toBe("Staff manual");
+    }, "pages,unifiedWorkflow", phone);
+  });
+
+  it("keeps a 45rem column and moves a single title into the phone header after resizing", async () => {
+    await visit("view=pages&open=guide&open-ws=acme", async page => {
+      expect(await page.locator(".staple-page-prose").evaluate(el =>
+        parseFloat(getComputedStyle(el).maxWidth) / parseFloat(getComputedStyle(document.documentElement).fontSize))).toBe(45);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator("#pages-phone-title h1").waitFor();
+      expect(await page.getByRole("heading", { name: "Guide", exact: true }).count()).toBe(1);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.locator("[data-page-head] h2").waitFor();
+    });
+  });
+
+  it.each(["workspace", "view"])("forgets the reader and return address when switching %s", async target => {
+    await visit(`ws=acme&view=pages&open=guide&open-ws=acme&mode=history&from=1&to=2&back=acme:${ref}&back-title=Paid+plans&back-view=tasks`, async page => {
+      await page.locator("[data-diff-word]").first().waitFor();
+      if (target === "workspace") {
+        await page.locator('[data-workspace-switcher="head"]').click();
+        await page.locator('[data-workspace-option="other"]').click();
+        await page.locator('[data-page="notes"]').waitFor();
+        expect(await page.locator("[data-pages-filter=Project]").count()).toBe(0);
+        await page.locator("[data-pages-filter=Tag]").waitFor();
+        await expect.poll(() => new URL(page.url()).searchParams.get("open-ws")).toBe("other");
+      } else {
+        await page.locator('[data-nav-item="view:tree"]').click();
+        await expect.poll(() => new URL(page.url()).searchParams.get("view")).toBe("tasks");
+        expect(new URL(page.url()).searchParams.has("open")).toBe(false);
+        await page.locator('[data-nav-item="view:pages"]').click();
+        await page.locator("[data-page]").waitFor();
+      }
+      const params = new URL(page.url()).searchParams;
+      for (const key of ["back", "back-title", "back-view", "from", "to"]) expect(params.has(key), key).toBe(false);
+      expect(params.get("mode")).not.toBe("history");
+      expect(await page.locator("[data-page-return]").count()).toBe(0);
+    }, "pages", false, hub);
+  });
+
   it.each(["drawer", "full", "nested"])("returns to the %s on Documents after a reload", async kind => {
     const full = kind === "full";
     const target = full ? epic : ref;
@@ -175,6 +260,18 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
     await visit("view=pages", async page => {
       const search = page.locator("[data-pages-search]");
       expect(await search.evaluate(el => getComputedStyle(el).fontSize)).toBe("16px");
+      for (const label of ["Project", "Tag"]) {
+        const trigger = page.locator(`[data-pages-filter="${label}"]`);
+        expect((await trigger.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        await trigger.tap();
+        const option = page.getByRole("menuitem", { name: /sales/i });
+        await option.waitFor();
+        expect(await option.evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(44);
+        await option.tap();
+        const clear = page.getByRole("button", { name: `Clear ${label.toLowerCase()}` });
+        expect((await clear.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        await clear.tap();
+      }
       await page.locator('[data-page-row="guide"]').tap();
       await page.locator(".staple-page-prose td").first().waitFor();
       expect(await page.locator(".staple-page-prose td").first().evaluate(el => getComputedStyle(el).overflowWrap)).toBe("normal");

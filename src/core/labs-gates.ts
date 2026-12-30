@@ -80,6 +80,10 @@ const gatedBy: Record<GateSurface, Record<string, string>> = {
   },
   cli: { page: "pages", void: "retraction", retract: "retraction" },
   http: {
+    "/api/pages": "pages",
+    "/api/pages/diff": "pages",
+    "/api/pages/get": "pages",
+    "/api/pages/search": "pages",
     "/api/void": "retraction",
     "/api/void/preview": "retraction",
     "/api/void/restore": "retraction",

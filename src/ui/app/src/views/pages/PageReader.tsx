@@ -9,6 +9,7 @@ import { personKind } from "@/detail/tabs/document-names";
 import { Dot } from "@/detail/tabs/Dot";
 import { Markdown } from "@/lib/markdown";
 import { goPage, returnToRecord, usePagesPlace, type PageOrigin, type PageRef } from "@/lib/pages-place";
+import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
 import { useSession } from "@/lib/session";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { usePagesRead, type AuthHandler, type PageDetail } from "./data";
@@ -21,7 +22,7 @@ const BEHIND = "text-[var(--plain-tight-fg)]";
 
 export function PageReader({ target, onAuthError }: { target: PageRef; onAuthError: AuthHandler }) {
   const { rev } = usePagesPlace();
-  const read = usePagesRead<PageDetail>("get", { ...target, rev }, onAuthError);
+  const read = usePagesRead<PageDetail>("get", { ...target, rev, reader: 1 }, onAuthError);
   if (read.error) return <ErrorState error={read.error} />;
   if (!read.data) return <LoadingState />;
   return <Reader page={read.data} ws={target.ws} onAuthError={onAuthError} />;
@@ -34,7 +35,8 @@ export function Reader({ page, ws, onAuthError }: { page: PageDetail; ws: string
   const late = links.filter(link => link.behind > 0).length;
   const linkedRef = useRef<HTMLElement>(null);
   const setMode = (mode: "read" | "history") => goPage({ mode, rev: undefined, from: undefined, to: undefined });
-  const phone = typeof document === "undefined" ? null : document.getElementById("pages-phone-title");
+  const phone = usePhoneHeaderSlot("#pages-phone-title");
+  const retraction = page.state === "retracted" ? page.revisions[0] : undefined;
   const status = page.state === "archived" ? "Archived" : page.state === "retracted" ? "Retracted" : null;
   return (
     <article className="@container/page flex h-full min-h-0 flex-col" data-page={page.name}>
@@ -42,10 +44,12 @@ export function Reader({ page, ws, onAuthError }: { page: PageDetail; ws: string
       <header className="flex shrink-0 flex-wrap items-start gap-x-3 gap-y-2 border-b px-page py-3" data-page-head="">
         {place.back ? <ReturnButton origin={place.back} page={page} /> : null}
         <div className="min-w-0 flex-1 @max-[34rem]/page:basis-full">
-          <h2 className="m-0 flex min-w-0 items-center gap-2 text-heading font-semibold text-foreground max-md:sr-only">
-            <span className="truncate">{page.title}</span>
-            {status ? <span className="rounded-full bg-surface-sunken px-2 text-caption text-text-secondary">{status}</span> : null}
-          </h2>
+          {!phone ? (
+            <h2 className="m-0 flex min-w-0 items-center gap-2 text-heading font-semibold text-foreground">
+              <span className="truncate">{page.title}</span>
+              {status ? <span className="rounded-full bg-surface-sunken px-2 text-caption text-text-secondary">{status}</span> : null}
+            </h2>
+          ) : null}
           <p className="m-0 mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-label text-text-secondary max-md:mt-0">
             {page.author ? <PersonChip name={page.author} kind={personKind(page.author)} /> : "Unknown author"}
             <Dot />
@@ -64,13 +68,18 @@ export function Reader({ page, ws, onAuthError }: { page: PageDetail; ws: string
         </div>
         <div className="flex shrink-0 items-center gap-1.5 @max-[34rem]/page:basis-full">
           <Segmented label="Page view" value={mode} onChange={setMode} options={[{ value: "read", label: "Read" }, { value: "history", label: <>History<span className="font-normal text-text-tertiary tabular-nums">{page.revisions.length}</span></> }]} />
-          <CopyButton text={page.body} />
+          {page.body ? <CopyButton text={page.body} /> : null}
         </div>
       </header>
       <div key={mode} className="min-h-0 flex-1 overflow-y-auto px-page pb-10" data-page-scroll="">
-        {status ? (
-          <DetailNotice className="mt-4" title={status} icon={page.state === "archived" ? <Archive /> : <FileX2 />}
-            detail={page.retractedReason || "This page is out of the active list and search."} />
+        {retraction ? (
+          <DetailNotice className="mt-4" icon={<FileX2 />}
+            title={<>Retracted by {retraction.author || "Unknown author"} <RelativeTime iso={retraction.revisionAt} inSentence /></>}
+            detail={page.retractedReason}>
+            {page.inspection && mode === "read" ? <>Showing revision {page.inspection.revision} for inspection.</> : null}
+          </DetailNotice>
+        ) : page.state === "archived" ? (
+          <DetailNotice className="mt-4" title="Archived" icon={<Archive />} detail="This page is out of the active list and search." />
         ) : null}
         {mode === "history" ? <PageHistory page={page} ws={ws} onAuthError={onAuthError} /> : (
           <div className="pt-5 @min-[52rem]/page:grid @min-[52rem]/page:grid-cols-[minmax(0,1fr)_236px] @min-[52rem]/page:gap-9">
@@ -89,7 +98,8 @@ export function Reader({ page, ws, onAuthError }: { page: PageDetail; ws: string
   );
 }
 
-function readingText({ body, title }: PageDetail) {
+function readingText({ body: current, inspection, title }: PageDetail) {
+  const body = inspection?.body ?? current;
   const heading = /^\s*#[ \t]+([^\r\n]+)(?:\r?\n|$)/.exec(body);
   return heading?.[1]?.trim() === title ? body.slice(heading[0].length).replace(/^(?:\r?\n)+/, "") : body;
 }

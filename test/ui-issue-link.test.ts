@@ -250,7 +250,7 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
     const mock=vi.spyOn(globalThis,"fetch").mockImplementation(async(input,init)=>{
       if(String(input)!=="https://api.linear.app/graphql") return originalFetch(input,init);
       const command=JSON.parse(init!.body as string);
-      const source={id,identifier,title,description:"Linear private source context",url:`https://linear.app/acme/issue/${identifier}/fixture`,state:{id:account,name:"In review"},team:{id:team,key:"ENG",name:"Engineering",organization:{id:org}}};
+      const source={id,identifier,title,description:"Linear private source context\n\n# First\n## Second\n### Third\n#### Fourth",url:`https://linear.app/acme/issue/${identifier}/fixture`,state:{id:account,name:"In review"},team:{id:team,key:"ENG",name:"Engineering",organization:{id:org}}};
       const pageInfo={hasNextPage:false,endCursor:null};
       // Enough teams that the Add source list has to scroll.
       const more=Array.from({length:30},(_,i)=>({...source.team,id:`66666666-6666-4666-8666-${String(i).padStart(12,"0")}`,key:`T${i}`,name:`Team ${i}`}));
@@ -309,6 +309,12 @@ describe.skipIf(Boolean(reason))("a link opens one ticket", () => {
       // The row opens in place for the saved description.
       await card.getByRole("button").click();
       await expect.poll(()=>card.innerText()).toContain("Linear private source context");
+      const headings = await card.locator("h1, h2, h3, h4").filter({ hasText: /^(First|Second|Third|Fourth)$/ }).evaluateAll(elements =>
+        elements.map(el => {
+          const style = getComputedStyle(el);
+          return [style.fontSize, style.fontWeight, style.color, style.marginTop, style.marginBottom];
+        }));
+      expect(headings).toEqual(Array(4).fill(["13px", "500", "rgb(23, 23, 23)", "8px", "0px"]));
       title="Linear renamed source";identifier="ENG-99";
       // On a phone a row's actions are its menu.
       const refresh=async(key:string)=>{
