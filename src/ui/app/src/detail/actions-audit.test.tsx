@@ -15,8 +15,9 @@
  * Hub mode with several workspaces is deliberate: a write that dropped its `ws` cannot land on
  * the right workspace there, which is the trap a single-workspace test would miss.
  */
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -25,8 +26,22 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { settingValueIn, type WorkspaceSettingsEnvelope } from "@/lib/settings";
 import type { IssueDetail, QueueView } from "@/lib/types";
+import { openDb } from "../../../../core/db.ts";
+import { Hub } from "../../../../core/hub.ts";
+import { hostFingerprint } from "../../../../core/host-id.ts";
+import { writeMetaPairs } from "../../../../core/open.ts";
+import {
+  REPOSITORY_MANIFEST_FORMAT,
+  renderRepositoryManifest,
+  repositoryManifestPath,
+  workspaceIdentityDir,
+  writeOriginHost,
+  writeStoredRepositoryId,
+} from "../../../../core/repo-identity.ts";
+import { migrateWorkspace } from "../../../../core/schema.ts";
+import { WorkspaceStore } from "../../../../core/store.ts";
 import { setClock } from "../../../../core/types.ts";
-import { initWorkspace } from "../../../../core/workspace.ts";
+import { initWorkspace, openWorkspace } from "../../../../core/workspace.ts";
 import { startUiServer } from "../../../server.ts";
 import { actionContextOf } from "./IssueActions";
 import { overflowItems, primaryItem as primaryOrNone, queueAheadOf, statusItems, toRequest, type ActionContext, type ActionItem, type StatusItem, type WriteCall } from "./plain-actions";
@@ -39,15 +54,28 @@ type Store = ReturnType<typeof initWorkspace>["store"];
 const T0 = Date.parse("2026-09-20T10:00:00.000Z");
 let clock = T0;
 let home: string;
+let templateDb: string;
 let ui: { server: Server; token: string; close(): void };
 let origin: string;
 let counter = 0;
+let previousWs: string | null = null;
 
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "staple-detail-actions-"));
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
   setClock(() => clock);
+  // Pre-build one migrated workspace schema template once, so each scenario world clones it
+  // instead of running all workspace migrations ~254 times.
+  templateDb = join(home, "_template.db");
+  const tpl = openDb(templateDb);
+  try {
+    migrateWorkspace(tpl);
+    writeOriginHost(tpl, hostFingerprint());
+    tpl.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } finally {
+    tpl.close();
+  }
   // A second workspace, so the hub has more than one and a write without `ws` is ambiguous.
   initWorkspace({ global: true, slug: "other" }).store.db.close();
   ui = startUiServer({ port: 0, hub: true });
@@ -91,7 +119,7 @@ function crossLink(blockerWs: string, blockerIdentifier: string, blockedWs: stri
 
 /** A task in the second workspace, open, for a cross-workspace blocker. */
 function otherTask(): string {
-  const other = initWorkspace({ global: true, slug: "other" }).store;
+  const other = openWorkspace(join(home, "workspaces", "other.db")).store;
   try {
     return other.createIssue({ title: `other ${++titles}` }).identifier;
   } finally {
@@ -310,7 +338,7 @@ const SCENARIOS: Scenario[] = [
 
 let titles = 0;
 /** The workspaces on this computer, as the page's session lists them. */
-const created: string[] = ["other"];
+let created: string[] = ["other"];
 
 function todo(store: Store): string {
   const id = store.createIssue({ title: `task ${++titles}` }).identifier;
@@ -324,18 +352,50 @@ function held(store: Store, agent: string): string {
   return id;
 }
 
-/** A fresh workspace holding one scenario. */
+/** A fresh workspace holding one scenario, cloned from the pre-migrated template with a clean hub row. */
 function world(scenario: Scenario): { ws: string; ref: string } {
   clock = T0;
   // Letters only, three of them, so every workspace gets its own id prefix.
   const n = ++counter;
   const ws = [676, 26, 1].map((d, i) => String.fromCharCode((i === 0 ? 98 : 97) + (Math.floor(n / d) % 26))).join("");
-  const store = initWorkspace({ global: true, slug: ws }).store;
-  created.push(ws);
+  const prefix = ws.toUpperCase();
+  const dbPath = join(home, "workspaces", `${ws}.db`);
+  const repositoryId = randomUUID();
+
+  // Keep hub.db at 2 workspaces ("other" + current scenario) so hub-mode reconciliation stays O(1)
+  // while still exercising multi-workspace disambiguation on every request.
+  const hub = Hub.open();
   try {
+    if (previousWs !== null) {
+      const oldDb = join(home, "workspaces", `${previousWs}.db`);
+      try { hub.unregister(previousWs, { withLinks: true }); } catch { /* already gone */ }
+      for (const suffix of ["", "-wal", "-shm"]) rmSync(`${oldDb}${suffix}`, { force: true });
+      rmSync(workspaceIdentityDir(oldDb, home), { recursive: true, force: true });
+    }
+    copyFileSync(templateDb, dbPath);
+    const idDir = workspaceIdentityDir(dbPath, home);
+    mkdirSync(idDir, { recursive: true });
+    writeFileSync(
+      repositoryManifestPath(idDir),
+      renderRepositoryManifest({ repositoryId, format: REPOSITORY_MANIFEST_FORMAT }),
+    );
+    hub.register({ slug: ws, prefix, path: dbPath, kind: "global" });
+    hub.recordRepositoryId(ws, repositoryId);
+  } finally {
+    hub.close();
+  }
+  previousWs = ws;
+  created = ["other", ws];
+
+  const db = openDb(dbPath);
+  const store = new WorkspaceStore(db, ws, prefix);
+  try {
+    writeMetaPairs(store, [["slug", ws], ["prefix", prefix]]);
+    writeStoredRepositoryId(db, repositoryId);
+    store.plan().upgradeRecords();
     return { ws, ref: scenario.build(store, ws) };
   } finally {
-    store.db.close();
+    db.close();
   }
 }
 

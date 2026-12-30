@@ -113,15 +113,20 @@ interface WatchOptions {
   plugin?: string;
   subscription?: string;
   replayFrom?: number;
+  pollIntervalMs?: number;
+  refreshIntervalMs?: number;
 }
 
-const interval = 500;
+const DEFAULT_POLL_INTERVAL_MS = 500;
+const DEFAULT_REFRESH_INTERVAL_MS = 1000;
 type Holder = { pid: number; host: string };
 type Active = Subscription & { version?: number; saved?: Cursor; holder?: Holder };
 
 /** No iterator or transaction lives across a plugin call. Each subscription
  * drains independently, retaining just one invocation until its reply. */
 export async function watchPlugins(store: WorkspaceStore, options: WatchOptions) {
+  const interval = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const refreshInterval = options.refreshIntervalMs ?? DEFAULT_REFRESH_INTERVAL_MS;
   const key = readWithRetry(() => workspaceKey(store), interval);
   const path = databaseFile(store.db);
   const changed = () => new StapleError("conflict", "The workspace or device changed. Check staple plugins subscriptions --ws " + store.slug + ".");
@@ -299,7 +304,7 @@ export async function watchPlugins(store: WorkspaceStore, options: WatchOptions)
           refresh();
           if (!started && options.subscription && !active.has(options.subscription) && !warned.has(options.subscription))
             throw new StapleError("validation", "Choose an enabled subscription from staple plugins subscriptions --ws " + store.slug + ".");
-          refreshAt = Date.now() + 1000;
+          refreshAt = Date.now() + refreshInterval;
         }
         let drain = false;
         for (const sub of active.values()) if (tick(sub, version)) drain = true;

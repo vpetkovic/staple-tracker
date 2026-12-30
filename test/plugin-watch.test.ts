@@ -177,32 +177,62 @@ it("discovers activation changes and keeps positions through disable and program
 
 it("backs off then pauses after five failures, and a live skip resumes the subscription", async () => {
   await install(["fail"]);
+  const delays: number[] = [];
+  let paused = false;
+  const control = new AbortController();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const watching = watchPlugins(workspace.store, {
+      signal: control.signal,
+      pollIntervalMs: 40,
+      refreshIntervalMs: 100,
+      report(notice) {
+        if (notice.type === "failed") {
+          delays.push(notice.nextAttempt! - Date.now());
+          vi.setSystemTime(notice.nextAttempt!);
+        } else if (notice.type === "paused") {
+          paused = true;
+        }
+      },
+    });
+    try {
+      await wait(() => expect(subscriptionStatus(workspace.store)[0]?.state).toBe("ready"));
+      workspace.store.createIssue({ title: "Retry" });
+      await wait(() => expect(delays.length).toBeGreaterThanOrEqual(1));
+      await wait(() => expect(paused).toBe(true));
+      expect(delays).toEqual([1000, 2000, 4000, 8000]);
+      expect(log().match(/fail task/g)).toHaveLength(5);
+      expect(subscriptionStatus(workspace.store)[0]).toMatchObject({ failures: 5, state: "paused" });
+    } finally {
+      control.abort();
+      await watching;
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+  // Verify the real CLI watcher surfaces the paused notice with retry/skip guidance and resumes live on skip.
   await start();
-  workspace.store.createIssue({ title: "Retry" });
-  await wait(() => expect(output).toContain("Failed"));
-  expect(log().match(/fail task/g)).toHaveLength(1);
-  await vi.waitFor(() => expect(output).toContain("Paused"), { timeout: 22000, interval: 200 });
+  await wait(() => expect(output).toContain("Paused"));
   expect(output).toMatch(/retry .*skip /);
-  expect(log().match(/fail task/g)).toHaveLength(5);
-  expect(status()[0]).toMatchObject({ failures: 5, state: "paused" });
+  expect(subscriptionStatus(workspace.store)[0]).toMatchObject({ failures: 5, state: "paused" });
   expect(cli("subscriptions", "skip", id + "/fail").status).toBe(0);
   workspace.store.createIssue({ title: "Continue" });
   await wait(() => expect(log().match(/fail task/g)).toHaveLength(6));
-}, 35000);
+}, 15000);
 
 it("detects a connection while idle, preserves the cursor and requires an explicit reset", async () => {
   await install(["notify"]);
   await start();
-  const before = status()[0].position;
+  const before = subscriptionStatus(workspace.store)[0]!.position;
   const exit = once(child!, "exit");
   ensureDeviceId(home);
   await exit;
   expect(child!.exitCode).not.toBe(0);
   expect(output).toMatch(/device changed/);
-  expect(status()[0]).toMatchObject({ state: "mismatch", position: before });
+  expect(subscriptionStatus(workspace.store)[0]).toMatchObject({ state: "mismatch", position: before });
   expect(cli("subscriptions", "retry", id + "/notify").status).not.toBe(0);
   expect(cli("subscriptions", "reset", id + "/notify").status).toBe(0);
-  expect(status()[0].state).toBe("ready");
+  expect(subscriptionStatus(workspace.store)[0]!.state).toBe("ready");
 }, 10000);
 
 it("does one version probe per idle tick and no workspace queries", async () => {
@@ -210,11 +240,11 @@ it("does one version probe per idle tick and no workspace queries", async () => 
   const probe = vi.spyOn(database, "dataVersion");
   const identity = vi.spyOn(repository, "readStoredRepositoryId");
   const control = new AbortController();
-  const watching = watchPlugins(workspace.store, { signal: control.signal, report() {} });
+  const watching = watchPlugins(workspace.store, { signal: control.signal, pollIntervalMs: 100, report() {} });
   try {
     probe.mockClear();
     identity.mockClear();
-    await new Promise(resolve => setTimeout(resolve, 1300));
+    await new Promise(resolve => setTimeout(resolve, 260));
     expect(probe.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(probe.mock.calls.length).toBeLessThanOrEqual(3);
     expect(identity).not.toHaveBeenCalled();
@@ -232,6 +262,7 @@ it("waits out a crashed process cooldown without spending more delivery attempts
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     const watching = watchPlugins(workspace.store, { signal: control.signal, subscription: id + "/crash", replayFrom: 1,
+      pollIntervalMs: 50,
       report(notice) {
         if (notice.type !== "failed") return;
         attempts.push(notice.nextAttempt! - Date.now());
@@ -239,7 +270,7 @@ it("waits out a crashed process cooldown without spending more delivery attempts
       } });
     try {
       await wait(() => expect(attempts.length).toBe(3));
-      await new Promise(resolve => setTimeout(resolve, 1100));
+      await new Promise(resolve => setTimeout(resolve, 250));
       expect(attempts).toEqual([1000, 2000, 300000]);
       expect(log().match(/crash task/g)).toHaveLength(3);
       expect(subscriptionStatus(workspace.store)[0]).toMatchObject({ failures: 3, state: "waiting" });
@@ -257,11 +288,12 @@ it("stops draining a replay while its output pipe is full and resumes without lo
   let blocked = true;
   const delivered: string[] = [];
   const watching = watchPlugins(workspace.store, { signal: control.signal, subscription: id + "/notify", replayFrom: 1,
+    pollIntervalMs: 50,
     outputBlocked: () => blocked && delivered.length > 0,
     report(notice) { if (notice.type === "delivered") delivered.push(notice.identifier!); } });
   try {
     await wait(() => expect(delivered.length).toBeGreaterThan(0));
-    await new Promise(resolve => setTimeout(resolve, 650));
+    await new Promise(resolve => setTimeout(resolve, 200));
     expect(delivered).toHaveLength(1);
     blocked = false;
     await wait(() => expect(delivered).toHaveLength(5));
@@ -301,7 +333,7 @@ it("reports missing approvals once and keeps only the approved backlog across re
   expect(log()).toBe("");
   expect(output.split(command)).toHaveLength(3);
   expect(output).not.toMatch(/Failed|Paused/);
-  expect(status()).toMatchObject([
+  expect(subscriptionStatus(workspace.store)).toMatchObject([
     { subscription: id + "/notify", unapproved: ["task.created", "task.completed", "comment.added"], command, failures: 0 },
     { subscription: id + "/extra", state: "not approved", command, failures: 0 },
   ]);
@@ -350,7 +382,7 @@ it("names the enable command once for a declared subscription with no activation
   const command = "staple plugins enable " + id + " --ws " + ws;
   await start();
   expect(output).toContain(command);
-  expect(status()[0]).toMatchObject({ state: "not enabled", command });
+  expect(subscriptionStatus(workspace.store)[0]).toMatchObject({ state: "not enabled", command });
   workspace.store.createIssue({ title: "Disabled" });
   await install(["other"], "demo.other");
   await wait(() => expect(output).toContain("Active demo.other/other"));
@@ -367,7 +399,7 @@ it("reports held and stale subscription locks, keeps watching siblings and takes
   const holder = { pid: owner.pid, host: hostname() };
   writeFileSync(path, JSON.stringify(holder));
   try {
-    expect(status()[0].lock).toEqual({ ...holder, stale: false });
+    expect(subscriptionStatus(workspace.store)[0]!.lock).toEqual({ ...holder, stale: false });
     expect(cli("subscriptions").stdout).toContain("held by PID " + owner.pid + " on " + hostname());
     await start();
     const issue = workspace.store.createIssue({ title: "Held" });
@@ -382,7 +414,7 @@ it("reports held and stale subscription locks, keeps watching siblings and takes
     await wait(() => expect(log()).toContain("notify task.created " + issue.identifier));
     await stop();
     writeFileSync(path, JSON.stringify(holder));
-    expect(status()[0].lock).toEqual({ ...holder, stale: true });
+    expect(subscriptionStatus(workspace.store)[0]!.lock).toEqual({ ...holder, stale: true });
     expect(cli("subscriptions").stdout).toContain("stale lock");
     expect(existsSync(path)).toBe(true);
   } finally { if (!owner.killed) owner.kill(); }

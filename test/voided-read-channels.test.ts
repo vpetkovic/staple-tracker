@@ -35,7 +35,7 @@ import { readFlows, writeFlows, type FlowDetail } from "../src/core/flow-actions
 import { recordFinding, recordReview } from "../src/core/flow-evidence-store.js";
 import { Hub } from "../src/core/hub.js";
 import type { WorkspaceStore } from "../src/core/store.js";
-import { resolveWorkspace } from "../src/core/workspace.js";
+import { initWorkspace, resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { CONTRACT_AGENT, REPO_ROOT, runCliAsync, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
@@ -448,17 +448,41 @@ const channels = (): Asked[] => [
   ...asked("mcp", TOOLS, tool),
   ...asked("http", ROUTES, http),
 ];
+/** Bounded async concurrency pool matching `test/command-help.test.ts` (width = 4). */
+const CLI_IN_FLIGHT = 4;
+async function runLimited<T, R>(items: readonly T[], width: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const lane = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await run(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(width, items.length) }, lane));
+  return results;
+}
+
 /** Every channel's answer, by its name; one that fails to answer is named with what it said. */
 async function askAll(): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const broken: string[] = [];
-  for (const channel of channels()) {
+  const all = channels();
+  const cliChannels = all.filter((c) => c.name.startsWith("cli "));
+  const mcpChannels = all.filter((c) => c.name.startsWith("mcp "));
+  const httpChannels = all.filter((c) => c.name.startsWith("http "));
+  const probe = async (channel: Asked): Promise<void> => {
     try {
       out.set(channel.name, await channel.ask());
     } catch (error) {
       broken.push(`${channel.name}: ${(error as Error).message.split("\n")[0]}`);
     }
-  }
+  };
+  await Promise.all([
+    runLimited(cliChannels, CLI_IN_FLIGHT, probe),
+    runLimited(mcpChannels, 1, probe),
+    runLimited(httpChannels, 8, probe),
+  ]);
   expect(broken).toEqual([]);
   return out;
 }
@@ -733,28 +757,52 @@ describe("every read channel", () => {
 
   it("is no command that writes: one that answers with nothing to write is a read somebody has to classify", async () => {
     const args = commandsOf(await helpText());
-    const plan = other.plan();
-    /** A record of its own for each, so what one command does is no other's. */
-    const about = (command: string): string => {
-      if (/^(idea)\b/.test(command)) return plan.capture({ title: `For ${command}` }, VP, PERSON).number!;
-      if (/^milestone (?!mv)/.test(command)) return (other.milestones().create({ title: `For ${command}` }, "agent") as { milestone: { identifier: string } }).milestone.identifier;
-      if (/^horizon/.test(command)) return plan.createHorizon({ name: `For ${command}` }, VP, PERSON).identifier;
-      return other.createIssue({ title: `For ${command}`, status: "todo" }).identifier;
-    };
-    // Every write leaves an event; opening the workspace, which may tidy it, leaves none.
-    const log = () => (other.db.prepare("SELECT MAX(seq) AS seq FROM events").get() as { seq: number }).seq;
-    const reads: string[] = [];
-    let ran = 0;
-    for (const command of COMMANDS_ELSEWHERE.writes!) {
+    const probes = COMMANDS_ELSEWHERE.writes!.filter((command) =>
       // What takes text, a name or a file makes something of it: only what names a record is asked about one.
-      if (!/^<(ref|blocker|milestone|ticket|consumer|producer|idea)/.test(args.get(command) ?? "")) continue;
-      const ref = about(command);
-      const was = log();
-      const { status } = await runCliAsync([...command.split(" "), ref, "--ws", OTHER], { STAPLE_HOME: home, STAPLE_AGENT: CONTRACT_AGENT });
-      ran += 1;
-      if (status === 0 && log() === was) reads.push(command);
+      /^<(ref|blocker|milestone|ticket|consumer|producer|idea)/.test(args.get(command) ?? ""),
+    );
+    // Give each concurrent lane its own isolated workspace so each lane's `MAX(seq)` check is
+    // exact and race-free with zero cross-command interference or write-lock contention.
+    const extraSlugs = Array.from({ length: CLI_IN_FLIGHT - 1 }, (_, i) => `${OTHER}-lane-${i + 1}`);
+    const extraStores = extraSlugs.map((slug) => initWorkspace({ global: true, slug }).store);
+    const lanes: Array<{ slug: string; store: WorkspaceStore }> = [
+      { slug: OTHER, store: other },
+      ...extraSlugs.map((slug, i) => ({ slug, store: extraStores[i]! })),
+    ];
+    const reads: string[] = [];
+    let next = 0;
+    try {
+      await Promise.all(
+        lanes.map(async ({ slug, store: laneStore }) => {
+          const plan = laneStore.plan();
+          /** A record of its own for each, so what one command does is no other's. */
+          const about = (command: string): string => {
+            if (/^(idea)\b/.test(command)) return plan.capture({ title: `For ${command}` }, VP, PERSON).number!;
+            if (/^milestone (?!mv)/.test(command)) return (laneStore.milestones().create({ title: `For ${command}` }, "agent") as { milestone: { identifier: string } }).milestone.identifier;
+            if (/^horizon/.test(command)) return plan.createHorizon({ name: `For ${command}` }, VP, PERSON).identifier;
+            return laneStore.createIssue({ title: `For ${command}`, status: "todo" }).identifier;
+          };
+          // Every write leaves an event; opening the workspace, which may tidy it, leaves none.
+          const log = () => (laneStore.db.prepare("SELECT MAX(seq) AS seq FROM events").get() as { seq: number }).seq;
+          while (next < probes.length) {
+            const command = probes[next++]!;
+            const ref = about(command);
+            const was = log();
+            const { status } = await runCliAsync([...command.split(" "), ref, "--ws", slug], { STAPLE_HOME: home, STAPLE_AGENT: CONTRACT_AGENT });
+            if (status === 0 && log() === was) reads.push(command);
+          }
+        }),
+      );
+    } finally {
+      for (const s of extraStores) s.db.close();
+      const hub = Hub.open();
+      try {
+        for (const slug of extraSlugs) hub.unregister(slug, { withLinks: true });
+      } finally {
+        hub.close();
+      }
     }
-    expect(ran).toBeGreaterThan(40);
+    expect(probes.length).toBeGreaterThan(40);
     expect(reads).toEqual([]);
   }, 120_000);
 
@@ -799,12 +847,12 @@ describe("every read channel", () => {
   it("lists each mistake where it is asked for the voided ones, with who, when and why, and nothing else", async () => {
     const listing = channels().filter((channel) => channel.voided);
     expect(listing.length).toBeGreaterThan(8);
-    for (const { name, voided } of listing) {
-      const answer = await voided!.ask();
-      for (const [key, { title }] of Object.entries(mistakes)) expect(answer.includes(title), `${name}: ${title}`).toBe((voided!.lists as readonly string[]).includes(key));
+    const answers = await runLimited(listing, CLI_IN_FLIGHT, async ({ name, voided }) => ({ name, voided: voided!, answer: await voided!.ask() }));
+    for (const { name, voided, answer } of answers) {
+      for (const [key, { title }] of Object.entries(mistakes)) expect(answer.includes(title), `${name}: ${title}`).toBe((voided.lists as readonly string[]).includes(key));
       for (const said of [VP, WHY]) expect(answer, name).toContain(said);
       expect(answer, name).toMatch(/voided \d{4}-\d\d-\d\d by|\\?"voided\\?":\s*\{\\?"at\\?":\s*\\?"\d{4}/);
-      for (const kept of [...(voided!.horizons ? [] : ["Right idea"]), "Right plan", '"Right"']) expect(answer, `${name}: ${kept}`).not.toContain(kept);
+      for (const kept of [...(voided.horizons ? [] : ["Right idea"]), "Right plan", '"Right"']) expect(answer, `${name}: ${kept}`).not.toContain(kept);
     }
   }, 60_000);
 
