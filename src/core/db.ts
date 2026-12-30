@@ -109,6 +109,7 @@ export function openReadOnlyDb(path: string): DatabaseSync {
  */
 export class StatementCache {
   private readonly byText = new Map<string, StatementSync>();
+  private readonly bounded = new Map<string, StatementSync>();
 
   constructor(private readonly db: DatabaseSync) {
     cacheOfConnection.set(db, new WeakRef(this));
@@ -127,6 +128,28 @@ export class StatementCache {
       statement = this.db.prepare(sql);
       this.byText.set(sql, statement);
     }
+    return statement;
+  }
+
+  /**
+   * Bounded statement cache for generated column-list SQL (`INSERT`/`UPDATE`
+   * shapes in the sync applier). Caps cached entries so arbitrary column
+   * combinations cannot grow memory unboundedly.
+   */
+  getBounded(sql: string, maxEntries = 128): StatementSync {
+    const existing = this.bounded.get(sql);
+    if (existing !== undefined) {
+      // Refresh insertion order for simple LRU eviction.
+      this.bounded.delete(sql);
+      this.bounded.set(sql, existing);
+      return existing;
+    }
+    const statement = this.db.prepare(sql);
+    if (this.bounded.size >= maxEntries) {
+      const oldest = this.bounded.keys().next().value;
+      if (oldest !== undefined) this.bounded.delete(oldest);
+    }
+    this.bounded.set(sql, statement);
     return statement;
   }
 }
@@ -288,6 +311,27 @@ const cacheOfConnection = new WeakMap<DatabaseSync, WeakRef<StatementCache>>();
 export function stmt(db: DatabaseSync, sql: string): StatementSync {
   const cache = cacheOfConnection.get(db)?.deref();
   return cache === undefined ? db.prepare(sql) : cache.get(sql);
+}
+
+/** Bounded variant of {@link stmt} for generated column-list `INSERT`/`UPDATE` statements. */
+export function stmtBounded(db: DatabaseSync, sql: string): StatementSync {
+  const cache = cacheOfConnection.get(db)?.deref();
+  return cache === undefined ? db.prepare(sql) : cache.getBounded(sql);
+}
+
+/**
+ * Run `fn` with a statement cache attached to `db`. Reuses the owner's cache
+ * when one exists; otherwise installs a scoped cache for the duration of `fn`
+ * and detaches it on exit so no statement roots `db`.
+ */
+export function withStatementCache<T>(db: DatabaseSync, fn: () => T): T {
+  if (cacheOfConnection.get(db)?.deref() !== undefined) return fn();
+  const scoped = new StatementCache(db);
+  try {
+    return fn();
+  } finally {
+    if (cacheOfConnection.get(db)?.deref() === scoped) cacheOfConnection.delete(db);
+  }
 }
 
 /** Cheap cross-process change signal: bumps whenever another connection commits. */

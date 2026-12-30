@@ -17,6 +17,7 @@
  * the local removal or the removal operation; `own` marks a removal made here.
  */
 import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "./db.js";
 
 export type VocabularyEntity = "status" | "kind";
 
@@ -34,7 +35,7 @@ function table(entity: VocabularyEntity): string {
 }
 
 function defined(db: DatabaseSync, entity: VocabularyEntity, id: string): boolean {
-  return db.prepare(`SELECT 1 AS hit FROM ${table(entity)} WHERE id = ?`).get(id) !== undefined;
+  return stmt(db, `SELECT 1 AS hit FROM ${table(entity)} WHERE id = ?`).get(id) !== undefined;
 }
 
 /**
@@ -44,7 +45,7 @@ function defined(db: DatabaseSync, entity: VocabularyEntity, id: string): boolea
  */
 export function fallbackTarget(db: DatabaseSync, entity: VocabularyEntity, removed: string, category: string | null): string | null {
   const first = (sql: string, ...params: string[]): string | null =>
-    (db.prepare(sql).get(...params) as { id: string } | undefined)?.id ?? null;
+    (stmt(db, sql).get(...params) as { id: string } | undefined)?.id ?? null;
   if (entity === "kind") return first("SELECT id FROM workspace_kinds WHERE id <> ? ORDER BY sort_order, id", removed);
   return (
     (category === null
@@ -57,7 +58,7 @@ export function fallbackTarget(db: DatabaseSync, entity: VocabularyEntity, remov
 
 export function recordRemovalTarget(db: DatabaseSync, entity: VocabularyEntity, id: string, to: string, own: boolean): void {
   const held = removalTarget(db, entity, id);
-  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(
+  stmt(db, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(
     key(entity, id),
     JSON.stringify({ to, own: own || held?.own === true }),
   );
@@ -65,7 +66,7 @@ export function recordRemovalTarget(db: DatabaseSync, entity: VocabularyEntity, 
 
 /** Where an issue naming this removed status or kind goes, when it is removed here. */
 export function removalTarget(db: DatabaseSync, entity: VocabularyEntity, id: string): RemovalTarget | null {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key(entity, id)) as { value: string } | undefined;
+  const row = stmt(db, "SELECT value FROM meta WHERE key = ?").get(key(entity, id)) as { value: string } | undefined;
   if (row === undefined) return null;
   try {
     const parsed = JSON.parse(row.value) as { to?: unknown; own?: unknown };
@@ -87,7 +88,7 @@ export function usableTarget(db: DatabaseSync, entity: VocabularyEntity, removed
  * in any other status it would read as work again (`voidedSql`, `visibility.ts`).
  */
 export function voidedTarget(db: DatabaseSync, removed: string, to: string): string {
-  const cancelled = db.prepare("SELECT id FROM workspace_statuses WHERE category = 'cancelled' AND id <> ? ORDER BY id = ? DESC, sort_order, id LIMIT 1").get(removed, to) as { id: string } | undefined;
+  const cancelled = stmt(db, "SELECT id FROM workspace_statuses WHERE category = 'cancelled' AND id <> ? ORDER BY id = ? DESC, sort_order, id LIMIT 1").get(removed, to) as { id: string } | undefined;
   return cancelled?.id ?? to;
 }
 

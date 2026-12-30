@@ -286,6 +286,11 @@ export class AutoSyncScheduler {
      * the run was already unwinding from its deadline.
      */
     const budgetElapsed = new Error("automatic sync budget elapsed");
+    const checkBudget = (): void => {
+      if (!controller.signal.aborted && this.now() - startedAt >= decision.bound.budgetMs) {
+        controller.abort(budgetElapsed);
+      }
+    };
     const deadline = setTimeout(() => controller.abort(budgetElapsed), decision.bound.budgetMs);
     // A background timer must never be the reason a CLI process stays alive.
     deadline.unref?.();
@@ -318,6 +323,8 @@ export class AutoSyncScheduler {
         rateLimitWaitMs: 0,
         timeoutMs: decision.bound.budgetMs,
         budgetMs: decision.bound.budgetMs,
+        signal: controller.signal,
+        checkBudget,
         fetchImpl: this.guard(controller.signal),
       });
       const ms = this.now() - startedAt;
@@ -342,7 +349,7 @@ export class AutoSyncScheduler {
         const unbounded = new AbortController();
         this.controller = unbounded;
         try {
-          await sync(target.db, target.repositoryId, { home, attempts: 1, rateLimitWaitMs: 0, fetchImpl: this.guard(unbounded.signal) });
+          await sync(target.db, target.repositoryId, { home, attempts: 1, rateLimitWaitMs: 0, signal: unbounded.signal, fetchImpl: this.guard(unbounded.signal) });
         } catch (error) {
           this.debug?.(`session follow-up for a large file stopped: ${messageOf(error)}`);
         }

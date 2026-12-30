@@ -32,9 +32,40 @@
  * cutoff and silently skip the operations in between.
  */
 import type { DatabaseSync } from "node:sqlite";
-import { tx } from "../db.js";
+import { stmt, tx } from "../db.js";
 import { StapleError, nowIso } from "../types.js";
 import type { SnapshotEntity } from "./wire.js";
+
+const BOOTSTRAP_PARKED_PREFIX = "sync_bootstrap_parked:";
+const BOOTSTRAP_PARKED_END = "sync_bootstrap_parked;";
+
+function parkedMetaKey(entity: { entity: string; entityId: string }): string {
+  return `${BOOTSTRAP_PARKED_PREFIX}${entity.entity} ${entity.entityId}`;
+}
+
+function readBootstrapParked(db: DatabaseSync): SnapshotEntity[] {
+  const rows = stmt(db, "SELECT value FROM meta WHERE key >= ? AND key < ?").all(
+    BOOTSTRAP_PARKED_PREFIX,
+    BOOTSTRAP_PARKED_END,
+  ) as Array<{ value: string }>;
+  const out: SnapshotEntity[] = [];
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.value) as unknown;
+      if (isParkedEntity(parsed)) out.push(parsed as SnapshotEntity);
+    } catch {
+      /* ignore corrupt parked row */
+    }
+  }
+  return out;
+}
+
+export function clearBootstrapParked(db: DatabaseSync): void {
+  stmt(db, "DELETE FROM meta WHERE key >= ? AND key < ?").run(
+    BOOTSTRAP_PARKED_PREFIX,
+    BOOTSTRAP_PARKED_END,
+  );
+}
 
 /** Where a bootstrap got to. `snapshot` and `tail` are opaque server strings. */
 export interface BootstrapPosition {
@@ -82,14 +113,28 @@ interface Row {
  * makes "has this workspace ever been connected" askable.
  */
 export function readSyncState(db: DatabaseSync): SyncState | null {
-  const row = db
-    .prepare(
-      `SELECT repository_id, epoch, cursor, head_seq, client_seq_high_water,
-              last_sync_at, bootstrap_cursor
-         FROM sync_state WHERE id = 1`,
-    )
-    .get() as Row | undefined;
+  const row = stmt(
+    db,
+    `SELECT repository_id, epoch, cursor, head_seq, client_seq_high_water,
+            last_sync_at, bootstrap_cursor
+       FROM sync_state WHERE id = 1`,
+  ).get() as Row | undefined;
   if (!row) return null;
+
+  let bootstrap = parseBootstrap(row.bootstrap_cursor);
+  if (bootstrap !== null) {
+    const metaParked = readBootstrapParked(db);
+    if (metaParked.length > 0) {
+      if (bootstrap.parked && bootstrap.parked.length > 0) {
+        const merged = new Map<string, SnapshotEntity>();
+        for (const e of bootstrap.parked) merged.set(`${e.entity} ${e.entityId}`, e);
+        for (const e of metaParked) merged.set(`${e.entity} ${e.entityId}`, e);
+        bootstrap = { snapshot: bootstrap.snapshot, tail: bootstrap.tail, parked: [...merged.values()] };
+      } else {
+        bootstrap = { snapshot: bootstrap.snapshot, tail: bootstrap.tail, parked: metaParked };
+      }
+    }
+  }
 
   return {
     repositoryId: row.repository_id,
@@ -98,7 +143,7 @@ export function readSyncState(db: DatabaseSync): SyncState | null {
     headSeq: row.head_seq,
     clientSeqHighWater: row.client_seq_high_water,
     lastSyncAt: row.last_sync_at,
-    bootstrap: parseBootstrap(row.bootstrap_cursor),
+    bootstrap,
   };
 }
 
@@ -170,9 +215,62 @@ function encodeBootstrap(position: BootstrapPosition | null): string | null {
  * those is unrecoverable, so neither is left to chance.
  */
 export function recordSnapshotPage(db: DatabaseSync, position: BootstrapPosition): void {
-  db.prepare("UPDATE sync_state SET bootstrap_cursor = ? WHERE id = 1").run(
-    encodeBootstrap(position),
+  clearBootstrapParked(db);
+  if (position.parked && position.parked.length > 0) {
+    const insert = stmt(
+      db,
+      "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    );
+    for (const entity of position.parked) {
+      insert.run(parkedMetaKey(entity), JSON.stringify(entity));
+    }
+  }
+  stmt(db, "UPDATE sync_state SET bootstrap_cursor = ? WHERE id = 1").run(
+    encodeBootstrap({ snapshot: position.snapshot, tail: position.tail }),
   );
+}
+
+/**
+ * Record a snapshot page incrementally: only newly parked entities are written to `meta`
+ * and only newly unparked entities are removed, while `sync_state.bootstrap_cursor` holds
+ * only the compact `{ snapshot, tail }` cursors.
+ *
+ * Avoids O(P^2) JSON re-serialization of the full parked set on every page while keeping
+ * per-page crash durability atomic inside the caller's transaction.
+ */
+export function recordSnapshotPageDelta(
+  db: DatabaseSync,
+  position: { readonly snapshot: string | null; readonly tail: string },
+  newlyParked: readonly SnapshotEntity[],
+  unparkedKeys: readonly string[],
+): void {
+  if (unparkedKeys.length > 0) {
+    const del = stmt(db, "DELETE FROM meta WHERE key = ?");
+    for (const key of unparkedKeys) {
+      del.run(`${BOOTSTRAP_PARKED_PREFIX}${key}`);
+    }
+  }
+  if (newlyParked.length > 0) {
+    const insert = stmt(
+      db,
+      "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    );
+    for (const entity of newlyParked) {
+      insert.run(parkedMetaKey(entity), JSON.stringify(entity));
+    }
+  }
+  stmt(db, "UPDATE sync_state SET bootstrap_cursor = ? WHERE id = 1").run(
+    encodeBootstrap({ snapshot: position.snapshot, tail: position.tail }),
+  );
+}
+
+/** True when `sync_state.bootstrap_cursor` carries a legacy inline `parked` array from an older build. */
+export function hasInlineBootstrapParked(db: DatabaseSync): boolean {
+  const row = stmt(db, "SELECT bootstrap_cursor FROM sync_state WHERE id = 1").get() as
+    | { bootstrap_cursor: string | null }
+    | undefined;
+  const parsed = parseBootstrap(row?.bootstrap_cursor ?? null);
+  return (parsed?.parked?.length ?? 0) > 0;
 }
 
 /**
@@ -182,7 +280,9 @@ export function recordSnapshotPage(db: DatabaseSync, position: BootstrapPosition
  * "has an incremental cursor". After this the resume decision is the plain one.
  */
 export function completeSnapshot(db: DatabaseSync, tail: string, epoch: number): void {
-  db.prepare(
+  clearBootstrapParked(db);
+  stmt(
+    db,
     "UPDATE sync_state SET cursor = ?, epoch = ?, bootstrap_cursor = NULL WHERE id = 1",
   ).run(tail, epoch);
 }
@@ -194,7 +294,8 @@ export function advanceCursor(
   headSeq: number,
   epoch: number,
 ): void {
-  db.prepare(
+  stmt(
+    db,
     `UPDATE sync_state
         SET cursor = ?, head_seq = MAX(head_seq, ?), epoch = ?
       WHERE id = 1`,
@@ -210,7 +311,7 @@ export function advanceCursor(
  * second must not rewind what this device knows.
  */
 export function recordHeadSeq(db: DatabaseSync, headSeq: number, epoch: number): void {
-  db.prepare("UPDATE sync_state SET head_seq = MAX(head_seq, ?), epoch = ? WHERE id = 1").run(
+  stmt(db, "UPDATE sync_state SET head_seq = MAX(head_seq, ?), epoch = ? WHERE id = 1").run(
     headSeq,
     epoch,
   );
@@ -227,11 +328,11 @@ export function recordHeadSeq(db: DatabaseSync, headSeq: number, epoch: number):
  * write. Inside the transaction that advanced the cursor.
  */
 export function recordHeadReached(db: DatabaseSync, cursor: string, at: string = nowIso()): void {
-  db.prepare("UPDATE sync_state SET head_reached_cursor = ?, head_reached_at = ? WHERE id = 1").run(cursor, at);
+  stmt(db, "UPDATE sync_state SET head_reached_cursor = ?, head_reached_at = ? WHERE id = 1").run(cursor, at);
 }
 
 export function recordSyncedAt(db: DatabaseSync, at: string = nowIso()): void {
-  db.prepare("UPDATE sync_state SET last_sync_at = ? WHERE id = 1").run(at);
+  stmt(db, "UPDATE sync_state SET last_sync_at = ? WHERE id = 1").run(at);
 }
 
 /**
@@ -278,11 +379,13 @@ export function recordSyncedAt(db: DatabaseSync, at: string = nowIso()): void {
  */
 export function beginBootstrap(db: DatabaseSync, epoch: number): void {
   tx(db, () => {
-    db.prepare("DELETE FROM sync_applied").run();
-    db.prepare("DELETE FROM sync_field_writes").run();
+    stmt(db, "DELETE FROM sync_applied").run();
+    stmt(db, "DELETE FROM sync_field_writes").run();
+    clearBootstrapParked(db);
     // The watermark is monotone within one epoch. A restore onto a new
     // disk can start the next epoch below the previous server's head.
-    db.prepare(
+    stmt(
+      db,
       `UPDATE sync_state SET cursor = NULL, bootstrap_cursor = NULL,
          head_seq = CASE WHEN epoch = ? THEN head_seq ELSE 0 END, epoch = ? WHERE id = 1`,
     ).run(epoch, epoch);
@@ -304,13 +407,13 @@ const RECONCILED_KEY = "sync_reconciled_epoch";
  * and kept everything — is told apart by this after it upgrades.
  */
 export function reconciledEpoch(db: DatabaseSync): number | null {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(RECONCILED_KEY) as { value: string } | undefined;
+  const row = stmt(db, "SELECT value FROM meta WHERE key = ?").get(RECONCILED_KEY) as { value: string } | undefined;
   const value = Number(row?.value);
   return row && Number.isInteger(value) ? value : null;
 }
 
 export function recordReconciledEpoch(db: DatabaseSync, epoch: number): void {
-  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(RECONCILED_KEY, String(epoch));
+  stmt(db, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(RECONCILED_KEY, String(epoch));
 }
 
 const WITHHELD_KEY = "sync_withheld";
@@ -321,7 +424,7 @@ const WITHHELD_KEY = "sync_withheld";
  * a reconcile never removes them.
  */
 export function withheldEntities(db: DatabaseSync): Set<string> {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(WITHHELD_KEY) as { value: string } | undefined;
+  const row = stmt(db, "SELECT value FROM meta WHERE key = ?").get(WITHHELD_KEY) as { value: string } | undefined;
   try {
     const parsed = JSON.parse(row?.value ?? "[]") as unknown;
     return new Set(Array.isArray(parsed) ? parsed.filter((key): key is string => typeof key === "string") : []);
@@ -333,7 +436,7 @@ export function withheldEntities(db: DatabaseSync): Set<string> {
 export function recordWithheld(db: DatabaseSync, entity: string, entityId: string): void {
   const held = withheldEntities(db);
   held.add(`${entity} ${entityId}`);
-  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(WITHHELD_KEY, JSON.stringify([...held]));
+  stmt(db, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(WITHHELD_KEY, JSON.stringify([...held]));
 }
 
 // ------------------------------------------------------------ the rewind
@@ -356,7 +459,7 @@ export interface OwedRewind {
 }
 
 export function readRewind(db: DatabaseSync): OwedRewind | null {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(REWIND_KEY) as { value: string } | undefined;
+  const row = stmt(db, "SELECT value FROM meta WHERE key = ?").get(REWIND_KEY) as { value: string } | undefined;
   if (!row) return null;
   try {
     const owed = JSON.parse(row.value) as OwedRewind;
@@ -367,14 +470,14 @@ export function readRewind(db: DatabaseSync): OwedRewind | null {
 }
 
 function writeRewind(db: DatabaseSync, owed: OwedRewind): void {
-  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
+  stmt(db, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
     REWIND_KEY,
     JSON.stringify(owed),
   );
 }
 
 export function clearRewind(db: DatabaseSync): void {
-  db.prepare("DELETE FROM meta WHERE key = ?").run(REWIND_KEY);
+  stmt(db, "DELETE FROM meta WHERE key = ?").run(REWIND_KEY);
 }
 
 /**
@@ -430,7 +533,7 @@ export interface TailSurveyProgress {
 }
 
 export function readTailSurvey(db: DatabaseSync, repositoryId: string): TailSurveyProgress | null {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(TAIL_SURVEY_KEY) as { value: string } | undefined;
+  const row = stmt(db, "SELECT value FROM meta WHERE key = ?").get(TAIL_SURVEY_KEY) as { value: string } | undefined;
   if (!row) return null;
   try {
     const saved = JSON.parse(row.value) as TailSurveyProgress;
@@ -442,13 +545,14 @@ export function readTailSurvey(db: DatabaseSync, repositoryId: string): TailSurv
 }
 
 export function writeTailSurvey(db: DatabaseSync, progress: TailSurveyProgress): void {
-  db.prepare(
+  stmt(
+    db,
     `INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
   ).run(TAIL_SURVEY_KEY, JSON.stringify(progress));
 }
 
 export function clearTailSurvey(db: DatabaseSync): void {
-  db.prepare("DELETE FROM meta WHERE key = ?").run(TAIL_SURVEY_KEY);
+  stmt(db, "DELETE FROM meta WHERE key = ?").run(TAIL_SURVEY_KEY);
 }
 
 /**
@@ -458,10 +562,10 @@ export function clearTailSurvey(db: DatabaseSync): void {
  */
 export function syncProgressMark(db: DatabaseSync): string {
   try {
-    const state = db.prepare("SELECT cursor, bootstrap_cursor FROM sync_state WHERE id = 1").get() as
+    const state = stmt(db, "SELECT cursor, bootstrap_cursor FROM sync_state WHERE id = 1").get() as
       | { cursor: string | null; bootstrap_cursor: string | null }
       | undefined;
-    const survey = db.prepare("SELECT json_extract(value, '$.operations') AS operations FROM meta WHERE key = ?").get(TAIL_SURVEY_KEY) as
+    const survey = stmt(db, "SELECT json_extract(value, '$.operations') AS operations FROM meta WHERE key = ?").get(TAIL_SURVEY_KEY) as
       | { operations: number | null }
       | undefined;
     return JSON.stringify([state?.cursor ?? null, state?.bootstrap_cursor ?? null, survey?.operations ?? null]);
@@ -479,13 +583,14 @@ export function syncProgressMark(db: DatabaseSync): string {
  * reconciles from exactly this call and re-derives nothing.
  */
 export function acknowledgeOperation(db: DatabaseSync, opId: string, seq: number): void {
-  db.prepare("UPDATE sync_outbox SET acknowledged_seq = ? WHERE op_id = ?").run(seq, opId);
+  stmt(db, "UPDATE sync_outbox SET acknowledged_seq = ? WHERE op_id = ?").run(seq, opId);
 }
 
 /** How many operations are waiting to be pushed. Read by `status` and `sync`. */
 export function pendingCount(db: DatabaseSync): number {
-  const row = db
-    .prepare("SELECT COUNT(*) AS n FROM sync_outbox WHERE acknowledged_seq IS NULL")
-    .get() as { n: number };
+  const row = stmt(
+    db,
+    "SELECT COUNT(*) AS n FROM sync_outbox WHERE acknowledged_seq IS NULL",
+  ).get() as { n: number };
   return row.n;
 }

@@ -36,6 +36,7 @@
  * an identifier conflict on the record.
  */
 import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "../db.js";
 import type { Journal, SyncEntity } from "../journal.js";
 import { moveIdentifier } from "../identifier-moves.js";
 import { isIdeaNumber, nextIdeaNumber, parseIdeaNumber } from "../idea-numbers.js";
@@ -77,8 +78,7 @@ export function oweSettlement(db: DatabaseSync, settlement: OwedSettlement): voi
  * than anything being applied now.
  */
 export function ownClaimSeq(db: DatabaseSync, entity: string, entityId: string, fields: readonly string[]): number | null {
-  const rows = db
-    .prepare(
+  const rows = stmt(db, 
       `SELECT payload, acknowledged_seq FROM sync_outbox
         WHERE entity = ? AND entity_id = ? ORDER BY client_seq DESC`,
     )
@@ -106,8 +106,7 @@ export function ownClaimSeq(db: DatabaseSync, entity: string, entityId: string, 
  * its own claim on the promotion's ticket number, and moved the epic off it for its own task.
  */
 export function ownValueClaimSeq(db: DatabaseSync, entityId: string, value: string, fields: readonly string[] = ["identifier"]): number | null {
-  const rows = db
-    .prepare(`SELECT payload, acknowledged_seq FROM sync_outbox WHERE entity = 'issue' AND entity_id = ? ORDER BY client_seq`)
+  const rows = stmt(db, `SELECT payload, acknowledged_seq FROM sync_outbox WHERE entity = 'issue' AND entity_id = ? ORDER BY client_seq`)
     .all(entityId) as Array<{ payload: string; acknowledged_seq: number | null }>;
   for (const row of rows) {
     let payload: Record<string, unknown>;
@@ -134,8 +133,7 @@ export function ownValueClaimSeq(db: DatabaseSync, entityId: string, value: stri
  * and the devices never agreed who held the origin.
  */
 export function ownOriginClaimSeq(db: DatabaseSync, issueId: string): number | null {
-  const rows = db
-    .prepare(
+  const rows = stmt(db, 
       `SELECT payload, acknowledged_seq FROM sync_outbox
         WHERE entity = 'issue' AND entity_id = ? ORDER BY client_seq DESC`,
     )
@@ -174,8 +172,7 @@ export interface OwnRevision {
  */
 export function ownRevisions(db: DatabaseSync, issueId: string, key: string): OwnRevision[] {
   const prefix = `${issueId}/${key}/`;
-  const rows = db
-    .prepare(
+  const rows = stmt(db, 
       `SELECT client_seq, payload, acknowledged_seq FROM sync_outbox
         WHERE entity = 'documentRevision' AND verb = 'create' AND substr(entity_id, 1, ?) = ?
         ORDER BY client_seq`,
@@ -218,11 +215,10 @@ export function ownRevisionOf(
  * bootstrap is under way: until it is done the device holds none of the log for certain.
  */
 function readThrough(db: DatabaseSync): number {
-  const state = db.prepare("SELECT cursor FROM sync_state WHERE id = 1").get() as { cursor: string | null } | undefined;
+  const state = stmt(db, "SELECT cursor FROM sync_state WHERE id = 1").get() as { cursor: string | null } | undefined;
   if (!state?.cursor) return 0;
   // A snapshot's ledger ids start `<ledger>:<cutoff>:` (`snapshotOpId`, `hydrate.ts`); an operation's has no colon.
-  const read = db
-    .prepare(
+  const read = stmt(db, 
       `SELECT COALESCE(MAX(seq), 0) AS seq,
               COALESCE(MAX(CASE WHEN instr(op_id, ':') > 0 THEN CAST(substr(op_id, instr(op_id, ':') + 1) AS INTEGER) END), 0) AS cutoff
          FROM sync_applied`,
@@ -249,7 +245,7 @@ export function unplacedRevisions(db: DatabaseSync, issueId: string, key: string
  * for one of them.
  */
 export function unplacedDocuments(db: DatabaseSync): Set<string> {
-  const rows = db.prepare("SELECT entity_id AS id, acknowledged_seq AS seq FROM sync_outbox WHERE entity = 'documentRevision' AND verb = 'create'").all() as Array<{ id: string; seq: number | null }>;
+  const rows = stmt(db, "SELECT entity_id AS id, acknowledged_seq AS seq FROM sync_outbox WHERE entity = 'documentRevision' AND verb = 'create'").all() as Array<{ id: string; seq: number | null }>;
   if (rows.length === 0) return new Set();
   const through = readThrough(db);
   return new Set(rows.filter((row) => (row.seq ?? Number.POSITIVE_INFINITY) > through).map((row) => row.id.slice(0, row.id.lastIndexOf("/"))));
@@ -301,7 +297,7 @@ function settleOne(db: DatabaseSync, journal: Journal, item: OwedSettlement): bo
     journal.record({ entity, entityId: item.entityId, verb, payload, actor: "staple" });
 
   if (item.entity === "issue" && item.field === "identifier") {
-    const row = db.prepare("SELECT identifier FROM issues WHERE id = ?").get(item.entityId) as
+    const row = stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(item.entityId) as
       | { identifier: string }
       | undefined;
     if (!row) return false;
@@ -322,7 +318,7 @@ function settleOne(db: DatabaseSync, journal: Journal, item: OwedSettlement): bo
       `the others', and the repository keeps the one created first; every other is renumbered by the ` +
       `device that created it. A reference to ${item.from} made before ${at} on the device where this ` +
       `issue was created means this issue.`;
-    db.prepare(
+    stmt(db, 
       `INSERT INTO comments (id, issue_id, author, author_type, body, created_at)
        VALUES (?, ?, 'staple', 'system', ?, ?)`,
     ).run(commentId, item.entityId, body, at);
@@ -347,43 +343,43 @@ function settleOne(db: DatabaseSync, journal: Journal, item: OwedSettlement): bo
      * settlement for one number and then hand it another that collides too, and only one
      * settlement per record is queued.
      */
-    const row = db.prepare("SELECT plan_idea_number FROM issues WHERE id = ?").get(item.entityId) as { plan_idea_number: string | null } | undefined;
+    const row = stmt(db, "SELECT plan_idea_number FROM issues WHERE id = ?").get(item.entityId) as { plan_idea_number: string | null } | undefined;
     const kept = row?.plan_idea_number ?? null;
     const parsed = kept === null ? null : parseIdeaNumber(kept);
     if (kept === null || !parsed) return false;
     const held =
-      db.prepare("SELECT 1 AS hit FROM issues WHERE (identifier = ? OR plan_idea_number = ?) AND id <> ?").get(kept, kept, item.entityId) !== undefined;
+      stmt(db, "SELECT 1 AS hit FROM issues WHERE (identifier = ? OR plan_idea_number = ?) AND id <> ?").get(kept, kept, item.entityId) !== undefined;
     if (!held) return false;
     const from = kept;
     const to = nextIdeaNumber(db, parsed.prefix);
-    db.prepare("UPDATE issues SET plan_idea_number = ? WHERE id = ?").run(to, item.entityId);
+    stmt(db, "UPDATE issues SET plan_idea_number = ? WHERE id = ?").run(to, item.entityId);
     record("issue", "update", { planIdeaNumber: to });
     const commentId = newId();
     const body =
       `Its idea number moved from ${from} to ${to}: another record took ${from} on another device ` +
       `before this one's promotion reached it, and an idea number names one record. A reference to ${from} ` +
       `made before ${at} on the device that promoted this record means this one.`;
-    db.prepare(`INSERT INTO comments (id, issue_id, author, author_type, body, created_at) VALUES (?, ?, 'staple', 'system', ?, ?)`).run(commentId, item.entityId, body, at);
+    stmt(db, `INSERT INTO comments (id, issue_id, author, author_type, body, created_at) VALUES (?, ?, 'staple', 'system', ?, ?)`).run(commentId, item.entityId, body, at);
     journal.record({ entity: "comment", entityId: commentId, verb: "create", payload: { issueId: item.entityId, author: "staple", authorType: "system", body, createdAt: at }, actor: "staple" });
     return true;
   }
   /** A promotion of this device's that an idea number was written over (`apply.ts`): its ticket number, stated again. */
   if (item.entity === "issue" && item.field === "ticketNumber") {
-    const row = db.prepare("SELECT identifier FROM issues WHERE id = ?").get(item.entityId) as { identifier: string } | undefined;
+    const row = stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(item.entityId) as { identifier: string } | undefined;
     if (!row || isIdeaNumber(row.identifier) || row.identifier.startsWith("~")) return false;
     record("issue", "update", { identifier: row.identifier });
     return true;
   }
 
   if (item.entity === "issue" && item.field === "scaffoldGeneration") {
-    const row = db.prepare("SELECT scaffold_generation AS n FROM issues WHERE id = ?").get(item.entityId) as { n: number | null } | undefined;
+    const row = stmt(db, "SELECT scaffold_generation AS n FROM issues WHERE id = ?").get(item.entityId) as { n: number | null } | undefined;
     if (!row || row.n === null) return false;
     record("issue", "update", { scaffoldGeneration: row.n });
     return true;
   }
 
   if (item.entity === "project" && item.field === "slug") {
-    const row = db.prepare("SELECT slug FROM projects WHERE id = ?").get(item.entityId) as { slug: string } | undefined;
+    const row = stmt(db, "SELECT slug FROM projects WHERE id = ?").get(item.entityId) as { slug: string } | undefined;
     if (!row) return false;
     record("project", "update", { slug: row.slug });
     return true;
@@ -398,8 +394,7 @@ function settleOne(db: DatabaseSync, journal: Journal, item: OwedSettlement): bo
     return true;
   }
   if (item.entity === "relation" && item.field === "edges") {
-    const rows = db
-      .prepare("SELECT blocker_id, created_by, created_at FROM relations WHERE blocked_id = ? AND type = 'blocks' ORDER BY blocker_id")
+    const rows = stmt(db, "SELECT blocker_id, created_by, created_at FROM relations WHERE blocked_id = ? AND type = 'blocks' ORDER BY blocker_id")
       .all(item.entityId) as Array<{ blocker_id: string; created_by: string | null; created_at: string }>;
     record("relation", "update", {
       blockedBy: rows.map((row) => row.blocker_id),
@@ -421,8 +416,7 @@ function settleOne(db: DatabaseSync, journal: Journal, item: OwedSettlement): bo
     const issueId = document.slice(0, split);
     const key = document.slice(split + 1);
     const revision = Number(item.entityId.slice(slash + 1));
-    const row = db
-      .prepare("SELECT body, author, change_summary, created_at, instructions, retracted FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?")
+    const row = stmt(db, "SELECT body, author, change_summary, created_at, instructions, retracted FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?")
       .get(issueId, key, revision) as { body: string; author: string | null; change_summary: string | null; created_at: string; instructions: number; retracted: number } | undefined;
     if (!row || ownRevisionOf(ownRevisions(db, issueId, key), {
       revision, changeSummary: row.change_summary, body: row.body, instructions: row.instructions === 1, author: row.author, createdAt: row.created_at,
@@ -453,13 +447,13 @@ function settleOne(db: DatabaseSync, journal: Journal, item: OwedSettlement): bo
    * Every device that broke the loop writes the same value. Not when it has been moved since.
    */
   if (item.entity === "issue" && item.field === "parentId") {
-    const row = db.prepare("SELECT parent_id FROM issues WHERE id = ?").get(item.entityId) as { parent_id: string | null } | undefined;
+    const row = stmt(db, "SELECT parent_id FROM issues WHERE id = ?").get(item.entityId) as { parent_id: string | null } | undefined;
     if (!row || row.parent_id !== null) return false;
     record("issue", "update", { parentId: null });
     return true;
   }
   if (item.entity === "issue" && (item.field === "status" || item.field === "kind")) {
-    const row = db.prepare(`SELECT ${item.field} AS value FROM issues WHERE id = ?`).get(item.entityId) as
+    const row = stmt(db, `SELECT ${item.field} AS value FROM issues WHERE id = ?`).get(item.entityId) as
       | { value: string }
       | undefined;
     if (!row || row.value === item.from) return false;
@@ -482,8 +476,7 @@ function settleOne(db: DatabaseSync, journal: Journal, item: OwedSettlement): bo
  */
 export function closeSettledIdentifierConflicts(db: DatabaseSync): number {
   const at = nowIso();
-  const result = db
-    .prepare(
+  const result = stmt(db, 
       `UPDATE sync_conflicts
           SET resolved_at = ?, resolved_by = 'staple',
               resolution = (SELECT json_quote(i.identifier) FROM issues i WHERE i.id = sync_conflicts.entity_id)
@@ -513,18 +506,18 @@ function freshIdentifier(db: DatabaseSync, given: string): string {
   const dash = base.lastIndexOf("-");
   const prefix = dash < 0 ? base : base.slice(0, dash);
   let next = Number(
-    (db.prepare("SELECT value FROM meta WHERE key = 'next_issue_number'").get() as { value: string } | undefined)?.value ??
+    (stmt(db, "SELECT value FROM meta WHERE key = 'next_issue_number'").get() as { value: string } | undefined)?.value ??
       "1",
   );
   const pattern = `${prefix}-%`;
-  for (const row of db.prepare("SELECT identifier FROM issues WHERE identifier LIKE ?").all(pattern) as Array<{
+  for (const row of stmt(db, "SELECT identifier FROM issues WHERE identifier LIKE ?").all(pattern) as Array<{
     identifier: string;
   }>) {
     const number = Number(row.identifier.slice(prefix.length + 1));
     if (Number.isInteger(number) && number >= next) next = number + 1;
   }
   const to = `${prefix}-${next}`;
-  db.prepare(
+  stmt(db, 
     `INSERT INTO meta (key, value) VALUES ('next_issue_number', ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
   ).run(String(next + 1));
