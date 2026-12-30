@@ -19,7 +19,7 @@ export interface PagesPlace {
   open?: PageRef;
   back?: PageOrigin;
   rev?: number;
-  mode?: "history" | "read";
+  mode?: "history" | "read" | "edit";
   from?: number;
   to?: number;
   query?: string;
@@ -51,8 +51,10 @@ export function readPagesPlace(search: string): PagesPlace {
 export function withPagesPlace(href: string, place: PagesPlace): string {
   const url = new URL(href);
   const { open, back, mode, rev, from, to, query } = place;
+  // The editor owns a temporary Back entry. Reloading always opens the saved revision.
+  const savedMode = mode === "history" ? "history" : "read";
   const words: Record<typeof PAGES_PARAMS[number], string | number | undefined> = {
-    open: open?.name, "open-ws": open?.ws, mode: open ? mode ?? "read" : undefined, rev,
+    open: open?.name, "open-ws": open?.ws, mode: open ? savedMode : undefined, rev,
     from: mode === "history" ? from : undefined, to: mode === "history" ? to : undefined, "pages-q": query,
     back: back && `${back.ws}:${back.ref}`, "back-view": back ? VIEW_SLUGS[back.view] : undefined, "back-full": back?.full ? "1" : undefined,
     "back-under": back?.under, "back-title": back?.title,

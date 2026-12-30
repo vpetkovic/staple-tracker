@@ -15,6 +15,7 @@ import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { usePageIndex, type AuthHandler, type Matches, type PageIndex, type PageSummary } from "./data";
+import { newPage } from "./dialog";
 import { PageReader } from "./PageReader";
 import "./pages.css";
 
@@ -39,6 +40,10 @@ export function PagesView({ onAuthError }: { onAuthError: AuthHandler }) {
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target) || floatingSurfaceIsOpen() || recordPageState()) return;
+      if (event.key === "n") {
+        event.preventDefault();
+        newPage();
+      }
       if (event.key === "/") {
         event.preventDefault();
         if (!desk && open) goPage({ open: undefined }, false);

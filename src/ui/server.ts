@@ -253,7 +253,7 @@ import { PROMOTED_KIND, hideDraftIdentifiers } from "../core/plan.js";
 import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type PlainEpicFeature, type StartedFeature, type StartedFeatures, type VoidedEpic } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
-import { readPages } from "./pages-routes.js";
+import { readPages, writePages, PAGE_ACTIONS } from "./pages-routes.js";
 import { LabsRunningValues, labsReport, noteLabsServed, writeLabFlag } from "../core/labs-report.js";
 import { STAPLE_RELEASE, findAllWorkspacesServer, readHomeUiToken, readServerRecords, type HealthReport, type RestartAnnouncement, type RestartReply, type RunningServer } from "./running-server.js";
 import { configuredHumanName } from "../mcp-view-actions.js";
@@ -3513,6 +3513,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
          */
         const updateVerb = updateMethod(url.pathname);
         const expected = updateVerb ? [updateVerb] :
+          PAGE_ACTIONS.has(url.pathname) ||
           url.pathname === "/api/action" ||
           url.pathname === "/api/update/restart" ||
           url.pathname === "/api/issue/status" ||
@@ -3725,7 +3726,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname === BUDGET_REFRESH_ROUTE ||
           url.pathname === "/api/budget/forget"
             ? ["POST"]
-            : url.pathname === "/api/settings" || url.pathname === "/api/analytics/cost-model" || url.pathname === ACCOUNT_MAPPINGS_ROUTE || url.pathname === "/api/labs"
+            : url.pathname === "/api/pages" || url.pathname === "/api/settings" || url.pathname === "/api/analytics/cost-model" || url.pathname === ACCOUNT_MAPPINGS_ROUTE || url.pathname === "/api/labs"
               ? ["GET", "POST"]
               : ["GET"];
         const allow = expected.join(", ");
@@ -6945,6 +6946,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           200,
           handle.store.listDocumentRevisions(url.searchParams.get("ref")!, url.searchParams.get("key")!),
         );
+        return;
+      }
+
+      if (req.method === "POST" && (url.pathname === "/api/pages" || PAGE_ACTIONS.has(url.pathname))) {
+        const body = await readBody(req);
+        json(res, 200, writePages(url.pathname, body, handleFor, settingAuthor(body)));
         return;
       }
 

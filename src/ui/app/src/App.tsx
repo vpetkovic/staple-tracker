@@ -32,6 +32,7 @@ import { CommandPaletteMount } from "@/components/CommandPaletteMount";
 import { LinkExternalMount } from "@/integrations/LinkExternalMount";
 import { MountBoundary } from "@/components/MountBoundary";
 import { GatedView } from "@/components/labs/GatedView";
+import { PageDialogMount } from "@/views/pages/PageDialogMount";
 import { CreateIssueMount } from "@/components/CreateIssueMount";
 import { TokenGate } from "@/components/TokenGate";
 import { IssueDetailMount } from "@/detail/IssueDetailMount";
@@ -1400,6 +1401,7 @@ export function App() {
           entirely. None of them are affected by what the shell does below.
         */}
         <MountBoundary label="Command palette" placement="overlay"><CommandPaletteMount /></MountBoundary>
+        <MountBoundary label="Page dialog" placement="overlay"><PageDialogMount /></MountBoundary>
         <MountBoundary label="New task" placement="overlay"><CreateIssueMount /></MountBoundary>
         <MountBoundary label="Relate" placement="overlay"><RelateMount /></MountBoundary>
         <MountBoundary label="What changed" placement="overlay"><SourceReviewMount /></MountBoundary>

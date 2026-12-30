@@ -6,6 +6,7 @@ import { goPage, usePagesPlace } from "@/lib/pages-place";
 import { useSession } from "@/lib/session";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { usePagesRead, type AuthHandler, type PageDetail } from "./data";
+import { openPageDialog } from "./dialog";
 
 const SHOWN = 5;
 
@@ -35,6 +36,8 @@ export function PageHistory({ page, ws, onAuthError }: { page: PageDetail; ws: s
           <RevisionRow key={rev.revision} rev={rev} current={rev.revision === page.currentRevision}
             compared={rows.length > 1 && (rev.revision === from || rev.revision === to)}
             onRead={() => read(rev.revision)} onDiff={() => compare(rev.revision - 1, rev.revision)}
+            onRestore={() => openPageDialog({ kind: "revert", page, ws, revision: rev.revision })}
+            canRestore={page.state !== "retracted"} reverts
             extra={rev.pinnedBy.length ? (
               <p className="m-0 mt-0.5 pl-6 text-label text-text-tertiary">Pinned by {rev.pinnedBy.map(({ identifier }, i) => (
                 <span key={identifier}>{i ? ", " : ""}<button type="button" className="text-text-secondary underline decoration-border-strong underline-offset-2 hover:text-foreground focus-ring" onClick={() => session.open(ws, identifier)}>{identifier}</button></span>
