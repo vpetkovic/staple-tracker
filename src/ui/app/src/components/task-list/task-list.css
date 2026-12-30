@@ -392,6 +392,7 @@
 .staple-row:hover .staple-row-check,
 .staple-row:focus-within .staple-row-check,
 .staple-row-selecting .staple-row-check,
+.staple-tree[data-selecting="true"] .staple-row:not(.staple-row-ghost) .staple-row-check,
 .staple-row-check:checked {
   opacity: 1;
 }

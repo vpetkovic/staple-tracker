@@ -29,6 +29,7 @@ export function NavTile({
   hint,
   checked,
   onClick,
+  onIntent,
   ...rest
 }: {
   icon: LucideIcon;
@@ -41,6 +42,7 @@ export function NavTile({
   /** On or off: the tile is a switch, not a way to a page. */
   checked?: boolean;
   onClick: () => void;
+  onIntent?: () => void;
 } & Record<`data-${string}`, string | boolean>) {
   return (
     <button
@@ -51,6 +53,8 @@ export function NavTile({
       role={checked === undefined ? undefined : "switch"}
       aria-checked={checked}
       onClick={onClick}
+      onPointerEnter={onIntent}
+      onFocus={onIntent}
       className={cn(
         "flex h-14 w-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg text-text-secondary focus-ring-inset",
         "hover:bg-surface-hover active:bg-surface-hover aria-[current]:text-foreground",

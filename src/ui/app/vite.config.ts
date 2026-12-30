@@ -1,10 +1,65 @@
 import { fileURLToPath } from "node:url";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { resolveHome } from "../../config/home.js";
+
+/**
+ * Collect the exact lucide-react icon files imported by app source code (excluding the
+ * lazy `icon-previews.generated.ts` catalog of 1,792 icons). Grouping these ~200 shared
+ * UI icons into one small `chunk-icons` bundle collapses dozens of <2 KB micro-chunks
+ * without pulling the 493 KB preview catalog out of its own lazy chunk.
+ */
+function collectAppLucideIconFiles(appRoot: string): Set<string> {
+  const iconNames = new Set<string>();
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (
+        /\.(ts|tsx)$/.test(entry.name) &&
+        !entry.name.endsWith(".test.ts") &&
+        !entry.name.endsWith(".test.tsx") &&
+        entry.name !== "icon-previews.generated.ts"
+      ) {
+        const text = readFileSync(full, "utf8");
+        for (const match of text.matchAll(/import\s*\{([^}]+)\}\s*from\s*["']lucide-react["']/g)) {
+          for (const part of match[1]!.split(",")) {
+            const name = part.replace(/\btype\b/g, "").trim().split(/\s+as\s+/)[0]?.trim();
+            if (name) iconNames.add(name);
+          }
+        }
+      }
+    }
+  };
+  try {
+    walk(join(appRoot, "src"));
+    const barrel = readFileSync(
+      join(appRoot, "../../../node_modules/lucide-react/dist/esm/lucide-react.mjs"),
+      "utf8",
+    );
+    const files = new Set<string>();
+    for (const match of barrel.matchAll(/export\s*\{([^}]+)\}\s*from\s*['"]\.\/icons\/([^'"]+)['"]/g)) {
+      const exportsList = match[1]!;
+      const file = match[2]!;
+      for (const alias of exportsList.matchAll(/\bas\s+(\w+)/g)) {
+        if (iconNames.has(alias[1]!)) {
+          files.add(file);
+          break;
+        }
+      }
+    }
+    return files;
+  } catch {
+    return new Set();
+  }
+}
+
+const APP_ROOT = fileURLToPath(new URL(".", import.meta.url));
+const APP_LUCIDE_ICON_FILES = collectAppLucideIconFiles(APP_ROOT);
 
 /**
  * Dev-only mirror of the loopback courtesy `src/ui/server.ts` extends to its own
@@ -71,6 +126,18 @@ export default defineConfig({
           asset.names.some((name) => name.endsWith(".css")) && !asset.names.includes("index.css")
             ? "assets/chunk-[name]-[hash][extname]"
             : "assets/[name]-[hash][extname]",
+        // Collapse dozens of tiny (<2 KB) shared icon/helper micro-chunks into larger chunks
+        // without pulling lazy views, dialogs, or icon-previews.generated into the initial bundle.
+        experimentalMinChunkSize: 10_000,
+        manualChunks(id) {
+          const marker = "/node_modules/lucide-react/dist/esm/icons/";
+          const idx = id.indexOf(marker);
+          if (idx !== -1) {
+            const file = id.slice(idx + marker.length);
+            if (APP_LUCIDE_ICON_FILES.has(file)) return "icons";
+          }
+          return undefined;
+        },
       },
     },
   },

@@ -41,7 +41,7 @@ import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useLabs } from "@/lib/labs";
 import { useTheme } from "@/lib/theme";
 import { openProjectDialog, openSettings, openUpdate } from "@/lib/shell-events";
-import { lazyNamed } from "@/lib/lazy";
+import { lazyNamed, preloadView } from "@/lib/lazy";
 import { cn } from "@/lib/utils";
 import { BottomSheet, SHEET_LABEL_CLASS, SHEET_ROW_CLASS, SHEET_STATUS_ROW_CLASS, SheetStatusText } from "./BottomSheet";
 import { projectCaption, viewIcon } from "./nav-model";
@@ -72,6 +72,7 @@ function Tab({
   current,
   mark,
   onClick,
+  onIntent,
   popup,
 }: {
   id: string;
@@ -81,6 +82,7 @@ function Tab({
   current: boolean;
   mark?: ReactNode;
   onClick: () => void;
+  onIntent?: () => void;
   popup?: { expanded: boolean };
 }) {
   return (
@@ -92,6 +94,8 @@ function Tab({
       aria-haspopup={popup ? "dialog" : undefined}
       aria-expanded={popup ? popup.expanded : undefined}
       onClick={onClick}
+      onPointerEnter={onIntent}
+      onFocus={onIntent}
       className={TAB_CLASS}
     >
       <span aria-hidden className={navPillClass(current)}>
@@ -192,6 +196,7 @@ export function ViewTabs({
             current={current}
             mark={mark}
             onClick={() => onSelect(tab)}
+            onIntent={() => preloadView(tab)}
           />
         );
       })}
@@ -248,6 +253,7 @@ function ViewRow({
 } & Record<`data-${string}`, string | undefined>) {
   const Icon = viewIcon(entry, unified);
   const name = viewLabelFor(entry, unified);
+  const warm = () => preloadView(entry);
   return (
     <li>
       <button
@@ -256,6 +262,8 @@ function ViewRow({
         aria-current={navOwnerOf(view, unified) === entry ? "page" : undefined}
         aria-label={spoken}
         onClick={onChoose}
+        onPointerEnter={warm}
+        onFocus={warm}
         className={status ? SHEET_STATUS_ROW_CLASS : SHEET_ROW_CLASS}
         {...rest}
       >
@@ -508,6 +516,7 @@ function MoreSheetMachine({
         name={VIEW_LABELS[entry]}
         current={view === entry}
         onClick={() => onChoose(entry)}
+        onIntent={() => preloadView(entry)}
         {...(entry === "workspaces" && workspaces.count > 0
           ? { hint: workspaces.words, mark: <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> }
           : {})}

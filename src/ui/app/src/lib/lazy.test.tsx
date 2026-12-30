@@ -5,7 +5,7 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { lazyNamed, preloadLazySurfaces } from "./lazy";
+import { lazyNamed, preloadLazySurfaces, preloadView, registerViewPreloaders } from "./lazy";
 
 const Panel = ({ label }: { label: string }) => <p data-panel="">{label}</p>;
 
@@ -41,5 +41,23 @@ describe("lazyNamed", () => {
     await flaky.preload();
     expect(attempts).toBe(2);
     expect(renderToStaticMarkup(<flaky.Component label="again" />)).toBe('<p data-panel="">again</p>');
+  });
+
+  it("preloads only the requested view via preloadView without touching other views", async () => {
+    let graphLoads = 0;
+    let planLoads = 0;
+    registerViewPreloaders({
+      "test-graph": async () => {
+        graphLoads += 1;
+      },
+      "test-plan": async () => {
+        planLoads += 1;
+      },
+    });
+    preloadView("test-graph");
+    preloadView("unknown-view");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(graphLoads).toBe(1);
+    expect(planLoads).toBe(0);
   });
 });

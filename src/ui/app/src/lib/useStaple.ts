@@ -353,18 +353,40 @@ export function readFor<T>(held: HeldRead<T>, scope: string | undefined): Pick<R
 export function deepEqual(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
-  if (Array.isArray(left)) return Array.isArray(right) && left.length === right.length && left.every((v, i) => deepEqual(v, right[i]));
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) {
+      if (!deepEqual(left[i], right[i])) return false;
+    }
+    return true;
+  }
   if (Array.isArray(right)) return false;
-  const keys = Object.keys(left);
-  return keys.length === Object.keys(right).length && keys.every(key =>
-    Object.hasOwn(right, key) && deepEqual((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]),
-  );
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  let countA = 0;
+  for (const key in a) {
+    if (!Object.hasOwn(a, key)) continue;
+    countA += 1;
+    if (!Object.hasOwn(b, key) || !deepEqual(a[key], b[key])) return false;
+  }
+  let countB = 0;
+  for (const key in b) {
+    if (Object.hasOwn(b, key)) countB += 1;
+  }
+  return countA === countB;
 }
 
-export function resourceAnswer<T>(prev: HeldRead<T>, next: T, scope: string | undefined, stable: boolean): HeldRead<T> {
-  const same = prev.answered === scope && (prev.data === next || (stable && deepEqual(prev.data, next)));
+export function resourceAnswer<T>(
+  prev: HeldRead<T>,
+  next: T,
+  scope: string | undefined,
+  stable: boolean,
+  reconcile?: (prev: T | undefined, next: T) => T,
+): HeldRead<T> {
+  const resolved = prev.answered === scope && reconcile ? reconcile(prev.data, next) : next;
+  const same = prev.answered === scope && (prev.data === resolved || (stable && deepEqual(prev.data, resolved)));
   if (same && !prev.loading && !prev.error) return prev;
-  return { data: same ? prev.data : next, error: undefined, loading: false, answered: scope };
+  return { data: same ? prev.data : resolved, error: undefined, loading: false, answered: scope };
 }
 
 /**
@@ -384,7 +406,7 @@ export function useResource<T>(
   onAuthError: (error: AuthError) => void,
   scope?: string,
   wait = false,
-  { stable = false }: { stable?: boolean } = {},
+  { stable = false, reconcile }: { stable?: boolean; reconcile?: (prev: T | undefined, next: T) => T } = {},
 ): Resource<T> {
   const track = useContext(RefreshContext);
   // One state, so an answer and the scope it was asked for are always written together.
@@ -394,6 +416,8 @@ export function useResource<T>(
   loadRef.current = load;
   const authRef = useRef(onAuthError);
   authRef.current = onAuthError;
+  const reconcileRef = useRef(reconcile);
+  reconcileRef.current = reconcile;
 
   useEffect(() => {
     if (wait) return;
@@ -402,7 +426,7 @@ export function useResource<T>(
     const read = loadRef.current(controller.signal).then(
       (next) => {
         if (!alive) return;
-        setHeld(prev => resourceAnswer(prev, next, scope, stable));
+        setHeld(prev => resourceAnswer(prev, next, scope, stable, reconcileRef.current));
       },
       (caught: unknown) => {
         if (!alive || controller.signal.aborted) return;
