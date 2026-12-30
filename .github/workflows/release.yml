@@ -22,7 +22,7 @@ on:
         type: boolean
         default: false
 
-# Serialize publications so registry verification cannot race another release.
+# Serialize publications so concurrent runs cannot race npm publishing.
 concurrency:
   group: npm-release
   cancel-in-progress: false
@@ -770,32 +770,35 @@ jobs:
           DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
         run: npm publish ./dist-package --provenance --access public --tag "${DIST_TAG}"
 
-      # The registry can take minutes to serve a new version: v0.1.0 appeared
-      # about 4.5 minutes after npm accepted it. Wait up to 10.
-      - name: Verify published dist-tag matches version
+      # Record the published release metadata so Verify npm release can confirm
+      # registry propagation asynchronously without blocking this job for 5-8.5m.
+      - name: Write published release manifest
         env:
           RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
           DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
           EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+          EXPECTED_COMMIT: ${{ needs.plan.outputs.commit }}
+          MANIFEST_PATH: ${{ runner.temp }}/published-npm-release.json
         run: |
-          set -euo pipefail
-          for i in $(seq 1 30); do
-            dist_tags="$(npm view staple-cli dist-tags --json 2>/dev/null || true)"
-            actual="$(node -e 'try { const tags = JSON.parse(process.argv[1] || "{}"); console.log(tags[process.argv[2]] || ""); } catch { console.log(""); }' "${dist_tags}" "${DIST_TAG}")"
-            latest="$(node -e 'try { const tags = JSON.parse(process.argv[1] || "{}"); console.log(tags.latest || ""); } catch { console.log(""); }' "${dist_tags}")"
-            if [ "${actual}" = "${EXPECTED_VERSION}" ]; then
-              if [ "${RELEASE_CHANNEL}" = "nightly" ] && [ "${latest}" = "${EXPECTED_VERSION}" ]; then
-                echo "FAIL: nightly version ${EXPECTED_VERSION} unexpectedly moved npm dist-tag latest" >&2
-                exit 1
-              fi
-              echo "OK: npm dist-tag '${DIST_TAG}' = ${actual} (latest = ${latest})"
-              exit 0
-            fi
-            echo "attempt ${i}: dist-tag '${DIST_TAG}' reports '${actual}', want '${EXPECTED_VERSION}'; waiting..."
-            sleep 20
-          done
-          echo "FAIL: npm dist-tag '${DIST_TAG}' never reported ${EXPECTED_VERSION}" >&2
-          exit 1
+          node -e '
+            const fs = require("node:fs");
+            const manifest = {
+              version: process.env.EXPECTED_VERSION,
+              channel: process.env.RELEASE_CHANNEL,
+              distTag: process.env.DIST_TAG,
+              commit: process.env.EXPECTED_COMMIT,
+              publishedAt: new Date().toISOString(),
+            };
+            fs.writeFileSync(process.env.MANIFEST_PATH, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+          '
+
+      - name: Upload published release manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-npm-release
+          path: ${{ runner.temp }}/published-npm-release.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Write release summary
         env:
@@ -812,6 +815,7 @@ jobs:
             echo "- **Channel:** \`${RELEASE_CHANNEL}\` (npm dist-tag \`@${DIST_TAG}\`)"
             echo "- **Commit:** \`${EXPECTED_COMMIT}\`"
             echo "- **Schemas:** workspace \`${ws_schema}\`, hub \`${hub_schema}\`"
+            echo "- **Registry verification:** asynchronous dist-tag and manifest verification runs in **Verify npm release** once this workflow completes."
             echo ""
             echo "\`\`\`bash"
             echo "npx -y staple-cli@${DIST_TAG} --version"

@@ -1,0 +1,105 @@
+name: Verify npm release
+
+# Asynchronously verifies that a version published by the Release workflow
+# propagates to the public npm registry (dist-tag + version manifest) without
+# blocking Release or holding its npm-release concurrency lock during npm's
+# server-side publish/provenance processing delay.
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Published staple-cli version to verify (optional; defaults to the current npm dist-tag for channel)"
+        required: false
+        type: string
+        default: ""
+      channel:
+        description: "Release channel to verify"
+        required: false
+        type: choice
+        default: "nightly"
+        options:
+          - nightly
+          - stable
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    name: Verify published npm release
+    if: >-
+      ${{
+        github.event_name == 'workflow_dispatch' ||
+        github.event.workflow_run.conclusion == 'success'
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check for published release manifest artifact
+        id: locate
+        if: ${{ github.event_name == 'workflow_run' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+        run: |
+          set -euo pipefail
+          count="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${WORKFLOW_RUN_ID}/artifacts?per_page=100" \
+            --jq '[.artifacts[] | select(.name == "published-npm-release" and .expired == false)] | length')"
+          if [ "${count}" -gt 0 ]; then
+            echo "should_verify=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "should_verify=false" >> "${GITHUB_OUTPUT}"
+            {
+              echo "### No npm publication to verify"
+              echo ""
+              echo "Release run #${WORKFLOW_RUN_NUMBER} (id \`${WORKFLOW_RUN_ID}\`) completed without uploading a \`published-npm-release\` artifact (for example, a skipped nightly or ignored draft/prerelease)."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Checkout
+        if: ${{ github.event_name == 'workflow_dispatch' || steps.locate.outputs.should_verify == 'true' }}
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Node 22
+        if: ${{ github.event_name == 'workflow_dispatch' || steps.locate.outputs.should_verify == 'true' }}
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Download published release manifest
+        if: ${{ github.event_name == 'workflow_run' && steps.locate.outputs.should_verify == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: published-npm-release
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/published-npm-release
+
+      - name: Verify published dist-tag and manifest on npm
+        if: ${{ github.event_name == 'workflow_dispatch' || steps.locate.outputs.should_verify == 'true' }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MANIFEST_PATH: ${{ runner.temp }}/published-npm-release/published-npm-release.json
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "workflow_run" ]; then
+            node scripts/verify-npm-dist-tag.mjs --manifest "${MANIFEST_PATH}"
+          else
+            args=()
+            if [ -n "${INPUT_VERSION}" ]; then
+              args+=(--version "${INPUT_VERSION}")
+            fi
+            if [ -n "${INPUT_CHANNEL}" ]; then
+              args+=(--channel "${INPUT_CHANNEL}")
+            fi
+            node scripts/verify-npm-dist-tag.mjs "${args[@]}"
+          fi
