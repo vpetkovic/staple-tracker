@@ -168,6 +168,11 @@ describe("a parent's subtree pull requests on every surface", () => {
   });
 
   it("the rows read every parent's set in one subtree walk over the one pull request read", async () => {
+    // Use a fresh server with an empty response cache so this exercises the cold SQL path even
+    // after earlier tests warmed `/api/issues?ws=app`.
+    const cold = startUiServer({ port: 0, hub: false, ws: "app", discoverPullRequests: false });
+    await once(cold.server, "listening");
+    const coldOrigin = `http://127.0.0.1:${(cold.server.address() as AddressInfo).port}`;
     // Watch statement executions rather than `prepare`: cached statements are compiled once
     // and reused across requests, so counting `get`/`all` checks the actual query count.
     const probe = new DatabaseSync(":memory:");
@@ -182,12 +187,15 @@ describe("a parent's subtree pull requests on every surface", () => {
       };
     }
     try {
-      await http("/api/issues?ws=app");
+      const response = await fetch(`${coldOrigin}/api/issues?ws=app`, { headers: { "x-staple-token": cold.token } });
+      expect(response.status).toBe(200);
+      await response.json();
       // Two parents on the page (the epic, the quiet parent), one walk; the rows' pull requests read once.
       expect(sql.filter((text) => text.includes("WITH RECURSIVE sub(root"))).toHaveLength(1);
       expect(sql.filter((text) => text.includes("r.kind='pull_request'"))).toHaveLength(1);
     } finally {
       Object.assign(proto, originals);
+      cold.close();
     }
   });
 
