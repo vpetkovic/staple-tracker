@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import type { Browser } from "playwright-core";
 import { updateConfig } from "../src/config/file.js";
 import { Hub } from "../src/core/hub.js";
 import { initWorkspace } from "../src/core/workspace.js";
@@ -12,7 +13,18 @@ import { startUiServer } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 import { selectDetailTab } from "./fixtures/detail-tabs.js";
 
-it.skipIf(Boolean(browserSkipReason("ui-relate")))("relates tickets by effect on desktop and phone", async () => {
+const skipBrowser = Boolean(browserSkipReason("ui-relate"));
+let sharedBrowser: Browser | undefined;
+
+beforeAll(async () => {
+  if (!skipBrowser) sharedBrowser = await chromium.launch();
+}, 60_000);
+
+afterAll(async () => {
+  await sharedBrowser?.close();
+});
+
+it.skipIf(skipBrowser)("relates tickets by effect on desktop and phone", async () => {
   const home = mkdtempSync(join(tmpdir(), "relate-page-"));
   process.env.STAPLE_HOME = home;
   updateConfig(home, { labs: { unifiedWorkflow: true } });
@@ -26,9 +38,9 @@ it.skipIf(Boolean(browserSkipReason("ui-relate")))("relates tickets by effect on
   sdk.milestones().addMember(goal.id, task.identifier, {}, "sam");
   const ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 1280, height: 900 } });
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(6000);
     const open = async (ref: string) => {
       await page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port + "/?ws=app&issue=" + ref + "&token=" + ui.token);
@@ -147,7 +159,7 @@ it.skipIf(Boolean(browserSkipReason("ui-relate")))("relates tickets by effect on
     await page.getByRole("region", { name: "Uses", exact: true }).waitFor();
     expect(await page.getByRole("button", { name: "Relate", exact: true }).count()).toBe(0);
   } finally {
-    await browser.close();
+    await context.close();
     ui.close();
     app.db.close();
     sdk.db.close();
@@ -156,7 +168,7 @@ it.skipIf(Boolean(browserSkipReason("ui-relate")))("relates tickets by effect on
   }
 }, 45_000);
 
-it.skipIf(Boolean(browserSkipReason("ui-relate"))).each([
+it.skipIf(skipBrowser).each([
   "milestone selection", "unavailable blocker", "producer Labs off", "producer disabled during agreement", "shortcut while a popover is open",
 ])("handles %s in Connections", async scenario => {
   const home = mkdtempSync(join(tmpdir(), "relate-guard-"));
@@ -179,9 +191,9 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each([
   }
   const ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext();
   try {
-    const page = await browser.newPage();
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     const ref = scenario === "milestone selection" ? goal.identifier : task.identifier;
     await page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port + "/?ws=app&issue=" + ref + "&token=" + ui.token);
@@ -244,7 +256,7 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each([
       await dialog.waitFor();
     }
   } finally {
-    await browser.close();
+    await context.close();
     ui.close();
     app.db.close();
     sdk.db.close();
@@ -253,7 +265,7 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each([
   }
 }, 30_000);
 
-it.skipIf(Boolean(browserSkipReason("ui-relate"))).each(["desktop", "phone"])(
+it.skipIf(skipBrowser).each(["desktop", "phone"])(
   "goes back through contract and map links to the original drawer tabs on %s", async device => {
   const home = process.env.STAPLE_HOME = mkdtempSync(join(tmpdir(), "relate-history-"));
   updateConfig(home, { labs: { unifiedWorkflow: true } });
@@ -267,12 +279,12 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each(["desktop", "phone"])(
   sdk.relation("set", { type: "contract", producer: producer.id, consumer: other.id });
   const ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
-  const browser = await chromium.launch();
+  const phone = device === "phone";
+  const context = await sharedBrowser!.newContext(phone
+    ? { viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true }
+    : { viewport: { width: 1280, height: 900 } });
   try {
-    const phone = device === "phone";
-    const page = await browser.newPage(phone
-      ? { viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true }
-      : { viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port + "/?ws=app&issue=" + task.identifier + "&token=" + ui.token);
     const drawer = page.locator("[data-detail-overlay]");
@@ -350,7 +362,7 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each(["desktop", "phone"])(
     expect(await back.count()).toBe(0);
     expect(await connections.getAttribute("aria-selected")).toBe("false");
   } finally {
-    await browser.close();
+    await context.close();
     ui.close();
     app.db.close();
     sdk.db.close();

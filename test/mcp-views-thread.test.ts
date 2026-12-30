@@ -18,7 +18,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { Browser } from "playwright-core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -41,6 +41,7 @@ const SLUG = "relay";
 let home: string;
 let dbPath: string;
 let browser: Browser | undefined;
+const clientPool = new Map<string, Promise<Client>>();
 const clients: Client[] = [];
 
 /** The seeded records, by role. */
@@ -78,20 +79,27 @@ function pr(id: number, checks: { state: "passing" | "failing" | "pending"; fail
   };
 }
 
-async function connect(options: { apps: boolean }): Promise<Client> {
-  // Built from scratch: a STAPLE_DB or STAPLE_WS from the shell must never reach this server.
-  const { STAPLE_DB: _db, STAPLE_WS: _ws, STAPLE_UI_URL: _ui, ...inherited } = process.env as Record<string, string>;
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [join(testPackageDir(), "staple.mjs"), "mcp"],
-    cwd: home,
-    env: { ...inherited, STAPLE_DB: dbPath, STAPLE_AGENT: AGENT, STAPLE_UI_URL: "http://127.0.0.1:4999/", NODE_NO_WARNINGS: "1" },
-    stderr: "pipe",
-  });
-  const client = new Client({ name: "thread-test-host", version: "0.0.0" }, { capabilities: options.apps ? { extensions: MCP_APPS_EXTENSION } : {} });
-  await client.connect(transport);
-  clients.push(client);
-  return client;
+function connect(options: { apps: boolean }): Promise<Client> {
+  const key = String(options.apps);
+  const existing = clientPool.get(key);
+  if (existing) return existing;
+  const created = (async () => {
+    // Built from scratch: a STAPLE_DB or STAPLE_WS from the shell must never reach this server.
+    const { STAPLE_DB: _db, STAPLE_WS: _ws, STAPLE_UI_URL: _ui, ...inherited } = process.env as Record<string, string>;
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [join(testPackageDir(), "staple.mjs"), "mcp"],
+      cwd: home,
+      env: { ...inherited, STAPLE_DB: dbPath, STAPLE_AGENT: AGENT, STAPLE_UI_URL: "http://127.0.0.1:4999/", NODE_NO_WARNINGS: "1" },
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "thread-test-host", version: "0.0.0" }, { capabilities: options.apps ? { extensions: MCP_APPS_EXTENSION } : {} });
+    await client.connect(transport);
+    clients.push(client);
+    return client;
+  })();
+  clientPool.set(key, created);
+  return created;
 }
 
 function text(result: CallToolResult): string {
@@ -255,8 +263,8 @@ describe("show_thread over MCP", () => {
 
 describe.skipIf(Boolean(reason))("the In this thread view in an MCP Apps host", () => {
   const rendered: RenderedView[] = [];
-  afterAll(async () => {
-    await Promise.all(rendered.map((view) => view.context.close()));
+  afterEach(async () => {
+    await Promise.all(rendered.splice(0).map((view) => view.context.close()));
   });
 
   async function open(input: Record<string, unknown>, options: { theme?: "light" | "dark"; width?: number; serverTools?: boolean } = {}): Promise<RenderedView> {

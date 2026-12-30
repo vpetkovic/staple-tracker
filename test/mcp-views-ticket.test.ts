@@ -44,6 +44,7 @@ let home: string;
 let dbPath: string;
 let slug: string;
 let browser: Browser | undefined;
+const clientPool = new Map<string, Promise<Client>>();
 const clients: Client[] = [];
 
 /** The seeded tickets, by role. */
@@ -70,29 +71,37 @@ const refs = {
   voidedDocument: "",
 };
 
-async function connect(options: { apps: boolean; uiUrl?: string }): Promise<Client> {
-  // Built from scratch: a STAPLE_DB or STAPLE_WS from the shell must never reach this server.
-  const { STAPLE_DB: _db, STAPLE_WS: _ws, STAPLE_UI_URL: _ui, ...inherited } = process.env as Record<string, string>;
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [join(testPackageDir(), "staple.mjs"), "mcp"],
-    cwd: home,
-    env: {
-      ...inherited,
-      STAPLE_DB: dbPath,
-      STAPLE_AGENT: AGENT,
-      STAPLE_UI_URL: options.uiUrl ?? UI_BASE,
-      NODE_NO_WARNINGS: "1",
-    },
-    stderr: "pipe",
-  });
-  const client = new Client(
-    { name: "card-test-host", version: "0.0.0" },
-    { capabilities: options.apps ? { extensions: MCP_APPS_EXTENSION } : {} },
-  );
-  await client.connect(transport);
-  clients.push(client);
-  return client;
+function connect(options: { apps: boolean; uiUrl?: string }): Promise<Client> {
+  const uiUrl = options.uiUrl ?? UI_BASE;
+  const key = `${options.apps}:${uiUrl}`;
+  const existing = clientPool.get(key);
+  if (existing) return existing;
+  const created = (async () => {
+    // Built from scratch: a STAPLE_DB or STAPLE_WS from the shell must never reach this server.
+    const { STAPLE_DB: _db, STAPLE_WS: _ws, STAPLE_UI_URL: _ui, ...inherited } = process.env as Record<string, string>;
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [join(testPackageDir(), "staple.mjs"), "mcp"],
+      cwd: home,
+      env: {
+        ...inherited,
+        STAPLE_DB: dbPath,
+        STAPLE_AGENT: AGENT,
+        STAPLE_UI_URL: uiUrl,
+        NODE_NO_WARNINGS: "1",
+      },
+      stderr: "pipe",
+    });
+    const client = new Client(
+      { name: "card-test-host", version: "0.0.0" },
+      { capabilities: options.apps ? { extensions: MCP_APPS_EXTENSION } : {} },
+    );
+    await client.connect(transport);
+    clients.push(client);
+    return client;
+  })();
+  clientPool.set(key, created);
+  return created;
 }
 
 function text(result: CallToolResult): string {

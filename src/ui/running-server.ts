@@ -136,7 +136,7 @@ export function readServerRecords(home: string): ServerRecord[] {
 export function writeServerRecord(home: string, record: ServerRecord): void {
   try {
     for (const name of readdirSync(serverRecordDir(home))) {
-      const match = /^(\d+)\.(?:json|port)$/.exec(name);
+      const match = /^(\d+)\.(?:json|port|failed)$/.exec(name);
       if (match && Number(match[1]) !== record.pid && !processAlive(Number(match[1]))) {
         rmSync(join(serverRecordDir(home), name), { force: true });
       }

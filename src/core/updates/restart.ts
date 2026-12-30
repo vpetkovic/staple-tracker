@@ -1,12 +1,17 @@
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { readCurrent } from "../../install/current.js";
 import { defaultBinDir } from "../../install/launcher.js";
 import { rollbackRuntime } from "../../install/runtime.js";
+import { runtimeDir } from "../../install/types.js";
 import {
   probeHealth,
   processAlive,
   readHomeUiToken,
+  readRestartPort,
   readServerRecords,
   requestRestart,
+  serverRecordDir,
   type HealthReport,
 } from "../../ui/running-server.js";
 import type { BuildIdentity } from "./compare.js";
@@ -58,6 +63,8 @@ export async function restartAndVerifyServers(options: RestartOptions): Promise<
   }
 
   const target = installedBuild(home, pointer.version);
+  const targetEntry = join(runtimeDir(home), ...pointer.entrypoint.split("/"));
+  const askedAt = Date.now();
   const servers: RestartingServer[] = [];
   await Promise.all(records.map(async ({ port, pid }) => {
     const health = await probeHealth(port, token);
@@ -70,11 +77,12 @@ export async function restartAndVerifyServers(options: RestartOptions): Promise<
   if (servers.length === 0) return { outcome: "skipped", warnings };
 
   options.onCheckingHealth?.();
-  const wait = { token, timeoutMs, pollMs };
-  const failed = await unhealthy(servers, (server) => becomes(server, target, wait));
+  const wait = { home, token, timeoutMs, pollMs };
+  const failed = await unhealthy(servers, (server) => becomes(server, target, wait, targetEntry, askedAt));
   if (failed.length === 0) return { outcome: "restarted", warnings };
   const failure = `Staple ${target.version} failed its health check on ${ports(failed)}.`;
 
+  const rollbackAt = Date.now();
   try {
     rollbackRuntime({ home, binDir });
   } catch (error) {
@@ -85,6 +93,8 @@ export async function restartAndVerifyServers(options: RestartOptions): Promise<
     warnings.push("The launcher was not refreshed: " + (error as Error).message);
   }
   const previous = installedBuild(home, pointer.previousVersion!);
+  const rolledBackPointer = readCurrent(home);
+  const previousEntry = rolledBackPointer ? join(runtimeDir(home), ...rolledBackPointer.entrypoint.split("/")) : null;
 
   const returning = servers.filter(({ port, pid, supervised }) => {
     // Nothing is left to start a server that replaced itself in place and then died.
@@ -92,7 +102,7 @@ export async function restartAndVerifyServers(options: RestartOptions): Promise<
     warnings.push(`The server on port ${port} stopped. Start Staple again.`);
     return false;
   });
-  const stillFailed = await unhealthy(returning, (server) => returnsTo(server, previous, wait));
+  const stillFailed = await unhealthy(returning, (server) => returnsTo(server, previous, wait, previousEntry, rollbackAt));
   return {
     outcome: "rolled_back",
     rolledBackTo: previous.version,
@@ -119,17 +129,58 @@ async function unhealthy(servers: RestartingServer[], check: (server: Restarting
 }
 
 interface Wait {
+  home: string;
   token: string;
   timeoutMs: number;
   pollMs: number;
 }
 
+function sameEntryPath(a: string, b: string): boolean {
+  if (a === b) return true;
+  const norm = (path: string) => {
+    try { return realpathSync(path); } catch { return resolve(path); }
+  };
+  return norm(a) === norm(b);
+}
+
+/**
+ * Whether the launcher supervising `port` has already recorded a non-zero exit for `expectedEntry`
+ * since `sinceMs`. Lets a broken runtime that crashes on boot roll back immediately instead of
+ * waiting out the full health timeout.
+ */
+function supervisorFailed(home: string, port: number, expectedEntry: string, sinceMs: number): boolean {
+  const dir = serverRecordDir(home);
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return false; }
+  for (const name of names) {
+    const match = /^(\d+)\.failed$/.exec(name);
+    if (!match) continue;
+    const owner = Number(match[1]);
+    if (readRestartPort(home, owner) !== port) continue;
+    try {
+      const raw = JSON.parse(readFileSync(join(dir, name), "utf8")) as { entry?: unknown; at?: unknown };
+      if (typeof raw.entry === "string" && typeof raw.at === "number" &&
+          raw.at >= sinceMs && sameEntryPath(raw.entry, expectedEntry)) {
+        return true;
+      }
+    } catch {
+      // Ignore partial or unreadable marker and keep polling.
+    }
+  }
+  return false;
+}
+
 /** Ask for health until `judge` has a verdict; no verdict in time is a failure. */
-async function pollHealth(port: number, wait: Wait, judge: (health: HealthReport) => Promise<boolean | null> | boolean | null) {
+async function pollHealth(
+  port: number,
+  wait: Wait,
+  judge: (health: HealthReport) => Promise<boolean | null> | boolean | null,
+  onAbsent?: () => boolean | null,
+) {
   const deadline = Date.now() + wait.timeoutMs;
   while (Date.now() < deadline) {
     const health = await probeHealth(port, wait.token);
-    const verdict = health && await judge(health);
+    const verdict = health ? await judge(health) : onAbsent?.() ?? null;
     if (verdict !== null) return verdict;
     await new Promise((resolve) => setTimeout(resolve, wait.pollMs));
   }
@@ -137,22 +188,36 @@ async function pollHealth(port: number, wait: Wait, judge: (health: HealthReport
 }
 
 /** Whether the server comes back as `target`. A successor that is any other build has failed already. */
-function becomes({ port, startedAt }: RestartingServer, target: BuildIdentity, wait: Wait) {
-  return pollHealth(port, wait, (health) => sameBuild(health, target) ? true : health.startedAt === startedAt ? null : false);
+function becomes({ port, pid, supervised, startedAt }: RestartingServer, target: BuildIdentity, wait: Wait, expectedEntry: string, sinceMs: number) {
+  return pollHealth(
+    port,
+    wait,
+    (health) => sameBuild(health, target) ? true : health.startedAt === startedAt ? null : false,
+    () => supervised
+      ? (supervisorFailed(wait.home, port, expectedEntry, sinceMs) ? false : null)
+      : (processAlive(pid) ? null : false),
+  );
 }
 
 /**
  * Whether the server comes back as the runtime rolled back to. One the failed runtime still
  * answers on is asked to restart, once; the launcher replaces one that crashed or hangs.
  */
-function returnsTo({ port }: RestartingServer, previous: BuildIdentity, wait: Wait) {
+function returnsTo({ port, pid, supervised }: RestartingServer, previous: BuildIdentity, wait: Wait, expectedEntry: string | null, sinceMs: number) {
   let asked = false;
-  return pollHealth(port, wait, async (health) => {
-    if (sameBuild(health, previous)) return true;
-    if (!asked) {
-      asked = true;
-      await ask(port, wait.token, previous);
-    }
-    return null;
-  });
+  return pollHealth(
+    port,
+    wait,
+    async (health) => {
+      if (sameBuild(health, previous)) return true;
+      if (!asked) {
+        asked = true;
+        await ask(port, wait.token, previous);
+      }
+      return null;
+    },
+    () => supervised
+      ? (expectedEntry && supervisorFailed(wait.home, port, expectedEntry, sinceMs) ? false : null)
+      : (processAlive(pid) ? null : false),
+  );
 }
