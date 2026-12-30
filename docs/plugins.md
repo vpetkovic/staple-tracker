@@ -11,6 +11,27 @@ connect an issue service. You install it from a directory or GitHub.
 **A plugin is a program that runs as you, with your access to files and network.
 Staple limits what it can ask Staple for. It does not sandbox it.**
 
+## See what’s installed
+
+Open **Settings → This computer → Plugins**. The list reads local files
+without starting plugins or contacting their services. Select **Refresh**
+after making changes in a terminal.
+
+Open a row to see its commands, events and issue services. Each workspace
+shows the access the plugin requested, why it asked and what you allowed.
+Credential variables show their names and whether they’re set in the
+environment running the web UI. Their values stay out of the page.
+For a running issue service, follow **Manage connections in Integrations**.
+
+**Turn off** stops commands and event delivery in the selected workspace,
+or search and link refreshes for an issue service across this computer.
+Saved links, connection settings and workspace settings stay. Turning a
+workspace plugin back on requires fresh approval and its plugin settings.
+
+Copy commands to your terminal to add a plugin, turn it on or change access.
+Open **Terminal commands** to check, update, restore or remove a plugin.
+For GitHub releases, append `--to` and the new tag to the update command.
+
 ## Check the source
 
 Start with a direct link from an author you trust or browse the

@@ -33,7 +33,7 @@
 import { invalidBindings } from "../core/telemetry/config.js";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, statSync, statfsSync } from "node:fs";
+import { accessSync, constants, existsSync, statfsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openSqlite } from "../core/sqlite.js";

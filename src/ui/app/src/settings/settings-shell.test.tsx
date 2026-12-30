@@ -473,7 +473,7 @@ describe("the navigation is the placement table", () => {
 
   it("is the approved arrangement: This computer, Workspace, Sync & sharing, Experimental", () => {
     expect(settingsNav(sheet()).map(({ group, categories }) => [group.id, categories.map((c) => c.id)])).toEqual([
-      ["computer", ["machine", "navigation", "updates", "integrations", "telemetry"]],
+      ["computer", ["machine", "navigation", "updates", "integrations", "plugins", "telemetry"]],
       ["workspace", ["statuses", "kinds", "projects", "queue"]],
       // Directly under Workspace, so the picker sits above every row it governs: the picked
       // workspace's rows, then this computer's, then the sync service's.
@@ -483,7 +483,7 @@ describe("the navigation is the placement table", () => {
     ]);
     // And the flat list is the nav read top to bottom, so "the first section" means the first one shown.
     expect(sheet().map((c) => c.id)).toEqual([
-      "machine", "navigation", "updates", "integrations", "telemetry",
+      "machine", "navigation", "updates", "integrations", "plugins", "telemetry",
       "statuses", "kinds", "projects", "queue",
       "workspace-cloud", "members", "cloud", "hub-registry", "computers",
       "labs",
@@ -532,7 +532,7 @@ describe("the navigation is the placement table", () => {
       ["workspace", ["statuses", "kinds", "queue", "projects", "members"]],
       ["sync", ["cloud", "workspace-cloud"]],
       // No group is called "global" here: unplaced computer sections close the last group.
-      ["computer", ["machine", "navigation", "computers", "hub-registry", "integrations", "updates", "telemetry", "labs"]],
+      ["computer", ["machine", "navigation", "computers", "hub-registry", "integrations", "plugins", "updates", "telemetry", "labs"]],
     ]);
     // Nothing the registry serves is ever dropped from the nav.
     expect(nav.flatMap(({ categories }) => categories).length).toBe(sheet().length);
@@ -557,7 +557,7 @@ describe("the navigation is the placement table", () => {
     expect(resolveCategory(sheet(), "")).toBe("machine");
     expect(resolveCategory(sheet(), "nope")).toBe("machine");
     // With nothing in the computer's group, the first section that needs no workspace.
-    expect(landingCategory(sheet().filter((c) => !["machine", "navigation", "updates", "integrations", "telemetry"].includes(c.id)))).toBe("cloud");
+    expect(landingCategory(sheet().filter((c) => !["machine", "navigation", "updates", "integrations", "plugins", "telemetry"].includes(c.id)))).toBe("cloud");
     // With nothing about the computer at all, the first section shown.
     expect(landingCategory(sheet().filter((c) => c.scope === "workspace"))).toBe("statuses");
     // Before the registry loads there is nothing to land on.

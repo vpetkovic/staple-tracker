@@ -565,10 +565,14 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   *All workspaces* or a specific workspace — and *Your name*, which Approve and
   Request changes clicked in a [view in an agent's thread](mcp-apps.md) are
   recorded under), *Updates* (this computer's version and how it stays
-  [current](updates.md)), *Integrations* and *Usage*. Open **Usage → Agent hooks**
+  [current](updates.md)), *Integrations*, *Plugins* and *Usage*. Open **Usage → Agent hooks**
   to check delivery on this computer, change a client between Observe, Assist and
   Autopilot, and expand it for setup and recovery. [Budget capture](budget-and-estimates.md) has separate controls.
   On a desk Settings opens here, on *General*; a phone opens on the list.
+  - [Plugins](plugins.md) lists what’s installed on this computer. Open a row
+    to see what it adds, which workspaces allow access and whether it needs
+    attention. **Turn off** asks for confirmation and keeps saved links.
+    Copy the other commands to a terminal to review changes there.
   - *Navigation* puts the pages of the menu in your own order: drag a row by its handle, or
     use its arrows (Alt-↑ and Alt-↓ also work). The rail, the phone's tabs and *More*, and
     the palette's *Go to* list follow at once. *Inbox* is always first, the next three pages

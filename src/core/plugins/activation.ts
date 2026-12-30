@@ -71,6 +71,12 @@ function activation(t: Target): Activation | undefined {
   throw new StapleError("validation", "Cannot read consent. Run staple plugins disable " + t.id + t.suffix + " and enable again.");
 }
 
+/** For inspection only. A saved approval can be stale or missing configuration.
+ * Only activationStatus may authorize a session. */
+export function readPluginApproval(id: string, store?: WorkspaceStore) {
+  return activation(target(id, store));
+}
+
 function checkScope(plugin: InstalledPlugin, t: Target, action = "enable") {
   const { commands, events, providers } = plugin.manifest.contributes;
   if (t.key ? !(commands || events) : !providers) {

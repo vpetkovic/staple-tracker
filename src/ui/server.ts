@@ -34,6 +34,7 @@ import { flowSettingChoices } from "../core/flow-settings.js";
 import { applyBatch, parseBatchItems, parseBatchOp, writeRowStatus } from "./batch-actions.js";
 import { IncomingIssues } from "./incoming.js";
 import { IssueInbox } from "../core/integrations/issue-inbox.js";
+import { pluginSettings, turnOffPlugin } from "./plugin-settings.js";
 import { disposeProviderPool } from "../core/plugins/provider-adapter.js";
 import { IntegrationOperations, INTEGRATION_READ_ACTIONS, INTEGRATION_WRITE_ACTIONS, INTEGRATION_CONFIG_ACTIONS, type AdapterFactory } from "../core/integrations/operations.js";
 import { branchDiscoveryNotice, DISCOVERY_ACTOR, type DiscoveryReport, discoveryOutcome, discoveryRuns, rowPullRequests } from "../core/integrations/pr-discovery.js";
@@ -463,6 +464,7 @@ const STARTED_REFRESH_MS = 30_000;
  * direction that turns automatic sync ON.
  */
 const CLOUD_LIFECYCLE_WRITES = new Set([
+  "/api/plugins/disable",
   "/api/integrations/read",
   "/api/integrations/configure",
   "/api/cloud/connect/preview",
@@ -3218,6 +3220,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
            * join preview and cancel contact the sync service, and every one is a person's
            * decision, so they sit behind the Origin check with the other cloud writes.
            */
+          url.pathname === "/api/plugins/disable" ||
           ["/api/integrations/read", "/api/integrations/write", "/api/integrations/configure"].includes(url.pathname) ||
           MEMBER_POST_ROUTES.includes(url.pathname) ||
           url.pathname === "/api/hub/unregister" ||
@@ -5779,6 +5782,14 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         return;
       }
 
+      if (url.pathname === "/api/plugins") {
+        json(res, 200, pluginSettings(integrationWorkspaces()));
+        return;
+      }
+      if (url.pathname === "/api/plugins/disable") {
+        json(res, 200, await turnOffPlugin(await readBody(req), integrationWorkspaces()));
+        return;
+      }
       if (url.pathname === "/api/integrations") {
         json(res,200,await new IntegrationOperations(integrationStoreFor(url.searchParams.get("ws") ?? undefined)).execute({action:"connections"}));
         return;

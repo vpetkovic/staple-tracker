@@ -1,3 +1,4 @@
+import { pluginTrust as trust } from "../core/plugins/trust.js";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { confirm, isInteractive } from "../onboarding/prompts.js";
@@ -114,7 +115,6 @@ function details(plugin: InstalledPlugin, record?: Activation): string {
   return lines.map(line => line ? pluginTextLine(line) : "").join("\n");
 }
 
-const trust = "A plugin is a program that runs as you, with your access to files and network. Staple limits what it can ask Staple for. It does not sandbox it.";
 const usage = "Choose a plugin action and its options. See staple plugins --help.";
 
 // A retry line must preserve the original arguments, including quoted paths.

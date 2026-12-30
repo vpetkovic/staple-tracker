@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { StapleError } from "../types.js";
 import { checkCompatibility } from "./compatibility.js";
 import { withInventoryLock } from "./install.js";
-import { contentDigest, pluginDirectory, protectPluginTree, readPluginRecord, readPluginTree, readTreeManifest, sweepArtifacts } from "./inventory.js";
+import { contentDigest, pluginDirectory, protectPluginTree, readPluginRecord, readPluginTree, readTreeManifest, sweepArtifacts, type PluginRecord } from "./inventory.js";
 import { pluginPaths, type PluginPaths } from "./paths.js";
 import { localFiles, readSnapshot, recoverInterrupted, switchPlugin, withLocalLock, type SwitchStep } from "./snapshot.js";
 import { assertWorkspaceKey } from "./workspace-key.js";
@@ -35,6 +35,18 @@ function adoptedKeys(paths: PluginPaths, suffixes: Set<string>) {
   return keys;
 }
 
+export function verifyPrevious(paths: PluginPaths, id: string, previous: PluginRecord["active"]) {
+  const root = join(paths.artifacts, id, previous.digest);
+  if (!pluginDirectory(paths, root)) throw new StapleError("validation", "Previous version missing. Run staple plugins doctor " + id + ".");
+  const files = readPluginTree(root);
+  const manifest = readTreeManifest(files, previous.source.kind);
+  if (manifest.id !== id || contentDigest(files) !== previous.digest)
+    throw new StapleError("conflict", "Previous plugin files changed. Run staple plugins doctor " + id + ".");
+  const compatibility = checkCompatibility(manifest, { platform: process.platform, nodeVersion: process.versions.node });
+  if (!compatibility.compatible) throw new StapleError("protocol_unsupported", compatibility.reasons.join(" "));
+  return manifest.version;
+}
+
 export async function rollbackPlugin(id: string, options: { home?: string; confirm(preview: RollbackPreview): boolean | Promise<boolean>;
   onStep?(step: SwitchStep): void }) {
   const paths = pluginPaths(options.home);
@@ -42,17 +54,7 @@ export async function rollbackPlugin(id: string, options: { home?: string; confi
   recoverInterrupted(paths, id);
   const { previous, snapshot } = before;
   if (!previous || !snapshot) throw new StapleError("validation", "No previous version is available. Run staple plugins info " + id + ".");
-  function verify() {
-    const root = join(paths.artifacts, id, previous!.digest);
-    if (!pluginDirectory(paths, root)) throw new StapleError("validation", "Previous version missing. Run staple plugins doctor " + id + ".");
-    const files = readPluginTree(root);
-    const manifest = readTreeManifest(files, previous!.source.kind);
-    if (manifest.id !== id || contentDigest(files) !== previous!.digest)
-      throw new StapleError("conflict", "Previous plugin files changed. Run staple plugins doctor " + id + ".");
-    const compatibility = checkCompatibility(manifest, { platform: process.platform, nodeVersion: process.versions.node });
-    if (!compatibility.compatible) throw new StapleError("protocol_unsupported", compatibility.reasons.join(" "));
-    return manifest.version;
-  }
+  const verify = () => verifyPrevious(paths, id, previous);
   const version = verify();
   const initial = localFiles(paths, id, true);
   const scopes: RollbackPreview["scopes"] = [];
