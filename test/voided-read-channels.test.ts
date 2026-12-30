@@ -478,11 +478,13 @@ async function askAll(): Promise<Map<string, string>> {
       broken.push(`${channel.name}: ${(error as Error).message.split("\n")[0]}`);
     }
   };
-  await Promise.all([
-    runLimited(cliChannels, CLI_IN_FLIGHT, probe),
-    runLimited(mcpChannels, 1, probe),
-    runLimited(httpChannels, 8, probe),
-  ]);
+  await Promise.all(
+    [
+      () => runLimited(cliChannels, CLI_IN_FLIGHT, probe),
+      () => runLimited(mcpChannels, 1, probe),
+      () => runLimited(httpChannels, 8, probe),
+    ].map((run) => run()),
+  );
   expect(broken).toEqual([]);
   return out;
 }

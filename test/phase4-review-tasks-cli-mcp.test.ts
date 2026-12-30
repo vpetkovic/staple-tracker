@@ -172,7 +172,10 @@ it.each(["CLI", "MCP"])("%s snapshots a Git checkpoint and checks it on cold mil
     marked: "met", verdict: "unknown", why: "source moved r1→r2 after this was met", ...(isCli ? { toReverify: true } : {}),
   }] };
   if (isCli) {
-    const [view, status] = await Promise.all([cliAsync("milestone", "show", ref), cliAsync("run", "status")]);
+    const [view, status] = await Promise.all([
+      (() => cliAsync("milestone", "show", ref))(),
+      (() => cliAsync("run", "status"))(),
+    ]);
     expect(view).toMatchObject({ goal: lapsed });
     expect(status).toMatchObject({ runs: [{ goal: lapsed, decision: { stop: false } }] });
     expect(cli("run", "continue", "--run", run.id)).toMatchObject({ action: "take", title: "Goal check: Ship", goal: lapsed });
@@ -190,7 +193,10 @@ it.each(["CLI", "MCP"])("%s snapshots a Git checkpoint and checks it on cold mil
         expect(updated.structuredContent).toMatchObject({ goal: lapsed });
       } finally { await mcp.close(); }
     })();
-    const [status] = await Promise.all([coldMcp("run_status", { run_id: run.id }), milestoneAndUpdate]);
+    const [status] = await Promise.all([
+      (() => coldMcp("run_status", { run_id: run.id }))(),
+      milestoneAndUpdate,
+    ]);
     expect(status).toMatchObject({ runs: [{ goal: lapsed, decision: { stop: false } }] });
     const next = await coldMcp("continue_run", { run_id: run.id });
     expect(next).toMatchObject({ action: "take", title: "Goal check: Ship", goal: lapsed });

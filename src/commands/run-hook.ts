@@ -22,7 +22,9 @@ import { randomBytes } from "node:crypto";
 import { forgetInstall, installation, managedEntry, rememberInstall } from "../core/hook-installation.js";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { isatty } from "node:tty";
 import { parseArgs } from "node:util";
+import { readStdinToEnd } from "../onboarding/prompts.js";
 import { writeFileAtomic } from "../config/atomic.js";
 import { stapleHome } from "../config/home.js";
 import { openWorkspace } from "../core/open.js";
@@ -404,8 +406,8 @@ function collectAfterStop(provider: string): void {
 
 /** The payload on stdin as an object. A terminal (a person running it by hand) sends none. */
 function readPayload(): Record<string, unknown> {
-  if (process.stdin.isTTY) return {};
-  const text = readFileSync(0, "utf8").trim();
+  if (isatty(0)) return {};
+  const text = readStdinToEnd().trim();
   if (text === "") return {};
   const parsed = JSON.parse(text) as unknown;
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))

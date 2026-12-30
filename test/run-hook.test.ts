@@ -1186,7 +1186,7 @@ describe.concurrent("an assist hook on a session bound to a run", () => {
     const localHome = freshHome();
     const { dir, epic, refs: [ref] } = workspace(["task"], localHome);
     const args = await assist(dir, localHome);
-    const stop = async () => {
+    const stopAsync = async () => {
       const input = JSON.stringify(fields === null ? {} : { session_id: "sess-1", cwd: dir, ...fields });
       expect(await cliAsync(dir, ["run", "hook", "claude-stop", ...args], { input, env: { CLAUDE_CODE_SESSION_ID: exported }, home: localHome })).toMatchObject({ status: 0, stdout: "" });
     };
@@ -1197,7 +1197,7 @@ describe.concurrent("an assist hook on a session bound to a run", () => {
     };
     const run = startAndBind(dir, epic, "sess-1", "claude", localHome);
     const bound = bindingFiles(localHome);
-    await stop();
+    await stopAsync();
     untouched();
     expect(bindingFiles(localHome)).toEqual(bound);
 
@@ -1206,7 +1206,7 @@ describe.concurrent("an assist hook on a session bound to a run", () => {
       bindPending({ store, run: store.runs().get(run), provider: "claude", cwd: dir });
     }, localHome);
     const pending = bindingFiles(localHome);
-    await stop();
+    await stopAsync();
     untouched();
     expect(bindingFiles(localHome)).toEqual(pending);
     // The binding is still there for the real stop.
@@ -1232,19 +1232,19 @@ describe.concurrent("Antigravity assistance", () => {
     const extraEnv = { ANTIGRAVITY_CONVERSATION_ID: "conv-1" };
     await okAsync(dir, ["checkout", ref!], { env: extraEnv, home: localHome });
     const { continuationActive: _omitted, ...payload } = fixture("antigravity-stop.json") as Record<string, unknown>;
-    const stop = async (extra: Record<string, unknown> = {}) =>
+    const stopAsync = async (extra: Record<string, unknown> = {}) =>
       JSON.parse((await cliAsync(dir, command.split(" ").slice(1), { input: JSON.stringify({ ...payload, conversationId: "conv-1", cwd: dir, ...extra }), home: localHome })).stdout);
     const row = () => providerStatus(dir, "antigravity", localHome);
 
-    expect(await stop({ conversationId: 7 })).toEqual({ decision: "allow" });
+    expect(await stopAsync({ conversationId: 7 })).toEqual({ decision: "allow" });
     expect(row().sessions).toEqual([]);
     // Protojson drops a false continuationActive; the turn still counts.
-    expect(await stop()).toEqual({ decision: "allow" });
+    expect(await stopAsync()).toEqual({ decision: "allow" });
     expect(row()).toMatchObject({ state: "active", pairing: true, sessions: [expect.objectContaining({ connected: true, paired: false })] });
     await okAsync(dir, ["run", "hook", "pair", ref!, "--provider", "antigravity", "--remind"], { env: extraEnv, home: localHome });
-    expect(await stop()).toMatchObject({ decision: "continue", reason: expect.stringContaining("staple checkpoint") });
+    expect(await stopAsync()).toMatchObject({ decision: "continue", reason: expect.stringContaining("staple checkpoint") });
     checkpoint(dir, ref!, localHome);
-    expect(await stop({ continuationActive: true })).toEqual({ decision: "allow" });
+    expect(await stopAsync({ continuationActive: true })).toEqual({ decision: "allow" });
   });
 
   it.each(["false", 0, null, {}, []])("refuses a stop whose continuationActive is %j", async (continuationActive) => {
