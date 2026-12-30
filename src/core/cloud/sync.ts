@@ -59,6 +59,7 @@ import { readAutoSyncState, writeAutoSyncState } from "./auto-state.js";
 import { type BlobReport, fetchMissingAttachmentBytes, markUploaded, uploadAttachmentBytes, withoutBlobStore } from "./blob-sync.js";
 import { noteRemoval, readConnection } from "./connection.js";
 import { refreshMembersCacheBestEffort } from "./members.js";
+import { readMembersCache } from "./members-cache.js";
 import { credentialStoreFor } from "./credential-store.js";
 import { parseEndpoint, type CloudEndpoint } from "./endpoint.js";
 import { coordinationPayload } from "./coordination-fields.js";
@@ -204,6 +205,12 @@ export interface SyncOptions extends RequestOptions {
   signal?: AbortSignal;
   /** Optional synchronous wall-clock budget check before starting local CPU-heavy phases. */
   checkBudget?: () => void;
+  /**
+   * Optional per-run capabilities cache shared across workspaces in a `sync --all` fan-out,
+   * keyed by endpoint origin. Deduplicates concurrent in-flight probes and avoids repeating
+   * `GET /v1/capabilities` against the same service within one run.
+   */
+  capabilitiesCache?: Map<string, Promise<Capabilities>>;
 }
 
 const tailSurveySavers = new WeakMap<RepositorySurvey, () => void>();
@@ -220,6 +227,70 @@ function throwIfAborted(options: SyncOptions): void {
 }
 
 const DEFAULT_ATTEMPTS = 3;
+/** In-process TTL for `/v1/capabilities` when using the default network transport. */
+export const CAPABILITIES_TTL_MS = 30_000;
+/** How long a cached member list stays fresh when a sync pulls no remote operations. */
+export const MEMBERS_REFRESH_TTL_MS = 5 * 60_000;
+
+interface CachedCapabilitiesEntry {
+  readonly promise: Promise<Capabilities>;
+  expiresAt: number;
+}
+
+const processCapabilitiesCache = new Map<string, CachedCapabilitiesEntry>();
+
+async function resolveCapabilities(endpoint: CloudEndpoint, options: SyncOptions): Promise<Capabilities> {
+  if (options.capabilitiesCache) {
+    const cache = options.capabilitiesCache;
+    let pending = cache.get(endpoint.origin);
+    if (!pending) {
+      pending = attempt(() => fetchCapabilities(endpoint, options), options).catch((error) => {
+        if (cache.get(endpoint.origin) === pending) cache.delete(endpoint.origin);
+        throw error;
+      });
+      cache.set(endpoint.origin, pending);
+    }
+    return pending;
+  }
+
+  // Only cache across standalone calls on the real transport so tests with per-test fetchImpl
+  // fakes against the same origin stay completely isolated.
+  if (options.fetchImpl === undefined) {
+    const now = Date.now();
+    const existing = processCapabilitiesCache.get(endpoint.origin);
+    if (existing && existing.expiresAt > now) return existing.promise;
+    const entry: CachedCapabilitiesEntry = {
+      expiresAt: now + CAPABILITIES_TTL_MS,
+      promise: attempt(() => fetchCapabilities(endpoint, options), options)
+        .then((caps) => {
+          entry.expiresAt = Date.now() + CAPABILITIES_TTL_MS;
+          return caps;
+        })
+        .catch((error) => {
+          if (processCapabilitiesCache.get(endpoint.origin) === entry) processCapabilitiesCache.delete(endpoint.origin);
+          throw error;
+        }),
+    };
+    processCapabilitiesCache.set(endpoint.origin, entry);
+    return entry.promise;
+  }
+
+  return attempt(() => fetchCapabilities(endpoint, options), options);
+}
+
+function shouldRefreshMembers(
+  home: string,
+  repositoryId: string,
+  deviceId: string,
+  remoteChanged: boolean,
+): boolean {
+  if (remoteChanged) return true;
+  const cached = readMembersCache(home, repositoryId);
+  if (cached === null || cached.self.deviceId !== deviceId) return true;
+  const fetchedMs = Date.parse(cached.fetchedAt);
+  const age = Date.now() - fetchedMs;
+  return !Number.isFinite(fetchedMs) || age < 0 || age >= MEMBERS_REFRESH_TTL_MS;
+}
 
 /**
  * The applier's generation, recorded in the database once a sync completes.
@@ -594,9 +665,18 @@ async function syncRepositoryOnce(
 
   // Check fold compatibility before any push, even when all queued entity kinds fit.
   // A seed or reconciliation can add more work, so pushPending checks the queue again.
-  const capabilities = await attempt(() => fetchCapabilities(session.endpoint, options), options);
-  options.protocol = sessionProtocol(capabilities);
-  checkPendingProtocol(db, capabilities);
+  let capabilities: Capabilities;
+  try {
+    capabilities = await resolveCapabilities(session.endpoint, options);
+    options.protocol = sessionProtocol(capabilities);
+    checkPendingProtocol(db, capabilities);
+  } catch (error) {
+    if (cloudCodeOf(error) === "protocol_unsupported") {
+      options.capabilitiesCache?.delete(session.endpoint.origin);
+      processCapabilitiesCache.delete(session.endpoint.origin);
+    }
+    throw error;
+  }
 
   /**
    * The seed, when this database owes one — before the push, so the push sends it.
@@ -809,10 +889,15 @@ async function syncRepositoryOnce(
   /**
    * And the member list, which every read path that shows members uses (`members-cache.ts`).
    * Only from a service that serves it, so a sync against an older Worker makes no extra
-   * request. Best effort: the sync above already succeeded, and a list that could not be
-   * fetched leaves the previous copy in place rather than failing it.
+   * request. Refreshed when the cache is absent/stale, the device changed, or this sync
+   * hydrated / pulled remote operations; skipped on quiet or local-only syncs while fresh.
+   * Best effort: the sync above already succeeded, and a list that could not be fetched
+   * leaves the previous copy in place rather than failing it.
    */
-  if (capabilities.members === true) {
+  if (
+    capabilities.members === true &&
+    shouldRefreshMembers(options.home, repositoryId, session.deviceId, hydrated || pull.remoteOperations > 0)
+  ) {
     await refreshMembersCacheBestEffort(options.home, session, options);
   }
   /**
@@ -1370,6 +1455,8 @@ async function pushPending(
 interface PullOutcome {
   readonly pulled: SyncReport["pulled"];
   readonly bootstrap: SyncReport["bootstrap"];
+  /** Operations applied from OTHER devices during this pull (excludes local echoes). */
+  readonly remoteOperations: number;
 }
 
 /**
@@ -1429,8 +1516,8 @@ async function pullEverything(
     const epoch = epochFrom(error) ?? requireSyncState(db).epoch + 1;
     beginBootstrap(db, epoch);
     const redone = await runBootstrap(db, journal, session, capabilities, options);
-    const pulled = await drainTail(db, journal, session, capabilities, options);
-    return { pulled, bootstrap: { ...redone, resumed: false } };
+    const { pulled, remoteOperations } = await drainTail(db, journal, session, capabilities, options);
+    return { pulled, bootstrap: { ...redone, resumed: false }, remoteOperations };
   }
 }
 
@@ -1465,8 +1552,8 @@ async function recoverFromSnapshot(
   ledger = "snap",
 ): Promise<PullOutcome> {
   const { bootstrap } = await readReconciled(db, journal, session, capabilities, options, ledger, true);
-  const pulled = await drainTail(db, journal, session, capabilities, options);
-  return { pulled, bootstrap };
+  const { pulled, remoteOperations } = await drainTail(db, journal, session, capabilities, options);
+  return { pulled, bootstrap, remoteOperations };
 }
 
 /** Recovery can replace any edge. Only a device with a live run needs a before image. */
@@ -1550,8 +1637,8 @@ async function pullOnce(
     bootstrap = await runBootstrap(db, journal, session, capabilities, options);
   }
 
-  const pulled = await drainTail(db, journal, session, capabilities, options);
-  return { pulled, bootstrap };
+  const { pulled, remoteOperations } = await drainTail(db, journal, session, capabilities, options);
+  return { pulled, bootstrap, remoteOperations };
 }
 
 function epochFrom(error: unknown): number | null {
@@ -1708,12 +1795,13 @@ async function drainTail(
   session: PullSession,
   capabilities: Capabilities,
   options: SyncOptions,
-): Promise<SyncReport["pulled"]> {
+): Promise<{ pulled: SyncReport["pulled"]; remoteOperations: number }> {
   const limit = Math.min(
     options.pullLimit ?? capabilities.defaultPullLimit,
     capabilities.maxPullLimit,
   );
   let operations = 0;
+  let remoteOperations = 0;
   let pages = 0;
   let alreadyApplied = 0;
 
@@ -1741,6 +1829,7 @@ async function drainTail(
     if (page.ops.length > 0) {
       const outcome = applyPage(db, journal, page.ops, session.deviceId, session.moves);
       operations += outcome.applied;
+      remoteOperations += outcome.remoteApplied;
       alreadyApplied += outcome.skipped;
     }
 
@@ -1755,7 +1844,7 @@ async function drainTail(
     if (!page.hasMore) break;
   }
 
-  return { operations, pages, alreadyApplied };
+  return { pulled: { operations, pages, alreadyApplied }, remoteOperations };
 }
 
 /** Compare a milestone's two replacements together even across a pull page boundary. */
@@ -1808,7 +1897,7 @@ function applyPage(
   ops: readonly RemoteOperation[],
   localDeviceId: string,
   moves: PullSession["moves"],
-): { applied: number; skipped: number } {
+): { applied: number; remoteApplied: number; skipped: number } {
   const schema = localSchemaVersion(db);
 
   /**
@@ -1828,6 +1917,7 @@ function applyPage(
   }
 
   let applied = 0;
+  let remoteApplied = 0;
   let skipped = 0;
 
   tx(db, () => {
@@ -1840,7 +1930,10 @@ function applyPage(
       const outcome = applyOne(db, journal, op, localDeviceId);
       if (outcome === "deferred") deferred.push(op);
       else if (outcome === "skipped") skipped += 1;
-      else applied += 1;
+      else {
+        applied += 1;
+        if (op.deviceId !== localDeviceId) remoteApplied += 1;
+      }
     }
 
     // The single retry. Anything still unresolvable is a page that cannot be
@@ -1859,7 +1952,10 @@ function applyPage(
       try {
         const outcome = applyOne(db, journal, op, localDeviceId, true);
         if (outcome === "skipped") skipped += 1;
-        else applied += 1;
+        else {
+          applied += 1;
+          if (op.deviceId !== localDeviceId) remoteApplied += 1;
+        }
       } catch (error) {
         if (!(error instanceof ReferentMissing)) throw error;
         quarantineOperation(db, op, error);
@@ -1874,7 +1970,7 @@ function applyPage(
     settleOwedClaims(db, journal);
   });
 
-  return { applied, skipped };
+  return { applied, remoteApplied, skipped };
 }
 
 /** Try what was set aside again (`quarantine.ts`). Inside the caller's transaction. */

@@ -32,18 +32,13 @@
  * one from a remote snapshot, silently. The check that stops it is one line, and
  * it is the difference between a skip and a data-shaped catastrophe.
  *
- * ## One database open at a time, and always closed
+ * ## Bounded concurrency, and every handle always closed
  *
- * Sequential, and each handle closed in a `finally` before the next is opened.
- * Twelve simultaneously-open SQLite handles across twelve projects is a
- * file-descriptor and WAL footprint nobody asked for, and the failure mode of
- * leaking one — a workspace that stays locked after a `sync --all` — is the kind
- * of thing that surfaces an hour later as "staple hangs".
- *
- * Concurrency would also defeat the point: twelve simultaneous pushes to one
- * Worker from one device meet the rate limiter, and being rate-limited is
- * reported as `offline`, so a concurrent fan-out would manufacture exactly the
- * failures this file exists to report accurately.
+ * Workspaces synchronize with a small bounded worker pool (default {@link HUB_SYNC_CONCURRENCY})
+ * rather than strictly one at a time, so a slow or failing workspace (503 retries / timeouts)
+ * never head-of-line blocks healthy ones, while SQLite handle count and Worker concurrency stay
+ * strictly capped. Every database handle is closed in a `finally` before its worker moves to the
+ * next workspace, and results are written by input index so output order stays deterministic.
  */
 import { openWorkspace } from "../open.js";
 import { StapleError } from "../types.js";
@@ -54,10 +49,13 @@ import {
   type HubSkipReason,
   type HubWorkspace,
 } from "./hub-scope.js";
-import { cloudCodeOf } from "./client.js";
+import { cloudCodeOf, type Capabilities } from "./client.js";
 import { readConnection } from "./connection.js";
 import { describeSeed } from "./seed.js";
 import { syncRepository, type SyncReport, type SyncOptions } from "./sync.js";
+
+/** Maximum workspaces synchronized concurrently in `syncAllWorkspaces`. */
+export const HUB_SYNC_CONCURRENCY = 6;
 
 export interface HubSyncWorkspaceOutcome {
   slug: string;
@@ -102,6 +100,8 @@ export interface HubSyncArgs extends Omit<SyncOptions, "home"> {
   home: string;
   /** Injected in tests. Replaces the hub enumeration. */
   workspaces?: readonly HubWorkspace[];
+  /** Maximum concurrent workspace syncs. Defaults to {@link HUB_SYNC_CONCURRENCY}. */
+  concurrency?: number;
 }
 
 /**
@@ -118,12 +118,14 @@ export interface HubSyncArgs extends Omit<SyncOptions, "home"> {
  */
 export async function syncAllWorkspaces(args: HubSyncArgs): Promise<HubSyncOutcome> {
   const workspaces = args.workspaces ?? listHubWorkspaces();
-  const rows: HubSyncWorkspaceOutcome[] = [];
+  const rows = new Array<HubSyncWorkspaceOutcome>(workspaces.length);
+  const capabilitiesCache = args.capabilitiesCache ?? new Map<string, Promise<Capabilities>>();
+  const concurrency = Math.max(1, Math.floor(args.concurrency ?? HUB_SYNC_CONCURRENCY));
 
-  for (const workspace of workspaces) {
+  const syncOne = async (workspace: HubWorkspace): Promise<HubSyncWorkspaceOutcome> => {
     const skip = skipReasonFor(workspace);
     if (skip !== null) {
-      rows.push({
+      return {
         slug: workspace.slug,
         path: workspace.path,
         repositoryId: workspace.repositoryId,
@@ -133,8 +135,7 @@ export async function syncAllWorkspaces(args: HubSyncArgs): Promise<HubSyncOutco
         report: null,
         code: null,
         cloudCode: null,
-      });
-      continue;
+      };
     }
 
     const repositoryId = workspace.repositoryId as string;
@@ -150,7 +151,7 @@ export async function syncAllWorkspaces(args: HubSyncArgs): Promise<HubSyncOutco
     try {
       connected = readConnection(args.home, repositoryId) !== null;
     } catch (error) {
-      rows.push({
+      return {
         slug: workspace.slug,
         path: workspace.path,
         repositoryId,
@@ -160,12 +161,11 @@ export async function syncAllWorkspaces(args: HubSyncArgs): Promise<HubSyncOutco
         report: null,
         code: error instanceof StapleError ? error.code : "unknown",
         cloudCode: cloudCodeOf(error),
-      });
-      continue;
+      };
     }
 
     if (!connected) {
-      rows.push({
+      return {
         slug: workspace.slug,
         path: workspace.path,
         repositoryId,
@@ -177,8 +177,7 @@ export async function syncAllWorkspaces(args: HubSyncArgs): Promise<HubSyncOutco
         report: null,
         code: null,
         cloudCode: null,
-      });
-      continue;
+      };
     }
 
     let report: SyncReport;
@@ -192,6 +191,7 @@ export async function syncAllWorkspaces(args: HubSyncArgs): Promise<HubSyncOutco
         sleep: args.sleep,
         fetchImpl: args.fetchImpl,
         timeoutMs: args.timeoutMs,
+        capabilitiesCache,
       });
     } catch (error) {
       /**
@@ -202,7 +202,7 @@ export async function syncAllWorkspaces(args: HubSyncArgs): Promise<HubSyncOutco
        * workspace it is about and says nothing whatever about the other eleven,
        * so each is reported against its own row and stepped over.
        */
-      rows.push({
+      return {
         slug: workspace.slug,
         path: workspace.path,
         repositoryId,
@@ -212,14 +212,13 @@ export async function syncAllWorkspaces(args: HubSyncArgs): Promise<HubSyncOutco
         report: null,
         code: error instanceof StapleError ? error.code : "unknown",
         cloudCode: cloudCodeOf(error),
-      });
-      continue;
+      };
     } finally {
-      // Closed before the next workspace is opened, on every path.
+      // Closed before this worker opens the next workspace, on every path.
       opened?.store.db.close();
     }
 
-    rows.push({
+    return {
       slug: workspace.slug,
       path: workspace.path,
       repositoryId,
@@ -229,8 +228,20 @@ export async function syncAllWorkspaces(args: HubSyncArgs): Promise<HubSyncOutco
       report,
       code: null,
       cloudCode: null,
-    });
-  }
+    };
+  };
+
+  let next = 0;
+  const workerCount = Math.min(concurrency, workspaces.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        const index = next++;
+        if (index >= workspaces.length) return;
+        rows[index] = await syncOne(workspaces[index]!);
+      }
+    }),
+  );
 
   const synced = rows.filter((row) => row.status === "synced");
   return {

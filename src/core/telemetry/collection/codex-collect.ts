@@ -33,13 +33,15 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { basename, dirname, join } from "node:path";
 import { writeFileAtomic } from "../../../config/atomic.js";
 import { readConfig } from "../../../config/file.js";
+import { tx } from "../../db.js";
+import { Hub } from "../../hub.js";
 import { openSqlite } from "../../sqlite.js";
 import { codexBindingFor, codexHome, expandHomePath } from "../bindings.js";
 import { isKnownBinding } from "../config.js";
 import { ingestBudget, type AttemptLinker } from "../ingest.js";
-import { scanCodexRollout, type RolloutState } from "../sources/codex-rollout.js";
+import { createCodexRolloutCache, scanCodexRollout, type RolloutState } from "../sources/codex-rollout.js";
 import { recordUsageRequests } from "../usage-ledger.js";
-import { fileCursor, fileKey, jsonlFiles, resumeOffset, type FileCursor } from "./file-cursor.js";
+import { HEAD_BYTES, fileCursor, fileKey, jsonlFiles, resumeOffset, type FileCursor } from "./file-cursor.js";
 
 export const DEFAULT_MAX_FILES = 100;
 export const LOG_MAX_BYTES = 256 * 1024;
@@ -302,26 +304,70 @@ function collectLocked(home: string, options: CollectOptions, now: () => string,
     for (const key of Object.keys(nextFiles)) if (!seen.has(key)) delete nextFiles[key];
     changed = candidates.length;
     candidates.sort((a, b) => b.entry.mtimeMs - a.entry.mtimeMs || a.path.localeCompare(b.path));
-    for (const { path, key, entry } of candidates.slice(0, maxFiles)) {
-      let mode: "full" | "tail" = "full";
+    const batch = candidates.slice(0, maxFiles);
+    const rolloutCache = createCodexRolloutCache();
+    let sharedHub: Hub | undefined;
+    if (batch.length > 0) {
       try {
-        const previous = cursor.files[key];
-        const offset = previous?.leadingRunEnded && previous.accountRef === entry.accountRef ? resumeOffset(path, previous, entry.size) : null;
-        const from = offset !== null && previous?.state ? { offset, state: previous.state } : null;
-        mode = from ? "tail" : "full";
-        const scan = scanCodexRollout(path, { from });
-        const result = entry.accountRef ? ingestBudget(
-          { source: "codex-rollout", file: path, rolloutScan: scan },
-          { home, now, attemptLinker: options.attemptLinker },
-        ) : null;
-        if (!recordUsageRequests(home, scan.requests, scan.replaceSession, codexBindingFor(telemetry, path))) throw new Error("Usage store unavailable");
-        nextFiles[key] = { ...fileCursor(path, entry, scan.completeBytes), accountRef: entry.accountRef,
-          state: scan.state, leadingRunEnded: scan.leadingRunEnded };
-        files.push({ file: path, accountRef: result?.accountRef ?? null, storedCount: result?.storedCount ?? 0,
-          skipped: result?.skipped ?? {}, error: null, mode });
+        sharedHub = Hub.openAt(home);
       } catch {
-        files.push({ file: key, accountRef: null, storedCount: 0, skipped: {}, error: "Could not collect rollout", mode });
+        // Leave sharedHub undefined so per-file paths record the same error cleanly.
+        sharedHub = undefined;
       }
+    }
+    const processBatch = (): void => {
+      for (const { path, key, entry } of batch) {
+        let mode: "full" | "tail" = "full";
+        let fd: number | undefined;
+        try {
+          fd = openSync(path, "r");
+          const previous = cursor.files[key];
+          const offset = previous?.leadingRunEnded && previous.accountRef === entry.accountRef
+            ? resumeOffset(path, previous, entry.size, fd)
+            : null;
+          const from = offset !== null && previous?.state ? { offset, state: previous.state } : null;
+          mode = from ? "tail" : "full";
+          const scan = scanCodexRollout(path, { from, cache: rolloutCache, fd, size: entry.size });
+          const persistFile = () => {
+            const result = entry.accountRef ? ingestBudget(
+              { source: "codex-rollout", file: path, rolloutScan: scan },
+              { home, now, attemptLinker: options.attemptLinker, hub: sharedHub, telemetry },
+            ) : null;
+            if (!recordUsageRequests(home, scan.requests, scan.replaceSession, codexBindingFor(telemetry, path), { hub: sharedHub, budgetCapture: telemetry.budgetCapture })) {
+              throw new Error("Usage store unavailable");
+            }
+            return result;
+          };
+          const result = sharedHub ? tx(sharedHub.db, persistFile) : persistFile();
+          const knownHead = from !== null && previous?.head !== undefined && previous.headLength === HEAD_BYTES
+            ? { hash: previous.head, length: previous.headLength }
+            : undefined;
+          nextFiles[key] = {
+            ...fileCursor(path, entry, scan.completeBytes, { fd, knownHead }),
+            accountRef: entry.accountRef,
+            state: scan.state,
+            leadingRunEnded: scan.leadingRunEnded,
+          };
+          files.push({
+            file: path,
+            accountRef: result?.accountRef ?? null,
+            storedCount: result?.storedCount ?? 0,
+            skipped: result?.skipped ?? {},
+            error: null,
+            mode,
+          });
+        } catch {
+          files.push({ file: key, accountRef: null, storedCount: 0, skipped: {}, error: "Could not collect rollout", mode });
+        } finally {
+          if (fd !== undefined) closeSync(fd);
+        }
+      }
+    };
+    try {
+      if (sharedHub) tx(sharedHub.db, processBatch);
+      else processBatch();
+    } finally {
+      sharedHub?.close();
     }
   }
 

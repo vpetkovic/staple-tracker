@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { readConfig } from "../../config/file.js";
-import { tx } from "../db.js";
+import { stmt, tx } from "../db.js";
 import { Hub } from "../hub.js";
 import { openSqlite } from "../sqlite.js";
 import { attributeRequest, usageBindings, type UsageAttribution } from "./usage-attribution.js";
@@ -60,10 +60,20 @@ export function tokenCount(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
+export interface UsageWriteOptions {
+  readonly hub?: Hub;
+  readonly budgetCapture?: boolean;
+}
+
 // A failed write leaves a collector's cursor untouched. Hooks and ACP may safely ignore it.
-function write(home: string, apply: (db: DatabaseSync) => void): boolean {
+function write(home: string, apply: (db: DatabaseSync) => void, options?: UsageWriteOptions): boolean {
   try {
-    if (!readConfig(home).config.telemetry.budgetCapture) return false;
+    const enabled = options?.budgetCapture ?? readConfig(home).config.telemetry.budgetCapture;
+    if (!enabled) return false;
+    if (options?.hub) {
+      tx(options.hub.db, () => apply(options.hub!.db));
+      return true;
+    }
     const hub = Hub.openAt(home);
     try {
       tx(hub.db, () => apply(hub.db));
@@ -142,21 +152,27 @@ function assertIdentity(row: Observation) {
   if (!HARNESS_PATTERN.test(row.harness) || !/^[a-f0-9]{16}$/.test(row.sessionRef)) throw new Error("Invalid usage identity");
 }
 
-export function recordUsageRequests(home: string, rows: readonly UsageRequest[], replaceCodexSession?: string, directory?: KnownBinding | null): boolean {
+export function recordUsageRequests(
+  home: string,
+  rows: readonly UsageRequest[],
+  replaceCodexSession?: string,
+  directory?: KnownBinding | null,
+  options?: UsageWriteOptions,
+): boolean {
   if (!rows.length) return true;
   return write(home, db => {
     // Rebuild a rewritten rollout atomically, preserving any authoritative host corrections.
     const prior = new Map<string, UsageAttribution>();
     if (replaceCodexSession) {
-      const removed = db.prepare(`DELETE FROM usage_requests WHERE session_ref=? AND source='codex_rollout'
+      const removed = stmt(db, `DELETE FROM usage_requests WHERE session_ref=? AND source='codex_rollout'
         RETURNING request_key AS requestKey, provider_id AS providerId, account_id AS accountId, workspace_slug AS workspaceSlug`);
       for (const old of removed.all(replaceCodexSession) as unknown as (UsageAttribution & { requestKey: string })[]) {
         prior.set(old.requestKey, old);
       }
     }
     const bindings = usageBindings(db, [...new Set(rows.map(r => r.sessionRef))]);
-    const get = db.prepare(`SELECT ${requestColumns} FROM usage_requests WHERE request_key = ?`);
-    const put = db.prepare(`INSERT OR REPLACE INTO usage_requests
+    const get = stmt(db, `SELECT ${requestColumns} FROM usage_requests WHERE request_key = ?`);
+    const put = stmt(db, `INSERT OR REPLACE INTO usage_requests
       (request_key, harness, session_ref, observed_at, model, input_tokens, cache_read_tokens, cache_write_tokens,
        output_tokens, reasoning_tokens, total_tokens, source, token_source, cost_amount, cost_currency, cost_provenance,
        provider_id, account_id, workspace_slug)
@@ -178,7 +194,7 @@ export function recordUsageRequests(home: string, rows: readonly UsageRequest[],
         hasTokens(r) && r.tokenSource !== r.source ? r.tokenSource ?? null : null, r.costAmount ?? null,
         r.costCurrency ?? null, r.costProvenance ?? null, r.providerId ?? null, r.accountId ?? null, r.workspaceSlug ?? null);
     }
-  });
+  }, options);
 }
 
 export function recordUsageSessionCosts(home: string, rows: readonly SessionCostUpdate[]): boolean {

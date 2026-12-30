@@ -16,6 +16,7 @@ import { Hub } from "../src/core/hub.js";
 import { BudgetStore, type BudgetSample, type SampleOutcome } from "../src/core/telemetry/budget-store.js";
 import { bindBudgetSource, setBudgetCapture } from "../src/core/telemetry/budget-config.js";
 import { ingestBudget, type IngestRequest, type IngestResult } from "../src/core/telemetry/ingest.js";
+import { createCodexRolloutCache, scanCodexRollout } from "../src/core/telemetry/sources/codex-rollout.js";
 import { StapleError } from "../src/core/types.js";
 import { REPO_ROOT, removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { readCode, sourceFiles } from "./fixtures/source-scan.js";
@@ -810,5 +811,84 @@ describe("provider account reports", () => {
       expect(refusal(() => ingest({ ...report, ...change }, T0)).code).toBe("validation");
     }
     expect(samples()).toEqual([]);
+  });
+});
+
+describe("Codex rollout pre-filter and per-run ancestor cache", () => {
+  const GRAND = "01a05d56-0000-7000-8000-000000000003";
+  const PARENT = "01a05d7c-0000-7000-8000-000000000004";
+  const CHILD_A = "01a0216c-0000-7e20-8e9f-000000000002";
+  const CHILD_B = "11111111-0000-7000-8000-000000000001";
+  const CHILD_C = "11111111-0000-7000-8000-000000000002";
+  const RESET = epoch("2026-09-04T03:29:47Z");
+  const five = (used: number) => ({ used_percent: used, window_minutes: 300, resets_at: RESET });
+
+  it("matches uncached output across all inspected record shapes, damaged lines, and shared ancestors", () => {
+    const grandStart = "2026-09-03T22:40:00.000Z";
+    const parentFork = "2026-09-03T23:00:00.000Z";
+    const childFork = "2026-09-03T23:15:00.000Z";
+
+    writeRollout(codexDir, GRAND, grandStart, [
+      sessionMetaLine({ id: GRAND, timestamp: grandStart, cliVersion: "0.156.1" }),
+      responseItemLine(after(grandStart, 1000), 'noise mentioning "token_count" in prompt text'),
+      tokenCountLine({ timestamp: "2026-09-03T22:50:00.000Z", primary: five(10), secondary: null }),
+    ]);
+    writeRollout(codexDir, PARENT, parentFork, [
+      sessionMetaLine({ id: PARENT, timestamp: parentFork, forkedFromId: GRAND, cliVersion: "0.156.1" }),
+      responseItemLine(after(parentFork, 500), "ignored tool call output"),
+      tokenCountLine({ timestamp: "2026-09-03T23:05:00.000Z", primary: five(20), secondary: null }),
+    ]);
+
+    const children = [CHILD_A, CHILD_B, CHILD_C].map((id, idx) =>
+      writeRollout(codexDir, id, after(childFork, idx * 60_000), [
+        sessionMetaLine({ id, timestamp: after(childFork, idx * 60_000), forkedFromId: PARENT, cliVersion: "0.156.1" }),
+        JSON.stringify({ timestamp: after(childFork, idx * 60_000 + 500), type: "turn_context", payload: { model: "gpt-5.4" } }),
+        responseItemLine(after(childFork, idx * 60_000 + 1000), "large ignored payload"),
+        // Pre-fork copies from grandparent and parent
+        tokenCountLine({ timestamp: after(childFork, idx * 60_000 + 8_000), primary: five(10), secondary: null }),
+        tokenCountLine({ timestamp: after(childFork, idx * 60_000 + 12_000), primary: five(20), secondary: null }),
+        // Fork's own readings, damaged token_count line, and all three token_usage_record shapes
+        tokenCountLine({ timestamp: after(childFork, idx * 60_000 + 25_000), primary: five(30 + idx), secondary: null }),
+        '{"type":"event_msg","payload":{"type":"token_count", broken json',
+        JSON.stringify({
+          timestamp: after(childFork, idx * 60_000 + 30_000),
+          type: "token_usage_record",
+          payload: { response_id: `resp_top_${idx}`, usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 } },
+        }),
+        JSON.stringify({
+          timestamp: after(childFork, idx * 60_000 + 35_000),
+          type: "event_msg",
+          payload: {
+            type: "other",
+            token_usage_record: { response_id: `resp_nested_${idx}`, model: "gpt-5-mini", usage: { input_tokens: 50, output_tokens: 10, total_tokens: 60 } },
+          },
+        }),
+        JSON.stringify({
+          timestamp: after(childFork, idx * 60_000 + 40_000),
+          type: "event_msg",
+          payload: {
+            type: "other",
+            info: { token_usage_record: { response_id: `resp_info_${idx}`, usage: { input_tokens: 40, output_tokens: 5, total_tokens: 45 } } },
+          },
+        }),
+      ]),
+    );
+
+    const cache = createCodexRolloutCache();
+    for (const child of children) {
+      const cached = scanCodexRollout(child, { cache });
+      const uncached = scanCodexRollout(child);
+      expect(cached).toEqual(uncached);
+      expect(cached.state.model).toBe("gpt-5.4");
+      expect(cached.items.filter((item) => item.kind === "skip" && item.reason === "parse_error")).toHaveLength(1);
+      expect(cached.items.filter((item) => item.kind === "skip" && item.reason === "fork_copied")).toHaveLength(2);
+      expect(cached.requests.map((r) => r.totalTokens)).toEqual([120, 60, 45]);
+      expect(cached.requests[0]!.model).toBe("gpt-5.4");
+      expect(cached.requests[1]!.model).toBe("gpt-5-mini");
+    }
+
+    // One directory index for the Codex home, and each ancestor + child parsed once.
+    expect(cache.rolloutIndices.size).toBe(1);
+    expect(cache.parsedRollouts.size).toBe(5);
   });
 });
