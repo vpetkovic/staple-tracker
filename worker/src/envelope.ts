@@ -40,6 +40,7 @@ const VERBS = new Set(["create", "update", "delete", "replace", "renumber"]);
  */
 const REPLACEABLE = new Set(["queue", "milestone"]);
 const RENUMBERABLE = new Set(["issue"]);
+const encoder = new TextEncoder();
 
 export interface Envelope {
   opId: string;
@@ -51,6 +52,8 @@ export interface Envelope {
   verb: string;
   baseVersion: number | null;
   payload: unknown;
+  /** Serialized JSON of `payload`, computed once during validation to avoid re-stringifying on push. */
+  payloadJson?: string;
   deviceId: string;
   actor: string;
   clientSeq: number;
@@ -279,7 +282,8 @@ export function validateEnvelope(
   // Per-operation cap, measured on the serialized payload. The whole-body cap already
   // ran on Content-Length; this one is what makes "one enormous operation inside a
   // legal-sized batch" a stable `payload_too_large` rather than a stored 2 MB row.
-  const payloadBytes = new TextEncoder().encode(JSON.stringify(op.payload)).length;
+  const payloadJson = JSON.stringify(op.payload);
+  const payloadBytes = encoder.encode(payloadJson).length;
   if (payloadBytes > MAX_OP_BYTES) {
     throw new SyncError("payload_too_large", `${at}.payload exceeds the documented cap`, {
       index,
@@ -298,6 +302,7 @@ export function validateEnvelope(
     verb,
     baseVersion,
     payload: op.payload,
+    payloadJson,
     deviceId,
     actor: str(op.actor, `${at}.actor`, index),
     clientSeq: int(op.clientSeq, `${at}.clientSeq`, index),

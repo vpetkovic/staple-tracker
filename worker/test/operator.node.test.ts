@@ -410,7 +410,7 @@ it("upgrades an older backup in staging even if the live database has been damag
   // Reproduce the schema immediately before fleet reporting.
   manifest.migrations = manifest.migrations.slice(0, manifest.migrations.indexOf("0011_fleet.sql"));
   const older = new NodeSqlite(join(out, "sync.db"));
-  older.raw.exec("DROP TABLE device_runtime; DROP TABLE fleet_policy; DELETE FROM d1_migrations WHERE id >= 11");
+  older.raw.exec("DROP TABLE device_runtime; DROP TABLE fleet_policy; DROP INDEX IF EXISTS fold_versions_attachment; DROP INDEX IF EXISTS ops_attachment_create; DROP INDEX IF EXISTS ops_epoch_seq; DROP INDEX IF EXISTS join_requests_expires; DROP TABLE fold_current; DROP TABLE fold_current_head; DELETE FROM d1_migrations WHERE id >= 11");
   older.close();
   writeFileSync(join(out, "backup.json"), JSON.stringify(manifest));
   const original = readFileSync(join(out, "sync.db"));
@@ -562,7 +562,7 @@ it("never upgrades a running older server from a live command", () => {
   command([...create, "workspace"]);
   const db = new NodeSqlite(join(data, "sync.db"));
   try {
-    db.raw.exec("DROP TABLE device_runtime; DROP TABLE fleet_policy; DELETE FROM d1_migrations WHERE id >= 11");
+    db.raw.exec("DROP TABLE device_runtime; DROP TABLE fleet_policy; DROP INDEX IF EXISTS fold_versions_attachment; DROP INDEX IF EXISTS ops_attachment_create; DROP INDEX IF EXISTS ops_epoch_seq; DROP INDEX IF EXISTS join_requests_expires; DROP TABLE fold_current; DROP TABLE fold_current_head; DELETE FROM d1_migrations WHERE id >= 11");
     const release = acquireLock(data);
     try {
       for (const args of [["repo", "ls"], ["backup", join(dir, "out")], rotate,
