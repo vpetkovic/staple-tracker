@@ -102,6 +102,7 @@ export function QueueRowMenu({
   disabled,
   disabledReason,
   queueWorkspace,
+  loadQueue,
   onOpen,
   onQueueNext,
   onQueueLast,
@@ -141,6 +142,7 @@ export function QueueRowMenu({
    * which queue.
    */
   queueWorkspace?: string;
+  loadQueue?: (workspace: string) => void;
   onOpen: () => void;
   onQueueNext: () => void;
   onQueueLast: () => void;
@@ -193,6 +195,9 @@ export function QueueRowMenu({
     if (open === undefined) setOwnOpen(next);
     onOpenChange?.(next);
   };
+  useEffect(() => {
+    if (isOpen && queueWorkspace) loadQueue?.(queueWorkspace);
+  }, [isOpen, queueWorkspace, loadQueue]);
   useBackToClose(isOpen, () => setOpen(false));
   return (
     <DropdownMenu open={isOpen} onOpenChange={setOpen}>

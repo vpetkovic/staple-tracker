@@ -7,7 +7,7 @@
  * refusal, which it shows at the row.
  */
 import { Check } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -39,7 +39,7 @@ export function StatusChoiceItems({
   if (choices.length === 0) {
     return (
       <DropdownMenuItem disabled data-status-failed="">
-        Couldn't load this workspace's statuses. Open the task to change it.
+        Couldn't load this workspace's statuses. Reopen the menu to retry.
       </DropdownMenuItem>
     );
   }
@@ -65,6 +65,8 @@ export function StatusChoiceItems({
 export function RowStatusMenu({
   trigger,
   identifier,
+  workspace,
+  loadVocabulary,
   choices,
   disabled = false,
   open,
@@ -73,12 +75,18 @@ export function RowStatusMenu({
 }: {
   trigger: ReactNode;
   identifier: string;
+  workspace: string;
+  loadVocabulary: (workspace: string) => void;
   choices: readonly RowStatusChoice[] | null;
   disabled?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onPick: (status: string, label: string) => void;
 }) {
+  // The deferred trigger and S both mount the menu already open.
+  useEffect(() => {
+    if (open) loadVocabulary(workspace);
+  }, [open, workspace, loadVocabulary]);
   useBackToClose(open, () => onOpenChange(false));
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>

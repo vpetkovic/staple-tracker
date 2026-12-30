@@ -249,10 +249,9 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
         choices={choicesFor(row)}
         disabled={statusBusy}
         open={control.open}
-        onOpenChange={(open) => {
-          if (open) loadVocabulary(row.workspace);
-          control.onOpenChange(open);
-        }}
+        workspace={row.workspace}
+        loadVocabulary={loadVocabulary}
+        onOpenChange={control.onOpenChange}
         onPick={(status, label) => void changeStatus(row, status, label)}
       />
     ),
@@ -401,10 +400,8 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
           <QueueRowMenu
             trigger={trigger}
             open={control?.open}
-            onOpenChange={(open) => {
-              if (open) loadRowQueue(ws);
-              control?.onOpenChange(open);
-            }}
+            onOpenChange={control?.onOpenChange}
+            loadQueue={loadRowQueue}
             identifier={ref}
             queueWorkspace={ws}
             state={queueRowMenuState(row, menu.planIds)}
