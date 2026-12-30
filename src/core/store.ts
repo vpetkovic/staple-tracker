@@ -4,7 +4,7 @@ import { activeDeferralFor, detectObservedOverlaps, overlapFeedback, predictOver
 import { startGateSql } from "./coordination/gates.js";
 import { agentCoordination, crossBlockerSummary, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import { assertReviewAnswered, reviewBrief, SOURCE_REVIEW_ORIGIN_KIND } from "./coordination/review-tasks.js";
-import { localCloseDecision } from "./coordination/verify.js";
+import { localCloseDecision } from "./coordination/close-decision.js";
 import { pinAtCheckout } from "./source-verdicts.js";
 import { pathsOverlap } from "./coordination/overlap-paths.js";
 import { producerFact } from "./sources.js";

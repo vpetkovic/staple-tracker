@@ -5,12 +5,12 @@
  * and `get_attempt` call too, so `--json` and the tools answer one shape.
  */
 import { parseArgs } from "node:util";
-import { usageLine } from "./acp.js";
+import { usageLine } from "./acp-format.js";
 import type { AttemptView } from "../core/telemetry/attempt-derive.js";
 import type { AttemptDetail } from "../core/telemetry/read-attempts.js";
 import type { TelemetryPage } from "../core/telemetry/read-page.js";
 import { StapleError } from "../core/types.js";
-import { resolveWorkspace } from "../core/workspace.js";
+import { resolveWorkspace } from "../core/workspace-resolve.js";
 
 const HELP = `staple attempts — the execution attempts on one issue, oldest first
 

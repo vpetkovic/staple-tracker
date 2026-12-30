@@ -15,7 +15,9 @@
  * not parse anything else: every other flag belongs to the surface it is dispatched to.
  */
 
-// First, so node:sqlite's ExperimentalWarning never reaches stderr (see the module).
+// Opt into Node's V8 compile cache before loading any surface chunks.
+import "./compile-cache.js";
+// First after compile cache, so node:sqlite's ExperimentalWarning never reaches stderr.
 import "../quiet-sqlite-warning.js";
 import "../require-node.js";
 
@@ -26,12 +28,17 @@ const command = argv[0];
 
 if (isVersionRequest(argv)) {
   await printVersion(argv);
-} else if (command === "--help" || command === "-h") {
-  // The plan's tarball acceptance runs `npx -y staple-cli --help`. The CLI itself
-  // spells this as the `help` command; the flag spelling is an entrypoint concern.
-  // Rewritten in place so argv[0] and argv[1] keep whatever Node put there.
-  process.argv[2] = "help";
-  await import("../cli.js");
+} else if (command === "help" || command === "--help" || command === "-h") {
+  // Handle top-level help directly without evaluating the full CLI chunk graph.
+  process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EPIPE" && error.code !== "ERR_STREAM_DESTROYED") throw error;
+  });
+  const { HELP } = await import("../cli-help.js");
+  console.log(HELP);
+} else if (command === "__auto-sync") {
+  // Detached background cloud auto-sync worker spawned by `spawnCommandTrigger`.
+  const { runAutoSyncWorker } = await import("../core/cloud/auto-trigger-worker.js");
+  await runAutoSyncWorker(argv.slice(1));
 } else if (command === "mcp") {
   // argv is passed through untouched: the MCP server reads its configuration from the
   // environment (STAPLE_DB, STAPLE_WS, STAPLE_AGENT), never from positional arguments.

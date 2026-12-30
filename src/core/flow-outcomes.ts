@@ -21,7 +21,6 @@
  * refusal of the same actor again, with nothing changed since, is not a second one.
  */
 import { primeReviewContext } from "./coordination/review-tasks.js";
-import { checkCompletion } from "./coordination/verify.js";
 import { insertEvent } from "./event-log.js";
 import type { FlowActor } from "./flow-actions.js";
 import { stageHistory, ticketFlowState } from "./flow-records.js";
@@ -369,7 +368,9 @@ export async function settleOutcome<T>(store: WorkspaceStore, issueId: string, i
   // Only for an outcome that will land: its sources are read, and a refusal has no use for them.
   const closes = planned.refused === null && planned.target && categoryAt(planned.target) === "done" && failing(planned, first).length === 0;
   if (closes) await primeReviewContext(store, issueId);
-  const completion = closes ? await checkCompletion(store, issueId, store.primaryStatusFor("done"), input.behindReason ?? note ?? undefined) : {};
+  const completion = closes
+    ? await (await import("./coordination/verify.js")).checkCompletion(store, issueId, store.primaryStatusFor("done"), input.behindReason ?? note ?? undefined)
+    : {};
   const stamp = by.stamp?.();
 
   const settled = store.journaled(() => {
