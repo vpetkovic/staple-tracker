@@ -1,5 +1,5 @@
 import { CLIENT_PROTOCOL, WORKER_FOLD_VERSION } from "../../src/core/cloud/protocol.js";
-import { env } from "cloudflare:test";
+import { coreEnv as env } from "./helpers.js";
 import { expect, it } from "vitest";
 import { capabilities, PROTOCOL_MAX, PROTOCOL_MIN } from "../src/limits.js";
 import { REPO, call, envelope, expectError, jsonOf, seedRepo } from "./helpers.js";

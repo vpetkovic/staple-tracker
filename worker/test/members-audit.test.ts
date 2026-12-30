@@ -1,14 +1,14 @@
 /**
  * The five findings of the cross-vendor audit of the members code, each reproduced first.
  *
- * Two of them are races between requests, which `SELF.fetch` cannot interleave on its own.
+ * Two of them are races between requests, which `fetchService` cannot interleave on its own.
  * Those are driven through the Worker's own `fetch` with its D1 binding wrapped so that one
  * statement's read stalls while another complete request runs, which is exactly the
  * interleaving the audit describes. Nothing else about the request is faked.
  */
-import { SELF, env } from "cloudflare:test";
+import { env as bindings, fetchService, worker } from "./harness.js";
+import { coreEnv as env } from "./helpers.js";
 import { beforeEach, describe, expect, it } from "vitest";
-import worker from "../src/index.js";
 import { sha256, type Session } from "../src/auth.js";
 import { assertOwnerForRecovery } from "../src/members.js";
 
@@ -47,7 +47,7 @@ function connectRequest(deviceId: string, token = `enroll_${REPO}`): Request {
 }
 
 async function connect(deviceId: string): Promise<string> {
-  const response = await SELF.fetch(connectRequest(deviceId));
+  const response = await fetchService(connectRequest(deviceId));
   expect(response.status).toBe(200);
   return (await jsonOf(response)).token as string;
 }
@@ -176,7 +176,7 @@ describe("finding 2: a delayed legacy connect cannot overwrite the owner's token
     const db = stallingDb(env.DB, repoRead, async () => {
       ownerToken = await connect("dev-a");
     });
-    const stalled = await worker.fetch(connectRequest("dev-a"), { ...env, DB: db } as never);
+    const stalled = await worker.fetch(connectRequest("dev-a"), { ...bindings, DB: db } as never);
     await expectError(stalled, "forbidden", 403);
 
     expect((await call(`/v1/repos/${REPO}/ops`, { token: ownerToken, device: null })).status).toBe(200);
@@ -189,7 +189,7 @@ describe("finding 2: a delayed legacy connect cannot overwrite the owner's token
     const db = stallingDb(env.DB, repoRead, async () => {
       await connect("dev-a");
     });
-    const stalled = await worker.fetch(connectRequest("dev-b"), { ...env, DB: db } as never);
+    const stalled = await worker.fetch(connectRequest("dev-b"), { ...bindings, DB: db } as never);
     await expectError(stalled, "forbidden", 403);
     const devices = await env.DB.prepare(`SELECT device_id FROM devices WHERE repo_id = ?1`).bind(REPO).all<{ device_id: string }>();
     expect(devices.results.map((d) => d.device_id)).toEqual(["dev-a"]);
@@ -306,7 +306,7 @@ describe("finding 5: names are unique under a Unicode-aware fold, in the databas
         },
         body,
       }),
-      { ...env, DB: db } as never,
+      { ...bindings, DB: db } as never,
     );
     await expectError(response, "conflict", 409);
     const named = await env.DB.prepare(`SELECT name FROM members WHERE repo_id = ?1 AND name_key = ?2`).bind(REPO, nameKey("Ćiro")).all();

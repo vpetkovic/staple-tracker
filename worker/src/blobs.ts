@@ -1,5 +1,5 @@
 /**
- * Attachment bytes, kept in R2 so the D1 database holds an attachment's metadata only.
+ * Attachment bytes, kept in a blob store so the database holds an attachment's metadata only.
  *
  * Why: an attachment create used to carry its file, base64, inside the operation. The log
  * (`ops`) keeps every operation for ever and the fold checkpoint (`fold_versions`) keeps a full
@@ -7,7 +7,7 @@
  * at 500 MB, and the database filled. A file is immutable and named by its SHA-256, which is
  * exactly an object store's shape.
  *
- *   PUT /v1/repos/{repoId}/blobs/{sha256}   raw bytes; R2 checks them against the hash
+ *   PUT /v1/repos/{repoId}/blobs/{sha256}   raw bytes; the store checks them against the hash
  *   GET /v1/repos/{repoId}/blobs/{sha256}   the bytes, or `not_found`
  *
  * One object per file per repository, at `repos/<repoId>/blobs/<sha256>`. Never shared across
@@ -24,6 +24,7 @@ import { blobKey, blobPrefix } from "./blob-key.js";
 import type { Env } from "./env.js";
 import { SECURITY_HEADERS, SyncError, json } from "./errors.js";
 import type { Envelope } from "./envelope.js";
+import { BlobHashMismatchError, type BlobStore } from "./ports.js";
 import { log } from "./log.js";
 
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -37,30 +38,27 @@ export function assertSha256(value: string): string {
 
 /**
  * `unavailable`, not `not_found`, when the binding is missing: a Worker redeployed without its
- * bucket has lost nothing, and a client told `not_found` would take the file for gone.
+ * store has lost nothing, and a client told `not_found` would take the file for gone.
  */
-function bucketOf(env: Env): R2Bucket {
+function storeOf(env: Env): BlobStore {
   if (!env.BLOBS) throw new SyncError("unavailable", "this service has no blob store configured");
   return env.BLOBS;
 }
 
-/**
- * Store bytes under their hash. The body is streamed to R2 with the hash as R2's own integrity
- * check, so the Worker never hashes 32 MiB inside a 10 ms CPU budget, and bytes that are not
- * what the name says are refused by R2 and stored nowhere. The same bytes again overwrite an
- * identical object, so a retried upload is harmless.
- */
 export async function putBlob(request: Request, env: Env, session: Session, sha256: string): Promise<Response> {
-  const bucket = bucketOf(env);
+  const store = storeOf(env);
   const size = Number(request.headers.get("Content-Length"));
-  await putChecked(bucket, blobKey(session.repoId, sha256), request.body ?? new Uint8Array(0), sha256, () =>
-    new SyncError("validation", "the bytes do not match the SHA-256 they were named by; nothing was stored"),
-  );
+  try {
+    await store.put(blobKey(session.repoId, sha256), request.body ?? new Uint8Array(0), { sha256, size });
+  } catch (err) {
+    if (!(err instanceof BlobHashMismatchError)) throw err;
+    throw new SyncError("validation", "the bytes do not match the SHA-256 they were named by; nothing was stored");
+  }
   return json({ sha256, size });
 }
 
 export async function getBlob(env: Env, session: Session, sha256: string): Promise<Response> {
-  const object = await bucketOf(env).get(blobKey(session.repoId, sha256));
+  const object = await storeOf(env).get(blobKey(session.repoId, sha256));
   if (object === null) throw new SyncError("not_found", "this repository holds no file with that SHA-256");
   return new Response(object.body, {
     headers: {
@@ -72,38 +70,18 @@ export async function getBlob(env: Env, session: Session, sha256: string): Promi
 }
 
 /**
- * A put whose bytes R2 checks against the hash. R2 refuses a mismatch with an error that says
- * so; that, and only that, is the caller's fault. Anything else is the store's and stays an
- * unexpected throw for the router to answer as `unavailable`.
- */
-async function putChecked(
-  bucket: R2Bucket,
-  key: string,
-  body: ReadableStream | Uint8Array,
-  sha256: string,
-  refusal: () => SyncError,
-): Promise<void> {
-  try {
-    await bucket.put(key, body, { sha256, httpMetadata: { contentType: "application/octet-stream" } });
-  } catch (err) {
-    if (err instanceof Error && /sha-?256|checksum|digest/i.test(err.message)) throw refusal();
-    throw err;
-  }
-}
-
-/**
  * An older client's attachment create still carries its file as `payload.bytes`. Before the
- * batch is stored, each such file is written to R2 and the create is kept without it, so the
+ * batch is stored, each such file is written to the store and the create is kept without it, so the
  * log, and the fold that is built from the log, never hold attachment bytes again.
  *
  * Bytes that do not match the size or hash the create claims are dropped and the create is stored
  * as `local`, its metadata intact: refusing the batch would refuse the same batch on every retry
  * and wedge that device's outbox for good, while the bytes could never have been served anyway.
- * Without a bucket the batch is stored as it came, which is what every Worker before this one did.
+ * Without a store the batch is stored as it came, which is what every Worker before this one did.
  */
 export async function offloadAttachmentBytes(env: Env, repoId: string, ops: Envelope[]): Promise<Envelope[]> {
-  const bucket = env.BLOBS;
-  if (!bucket) return ops;
+  const store = env.BLOBS;
+  if (!store) return ops;
   // Independent keys, so concurrently: a batch holds at most 25 operations.
   return Promise.all(
     ops.map(async (op) => {
@@ -112,13 +90,12 @@ export async function offloadAttachmentBytes(env: Env, repoId: string, ops: Enve
       const { bytes: encoded, ...metadata } = payload;
       const sha256 = typeof metadata.sha256 === "string" ? metadata.sha256 : "";
       const bytes = Buffer.from(encoded as string, "base64");
-      const mismatch = new SyncError("validation", "bytes do not match");
       try {
-        if (!SHA256.test(sha256) || bytes.byteLength !== metadata.size) throw mismatch;
-        await putChecked(bucket, blobKey(repoId, sha256), bytes, sha256, () => mismatch);
+        if (!SHA256.test(sha256) || bytes.byteLength !== metadata.size) throw new BlobHashMismatchError();
+        await store.put(blobKey(repoId, sha256), bytes, { sha256, size: bytes.byteLength });
         return { ...op, payload: metadata };
       } catch (err) {
-        if (err !== mismatch) throw err;
+        if (!(err instanceof BlobHashMismatchError)) throw err;
         log({ event: "blob.mismatch", status: 200, repo_id: repoId, code: "bytes_dropped" });
         return { ...op, payload: { ...metadata, byteSync: "local" } };
       }
@@ -126,8 +103,6 @@ export async function offloadAttachmentBytes(env: Env, repoId: string, ops: Enve
   );
 }
 
-/** Objects listed and deleted per round; R2 lists at most 1,000 keys and deletes as many. */
-const PURGE_BATCH = 1000;
 /** Rounds one purge request takes: two subrequests each, well inside the free plan's fifty. */
 const PURGE_ROUNDS = 5;
 
@@ -137,12 +112,7 @@ const PURGE_ROUNDS = 5;
  * delete stays reachable and the same purge, run again, carries on.
  */
 export async function deleteRepositoryBlobs(env: Env, repoId: string): Promise<boolean> {
-  const bucket = env.BLOBS;
-  if (!bucket) return true;
-  for (let round = 0; round < PURGE_ROUNDS; round += 1) {
-    const listed = await bucket.list({ prefix: blobPrefix(repoId), limit: PURGE_BATCH });
-    if (listed.objects.length > 0) await bucket.delete(listed.objects.map((o) => o.key));
-    if (!listed.truncated) return true;
-  }
-  return false;
+  const store = env.BLOBS;
+  if (!store) return true;
+  return store.deletePrefix(blobPrefix(repoId), { maxRounds: PURGE_ROUNDS });
 }

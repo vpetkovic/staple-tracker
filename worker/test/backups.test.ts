@@ -12,7 +12,7 @@
  * CURRENT epoch and a freshly bumped epoch is empty. That is why the assertion is
  * written against the snapshot route rather than against the `ops` table.
  */
-import { SELF, env } from "cloudflare:test";
+import { env, fetchService } from "./harness.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   DEVICE,
@@ -1172,7 +1172,7 @@ describe("purge", () => {
     await exactly(await purge(token, [REPO]), PURGE_REFUSALS.notAnObject);
     await exactly(await purge(token, REPO), PURGE_REFUSALS.notAnObject);
     await exactly(await purge(token, 7), PURGE_REFUSALS.notAnObject);
-    const garbled = await SELF.fetch(`${ORIGIN}/v1/repos/${REPO}`, {
+    const garbled = await fetchService(`${ORIGIN}/v1/repos/${REPO}`, {
       method: "DELETE",
       headers: {
         Authorization: `Bearer ${token}`,

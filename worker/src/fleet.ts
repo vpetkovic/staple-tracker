@@ -19,6 +19,7 @@ import type { Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
 import { readJson } from "./http.js";
 import { log } from "./log.js";
+import type { SqlResult } from "./ports.js";
 import { vocabularyRefusal } from "./vocabulary.js";
 
 /** The largest body a fleet route takes, checked by the router before anything is read. */
@@ -258,7 +259,7 @@ export async function getFleet(env: Env, session: Session): Promise<Response> {
         WHERE d.repo_id = ?1 AND d.revoked_at IS NULL
         ORDER BY d.created_at, d.device_id`,
     ).bind(session.repoId),
-  ])) as [D1Result<PolicyRow>, D1Result<DeviceRow>];
+  ])) as [SqlResult<PolicyRow>, SqlResult<DeviceRow>];
 
   const policy = policies.results[0];
   return json({
@@ -339,7 +340,7 @@ export async function putFleetPolicy(
          LEFT JOIN fleet_policy p ON p.repo_id = d.repo_id
         WHERE d.repo_id = ?1 AND d.device_id = ?2 AND d.token_sha256 = ?3 AND d.revoked_at IS NULL`,
     ).bind(session.repoId, session.deviceId, bytes(session.digest)),
-  ])) as [D1Result, D1Result<PolicyRow | { revision: null }>];
+  ])) as [SqlResult, SqlResult<PolicyRow | { revision: null }>];
 
   const row = read.results[0];
   if (!row) throw revokedMeanwhile();

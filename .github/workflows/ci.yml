@@ -177,8 +177,15 @@ jobs:
       - name: Install Worker dependencies
         run: npm ci --prefix worker
 
-      - name: Worker tests
-        run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm run test:worker
+      - name: Check Worker logging
+        run: npm run lint:logs --prefix worker
+
+      - name: Test sync on workerd and Node
+        run: |
+          unset STAPLE_DB STAPLE_AGENT STAPLE_RUN STAPLE_RUN_TICKET
+          export HOME=$(mktemp -d)
+          time npm run test:workerd --prefix worker
+          time npm run test:node --prefix worker
 
   build:
     name: Build, typecheck, MCP smoke + npx drill

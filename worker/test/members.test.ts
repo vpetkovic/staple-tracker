@@ -1,12 +1,12 @@
 /**
- * Members and device-flow pairing, through the real router (`SELF.fetch`).
+ * Members and device-flow pairing, through the real router (`fetchService`).
  *
  * Covers the design's wire contract for join requests, approval, the member list,
  * rename and remove; the owner/member power table; the refusal of the legacy connect
  * paths once a workspace has members; a hub repository left exactly as it was; and the
  * 0008 backfill, run from the shipped migration file.
  */
-import { env } from "cloudflare:test";
+import { env } from "./harness.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { OTHER_REPO, REPO, call, envelope, expectError, jsonOf, sha256Hex } from "./helpers.js";
 

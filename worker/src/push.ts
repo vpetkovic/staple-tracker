@@ -30,6 +30,7 @@ import { serveWork } from "./fold-work.js";
 import { readJson } from "./http.js";
 import { maxBatchSize, planOf, remainingFoldBudget } from "./limits.js";
 import { errorKind, log, tokenFingerprint } from "./log.js";
+import type { SqlResult, SqlStatement } from "./ports.js";
 import {
   type Vocabulary,
   storedVocabulary,
@@ -251,7 +252,7 @@ async function applyBatch(
 ): Promise<{ priorHigh: number; epoch: number; applied: boolean[] }> {
   const n = ops.length;
 
-  const statements: D1PreparedStatement[] = [
+  const statements: SqlStatement[] = [
     // [0] The repository as it stood before this batch, read INSIDE the transaction. The
     //     values from authentication are not good enough: another push, a claim or a
     //     restore may have landed since.
@@ -351,7 +352,7 @@ async function applyBatch(
     );
   }
 
-  let batch: D1Result[];
+  let batch: SqlResult[];
   try {
     batch = await env.DB.batch(statements);
   } catch (err) {

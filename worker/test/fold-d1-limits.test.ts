@@ -9,7 +9,8 @@
  * log built to reach it: large states whose JSON text is mostly quotes, which a packed
  * statement escapes a second time, at twice their size.
  */
-import { env } from "cloudflare:test";
+import { env as bindings } from "cloudflare:test";
+import { coreEnv as env } from "./helpers.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index.js";
 import { entityKey } from "../src/cursor.js";
@@ -59,7 +60,7 @@ function deployedD1(db: D1Database, seen: { largest: number }): D1Database {
 
 let token: string;
 const seen = { largest: 0 };
-const deployed = () => ({ ...env, DB: deployedD1(env.DB, seen), SYNC_LIMITER: undefined });
+const deployed = () => ({ ...bindings, DB: deployedD1(env.DB, seen), SYNC_LIMITER: undefined });
 
 async function send(path: string, method = "GET", body?: unknown): Promise<{ status: number; json: any }> {
   const text = body === undefined ? undefined : JSON.stringify(body);
