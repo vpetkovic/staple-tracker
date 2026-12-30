@@ -157,6 +157,8 @@ it("links direct work even with no features and offers Finish milestone when mos
   const html = renderToStaticMarkup(<RoadmapBoard kit={kitOf(mixed)} />);
   expect(html).not.toContain('data-plan-milestone-work="ACM-now"');
   expect(html).toContain("Other work · 1 item");
+  expect(html).toContain('data-plan-open-milestone="ACM-now"');
+  expect(html).toContain('title="Open milestone"');
   expect(html).toContain("Finish milestone…");
 });
 
@@ -170,7 +172,7 @@ it("opens a Roadmap milestone at Work or Overview and keeps classic Plan in the 
     open("a");
     expect(recordPageState()).toBeNull();
     open("now", { tab: "work" });
-    expect(recordPageState()?.tab).toBe("work");
+    expect(recordPageState()).toMatchObject({ tab: "work", crumb: { noun: "Milestones", workspace: "other", refs: ["ACM-now"] } });
     open("next");
     expect(recordPageState()?.tab).toBe("overview");
     expect(calls).toEqual(["acme/ACM-now", "other/I-ACM-a", "other/ACM-now", "other/ACM-next"]);

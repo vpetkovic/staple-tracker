@@ -21,7 +21,7 @@ export function IdeaConnectionsTab(props: TabProps) {
   const { parent, horizon, children, linked, exploration = [] } = record;
   const unified = unifiedWorkflowOn(session.labs);
   const open = (ref: string) => session.open(workspace, ref);
-  const openFeature = (ref: string) => unified ? openRecordPage(session, workspace, ref) : open(ref);
+  const openFeature = (ref: string, title: string) => unified ? openRecordPage(session, workspace, ref, { crumb: { noun: "Features", title } }) : open(ref);
   const openHorizon = (ref: string) => {
     if (!unified) return open(ref);
     session.close();
@@ -48,7 +48,7 @@ export function IdeaConnectionsTab(props: TabProps) {
           </DetailEmptyState>}
           {parent && <Group label="Part of">
             <DetailRow lead={<Diamond aria-hidden className="size-4" />} title={parent.title} reference={parent.identifier}
-              onClick={() => openFeature(parent.identifier ?? parent.id)} data-idea-connection="parent" />
+              onClick={() => openFeature(parent.identifier ?? parent.id, parent.title)} data-idea-connection="parent" />
           </Group>}
           {horizon && <Group label={unified ? "Roadmap" : "Horizon"}>
             <DetailRow lead={<CalendarDays aria-hidden className="size-4" />} title={horizon.name}
@@ -59,7 +59,7 @@ export function IdeaConnectionsTab(props: TabProps) {
             {children.map(child => (
               <DetailRow key={child.id} title={child.title} lead={<Diamond aria-hidden className="size-4" />}
                 reference={child.number ?? child.identifier} meta={STATE_WORDS[child.state]?.toLowerCase()}
-                onClick={() => openFeature(child.identifier ?? child.id)} data-idea-connection="child" />
+                onClick={() => openFeature(child.identifier ?? child.id, child.title)} data-idea-connection="child" />
             ))}
           </Group>}
           {([["Linked work", linked, "link"], ["Research and proofs of concept", exploration, "research"]] as const)

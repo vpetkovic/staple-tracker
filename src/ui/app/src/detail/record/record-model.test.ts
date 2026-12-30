@@ -16,6 +16,7 @@ import {
   drawerTabFor,
   featureBand,
   featureFacts,
+  featurePlacement,
   featureTrack,
   milestoneBand,
   pageTabFor,
@@ -129,6 +130,16 @@ function record(ideaPatch: Partial<IdeaData> = {}): IdeaDetailData {
 function ideaDetail(ideaPatch: Partial<IdeaData> = {}): IssueDetail {
   return detail({ issue: issue({ id: "idea-1", identifier: "idea-1", kind: "idea", title: "Audit log", createdAt: "2026-11-21T10:00:00Z" }), planRecord: record(ideaPatch) });
 }
+
+it("shows the roadmap placement once and keeps a separate plain milestone", () => {
+  const spring = horizon("spring");
+  const plain = { id: "beta", title: "Beta", identifier: "APP-4", status: "todo", targetDate: null, via: null };
+  const planRecord = { ...record(), horizon: spring };
+  expect(featurePlacement(plainEpic())).toEqual({ horizon: null, milestone: null });
+  expect(featurePlacement(plainEpic({ planRecord, milestone: plain }))).toMatchObject({ horizon: { ref: spring.identifier }, milestone: plain });
+  const epicHorizon = { horizon: null, effective: spring, horizons: [], refusal: null };
+  expect(featurePlacement(plainEpic({ epicHorizon, milestone: { ...plain, id: spring.id } }))).toMatchObject({ horizon: { name: spring.name }, milestone: null });
+});
 
 function milestone(criteria: Array<{ verdict: "met" | "unmet" | "unknown"; marked?: "met" | "unmet" | "unknown" | null }>): IssueDetail {
   const plan = {

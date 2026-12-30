@@ -30,7 +30,7 @@ import { enqueueTask, getIssue, getQueue, type AuthError } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
 import { readState } from "@/lib/page-state";
 import {
-  askRecordPage,
+  openRecordPage,
   leaveRecordPage,
   setRecordPageCrumb,
   type RecordPageState,
@@ -57,6 +57,7 @@ import {
   checkpointTrack,
   featureBand,
   featureFacts,
+  featurePlacement,
   featureTrack,
   milestoneBand,
   NOT_STARTED_WORDS,
@@ -104,7 +105,7 @@ export function RecordPage({ selection, page }: { selection: Selection; page: Re
   const missingCrumb = page.crumb === null;
   useEffect(() => {
     if (title !== null && kind !== null) setRecordPageCrumb({ title, noun: recordNoun(kind), workspace: selection.workspace, refs: [...new Set([...(refs ?? []), selection.ref])] });
-    else if (failed) setRecordPageCrumb({ title: selection.ref, noun: "Features" });
+    else if (failed && missingCrumb) setRecordPageCrumb({ title: selection.ref, noun: "Features" });
   }, [title, kind, failed, selection.ref, selection.workspace, refs, missingCrumb]);
 
   // The page takes focus when it opens, so the keyboard is on it and not on the list beneath.
@@ -392,13 +393,8 @@ const CHIP_TAP = "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-
 function Chips({ detail }: { detail: IssueDetail }) {
   const session = useSession();
   const record = planRecordOf(detail);
-  const horizon = record?.horizon ? { name: record.horizon.name, ref: record.horizon.identifier || record.horizon.id } : detail.epicHorizon?.effective ? { name: detail.epicHorizon.effective.name, ref: detail.epicHorizon.effective.identifier || detail.epicHorizon.effective.id } : null;
-  const milestone = detail.milestone && detail.milestone.id !== detail.epicHorizon?.effective?.id && detail.milestone.id !== record?.horizon?.id ? detail.milestone : null;
+  const { horizon, milestone } = featurePlacement(detail);
   const parent = record?.parent ?? (detail.ancestors.length > 0 ? detail.ancestors[detail.ancestors.length - 1]! : null);
-  const openPage = (ref: string) => {
-    askRecordPage();
-    session.open(detail.workspace, ref);
-  };
   if (!horizon && !milestone && !parent) return null;
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-2" data-record-chips="">
@@ -423,7 +419,7 @@ function Chips({ detail }: { detail: IssueDetail }) {
           type="button"
           data-record-chip="milestone"
           aria-label={`Milestone ${milestone.title}`}
-          onClick={() => openPage(milestone.identifier)}
+          onClick={() => openRecordPage(session, detail.workspace, milestone.identifier, { crumb: { noun: "Milestones", title: milestone.title } })}
           className={cn("focus-ring relative inline-flex h-5 max-w-56 items-center gap-1 rounded-[6.4px] border px-1.5 text-caption font-medium text-text-secondary hover:text-foreground", CHIP_TAP)}
         >
           <MilestoneIcon aria-hidden className="size-3 shrink-0" />
@@ -435,7 +431,7 @@ function Chips({ detail }: { detail: IssueDetail }) {
           type="button"
           data-record-chip="parent"
           aria-label={`Part of ${parent.title}`}
-          onClick={() => openPage(parent.identifier ?? parent.id)}
+          onClick={() => openRecordPage(session, detail.workspace, parent.identifier ?? parent.id, { crumb: { noun: "Features", title: parent.title } })}
           className={cn("focus-ring relative inline-flex max-w-72 items-center gap-1 rounded-sm text-label text-text-tertiary hover:text-foreground", CHIP_TAP)}
         >
           Part of <span className="truncate text-text-secondary">{parent.title}</span>

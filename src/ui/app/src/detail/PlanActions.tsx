@@ -10,6 +10,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { holdChip, holdNames, type HorizonData, type IdeaData, type IdeaDetailData } from "@/lib/plan-types";
+import { RoadmapCue } from "@/views/milestones/milestone-parts";
+import { ShowOnRoadmap } from "./MilestoneParts";
 import { useOptionalSession, useSession } from "@/lib/session";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import type { IssueDetail } from "@/lib/types";
@@ -223,17 +225,26 @@ export function HorizonSection({
   className?: string;
 }) {
   const [running, setRunning] = useState(false);
-  const unified = unifiedWorkflowOn(useSession().labs);
+  const session = useSession();
+  const unified = unifiedWorkflowOn(session.labs);
   const items = horizonActionItems(detail.workspace, horizon, unified);
   return (
     <section aria-label={unified ? "Roadmap" : "Horizon"} className={cn(!page && "overflow-hidden rounded-lg border", className)} data-horizon-section={horizon.id} data-horizon-state={horizon.state}>
       <div className={page ? undefined : "p-4 pb-0"}>
         <div className="flex flex-wrap items-center gap-2">
-          <span className={page ? "text-label text-text-secondary" : "inline-flex h-7 items-center rounded-full border bg-surface-raised px-2.5 text-label font-medium"} data-horizon-state-chip={horizon.state}>
-            {page ? "◇ On roadmap" : unified ? "On roadmap" : "Horizon"} · {STATE_WORDS[horizon.state]}
-          </span>
+          {page ? (
+            <RoadmapCue state={STATE_WORDS[horizon.state]} onClick={() => {
+              session.close();
+              session.openHorizon(detail.workspace, horizon.identifier);
+            }} />
+          ) : (
+            <span className="inline-flex h-7 items-center rounded-full border bg-surface-raised px-2.5 text-label font-medium" data-horizon-state-chip={horizon.state}>
+              {unified ? "On roadmap" : "Horizon"} · {STATE_WORDS[horizon.state]}
+            </span>
+          )}
           {page && <span className="text-label text-text-secondary" data-horizon-run-setting={horizon.runMode ?? "unset"}>{runSettingLabel(horizon.runMode)}</span>}
           <div className="ml-auto flex flex-wrap gap-2">
+            {page && <ShowOnRoadmap detail={detail} />}
             {items.map((item) => (
               <Button
                 key={item.id}

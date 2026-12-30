@@ -18,7 +18,7 @@ import { HANDOFF_RISKS, handoffRiskOf, type HandoffRisk } from "../../lib/filter
 import { readPageAddress, type SavedFilter } from "../../lib/saved-filters";
 import { UNLISTED_VIEWS, selectionTarget, viewLabel, viewUsesIssueFilters, type Selection, type ViewName } from "../../lib/session";
 import { SEED_SETTINGS } from "../../lib/settings";
-import { hasRecordPage } from "../../lib/record-page";
+import { hasRecordPage, type RecordNoun } from "../../lib/record-page";
 import { navGroups } from "../nav/nav-model";
 import type { ProjectDialogRequest, WorkspaceDialogRequest } from "../../lib/shell-events";
 import { FEATURE_LENSES, FORMER_NAMES, pageName, viewLabelFor, type FormerName } from "../../lib/unified-views";
@@ -49,7 +49,7 @@ const SEED_STATUSES: readonly { id: StatusId; label: string; category: StatusCat
 /** What running a command does. The React layer switches on `type`; nothing else does. */
 export type CommandAction =
   /** `page`: a feature or a milestone, opened straight to its page (unified workflow). */
-  | { type: "open"; workspace: string; ref: string; page?: true }
+  | { type: "open"; workspace: string; ref: string; page?: { noun: RecordNoun; title: string } }
   | { type: "status"; status: IssueStatus }
   | { type: "release" }
   | { type: "relate" }
@@ -224,7 +224,7 @@ export function issueCommand(row: IssueRow, showWorkspace: boolean, unified = fa
     label: `${issue.identifier} ${issue.title}`,
     hint: showWorkspace ? `${row.workspace} · ${issue.status}` : issue.status,
     keywords: `${issue.identifier} ${issue.title} ${issue.status} ${issue.assignee ?? ""}`,
-    action: page ? { type: "open", workspace: row.workspace, ref: issue.identifier, page: true } : { type: "open", workspace: row.workspace, ref: issue.identifier },
+    action: page ? { type: "open", workspace: row.workspace, ref: issue.identifier, page: { noun: issue.kind === "milestone" ? "Milestones" : "Features", title: issue.title } } : { type: "open", workspace: row.workspace, ref: issue.identifier },
   };
 }
 

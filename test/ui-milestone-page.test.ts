@@ -265,6 +265,88 @@ describe.skipIf(Boolean(reason))("the Milestones index", () => {
     } finally { await close(); }
   });
 
+  it("navigates both ways from folded and expanded headers and the milestone page", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open("/?ws=acme&view=milestones");
+    try {
+      const section = page.locator(`[data-milestone-section="${refs.active}"]`);
+      await section.locator("[data-milestone-fold]").click();
+      await section.locator("header").getByRole("button", { name: "Roadmap", exact: true }).waitFor();
+      await section.getByTitle("Show on Roadmap").click();
+      const header = page.locator(`[data-plan-section-header="${refs.active}"]`);
+      await header.getByTitle("Open milestone").waitFor();
+      expect(new URL(page.url()).searchParams.get("focus")).toBe(refs.active);
+      await header.locator("[data-plan-horizon-menu]").click();
+      await page.getByRole("menuitem", { name: "Show in Milestones" }).click();
+      await section.locator("header").waitFor();
+      expect(new URL(page.url()).searchParams.get("focus")).toBe(refs.active);
+      await section.locator("[data-milestone-menu]").click();
+      await page.getByRole("menuitem", { name: "Show on Roadmap" }).click();
+      await header.getByRole("button", { name: "Open milestone" }).click();
+      const record = page.locator('[data-record-page="milestone"]');
+      await record.getByTitle("Show on Roadmap").waitFor();
+      await record.getByRole("tab", { name: /^Map/ }).click();
+      await record.locator("[data-horizon-section]").getByRole("link", { name: "Show on Roadmap" }).click();
+      await record.waitFor({ state: "detached" });
+      await header.waitFor();
+      expect(new URL(page.url()).searchParams.get("focus")).toBe(refs.active);
+      expect(errors).toEqual([]);
+    } finally { await close(); }
+  });
+
+  it("opens a finished milestone in its own workspace's Roadmap History from All workspaces", async () => {
+    setUnified(true);
+    const { page, close } = await open("/?view=milestones");
+    try {
+      await page.locator('[data-top-bar-lens-slot] [data-lens="shipped"]').click();
+      await page.locator(`[data-milestone-finished-link="${refs.released}"]`).getByTitle("Show on Roadmap").click();
+      await page.locator(`[data-plan-history-horizon="${refs.released}"]`).waitFor({ timeout: 5000 });
+      expect(new URL(page.url()).searchParams.get("ws")).toBe("acme");
+      expect(new URL(page.url()).searchParams.get("focus")).toBe(refs.released);
+    } finally { await close(); }
+  });
+
+  it("links the scheduled feature's Work tab back to its milestone and Roadmap", async () => {
+    setUnified(true);
+    const { page, close } = await open(`/?ws=acme&view=milestones&issue=${refs.active}&page=full&tab=features`);
+    try {
+      const feature = page.locator(`${PAGE} [data-plan-feature-row]`, { hasText: "Search" }).first();
+      await feature.click({ modifiers: ["Control"], timeout: 5000 });
+      await page.locator('[data-record-page="feature"]').getByRole("tab", { name: /^Work/ }).click();
+      const summary = page.locator("[data-feature-work-summary]");
+      await summary.getByText("Show on Roadmap").waitFor();
+      await summary.getByRole("button", { name: "Open milestone MVP" }).click();
+      await page.locator('[data-record-page="milestone"]').waitFor();
+      expect(await page.locator("[data-record-title]").textContent()).toBe("MVP");
+    } finally { await close(); }
+  });
+
+  it("offers both destinations in the phone menus", async () => {
+    setUnified(true);
+    const { page, close } = await open("/?ws=acme&view=milestones", PHONE);
+    try {
+      await page.locator(`[data-milestone-menu="${refs.active}"]`).tap();
+      await page.getByRole("menuitem", { name: "Show on Roadmap" }).tap({ timeout: 5000 });
+      await page.locator(`[data-plan-horizon-menu="${refs.active}"]`).tap({ timeout: 5000 });
+      await page.getByRole("menuitem", { name: "Show in Milestones" }).waitFor();
+      await page.getByRole("menuitem", { name: "Open milestone" }).tap();
+      await page.locator('[data-record-page="milestone"]').waitFor();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    } finally { await close(); }
+  });
+
+  it("opens a Work feature by keyboard and reveals its Roadmap over another Features lens", async () => {
+    setUnified(true);
+    const { page, close } = await open(`/?ws=acme&view=plan&plan-lens=ideas&issue=${refs.active}&page=full&tab=work`);
+    try {
+      await page.locator(`${PAGE} [data-member-row="${refs.linked}"]`).press("Control+Enter");
+      await page.locator('[data-record-page="feature"]').getByRole("tab", { name: /^Work/ }).click({ timeout: 3000 });
+      await page.locator("[data-feature-work-summary]").getByText("Show on Roadmap").click();
+      await page.locator(`[data-plan-section-header="${refs.active}"]`).waitFor({ timeout: 3000 });
+      expect(new URL(page.url()).searchParams.get("focus")).toBe(refs.active);
+    } finally { await close(); }
+  });
+
   it("links Other work directly to the milestone's Work tab", async () => {
     setUnified(true);
     const { page, errors, close } = await open("/?ws=acme&view=plan&plan-lens=horizons");
@@ -278,6 +360,10 @@ describe.skipIf(Boolean(reason))("the Milestones index", () => {
       await link.click();
       await page.locator(`[data-record-page="milestone"] [data-member-row="${refs.linked}"]`).waitFor();
       expect(new URL(page.url()).searchParams.get("tab")).toBe("work");
+      expect(await page.locator("[data-work-provenance]").innerText()).toContain("2 added directly · 1 from features");
+      await page.locator(`${PAGE} [data-member-row="${refs.first}"]`).getByText("Direct", { exact: true }).filter({ visible: true }).waitFor();
+      await page.getByRole("button", { name: "View features" }).click();
+      await page.locator(`${PAGE} [data-plan-feature-row]`).first().waitFor();
       expect(errors).toEqual([]);
     } finally { await close(); }
   });

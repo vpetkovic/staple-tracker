@@ -146,7 +146,7 @@ export function OpenPlanAction({
           data-detail-open-page=""
           aria-keyshortcuts="Meta+Enter Control+Enter"
           title="Open page (Ctrl or Cmd+Enter)"
-          onClick={() => openPageFromDrawer()}
+          onClick={() => openPageFromDrawer(undefined, { noun: "Milestones", title: detail.issue.title, workspace, refs: [identifier] }, session.selection ?? undefined)}
           className={cn("gap-1.5", className, size === "lg" && "min-w-28")}
         >
           <Maximize2 aria-hidden className="size-4" />
@@ -186,7 +186,7 @@ export function MilestoneValue({ milestone, workspace }: { milestone: EffectiveM
         type="button"
         title={`${milestone.identifier} · ${milestone.title}`}
         onClick={() => {
-          if (unifiedWorkflowOn(session.labs)) openRecordPage(session, workspace, milestone.identifier);
+          if (unifiedWorkflowOn(session.labs)) openRecordPage(session, workspace, milestone.identifier, { crumb: { noun: "Milestones", title: milestone.title } });
           else session.open(workspace, milestone.identifier);
         }}
         className="focus-ring flex min-w-0 items-center gap-1.5 rounded-md text-foreground hover:underline"
@@ -212,7 +212,7 @@ export function MilestoneCrumb({ milestone, workspace }: { milestone: EffectiveM
       title={`Milestone ${milestone.identifier} · ${milestone.title}`}
       onClick={() => {
         // The milestone's page (unified workflow): a milestone chip opens the page whose mark it wears.
-        if (unifiedWorkflowOn(session.labs)) openRecordPage(session, workspace, milestone.identifier);
+        if (unifiedWorkflowOn(session.labs)) openRecordPage(session, workspace, milestone.identifier, { crumb: { noun: "Milestones", title: milestone.title } });
         else session.open(workspace, milestone.identifier);
       }}
       data-breadcrumb-milestone={milestone.identifier}

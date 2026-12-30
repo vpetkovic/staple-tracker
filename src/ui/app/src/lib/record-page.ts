@@ -35,13 +35,13 @@ export const FIRST_TAB = "overview";
 /** The record page as the address and the page hold it. */
 export interface RecordPageState {
   tab: string;
-  /** Bound on mount, including its pinned id. A new page request clears this binding. */
+  /** Bound immediately for direct opens. Mount adds the pinned id or binds an address-based open. */
   record?: Selection;
   /** Opened from the drawer: Escape and Back return to it. */
   fromDrawer: boolean;
   /** The overlay entry Open page pushed, or null (a link, a reload). */
   entry: string | null;
-  /** What the top bar's crumb says once the record has loaded: its title, and the page it belongs to. */
+  /** A known destination names the page immediately. The loaded detail refines its title and aliases. */
   crumb: { title: string; noun: RecordNoun; workspace?: string; refs?: readonly string[] } | null;
 }
 
@@ -251,15 +251,15 @@ export function syncRecordPageFromUrl(search: string): void {
 }
 
 /** Open page, from the drawer: the page, on Overview, and one Back step that returns to the drawer. */
-export function openPageFromDrawer(tab: string = FIRST_TAB): void {
+export function openPageFromDrawer(tab: string = FIRST_TAB, crumb: RecordPageState["crumb"] = null, record?: Selection): void {
   // A drawer over a record replaces that record, just like a page chip. Its own
   // overlay entry closes with the drawer, leaving the page's history intact.
   if (state) {
     const nested = nestedDrawerEntryInHistory();
     if (nested) forgetNestedDrawerHost(nested.entryId);
-    return askRecordPage(tab);
+    return askRecordPage(tab, crumb, record);
   }
-  set({ tab, fromDrawer: true, entry: null, crumb: null });
+  set({ tab, fromDrawer: true, entry: null, crumb, record });
   afterHistorySettles(() => {
     // Closed again before the history was free: nothing to push.
     if (state === null) return;
@@ -270,8 +270,8 @@ export function openPageFromDrawer(tab: string = FIRST_TAB): void {
 }
 
 /** Open a record as a page from inside a page (its parent, its milestone): Overview, the same entry. */
-export function askRecordPage(tab: string = FIRST_TAB): void {
-  set({ tab, fromDrawer: state?.fromDrawer ?? false, entry: state?.entry ?? null, crumb: null });
+export function askRecordPage(tab: string = FIRST_TAB, crumb: RecordPageState["crumb"] = null, record?: Selection): void {
+  set({ tab, fromDrawer: state?.fromDrawer ?? false, entry: state?.entry ?? null, crumb, record });
 }
 
 /** The kinds that have a page (an idea and an epic are features, and a milestone): every other kind opens as the drawer. */
@@ -284,8 +284,11 @@ export function hasRecordPage(kind: string): boolean {
  * "Part of" link, a palette result, Cmd/Ctrl+Enter on a row (DESIGN-SPEC §3). Defaults to Overview. A ref that turns out to be a task is shown as the drawer (`leaveRecordPage`).
  * Callers ask `unifiedWorkflowOn` first; off, they open the drawer as they always did.
  */
-export function openRecordPage(session: { open: (workspace: string, ref: string) => void }, workspace: string, ref: string, options?: { tab: string }): void {
-  askRecordPage(options?.tab);
+export function openRecordPage(session: { open: (workspace: string, ref: string) => void }, workspace: string, ref: string, options?: { tab?: string; crumb?: RecordPageState["crumb"] }): void {
+  // This open already handles Cmd/Ctrl+Enter. Don't let the generic row handler clear the hint.
+  takePageKey();
+  const crumb = options?.crumb;
+  askRecordPage(options?.tab, crumb ? { workspace, refs: [ref], ...crumb } : null, { workspace, ref });
   session.open(workspace, ref);
 }
 

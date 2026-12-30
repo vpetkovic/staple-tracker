@@ -382,7 +382,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       const next: CommandAction = command.action;
       switch (next.type) {
         case "open":
-          if (next.page) openRecordPage(session, next.workspace, next.ref);
+          if (next.page) openRecordPage(session, next.workspace, next.ref, { crumb: next.page });
           else session.open(next.workspace, next.ref);
           close();
           return;

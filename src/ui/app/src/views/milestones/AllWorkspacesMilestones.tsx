@@ -18,8 +18,9 @@
 import { Milestone, Settings2 } from "lucide-react";
 import { useCallback, useId, useMemo, useState, type KeyboardEvent } from "react";
 import { EmptyStateAction, EmptyState as PlainEmptyState, StaleLine } from "@/components/plain/States";
+import { Button } from "@/components/ui/button";
 import { AuthError, getMilestones, getQueue, getQueues } from "@/lib/api";
-import { useSession } from "@/lib/session";
+import { useOptionalSession, useSession } from "@/lib/session";
 import { openRecordPage } from "@/lib/record-page";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { openMilestoneIn } from "./open-milestone";
@@ -37,7 +38,7 @@ import "@/styles/touch-reach.css";
 import { MilestonesLensControl } from "./MilestonesLensControl";
 import type { IndexLens } from "./MilestonesView";
 import { MilestoneDueControl } from "./MilestoneDue";
-import { HeaderFacts, NAME_LINE, NAME_TEXT, NarrowPercent } from "./MilestoneSection";
+import { HeaderFacts, NAME_LINE, NAME_TEXT, NarrowPercent, openInPlan } from "./MilestoneSection";
 import { groupAllMilestones, type AllMilestones, type WorkspaceMilestonesResult } from "./milestones-model";
 import { MILESTONES_NARROW } from "./milestones-memory";
 import { MilestonesSkeleton, OpenRows, outlineGroups } from "./MilestonesOutline";
@@ -120,8 +121,8 @@ export function AllWorkspacesMilestones({
   );
   const resource = useResource(load, [slugs, session.version], onAuthError);
   const all = useMemo(() => (resource.data ? groupAllMilestones(resource.data) : null), [resource.data]);
-  const open = (workspace: string, ref: string) =>
-    unifiedWorkflowOn(session.labs) ? openRecordPage(session, workspace, ref) : openMilestoneIn(session, workspace, ref);
+  const open = (workspace: string, ref: string, title: string) =>
+    unifiedWorkflowOn(session.labs) ? openRecordPage(session, workspace, ref, { crumb: { noun: "Milestones", title } }) : openMilestoneIn(session, workspace, ref);
   const counts = useMemo(() => {
     if (!all) return null;
     let openCount = 0;
@@ -145,7 +146,7 @@ export function AllWorkspacesMilestones({
   );
 }
 
-function AllWorkspacesBody({ all, error, onOpen, lens }: { all: AllMilestones | null; error: Error | undefined; onOpen: (workspace: string, ref: string) => void; lens: MilestonesLens | null }) {
+function AllWorkspacesBody({ all, error, onOpen, lens }: { all: AllMilestones | null; error: Error | undefined; onOpen: (workspace: string, ref: string, title: string) => void; lens: MilestonesLens | null }) {
   // Content first: the outline that loaded stays when a later re-read fails (lib/page-state.ts).
   if (!all && error) {
     return (
@@ -176,7 +177,7 @@ export function AllWorkspacesOutline({
   now?: Date;
   /** The latest re-read failed: the outline stays, under the stale line. */
   stale?: Error;
-  onOpen: (workspace: string, ref: string) => void;
+  onOpen: (workspace: string, ref: string, title: string) => void;
   /** Open: each workspace's open milestones; Shipped: its finished ones, unfolded. Null: both, the finished on a shelf. */
   lens?: MilestonesLens | null;
 }) {
@@ -238,7 +239,7 @@ function WorkspaceGroup({
   effective: readonly EffectiveQueueRow[];
   now: Date;
   narrow: boolean;
-  onOpen: (workspace: string, ref: string) => void;
+  onOpen: (workspace: string, ref: string, title: string) => void;
   lens: MilestonesLens | null;
 }) {
   const { open, finished } = useMemo(() => outlineGroups(rows), [rows]);
@@ -251,17 +252,17 @@ function WorkspaceGroup({
         finished.length === 0 ? (
           <NothingShipped />
         ) : (
-          finished.map((row) => <FinishedLink key={row.milestone.identifier} row={row} workspace={workspace} now={now} onOpen={() => onOpen(workspace, row.milestone.identifier)} />)
+          finished.map((row) => <FinishedLink key={row.milestone.identifier} row={row} workspace={workspace} now={now} onOpen={() => onOpen(workspace, row.milestone.identifier, row.milestone.title)} />)
         )
       ) : null}
       {lens !== "shipped" && open.length === 0 ? <NoOpenMilestones /> : null}
       <OpenRows rows={open} lens={lens}>{(row) => (
-        <HeaderLink row={row} workspace={workspace} effective={effective} now={now} narrow={narrow} onOpen={() => onOpen(workspace, row.milestone.identifier)} />
+        <HeaderLink row={row} workspace={workspace} effective={effective} now={now} narrow={narrow} onOpen={() => onOpen(workspace, row.milestone.identifier, row.milestone.title)} />
       )}</OpenRows>
       {lens === null && finished.length > 0 ? (
         <>
           <FinishedShelfButton open={shelfOpen} count={finished.length} onToggle={() => setShelfOpen(!shelfOpen)} data-milestone-group-shelf={workspace} />
-          {shelfOpen ? finished.map((row) => <FinishedLink key={row.milestone.identifier} row={row} workspace={workspace} now={now} onOpen={() => onOpen(workspace, row.milestone.identifier)} />) : null}
+          {shelfOpen ? finished.map((row) => <FinishedLink key={row.milestone.identifier} row={row} workspace={workspace} now={now} onOpen={() => onOpen(workspace, row.milestone.identifier, row.milestone.title)} />) : null}
         </>
       ) : null}
     </section>
@@ -277,39 +278,43 @@ function pressOnKey(onPress: () => void) {
   };
 }
 
-/**
- * An open milestone as the outline's section header, read-only: the glyph, the name, the due
- * date in words and `Queued #n` as text, then the bar, the flags and the facts. No fold, no `⋯`,
- * no calendar and no Queue: the whole header is one control that opens the milestone in its
- * workspace. It holds a bar and a paragraph, which a `<button>` may not, so it is a `role="button"`
- * box; the facts are its description.
- */
+/** Keep the two destinations as sibling buttons. The title's hit area covers the row. */
+function useRoadmapAction(row: MilestoneListRow, workspace: string) {
+  const session = useOptionalSession();
+  return session && row.roadmap && unifiedWorkflowOn(session.labs) ? () => openInPlan(session, workspace, row.milestone) : undefined;
+}
+
 function HeaderLink({ row, workspace, effective, now, narrow, onOpen }: { row: MilestoneListRow; workspace: string; effective: readonly EffectiveQueueRow[]; now: Date; narrow: boolean; onOpen: () => void }) {
   const { milestone, progress } = row;
   const facts = useId();
+  const onRoadmap = useRoadmapAction(row, workspace);
   const due = <MilestoneDueControl milestone={milestone} projection={projectedDue(row.remaining, now)} now={now} editable={false} />;
   return (
     <div
-      role="button"
-      tabIndex={0}
-      aria-label={`Open ${milestone.title} in ${workspace}`}
-      aria-describedby={facts}
-      onClick={onOpen}
-      onKeyDown={pressOnKey(onOpen)}
-      className="focus-ring-inset min-h-0 cursor-pointer border-b px-4 pt-3 pb-2.5 hover:bg-surface-hover @max-[760px]/ms:px-3 @max-[760px]/ms:pt-0"
+      {...(onRoadmap ? {} : {
+        role: "button", tabIndex: 0, "aria-label": `Open ${milestone.title} in ${workspace}`, "aria-describedby": facts,
+        onClick: onOpen, onKeyDown: pressOnKey(onOpen),
+      })}
+      className={cn("focus-ring-inset min-h-0 cursor-pointer border-b px-4 pt-3 pb-2.5 hover:bg-surface-hover @max-[760px]/ms:px-3 @max-[760px]/ms:pt-0", onRoadmap && "relative")}
       data-milestone-header-link={milestone.identifier}
     >
       <div className={NAME_LINE}>
         <MilestoneGlyph state={shownState(milestone, now)} percent={progress.percent} />
-        <span className={cn("min-w-0 truncate", NAME_TEXT)}>{milestone.title}</span>
+        {onRoadmap ? (
+          <button type="button" aria-label={`Open ${milestone.title} in ${workspace}`} aria-describedby={facts}
+            className={cn("focus-ring min-h-0 min-w-0 truncate after:absolute after:inset-0", NAME_TEXT)} onClick={onOpen}>
+            {milestone.title}
+          </button>
+        ) : <span className={cn("min-w-0 truncate", NAME_TEXT)}>{milestone.title}</span>}
         {narrow ? null : <span className="shrink-0 text-label text-text-secondary">{due}</span>}
         <span className="ms-auto flex shrink-0 items-center gap-1.5">
           <NarrowPercent percent={progress.percent} />
+          {onRoadmap && !narrow && <Button variant="outline" size="sm" className="relative h-7" onClick={onRoadmap}>Roadmap</Button>}
           {narrow ? null : <QueuedMark position={milestone.planPosition} />}
         </span>
       </div>
       <div id={facts} className="mt-1.5 @max-[760px]/ms:mt-0">
-        <HeaderFacts row={row} effective={effective} now={now} narrow={narrow} due={due} />
+        <HeaderFacts onRoadmap={onRoadmap} row={row} effective={effective} now={now} narrow={narrow} due={due} />
       </div>
     </div>
   );
@@ -318,6 +323,15 @@ function HeaderLink({ row, workspace, effective, now, narrow, onOpen }: { row: M
 /** A finished or cancelled milestone: the outline's one-line finished row without a chevron, as one button that opens it in its workspace. */
 function FinishedLink({ row, workspace, now, onOpen }: { row: MilestoneListRow; workspace: string; now: Date; onOpen: () => void }) {
   const { milestone, progress } = row;
+  const onRoadmap = useRoadmapAction(row, workspace);
+  if (onRoadmap) return (
+    <div className={cn("relative border-b", FINISHED_LINE)} data-milestone-finished-link={milestone.identifier}>
+      <MilestoneGlyph state={milestone.state} percent={progress.percent} />
+      <button type="button" aria-label={`Open ${milestone.title} in ${workspace}`} onClick={onOpen}
+        className={cn("focus-ring min-h-0 after:absolute after:inset-0", FINISHED_NAME)}>{milestone.title}</button>
+      <FinishedFacts row={row} now={now} onRoadmap={onRoadmap} />
+    </div>
+  );
   return (
     <button
       type="button"

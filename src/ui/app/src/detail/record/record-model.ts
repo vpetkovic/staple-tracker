@@ -35,6 +35,15 @@ export function recordNoun(kind: RecordKind): RecordNoun {
   return kind === "feature" ? "Features" : "Milestones";
 }
 
+/** The header and Work tab show the same placement, including inherited schedules. */
+export function featurePlacement(detail: IssueDetail) {
+  const scheduled = planRecordOf(detail)?.horizon ?? detail.epicHorizon?.effective;
+  return {
+    horizon: scheduled ? { name: scheduled.name, ref: scheduled.identifier || scheduled.id } : null,
+    milestone: detail.milestone && detail.milestone.id !== scheduled?.id ? detail.milestone : null,
+  };
+}
+
 /** The day part of an ISO instant, as the plan writes days (`Nov 24`). */
 function day(iso: string | null | undefined): string | null {
   if (!iso) return null;

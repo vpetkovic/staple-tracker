@@ -1218,7 +1218,12 @@ export function App() {
   const open = useCallback((workspace: string, ref: string) => {
     if (takePageKey() && pageAsks.current.unified) {
       const row = pageAsks.current.rows?.find((entry) => entry.workspace === workspace && (entry.issue.identifier === ref || entry.issue.id === ref));
-      if (!row || hasRecordPage(row.issue.kind)) askRecordPage();
+      if (!row || hasRecordPage(row.issue.kind)) {
+        askRecordPage(undefined, row ? {
+          noun: row.issue.kind === "milestone" ? "Milestones" : "Features",
+          title: row.issue.title, workspace, refs: [ref, row.issue.identifier],
+        } : null, { workspace, ref });
+      }
     }
     setSelection({ workspace, ref });
   }, []);

@@ -19,7 +19,7 @@
  * facts scroll away under it, and the due date and the queue chip move to the facts as text;
  * Add work is in `⋯`, its popover anchored to the stuck `⋯`.
  */
-import { ArrowUpRight, CalendarDays, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ListMinus, ListPlus, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
+import { ArrowUpRight, CalendarDays, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ListMinus, ListPlus, Map, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { Button } from "@/components/ui/button";
@@ -152,13 +152,13 @@ export function NarrowPercent({ percent }: { percent: number | null }) {
  * The header's second and third lines: the bar with its percent and the flags, then (under 760px
  * of the page) the due date in words and the queue chip as text, then the facts sentence.
  */
-export function HeaderFacts({ row, effective, now, goal, narrow, due }: { row: Pick<MilestoneListRow, "milestone" | "progress" | "next" | "roadmap">; effective: readonly EffectiveQueueRow[]; now: Date; goal?: MilestoneView["goal"]; narrow: boolean; due: ReactNode }) {
+export function HeaderFacts({ row, effective, now, goal, narrow, due, onRoadmap }: { onRoadmap?: () => void; row: Pick<MilestoneListRow, "milestone" | "progress" | "next" | "roadmap">; effective: readonly EffectiveQueueRow[]; now: Date; goal?: MilestoneView["goal"]; narrow: boolean; due: ReactNode }) {
   const { milestone } = row;
   return (
     <>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <MilestoneBar row={row} effective={effective} size="lg" className="min-w-[120px] flex-[0_1_340px] @max-[760px]/ms:flex-[1_1_100%] @max-[760px]/ms:[&>span]:hidden" />
-        {row.roadmap ? <RoadmapCue /> : null}
+        {row.roadmap ? <RoadmapCue onClick={onRoadmap} /> : null}
         <MilestoneFlags row={row} effective={effective} now={now} goal={goal} />
       </div>
       {narrow ? (
@@ -293,6 +293,7 @@ export function SectionView({
   );
   const queued = milestone.planPosition !== null;
   const queueReason = row.roadmap?.queueDisabledReason;
+  const onRoadmap = unified && row.roadmap ? () => openInPlan(session, workspace, milestone) : undefined;
   const finished = isFinishedMilestone(milestone.state);
   const addWork = finished ? null : (
     <Popover open={addOpen} onOpenChange={setAddOpen}>
@@ -344,7 +345,7 @@ export function SectionView({
               type="button"
               className="focus-ring block min-h-0 max-w-full truncate rounded-sm text-left underline-offset-2 hover:underline @max-[760px]/ms:-my-[5px] @max-[760px]/ms:py-[5px]"
               title={unified ? "Open page" : "Open details"}
-              onClick={() => unified ? openRecordPage(session, workspace, milestone.identifier) : work.onOpen("", milestone.identifier)}
+              onClick={() => unified ? openRecordPage(session, workspace, milestone.identifier, { crumb: { noun: "Milestones", title: milestone.title } }) : work.onOpen("", milestone.identifier)}
               onKeyDown={(event) => clickOnPageKey(event, unified)}
               data-milestone-open={milestone.identifier}
             >
@@ -356,6 +357,10 @@ export function SectionView({
             <NarrowPercent percent={progress.percent} />
             {narrow ? addWork : null}
             <span className="contents @max-[760px]/ms:hidden">
+              {onRoadmap && <Button variant="outline" size="sm" className="h-7 min-h-0" onClick={onRoadmap}>
+                <Map aria-hidden />
+                Roadmap
+              </Button>}
               {narrow ? null : addWork}
               {queued ? (
                 <QueuedMark position={milestone.planPosition} />
@@ -379,6 +384,7 @@ export function SectionView({
               identifier={milestone.identifier}
               status={milestone.status}
               roadmap={row.roadmap}
+              onRoadmap={onRoadmap}
               decision={decision}
               folded={folded}
               queued={queued}
@@ -395,7 +401,7 @@ export function SectionView({
           </div>
         </div>
         <div className="mt-1.5 @max-[760px]/ms:mt-0 @max-[760px]/ms:border-b @max-[760px]/ms:bg-card @max-[760px]/ms:px-3 @max-[760px]/ms:pb-2.5">
-          <HeaderFacts row={summary} effective={effective} now={now} goal={work.view?.goal} narrow={narrow} due={due} />
+          <HeaderFacts onRoadmap={onRoadmap} row={summary} effective={effective} now={now} goal={work.view?.goal} narrow={narrow} due={due} />
         </div>
       </header>
       {queue.refusal ? <GuardRefusal refusal={queue.refusal} onDismiss={queue.onDismiss} className="mx-4 my-2 @max-[760px]/ms:mx-3" /> : null}
@@ -473,6 +479,7 @@ interface SectionMenuItemsProps {
   /** Add work is offered here (a phone's open milestone, `sectionAddable`). */
   addable: boolean;
   onOpenDetails: () => void;
+  onRoadmap?: () => void;
   onChangeDue: () => void;
   onRequestApproval: () => void;
   onAddWork: () => void;
@@ -482,13 +489,17 @@ interface SectionMenuItemsProps {
 }
 
 /** The header menu's items. */
-export function SectionMenuItems({ status, roadmap, decision, folded, queued, queue, addable, onOpenDetails, onChangeDue, onRequestApproval, onAddWork, onFold, handOver = (next) => next }: SectionMenuItemsProps) {
+export function SectionMenuItems({ status, roadmap, decision, folded, queued, queue, addable, onOpenDetails, onRoadmap, onChangeDue, onRequestApproval, onAddWork, onFold, handOver = (next) => next }: SectionMenuItemsProps) {
   return (
     <>
       <DropdownMenuItem data-menu-item="open" onSelect={onOpenDetails}>
         <ArrowUpRight aria-hidden />
         Open details
       </DropdownMenuItem>
+      {onRoadmap && <DropdownMenuItem data-menu-item="roadmap" onSelect={onRoadmap}>
+        <Map aria-hidden />
+        Show on Roadmap
+      </DropdownMenuItem>}
       {roadmap ? null : <StatusSubmenu decision={decision} status={status} onRequestApproval={handOver(onRequestApproval)} />}
       <DropdownMenuItem data-menu-item="due" onSelect={handOver(onChangeDue)}>
         <CalendarDays aria-hidden />
@@ -647,13 +658,13 @@ export function FinishedLine({ row, workspace, onAuthError, open, onToggle }: { 
           type="button"
           // A 32px tap under 760px, as the open section's name: padding inside the box (a `::before` would be clipped by the truncation), taken back by a negative margin.
           className={cn("focus-ring min-h-0 rounded-sm text-left underline-offset-2 hover:underline @max-[760px]/ms:-my-1.5 @max-[760px]/ms:py-1.5", FINISHED_NAME)}
-          onClick={() => unified ? openRecordPage(session, workspace, milestone.identifier) : session.open(workspace, milestone.identifier)}
+          onClick={() => unified ? openRecordPage(session, workspace, milestone.identifier, { crumb: { noun: "Milestones", title: milestone.title } }) : session.open(workspace, milestone.identifier)}
           onKeyDown={(event) => clickOnPageKey(event, unified)}
           data-milestone-open={milestone.identifier}
         >
           {milestone.title}
         </button>
-        <FinishedFacts row={row} now={now} />
+        <FinishedFacts row={row} now={now} onRoadmap={unified && row.roadmap ? () => openInPlan(session, workspace, milestone) : undefined} />
       </div>
       {open ? <FinishedBody row={row} workspace={workspace} onAuthError={onAuthError} /> : null}
     </section>

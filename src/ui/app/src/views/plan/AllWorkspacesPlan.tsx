@@ -305,7 +305,7 @@ function WorkspaceSection({ section, context }: { section: Section; context: Sec
     notify: context.notify,
     onOpen: openIdea,
     onOpenFeature: openFeature,
-    onOpenPage: (row) => openRecordPage(context, workspace, row.ref ?? row.id),
+    onOpenPage: (row) => openRecordPage(context, workspace, row.ref ?? row.id, { crumb: { noun: "Features", title: row.title } }),
     filtering: context.filtering,
     text: context.text,
     selected: selectedIdea ?? selectedFeature,

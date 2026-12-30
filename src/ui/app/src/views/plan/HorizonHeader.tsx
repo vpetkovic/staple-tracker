@@ -11,7 +11,7 @@
  * flags, counts and the date link below it scroll away with the content. Once content runs under
  * the stuck line it grows a hairline, as the drawer's stuck tab strip does.
  */
-import { CalendarPlus, ChevronDown, ChevronRight, ListPlus, MoreHorizontal, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { CalendarPlus, ChevronDown, ChevronRight, ListPlus, Milestone, MoreHorizontal, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -22,6 +22,7 @@ import type { HorizonData } from "@/lib/plan-types";
 import { cn } from "@/lib/utils";
 import { horizonActionItems, offers, type PlanItem } from "@/detail/plain-actions";
 import { RunSettingDialog, runSettingLabel } from "./RunSetting";
+import { openMilestoneIn } from "@/views/milestones/open-milestone";
 import { useOptionalSession } from "@/lib/session";
 import { stayedNotes } from "@/lib/plan-placement";
 import { canMove, kitMenu, liveRowsDeep, moveRows, rowContextOf, useRowDrop, type FeaturesKit, type Write } from "./plan-board";
@@ -385,6 +386,7 @@ export function RoadmapHorizonSection({
   const [removing, setRemoving] = useState(false);
   const [adding, setAdding] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  const session = useOptionalSession();
   const reach = useTouchReach();
   const whole = useMemo(() => horizonPhases(kit.plan, horizon.id), [kit.plan, horizon.id]);
   const counts = useMemo<SectionCounts>(
@@ -490,6 +492,10 @@ export function RoadmapHorizonSection({
       }
       actions={
         <>
+          <Button variant="outline" size="sm" className="h-7 @max-[740px]/plan:hidden" onClick={() => kit.onOpen(horizon.id)} data-plan-open-milestone={horizon.identifier}>
+            <Milestone aria-hidden />
+            Open milestone
+          </Button>
           {horizon.runMode !== null && canRun ? (
             <button type="button" className="focus-ring hidden h-7 shrink-0 items-center rounded-md px-2 text-label text-text-secondary hover:bg-surface-hover hover:text-foreground @min-[1040px]/plan:inline-flex" onClick={() => setRunning(true)} data-plan-horizon-run={horizon.identifier}>
               {runSettingLabel(horizon.runMode)}
@@ -509,6 +515,9 @@ export function RoadmapHorizonSection({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-56" data-touch-reach={reach ? "" : undefined}>
               <DropdownMenuItem onSelect={() => kit.onOpen(horizon.id)} data-plan-horizon-open={horizon.identifier}>Open milestone</DropdownMenuItem>
+              {session && <DropdownMenuItem onSelect={() => openMilestoneIn(session, kit.workspace ?? session.ws, horizon.identifier)}>
+                Show in Milestones
+              </DropdownMenuItem>}
               {canRename ? <DropdownMenuItem onSelect={() => setRenaming(true)} data-plan-horizon-action="rename">Rename</DropdownMenuItem> : null}
               {canDate ? <DropdownMenuItem onSelect={() => setDating(true)} data-plan-horizon-action="date">{horizon.date ? "Date" : "Add a date"}</DropdownMenuItem> : null}
               {canRun ? <DropdownMenuItem onSelect={() => setRunning(true)} data-plan-horizon-action="run">Agents…</DropdownMenuItem> : null}

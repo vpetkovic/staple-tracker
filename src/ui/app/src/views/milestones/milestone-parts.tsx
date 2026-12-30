@@ -134,18 +134,24 @@ export const FINISHED_LINE = "flex min-h-10 min-w-0 items-center gap-x-2.5 px-4 
 export const FINISHED_NAME = "min-w-0 truncate text-body font-medium text-text-secondary";
 
 /** The end of a finished milestone's line: what its work came to (from 760px), then when it was due or closed. */
-export function FinishedFacts({ row, now }: { row: Pick<MilestoneListRow, "milestone" | "progress" | "roadmap">; now: Date }) {
+export function FinishedFacts({ row, now, onRoadmap }: { onRoadmap?: () => void; row: Pick<MilestoneListRow, "milestone" | "progress" | "roadmap">; now: Date }) {
   return (
     <>
-      {row.roadmap ? <RoadmapCue /> : null}
+      {row.roadmap ? <RoadmapCue onClick={onRoadmap} /> : null}
       <span className="ms-auto shrink-0 text-label text-text-tertiary @max-[760px]/ms:hidden">{progressSentence(row.progress, row.roadmap ? "feature" : "idea")}</span>
       <span className="shrink-0 text-label text-text-tertiary @max-[760px]/ms:ms-auto">{dueText(row.milestone, null, now)}</span>
     </>
   );
 }
 
-export function RoadmapCue() {
-  return <span className="shrink-0 text-caption text-text-tertiary">◇ On roadmap</span>;
+export function RoadmapCue({ onClick, state }: { onClick?: () => void; state?: string }) {
+  if (!onClick) return <span className="shrink-0 text-caption text-text-tertiary">◇ On roadmap</span>;
+  return (
+    <button type="button" title="Show on Roadmap" onClick={onClick}
+      className="focus-ring relative inline-flex min-h-6 shrink-0 items-center rounded-full border px-2 text-caption font-medium text-text-secondary hover:border-border-strong hover:bg-surface-hover hover:text-foreground pointer-coarse:min-h-8">
+      {state ? `◇ On roadmap · ${state}` : "◇ On roadmap"}
+    </button>
+  );
 }
 
 /** "Queued #1" when the milestone has its own row in the pickup queue. */

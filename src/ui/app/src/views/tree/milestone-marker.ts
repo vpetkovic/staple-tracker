@@ -15,8 +15,9 @@ export function openMilestoneMarker(
   workspace: string,
   identifier: string,
   horizon: boolean,
+  title?: string,
 ): void {
   if (horizon) session.openHorizon(workspace, identifier);
-  else if (unifiedWorkflowOn(session.labs) && session.open) openRecordPage({ open: session.open }, workspace, identifier);
+  else if (unifiedWorkflowOn(session.labs) && session.open) openRecordPage({ open: session.open }, workspace, identifier, { crumb: title ? { noun: "Milestones", title } : null });
   else openMilestoneIn(session, workspace, identifier);
 }

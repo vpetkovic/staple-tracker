@@ -618,6 +618,16 @@ describe("the outline", () => {
   });
 });
 
+it("keeps a folded roadmap milestone navigable without loading its work", () => {
+  const row = { ...rowOf(data), roadmap: { rank: 1, archived: false, reopened: false, featureCount: 1, ideaCount: 1 } };
+  const header = <SectionView row={row} work={work(null)} workspace="staple" effective={[]} folded onFold={noop} narrow={false} queue={idle} />;
+  const html = inSession(header, { labs: { computer: { unifiedWorkflow: true }, workspaces: {} } });
+  expect(html).toContain('title="Show on Roadmap"');
+  expect(text(html)).toContain("Roadmap");
+  expect(html).not.toContain("data-milestone-members");
+  expect(inSession(header)).not.toContain('title="Show on Roadmap"');
+});
+
 it("names the planned work behind the percentage and leaves plan members out of the editable order", () => {
   const mixed = view({
     progress: { ...progress({ counts: { done: 272, ready: 18 }, percent: 85 }), planned: 28 },
@@ -626,6 +636,9 @@ it("names the planned work behind the percentage and leaves plan members out of 
   const html = section({ ...rowOf(mixed), roadmap: { rank: 1, archived: false, reopened: false, featureCount: 1, ideaCount: 1 } }, work(mixed));
   expect(text(html)).toContain("272 of 290 tasks finished, 28 planned in features");
   expect(text(html)).toContain("From plan");
+  const page = inSession(<WorkTree work={{ ...work(mixed), showDirect: true }} />);
+  expect(text(page)).toMatch(/APP-1 From plan.*APP-2 Direct/);
+  expect(text(html)).not.toContain("APP-2 Direct");
   expect(html.match(/aria-posinset=/g)).toHaveLength(1);
   expect(html).toMatch(/aria-posinset="1" aria-setsize="1"[^>]*data-member-row="APP-2"/);
 });

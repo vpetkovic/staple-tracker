@@ -172,19 +172,24 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
-  // A link to a horizon that is History's (finished, archived or unused) lands there: History opens
-  // with its section and the horizon unfolded, and the horizon is scrolled to and marked.
+  // The plan may already be mounted behind a record, on Ideas or another sub-view.
+  // Reveal the requested milestone on Roadmap or in its unfolded History section.
   const landingPlan = written ?? resource.data;
   const landedOn = useRef<string | null>(null);
   useEffect(() => {
     const target = session.milestoneFocus;
+    if (!target) landedOn.current = null;
     if (!unified || !landingPlan?.enabled || !target || landedOn.current === target) return;
     const horizon = landingPlan.horizons.find((candidate) => candidate.identifier === target || candidate.id === target);
     if (!horizon) return;
     const groups = roadmapHorizons(landingPlan);
     const section = groups.finished.includes(horizon) ? "finished" : groups.archived.includes(horizon) ? "archived" : groups.unused.includes(horizon) ? "unused" : null;
-    if (section === null) return;
     landedOn.current = target;
+    if (section === null) {
+      if (lens !== "horizons") chooseLens("horizons");
+      if (sub) subNav.open(null, { replace: true });
+      return;
+    }
     const ids = landingPlan.horizons.map((candidate) => candidate.id);
     memory.current.folded = keepFolds(memory.current.folded, { [historyFoldKey(section)]: false, [historyFoldKey(horizon.id)]: false }, [NONE, ...ids, ...roadmapFoldKeys(ids)]);
     savePlanMemory(workspace, memory.current);
@@ -323,13 +328,14 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
   const kit: FeaturesKit | undefined = unified
     ? {
         plan,
+        workspace,
         shown: filteredPlan,
         send,
         write,
         notify: setNotice,
         onOpen: open,
         onOpenFeature: openFeature,
-        onOpenPage: (row) => openRecordPage(session, workspace, row.ref ?? row.id),
+        onOpenPage: (row) => openRecordPage(session, workspace, row.ref ?? row.id, { crumb: { noun: "Features", title: row.title } }),
         filtering,
         text,
         selected,

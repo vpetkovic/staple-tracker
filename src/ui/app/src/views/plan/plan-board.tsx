@@ -243,7 +243,7 @@ export interface FeaturesKit {
   stick: "columns" | "workspace";
   dragging: UnifiedRow | null;
   onDrag: (row: UnifiedRow | null) => void;
-  /** All workspaces: the workspace's name, for its sub-view's sections. */
+  /** The workspace that owns these sections, including on All workspaces. */
   workspace?: string;
 }
 
@@ -256,7 +256,7 @@ export function planOpener(
 ): FeaturesKit["onOpen"] {
   return (id, options) => {
     const horizon = plan.horizons.find(candidate => candidate.id === id);
-    if (horizon && unified) return openRecordPage(session, workspace, horizon.identifier, options);
+    if (horizon && unified) return openRecordPage(session, workspace, horizon.identifier, { ...options, crumb: { noun: "Milestones", title: horizon.name } });
     const idea = plan.ideas.find(candidate => candidate.id === id);
     session.open(workspace, idea?.identifier ?? idea?.number ?? horizon?.identifier ?? id);
   };

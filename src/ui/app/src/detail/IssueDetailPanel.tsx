@@ -491,7 +491,7 @@ function Breadcrumb({
             title={hasNoNumber(ancestor) ? ancestor.title : `${ancestor.identifier} · ${ancestor.title}`}
             onClick={() => {
               // A feature above this one opens as its page (unified workflow), as a "Part of" link does everywhere.
-              if (unifiedWorkflowOn(session.labs) && hasRecordPage(ancestor.kind)) openRecordPage(session, detail!.workspace, ancestor.identifier);
+              if (unifiedWorkflowOn(session.labs) && hasRecordPage(ancestor.kind)) openRecordPage(session, detail!.workspace, ancestor.identifier, { crumb: { noun: ancestor.kind === "milestone" ? "Milestones" : "Features", title: ancestor.title } });
               else session.open(detail!.workspace, ancestor.identifier);
             }}
             className="focus-ring relative max-w-[13.75rem] min-w-0 truncate rounded-md px-1 py-0.5 text-text-secondary hover:bg-surface-hover hover:text-foreground pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-3 pointer-coarse:before:content-['']"
@@ -916,7 +916,7 @@ function MilestoneFact({ title, identifier, workspace, via }: { title: string; i
       verb="Open the milestone"
       data-detail-milestone={identifier}
       onClick={() => {
-        if (unifiedWorkflowOn(session.labs)) openRecordPage(session, workspace, identifier);
+        if (unifiedWorkflowOn(session.labs)) openRecordPage(session, workspace, identifier, { crumb: { noun: "Milestones", title } });
         else session.open(workspace, identifier);
       }}
     >

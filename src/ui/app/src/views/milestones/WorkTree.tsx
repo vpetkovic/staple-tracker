@@ -30,6 +30,8 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ShippedCheck } from "@/detail/ShippedMark";
 import { useBackToClose } from "@/lib/back-to-close";
+import { openRecordPage } from "@/lib/record-page";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { SessionContext } from "@/lib/session";
 import { isResolvedStatus, kindLabel, statusLabel } from "@/lib/settings";
 import { cn } from "@/lib/utils";
@@ -122,7 +124,7 @@ const HIDDEN_KEY = "\u0000hidden-done";
 export type WorkTreeProps = Pick<
   MilestoneWork,
   "view" | "members" | "now" | "busy" | "failure" | "hiddenDone" | "finishedShown" | "onShowDone" | "onMove" | "onRemove" | "onToggle" | "onOpen" | "onReload" | "onDismissFailure"
->;
+> & { showDirect?: boolean };
 
 /** A write that went wrong: the conflict with Reload, or the store's sentence. */
 export function WorkFailure({ work, className }: { work: Pick<MilestoneWork, "failure" | "onReload" | "onDismissFailure">; className?: string }) {
@@ -385,6 +387,10 @@ function WorkRow({
   const { row, role, member } = entry;
   const { issue, depth } = row;
   const identifier = issue.identifier;
+  const session = useContext(SessionContext);
+  const openFeaturePage = session && unifiedWorkflowOn(session.labs) && (issue.kind === "epic" || issue.kind === "idea")
+    ? () => openRecordPage(session, row.workspace, identifier, { crumb: { noun: "Features", title: issue.title } })
+    : null;
   // The member the controls act on: this row's own, or the hidden one it stands for.
   const target =
     role === "member" ? { identifier, memberIndex: entry.memberIndex } : entry.standsFor ? { identifier: entry.standsFor.member.identifier, memberIndex: entry.standsFor.memberIndex } : null;
@@ -405,6 +411,7 @@ function WorkRow({
         {identifier}
       </span>
       {fromPlan ? <span className="shrink-0 text-caption text-text-tertiary">From plan</span> : null}
+      {work.showDirect && member?.origin === "manual" && <span className="shrink-0 text-caption text-text-tertiary">Direct</span>}
       {kind ? (
         <span className="shrink-0 text-caption text-text-tertiary" data-work-kind="">
           {kind}
@@ -458,7 +465,8 @@ function WorkRow({
       onClick={(event) => {
         // The chevron, the cues and the menu do their own thing.
         if ((event.target as HTMLElement).closest("a, button, [role=menu]")) return;
-        open();
+        if (openFeaturePage && (event.metaKey || event.ctrlKey)) openFeaturePage();
+        else open();
       }}
       onKeyDown={(event) => {
         if (editable && event.altKey && !busy && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
@@ -468,6 +476,11 @@ function WorkRow({
         }
         // Keys on a control inside the row are the control's own.
         if (!onRowItself(event)) return;
+        if (openFeaturePage && event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+          event.preventDefault();
+          openFeaturePage();
+          return;
+        }
         onKeyDown(event);
       }}
       style={{ "--d": depth } as CSSProperties}

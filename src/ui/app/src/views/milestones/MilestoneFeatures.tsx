@@ -31,7 +31,7 @@ export function MilestoneFeatures({ workspace, id, name, onAuthError, children }
             context={rowContextOf(data)}
             onOpen={planOpener(session, workspace, data, true)}
             onOpenFeature={feature => session.open(workspace, feature.identifier)}
-            onOpenPage={row => openRecordPage(session, workspace, row.ref ?? row.id)}
+            onOpenPage={row => openRecordPage(session, workspace, row.ref ?? row.id, { crumb: { noun: "Features", title: row.title } })}
           />
         )
       ) : children ?? (!error && <p className="m-0 px-4 py-3 text-label text-text-tertiary">Loading features…</p>)}
