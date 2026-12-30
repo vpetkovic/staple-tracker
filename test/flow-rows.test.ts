@@ -173,7 +173,9 @@ it("is on the list's rows that have one, and nowhere on the others", async () =>
     expect(row("Before any flow")).not.toHaveProperty("flow");
 
     // The whole list costs the same statements with one ticket on a flow and with six.
+    // A write first, so every measured read builds the list and none is answered from the cache.
     const list = async () => {
+      orchard.db.exec("UPDATE issues SET updated_at = updated_at");
       const spies = (["get", "all"] as const).map((method) => vi.spyOn(StatementSync.prototype, method));
       await (await fetch(url, { headers: { "x-staple-token": ui.token } })).json();
       const calls = spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
