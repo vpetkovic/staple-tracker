@@ -18,8 +18,10 @@ updates npm's `latest` tag or deploys the public docs site.
 
 - **Why single trunk works:** `npx staple-cli` (and `npx staple-cli@latest`)
   only resolves npm's `latest` dist-tag. Nightlies publish strictly with
-  `--tag nightly`, and `release.yml` explicitly asserts both before and after
-  publishing that `latest` did not move to a nightly version.
+  `--tag nightly`, `release.yml` asserts metadata and dist-tag safety before
+  publishing, and `.github/workflows/verify-npm-release.yml` verifies
+  asynchronously after publishing that `latest` did not move to a nightly
+  version.
 - **One workflow for OIDC:** Both stable and nightly runs live in
   `.github/workflows/release.yml` so they share the existing npm Trusted
   Publisher binding without extra npmjs.com setup.
@@ -278,7 +280,9 @@ link to their commit.
    - guard: `package.json`, `dist-package/package.json`, `staple.channel`, and
      `staple.commit` must all match, and `dist_tag` must be `latest`;
    - `npm publish ./dist-package --provenance --access public --tag latest`;
-   - post-publish check: npm's `latest` dist-tag must report `X.Y.Z`.
+   - post-publish check: `.github/workflows/verify-npm-release.yml` runs
+     asynchronously after `Release` succeeds and confirms that npm's `latest`
+     dist-tag reports `X.Y.Z` and the version manifest is live.
    The plan rejects missing, invalid or mismatched notes before the gates.
    A separate job renders the tagged file into the GitHub Release body with
    `<!-- manual-release-notes -->`. The site workflow deploys the docs and demo.
@@ -326,6 +330,8 @@ also opts a published release out of that automatic summary.
   tried OIDC. Remove it.
 - **Publish fails with E422 about provenance:** the published manifest's
   `repository.url` does not match `github.com/vpetkovic/staple-tracker`.
-- **Post-publish dist-tag check fails after retries:** the registry did not
-  serve the new version; investigate on npmjs.com before re-running or
-  re-tagging.
+- **Post-publish dist-tag check fails after retries:** check the **Verify npm
+  release** workflow run summary — the registry did not serve the new version
+  within 15 minutes; investigate on npmjs.com before re-running or re-tagging
+  (you can re-check manually via **Actions → Verify npm release → Run
+  workflow**).
