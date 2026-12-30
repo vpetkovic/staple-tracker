@@ -64,6 +64,40 @@ function replaceContents(db: DatabaseSync): void {
   }
 }
 
+const BUSY_TIMEOUT_MS = 3000;
+const LOCK_POLL_BUSY_MS = 25;
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Acquire the writer lock without letting SQLite's 100 ms busy-handler backoff
+ * starve restore behind a steady stream of short concurrent writes. Each
+ * attempt caps `busy_timeout` at {@link LOCK_POLL_BUSY_MS} so probes stay
+ * frequent enough to slip between back-to-back writers, while still failing
+ * promptly at {@link timeoutMs} when a writer holds a transaction open.
+ */
+function beginImmediate(db: DatabaseSync, timeoutMs: number): void {
+  const deadline = Date.now() + timeoutMs;
+  db.exec(`PRAGMA busy_timeout=${LOCK_POLL_BUSY_MS}`);
+  try {
+    for (;;) {
+      const started = Date.now();
+      try {
+        db.exec("BEGIN IMMEDIATE");
+        return;
+      } catch (error) {
+        const code = (error as { errcode?: number }).errcode;
+        if ((code !== 5 && code !== 6) || Date.now() >= deadline) throw error;
+        if (Date.now() - started < 1) sleepSync(2);
+      }
+    }
+  } finally {
+    db.exec(`PRAGMA busy_timeout=${timeoutMs}`);
+  }
+}
+
 /**
  * A WAL belongs to a path. Renaming a new database onto that path leaves a
  * process holding the old file free to attach the new WAL. Keep both the
@@ -75,12 +109,12 @@ export function replaceWorkspaceContents(
 ): void {
   const db = openSqlite(path);
   try {
-    db.exec("PRAGMA busy_timeout=1500; PRAGMA foreign_keys=OFF; PRAGMA synchronous=FULL");
+    db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}; PRAGMA foreign_keys=OFF; PRAGMA synchronous=FULL`);
     if (db.prepare("PRAGMA journal_mode=WAL").get()?.journal_mode !== "wal") {
       throw new StapleError("conflict", "Cannot restore this workspace safely without SQLite WAL support.");
     }
     db.prepare("ATTACH DATABASE ? AS replacement").run(prepared);
-    db.exec("BEGIN IMMEDIATE");
+    beginImmediate(db, BUSY_TIMEOUT_MS);
     saveCurrent(db);
     replaceContents(db);
     beforeCommit();

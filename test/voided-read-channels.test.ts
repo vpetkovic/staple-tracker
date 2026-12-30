@@ -235,7 +235,7 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
 };
 /** Command modules with no verb of their own, and what they compare that looks like one. */
 const VERBLESS: Record<string, readonly string[]> = Object.fromEntries(
-  ["attempts", "branch", "calibrate", "catchup", "checkpoint", "compare", "doctor", "exit-codes", "flow-records", "forecast", "guide", "open", "plugins-run", "retract-actor", "timing", "discover"].map((name) => [`${name}.ts`, []]),
+  ["acp-format", "attempts", "branch", "calibrate", "catchup", "checkpoint", "compare", "doctor", "exit-codes", "flow-records", "forecast", "guide", "open", "plugins-run", "retract-actor", "timing", "discover"].map((name) => [`${name}.ts`, []]),
 );
 Object.assign(VERBLESS, { "add.ts": ["adopt", "blocked", "create", "migrate", "open", "resume"], "bare.ts": ["blocked", "create"], "init.ts": ["blocked"], "run-drive.ts": ["attached", "stop", "take", "wait"] });
 
