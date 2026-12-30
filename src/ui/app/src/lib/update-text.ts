@@ -280,8 +280,8 @@ export function workerNeed(workers: readonly WorkerNeed[]): { behind: number; un
 
 export function workerSentence(workers: readonly WorkerNeed[]): string | null {
   const { behind, unconfirmed } = workerNeed(workers);
-  if (behind > 0) return `${count(behind, "synced workspace")} ${behind === 1 ? "needs" : "need"} a newer Worker on your sync service. Deploy it first.`;
-  if (unconfirmed > 0) return "This release uses features your sync service has not confirmed it has. Its Worker may need a deploy.";
+  if (behind > 0) return `${count(behind, "synced workspace")} ${behind === 1 ? "needs" : "need"} a newer sync service. Ask the operator to upgrade it first.`;
+  if (unconfirmed > 0) return "Your sync service has not confirmed support for the features in this release. Ask the operator if it needs an update.";
   return null;
 }
 

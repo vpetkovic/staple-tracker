@@ -55,6 +55,7 @@
  * correctness is that the hub's first connect looks exactly like a permission problem
  * unless something translates it.
  */
+import { connectionGuard } from "./connection-guard.js";
 import { createHash } from "node:crypto";
 import { StapleError, errorEnvelope } from "../types.js";
 import type { ConsentOutcome } from "./backup.js";
@@ -685,6 +686,7 @@ export async function publishRegistry(
   options: Options = {},
 ): Promise<PublishReport> {
   const hubId = hubRepositoryId(hub);
+  using _guard = connectionGuard(home, hubId);
   const connection = requireHubRegistryConnection(home, hubId);
   requireRegistryConsent(connection);
   const { token } = requireHubSession(home, hubId, options);
@@ -1006,6 +1008,7 @@ export async function setHubBackupConsent(
   enabled: boolean,
   options: Options = {},
 ): Promise<ConsentOutcome> {
+  using _guard = connectionGuard(home, hubId);
   const connection = requireHubRegistryConnection(home, hubId);
   const { token } = requireHubSession(home, hubId, options);
   const endpoint = parseEndpoint(connection.endpoint);
@@ -1160,6 +1163,7 @@ export async function restoreRegistry(
   options: Options & { apply?: boolean; actor?: string | null } = {},
 ): Promise<HubRestoreReport> {
   const hubId = hubRepositoryId(hub);
+  using _guard = connectionGuard(home, hubId);
   const connection = requireHubRegistryConnection(home, hubId);
   /**
    * BOTH consents, and the publish one is the fix (STA-283 review).

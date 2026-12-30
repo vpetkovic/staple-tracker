@@ -334,7 +334,7 @@ describe("a milestone's kind", () => {
 
 describe("a refusal, said plainly", () => {
   it.each([
-    "The service is behind. Deploy a newer Worker on your sync service first.",
+    "The service is behind. Ask the operator to upgrade your sync service first.",
     "The service requires a newer protocol. Upgrade Staple on this computer to sync.",
   ])("preserves the protocol remedy: %s", message => {
     expect(plainRefusal(message, "protocol_unsupported")).toBe(message);

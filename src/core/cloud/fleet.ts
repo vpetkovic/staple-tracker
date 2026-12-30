@@ -19,6 +19,7 @@ import { detectExternalRuntimeSwap, readUpdateState } from "../updates/state.js"
 import { AUTO_SYNC_SESSION_INTERVAL_MS } from "./auto.js";
 import { readAutoSyncState } from "./auto-state.js";
 import { cloudCodeOf, fetchCapabilities, fleetRequest, sessionProtocol, type Capabilities, type RequestOptions } from "./client.js";
+import { connectionGuard } from "./connection-guard.js";
 import { listConnections, readConnection, type CloudConnection } from "./connection.js";
 import { parseEndpoint } from "./endpoint.js";
 import { requireHubSession } from "./hub-registry-service.js";
@@ -69,6 +70,7 @@ const cache = snapshot.merge(progress).extend({
   handledTriggerNonce: counter,
 });
 export type CachedFleet = z.infer<typeof cache>;
+const storedCache = cache.extend({ movingTo: z.string().optional() });
 
 export interface FleetOptions extends RequestOptions, Pick<LocalUpdateOptions,
   "home" | "now" | "binDir" | "entrypoint" | "skillOptions" | "trustedRoots" | "loopbackRegistry" | "onRestart"> {
@@ -93,10 +95,14 @@ function scopeOf({ repositoryId, deviceId, endpoint }: CloudConnection) {
 
 export function readCachedFleet(home: string): CachedFleet | null {
   try {
-    const parsed = cache.safeParse(JSON.parse(readFileSync(join(home, "updates/fleet.json"), "utf8")));
+    const parsed = storedCache.safeParse(JSON.parse(readFileSync(join(home, "updates/fleet.json"), "utf8")));
     if (!parsed.success) return null;
     const connection = hubConnection(home);
-    return connection && parsed.data.scope === scopeOf(connection) ? parsed.data : null;
+    if (!connection) return null;
+    const scope = scopeOf(connection);
+    const { movingTo, ...cached } = parsed.data;
+    if (scope !== cached.scope && scope !== movingTo) return null;
+    return { ...cached, scope };
   } catch (error) {
     if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
@@ -108,7 +114,7 @@ export function fleetDeviceId(home: string) {
   return hubConnection(home)?.deviceId ?? null;
 }
 
-function save(home: string, value: CachedFleet) {
+function save(home: string, value: z.infer<typeof storedCache>) {
   writeFileAtomic(join(home, "updates/fleet.json"), JSON.stringify(value) + "\n", { mode: 0o600, dirMode: 0o700 });
 }
 
@@ -162,6 +168,18 @@ function withdrawalPath(home: string, connection: CloudConnection) {
   return join(home, "updates", "withdraw-" + scopeOf(connection));
 }
 
+// The copy contains the same reports. Keep the original intent for the old
+// service too, even if the process stops before the connection rename.
+export function carryFleetState(home: string, from: CloudConnection, to: CloudConnection): void {
+  // Losing handledTriggerNonce would let an old update bypass the install
+  // window again. Accept either side of the atomic rename until the next save.
+  const prior = readCachedFleet(home);
+  if (prior?.scope === scopeOf(from)) save(home, { ...prior, movingTo: scopeOf(to) });
+  if (existsSync(withdrawalPath(home, from))) {
+    writeFileAtomic(withdrawalPath(home, to), "", { mode: 0o600, dirMode: 0o700 });
+  }
+}
+
 async function contact(home: string, connection: CloudConnection, { fetchImpl, timeoutMs }: RequestOptions) {
   const endpoint = parseEndpoint(connection.endpoint);
   const options = { fetchImpl, timeoutMs, redirect: "error" as const };
@@ -191,6 +209,7 @@ export async function withdrawFleetReport(options: { home: string } & RequestOpt
   const { home } = options;
   const connection = hubConnection(home);
   if (!connection) return { ...disconnected, pending: false };
+  using _guard = connectionGuard(home, connection.repositoryId);
   writeFileAtomic(withdrawalPath(home, connection), "", { mode: 0o600, dirMode: 0o700 });
   const previous = readCachedFleet(home);
   if (previous) {
@@ -210,6 +229,7 @@ type PolicyChange = { policy: FleetPolicyInput; expectedRevision: number } | ((p
 async function writePolicy(home: string, change: PolicyChange) {
   const connection = hubConnection(home);
   if (!connection) return disconnected;
+  using _guard = connectionGuard(home, connection.repositoryId);
   const session = await contact(home, connection, {});
   if (!session.supported) return session;
   if (typeof change === "function") {
@@ -340,6 +360,7 @@ export async function syncFleet(options: FleetOptions) {
   const { home, current = runningBuild() } = options;
   const connection = hubConnection(home);
   if (!connection) return disconnected;
+  using _guard = connectionGuard(home, connection.repositoryId);
   const previous = readCachedFleet(home);
   const scope = scopeOf(connection);
   const handledTriggerNonce = previous?.handledTriggerNonce ?? 0;

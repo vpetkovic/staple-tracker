@@ -21,7 +21,7 @@
  *
  * ## Every request is bounded
  *
- * *"A tracker command never blocks indefinitely on Cloudflare"*. Every call
+ * *"A tracker command never blocks indefinitely on the sync service"*. Every call
  * carries an `AbortSignal` with a timeout, and a timeout surfaces as the
  * client-side `offline` condition rather than as a hang or an unhandled
  * rejection.
@@ -366,7 +366,7 @@ async function request<T>(call: Call): Promise<T> {
         (typeof body.requiredProtocol === "number" && body.requiredProtocol > CLIENT_PROTOCOL);
       const workerBehind = typeof body.max === "number" && body.max < requested;
       if (clientBehind || workerBehind) {
-        const remedy = clientBehind ? "Upgrade Staple on this computer to sync." : "Deploy a newer Worker on your sync service first.";
+        const remedy = clientBehind ? "Upgrade Staple on this computer to sync." : "Ask the operator to upgrade your sync service first.";
         throw cloudError(code, message.replace(/\.?$/, ".") + " " + remedy, { ...detail, clientProtocol: CLIENT_PROTOCOL, serverMessage: message });
       }
     }
@@ -414,7 +414,7 @@ export function sessionProtocol(capabilities: Capabilities): number {
   const foldVersion = capabilities.foldVersion ?? 0;
   if (max < CLIENT_PROTOCOL && foldVersion < MIN_WORKER_FOLD_VERSION) {
     throw cloudError("protocol_unsupported",
-      "Your sync service's Worker uses older fold semantics than this build. Deploy a newer Worker on your sync service first.",
+      "Your sync service uses older rules to reconstruct your workspace. Ask the operator to upgrade your sync service first.",
       { min, max, requiredFoldVersion: MIN_WORKER_FOLD_VERSION, foldVersion, clientProtocol: CLIENT_PROTOCOL });
   }
   return Math.min(CLIENT_PROTOCOL, max);

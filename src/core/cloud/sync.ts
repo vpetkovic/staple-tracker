@@ -28,6 +28,7 @@
  *
  * There is no fifth state where some operations quietly did not go.
  */
+import { connectionGuard } from "./connection-guard.js";
 import { LIVE_RUN_STATES } from "../run-store.js";
 import { horizonInstructionRoots, instructionMoves } from "../instructions.js";
 import { beforeApply, reemitEvents } from "./reemit.js";
@@ -368,11 +369,11 @@ export function openSession(home: string, repositoryId: string): Session {
  * Run one bounded request with retry.
  *
  * Bounded on both axes: a fixed number of attempts and a growing but capped
- * delay. *"A tracker command never blocks indefinitely on Cloudflare"* — the
+ * delay. *"A tracker command never blocks indefinitely on the sync service"* — the
  * per-request timeout in `client.ts` bounds each attempt, and this bounds how
  * many there are.
  */
-async function attempt<T>(
+export async function attempt<T>(
   work: () => Promise<T>,
   options: SyncOptions,
 ): Promise<T> {
@@ -460,7 +461,7 @@ function checkPendingProtocol(db: DatabaseSync, { protocol: { min, max } }: Capa
   if (requiredProtocol > max) {
     throw cloudError("protocol_unsupported",
       `Queued ${entity} changes require protocol ${requiredProtocol}, but your sync service supports up to ${max}. ` +
-      "Deploy a newer Worker on your sync service first.",
+      "Ask the operator to upgrade your sync service first.",
       { min, max, requiredProtocol, entity, clientProtocol: CLIENT_PROTOCOL });
   }
 }
@@ -502,6 +503,7 @@ export async function syncRepository(
   repositoryId: string,
   options: SyncOptions,
 ): Promise<SyncReport> {
+  using _guard = connectionGuard(options.home, repositoryId);
   const store = new WorkspaceStore(db, "", "");
   const moves = instructionMoves(store);
   try {

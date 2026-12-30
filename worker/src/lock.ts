@@ -41,6 +41,9 @@ function lockFile(dataDir: string, name: string, restoring: boolean): () => void
     lock.exec(name === "operator.lock" && !restoring
       ? "BEGIN; SELECT count(*) FROM sqlite_schema"
       : "PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+    if (existsSync(join(dataDir, ".importing")) && !existsSync(join(dataDir, "sync.db"))) {
+      throw new StartupError("An import was interrupted. Import again into a new DATA_DIR.");
+    }
     if (!restoring && existsSync(join(dataDir, ".restoring"))) {
       throw new StartupError("A restore was interrupted. Run restore again before starting the server.");
     }

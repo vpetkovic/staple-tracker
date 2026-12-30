@@ -45,7 +45,7 @@
  * decision, made at the call site where the consent for it exists. This file
  * cannot upgrade a silent surface into a probing one, which is the property that
  * matters for the UI: the page polls, and *"a polled UI with a refreshing status
- * endpoint would turn one human's page-open into a heartbeat to Cloudflare every
+ * endpoint would turn one human's page-open into a heartbeat to the sync service every
  * few seconds."*
  */
 import { dirname } from "node:path";

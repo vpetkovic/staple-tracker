@@ -189,6 +189,14 @@ export class S3Blobs implements BlobStore {
     await result.body?.cancel();
   }
 
+  /** Check one existing object during import without downloading its contents. */
+  async exists(key: string): Promise<boolean> {
+    const response = await this.send(this.objectUrl(key), { method: "HEAD", signal: AbortSignal.timeout(30_000) });
+    if (response.status === 404) return false;
+    if (!response.ok) throw failure(response.status, "");
+    return true;
+  }
+
   async get(key: string): Promise<StoredBlob | null> {
     const result = await this.send(this.objectUrl(key), { method: "GET" });
     if (!result.ok) {
