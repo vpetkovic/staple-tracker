@@ -1,5 +1,7 @@
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { updateConfig } from "../src/config/file.js";
 import { workspaceAttention } from "../src/core/attention.js";
 import { markAnyCriterion, reconcileSourceReviewTasks, sourceReviewMeta } from "../src/core/coordination/review-tasks.js";
@@ -13,17 +15,33 @@ import { heldMarks } from "../src/core/milestone-marks.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { databaseFile } from "../src/core/run-attachment.js";
 import { bumpSource, editSource } from "../src/core/sources.js";
-import { runCli, startMcpClient } from "./fixtures/contract-support.js";
+import { runCli, runCliAsync, startMcpClient, type McpHarness } from "./fixtures/contract-support.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet } from "./fixtures/sync-machines.js";
 import { at, contract, sourceOf, standingHome, verify } from "./fixtures/standing-support.js";
 
 let env: ReturnType<typeof standingHome>;
-beforeEach(() => { env = standingHome(); });
-afterEach(() => env.close());
+let sharedMcp: McpHarness;
+let seq = 0;
+let currentWs = "client";
 
-function setup() {
-  const store = env.workspace("client");
+beforeAll(async () => {
+  env = standingHome();
+  sharedMcp = await startMcpClient({ home: env.home, cwd: env.home, agent: "lee" });
+}, 30_000);
+
+afterAll(async () => {
+  await sharedMcp?.close();
+  env?.close();
+});
+
+beforeEach(() => {
+  forgetRevisions();
+  currentWs = `client-${++seq}`;
+});
+
+function setup(ws = currentWs) {
+  const store = env.workspace(ws);
   const producer = store.createIssue({ title: "Schema" });
   const source = producer.identifier;
   editSource(store, source, { action: "agree", definition: { kind: "manual", name: "API" } }, "lee");
@@ -32,7 +50,7 @@ function setup() {
   const ticket = store.createIssue({ title: "Build client" });
   contract(store, producer, ticket);
   const verdict = verify(store, ticket, sourceOf(store, producer), { number: 1 });
-  return { store, producer, source, ticket, consumer: ticket.identifier, bump, verdict };
+  return { store, producer, source, ticket, consumer: ticket.identifier, bump, verdict, ws };
 }
 
 it("coalesces one queued review, guards done, and resolves it without reopening the consumer", async () => {
@@ -76,13 +94,10 @@ it("routes the move to a live claimant on resume without creating another ticket
     coordination: { guidanceLines: expect.arrayContaining([expect.stringMatching(/r1 → r2.*source_change.*answer_source/)]) } });
   const expected = store.agentContextCoordination(store.getIssue(consumer)).coordination?.guidanceLines;
   expect(expected?.join(" ")).toContain("r1 → r2");
-  const mcp = await startMcpClient({ home: env.home, cwd: env.home, agent: "lee" });
-  try {
-    for (const [name, input] of [["get_task", { ref: consumer }], ["continue_run", { run_id: run.id }]] as const) {
-      const result = await mcp.call(name, { ws: "client", ...input });
-      expect(result.structuredContent, JSON.stringify(result.content)).toMatchObject({ coordination: { guidanceLines: expected } });
-    }
-  } finally { await mcp.close(); }
+  for (const [name, input] of [["get_task", { ref: consumer }], ["continue_run", { run_id: run.id }]] as const) {
+    const result = await sharedMcp.call(name, { ws: currentWs, ...input });
+    expect(result.structuredContent, JSON.stringify(result.content)).toMatchObject({ coordination: { guidanceLines: expected } });
+  }
 });
 
 it("takes reviews through a milestone without adding them to its progress", async () => {
@@ -102,15 +117,27 @@ it("takes reviews through a milestone without adding them to its progress", asyn
 });
 
 function cli(...args: string[]) {
-  const result = runCli([...args, "--ws", "client", "--json"], { STAPLE_HOME: env.home, STAPLE_AGENT: "lee" });
+  const result = runCli([...args, "--ws", currentWs, "--json"], { STAPLE_HOME: env.home, STAPLE_AGENT: "lee" });
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout);
+}
+
+async function cliAsync(...args: string[]) {
+  const result = await runCliAsync([...args, "--ws", currentWs, "--json"], { STAPLE_HOME: env.home, STAPLE_AGENT: "lee" });
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(result.stdout);
+}
+
+async function warmMcp(name: string, args: object) {
+  const result = await sharedMcp.call(name, { ws: currentWs, ...args });
+  expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+  return result.structuredContent;
 }
 
 async function coldMcp(name: string, args: object) {
   const mcp = await startMcpClient({ home: env.home, cwd: env.home, agent: "lee" });
   try {
-    const result = await mcp.call(name, { ws: "client", ...args });
+    const result = await mcp.call(name, { ws: currentWs, ...args });
     expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
     return result.structuredContent;
   } finally { await mcp.close(); }
@@ -118,7 +145,7 @@ async function coldMcp(name: string, args: object) {
 
 function gitConsumer() {
   const { store, producer, source, ticket, consumer } = setup();
-  const repo = env.repository("schema");
+  const repo = env.repository(`schema-${seq}`);
   env.map(repo.name, repo.dir);
   const first = repo.commit("schema/a", "old");
   editSource(store, source, { action: "set", definition: { kind: "paths", repository: repo.name, name: "API", paths: ["schema"] } }, "lee");
@@ -136,7 +163,7 @@ it.each(["CLI", "MCP"])("%s snapshots a Git checkpoint and checks it on cold mil
   store.updateIssue(consumer, { status: "done" });
   const isCli = surface === "CLI";
   const marked = isCli ? cli("milestone", "criterion", ref, "1", "--met", "--evidence", "tested")
-    : await coldMcp("mark_milestone_criterion", { ref, position: 1, verdict: "met", evidence: ["tested"] });
+    : await warmMcp("mark_milestone_criterion", { ref, position: 1, verdict: "met", evidence: ["tested"] });
   expect(marked).toMatchObject({ goal: { met: true } });
   expect(heldMarks(store.db, goal.id).get(1)?.revisions).toMatchObject([{ sourceIssueId: producer.id, number: 1, commit: first }]);
   const second = repo.commit("schema/a", "new");
@@ -144,21 +171,35 @@ it.each(["CLI", "MCP"])("%s snapshots a Git checkpoint and checks it on cold mil
   const lapsed = { met: false, criteria: [{
     marked: "met", verdict: "unknown", why: "source moved r1→r2 after this was met", ...(isCli ? { toReverify: true } : {}),
   }] };
-  const view = isCli ? cli("milestone", "show", ref) : await coldMcp("get_milestone", { ref });
-  expect(view).toMatchObject({ goal: lapsed });
-  const status = isCli ? cli("run", "status") : await coldMcp("run_status", { run_id: run.id });
-  expect(status).toMatchObject({ runs: [{ goal: lapsed, decision: { stop: false } }] });
-  const next = isCli ? cli("run", "continue", "--run", run.id) : await coldMcp("continue_run", { run_id: run.id });
-  expect(next).toMatchObject({ action: "take", title: "Goal check: Ship", goal: lapsed });
-  if (!isCli) {
-    // Warm the MCP process via get_milestone, then verify update_milestone strips toReverify cleanly.
-    const mcp = await startMcpClient({ home: env.home, cwd: env.home, agent: "lee" });
-    try {
-      expect((await mcp.call("get_milestone", { ws: "client", ref })).structuredContent).toMatchObject({ goal: lapsed });
-      const updated = await mcp.call("update_milestone", { ws: "client", ref, description: "Updated while lapsed" });
-      expect(updated.isError, JSON.stringify(updated.content)).toBeFalsy();
-      expect(updated.structuredContent).toMatchObject({ goal: lapsed });
-    } finally { await mcp.close(); }
+  if (isCli) {
+    const [view, status] = await Promise.all([
+      (() => cliAsync("milestone", "show", ref))(),
+      (() => cliAsync("run", "status"))(),
+    ]);
+    expect(view).toMatchObject({ goal: lapsed });
+    expect(status).toMatchObject({ runs: [{ goal: lapsed, decision: { stop: false } }] });
+    expect(cli("run", "continue", "--run", run.id)).toMatchObject({ action: "take", title: "Goal check: Ship", goal: lapsed });
+  } else {
+    // Run the two read-only cold MCP probes in parallel, then reuse the now-warm get_milestone process
+    // to verify update_milestone strips toReverify cleanly, and run continue_run on its own cold process.
+    const milestoneAndUpdate = (async () => {
+      const mcp = await startMcpClient({ home: env.home, cwd: env.home, agent: "lee" });
+      try {
+        const view = await mcp.call("get_milestone", { ws: currentWs, ref });
+        expect(view.isError, JSON.stringify(view.content)).toBeFalsy();
+        expect(view.structuredContent).toMatchObject({ goal: lapsed });
+        const updated = await mcp.call("update_milestone", { ws: currentWs, ref, description: "Updated while lapsed" });
+        expect(updated.isError, JSON.stringify(updated.content)).toBeFalsy();
+        expect(updated.structuredContent).toMatchObject({ goal: lapsed });
+      } finally { await mcp.close(); }
+    })();
+    const [status] = await Promise.all([
+      (() => coldMcp("run_status", { run_id: run.id }))(),
+      milestoneAndUpdate,
+    ]);
+    expect(status).toMatchObject({ runs: [{ goal: lapsed, decision: { stop: false } }] });
+    const next = await coldMcp("continue_run", { run_id: run.id });
+    expect(next).toMatchObject({ action: "take", title: "Goal check: Ship", goal: lapsed });
   }
 }, 30000);
 
@@ -167,15 +208,15 @@ it.each(["CLI", "MCP"])("%s marks a milestone through the call every issue takes
   const goal = store.createIssue({ title: "Ship", kind: "milestone", acceptanceCriteria: ["Ready", "Announced"] });
   const ref = goal.identifier;
   store.milestones().editCheckpoint(ref, { action: "add", checkpoint: 1, ticket: consumer }, "lee");
-  const mark = (position: number, verdict: string, ...evidence: string[]) => surface === "CLI"
+  const mark = (position: number, verdict: string, cold: boolean, ...evidence: string[]) => surface === "CLI"
     ? cli("criteria", ref, "--mark", String(position), verdict, ...evidence.flatMap(value => ["--evidence", value]))
-    : coldMcp("mark_criterion", { ref, position, verdict, evidence });
-  expect(await mark(1, "met", "tested")).toMatchObject({ criteriaMarks: { counts: { met: 1 } } });
+    : (cold ? coldMcp : warmMcp)("mark_criterion", { ref, position, verdict, evidence });
+  expect(await mark(1, "met", false, "tested")).toMatchObject({ criteriaMarks: { counts: { met: 1 } } });
   expect(heldMarks(store.db, goal.id).get(1)?.revisions).toMatchObject([{ sourceIssueId: producer.id, number: 1, commit: first }]);
   const second = repo.commit("schema/a", "new");
   verify(store, ticket, sourceOf(store, producer), { number: 2, commit: second });
   // A cold process weighs the other checkpoint against its moved source in the same answer.
-  expect(await mark(2, "unmet")).toMatchObject({ criteriaMarks: { counts: { met: 0, unmet: 1, unknown: 1 }, criteria: [{ marked: "met", verdict: "unknown", toReverify: true }, {}] } });
+  expect(await mark(2, "unmet", true)).toMatchObject({ criteriaMarks: { counts: { met: 0, unmet: 1, unknown: 1 }, criteria: [{ marked: "met", verdict: "unknown", toReverify: true }, {}] } });
 }, 30000);
 
 it("refuses a milestone mark whose checkpoint changed while its sources were read, and a bad one before reading any", async () => {
@@ -199,7 +240,7 @@ it("refuses a milestone mark whose checkpoint changed while its sources were rea
 
 it("weighs a ticket cited from another workspace, follows its new number, and opens nothing a server already holds", () => {
   const { store } = setup();
-  const lib = env.workspace("library");
+  const lib = env.workspace(`library-${seq}`);
   const cited = lib.createIssue({ title: "Bindings" });
   const ticket = store.createIssue({ title: "Client", acceptanceCriteria: ["Bindings published"] });
   const read = (readers?: PeerReaders) => store.context(ticket.id, { readers }).criteriaMarks!.criteria[0]!;
@@ -228,7 +269,7 @@ it("weighs a ticket cited from another workspace, follows its new number, and op
 
 it("primes a linked consumer in another workspace for a checkpoint without a saved revision", async () => {
   const { consumer, repo } = gitConsumer();
-  const owner = env.workspace("release");
+  const owner = env.workspace(`release-${seq}`);
   const goal = owner.createIssue({ title: "Ship", kind: "milestone", acceptanceCriteria: ["Ready"] });
   const ms = owner.milestones();
   ms.editCheckpoint(goal.id, { action: "add", checkpoint: 1, ticket: consumer }, "lee");
@@ -253,28 +294,25 @@ it("narrows a git change over CLI and MCP, then retires the review when its scop
   const review = store.queue().entries()[0]!;
   expect(review).toMatchObject({ originKind: "source_review", review: { matched: 1, total: 2 } });
   expect(workspaceAttention(store).find(r => r.kind === "behind_source")?.children?.[0]?.matchSummary).toBe("1 of 2 changed files match");
-  const mcp = await startMcpClient({ home: env.home, cwd: env.home, agent: "lee" });
-  try {
-    const call = (name: string, args = {}) => mcp.call(name, { ws: "client", ...args });
-    expect((await call("source_change", { source, for: [consumer] })).structuredContent).toMatchObject({ matchedCount: 1 });
-    expect((await call("get_task", { ref: review.identifier })).structuredContent).toMatchObject({
-      coordination: { guidanceLines: [expect.stringMatching(/schema\/a.*verify.*follow_up.*not_affected/)] },
-    });
-    expect((await call("relate", { action: "scope", producer: source, consumer, scope: ["schema/c"] })).isError).toBeFalsy();
-    expect((await call("reconcile_reviews")).isError).toBeFalsy();
-    expect(store.queue().entries()).toHaveLength(0);
-    expect(store.isResolvedStatus(store.getIssue(review.issueId).status)).toBe(true);
-    cli("relate", "scope", consumer, source, "--watches", "schema/a");
-    await reconcileSourceReviewTasks(store);
-    const fresh = store.queue().entries()[0]!;
-    expect(cli("verify", consumer, "--source", source, "--evidence", "tested").status).toBe("recorded");
-    expect(store.getIssue(fresh.issueId).status).toBe("done");
-  } finally { await mcp.close(); }
+  const call = (name: string, args = {}) => sharedMcp.call(name, { ws: currentWs, ...args });
+  expect((await call("source_change", { source, for: [consumer] })).structuredContent).toMatchObject({ matchedCount: 1 });
+  expect((await call("get_task", { ref: review.identifier })).structuredContent).toMatchObject({
+    coordination: { guidanceLines: [expect.stringMatching(/schema\/a.*verify.*follow_up.*not_affected/)] },
+  });
+  expect((await call("relate", { action: "scope", producer: source, consumer, scope: ["schema/c"] })).isError).toBeFalsy();
+  expect((await call("reconcile_reviews")).isError).toBeFalsy();
+  expect(store.queue().entries()).toHaveLength(0);
+  expect(store.isResolvedStatus(store.getIssue(review.issueId).status)).toBe(true);
+  cli("relate", "scope", consumer, source, "--watches", "schema/a");
+  await reconcileSourceReviewTasks(store);
+  const fresh = store.queue().entries()[0]!;
+  expect(cli("verify", consumer, "--source", source, "--evidence", "tested").status).toBe("recorded");
+  expect(store.getIssue(fresh.issueId).status).toBe("done");
 }, 30000);
 
 it("selects a review in the consumer workspace for a milestone that references it from elsewhere", async () => {
   const { store, consumer, bump } = setup();
-  const owner = env.workspace("release");
+  const owner = env.workspace(`release-${seq}`);
   const goal = owner.createIssue({ title: "Release", kind: "milestone" });
   owner.milestones().addMember(goal.id, consumer, { reference: true }, "lee");
   store.updateIssue(consumer, { status: "done" });
@@ -288,7 +326,7 @@ it("selects a review in the consumer workspace for a milestone that references i
 
 it.each(["STAPLE_AGENT", "--agent"])("refuses withdrawal with %s even when given a person's name", flag => {
   const { store, source, consumer, verdict } = setup();
-  const args = ["verdict", "withdraw", consumer, "--source", source, "--verdict", verdict.id, "--person", "Sam", "--ws", "client", "--json"];
+  const args = ["verdict", "withdraw", consumer, "--source", source, "--verdict", verdict.id, "--person", "Sam", "--ws", currentWs, "--json"];
   const result = flag === "--agent" ? runCli(["--agent", "lee", ...args], { STAPLE_HOME: env.home })
     : runCli(args, { STAPLE_HOME: env.home, STAPLE_AGENT: "lee" });
   expect(result.status).not.toBe(0);
@@ -298,7 +336,7 @@ it.each(["STAPLE_AGENT", "--agent"])("refuses withdrawal with %s even when given
 
 it("requires a person to withdraw a verdict and attributes the withdrawal to the named person", () => {
   const { store, source, consumer, verdict } = setup();
-  const args = ["verdict", "withdraw", consumer, "--source", source, "--verdict", verdict.id, "--ws", "client", "--json"];
+  const args = ["verdict", "withdraw", consumer, "--source", source, "--verdict", verdict.id, "--ws", currentWs, "--json"];
   const refused = runCli(args, { STAPLE_HOME: env.home });
   expect(refused.status).not.toBe(0);
   expect(refused.stderr).toContain("--person");
@@ -318,34 +356,38 @@ it("answers in bulk, withdraws only from CLI, and checks the gates on the same s
   bump();
   expect(cli("source", "reconcile").created).toHaveLength(2);
   expect(cli("gate", "check", consumer, "--blocks", "sources-current").passed).toBe(false);
-  const mcp = await startMcpClient({ home: env.home, cwd: env.home, agent: "lee" });
+  const call = (name: string, args: object) => sharedMcp.call(name, { ws: currentWs, ...args });
+  const first = store.queue().effectiveQueue().next!;
+  expect((await call("next_task", {})).structuredContent).toMatchObject({ next: { originKind: "source_review" } });
+  expect((await call("checkout_task", { ref: first.identifier })).structuredContent).toMatchObject({
+    coordination: { guidanceLines: [expect.stringContaining("answer_source")] },
+  });
+  const refs = [consumer, second.identifier];
+  const answer = await call("answer_source", { source, refs, kind: "not_affected", reason: "No client change", expected: "r2" });
+  expect(answer.structuredContent).toMatchObject({ results: [{ status: "recorded" }, { status: "recorded" }] });
+  const verdict = JSON.parse(answer.content[0]!.text!).results[0].verdict.id;
+  expect((await call("answer_source", { ref: consumer, source, kind: "withdraw", supersedes: verdict })).isError).toBe(true);
+  expect((await call("check_flow_gate", { ref: consumer, blocks: ["sources-current"] })).structuredContent).toMatchObject({ passed: true });
+  expect(store.queue().entries()).toHaveLength(0);
+  const configPath = join(env.home, "config.json");
+  const prevConfig = existsSync(configPath) ? readFileSync(configPath, "utf8") : null;
+  updateConfig(env.home, { humanName: "Sam" });
   try {
-    const call = (name: string, args: object) => mcp.call(name, { ws: "client", ...args });
-    const first = store.queue().effectiveQueue().next!;
-    expect((await call("next_task", {})).structuredContent).toMatchObject({ next: { originKind: "source_review" } });
-    expect((await call("checkout_task", { ref: first.identifier })).structuredContent).toMatchObject({
-      coordination: { guidanceLines: [expect.stringContaining("answer_source")] },
-    });
-    const refs = [consumer, second.identifier];
-    const answer = await call("answer_source", { source, refs, kind: "not_affected", reason: "No client change", expected: "r2" });
-    expect(answer.structuredContent).toMatchObject({ results: [{ status: "recorded" }, { status: "recorded" }] });
-    const verdict = JSON.parse(answer.content[0]!.text!).results[0].verdict.id;
-    expect((await call("answer_source", { ref: consumer, source, kind: "withdraw", supersedes: verdict })).isError).toBe(true);
-    expect((await call("check_flow_gate", { ref: consumer, blocks: ["sources-current"] })).structuredContent).toMatchObject({ passed: true });
-    expect(store.queue().entries()).toHaveLength(0);
-    updateConfig(env.home, { humanName: "Sam" });
     const withdrawal = runCli([
-      "verdict", "withdraw", consumer, "--source", source, "--verdict", verdict, "--person", "--ws", "client", "--json",
+      "verdict", "withdraw", consumer, "--source", source, "--verdict", verdict, "--person", "--ws", currentWs, "--json",
     ], { STAPLE_HOME: env.home });
     expect(withdrawal.status, withdrawal.stderr).toBe(0);
     expect(JSON.parse(withdrawal.stdout))
       .toMatchObject({ status: "recorded", verdict: { actor: "Sam" } });
-    expect(cli("source", "reconcile").created).toHaveLength(1);
-    expect(cli("verify", consumer, "--source", source, "--follow-up", "--title", "Adapt client", "--expected", "r2")).toMatchObject({
-      status: "created", issue: { title: "Adapt client" },
-    });
-    expect(store.queue().entries()).toHaveLength(0);
-  } finally { await mcp.close(); }
+  } finally {
+    if (prevConfig === null) rmSync(configPath, { force: true });
+    else writeFileSync(configPath, prevConfig);
+  }
+  expect(cli("source", "reconcile").created).toHaveLength(1);
+  expect(cli("verify", consumer, "--source", source, "--follow-up", "--title", "Adapt client", "--expected", "r2")).toMatchObject({
+    status: "created", issue: { title: "Adapt client" },
+  });
+  expect(store.queue().entries()).toHaveLength(0);
 }, 30000);
 
 it("converges to a single queued task when two offline machines see the same move", async () => {

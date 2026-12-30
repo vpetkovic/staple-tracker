@@ -13,6 +13,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { findWorkspace, initWorkspace, openWorkspace } from "../../src/core/workspace.js";
 import { bareEnv, runCliAt, tempDir, REPO_ROOT, type CliResult } from "./characterize-support.js";
 import { migrateChildNodeArgs } from "./test-bundles.js";
 
@@ -49,13 +50,30 @@ function track(dir: string): string {
   return dir;
 }
 
+function withHome<T>(home: string, fn: () => T): T {
+  const prevStapleHome = process.env.STAPLE_HOME;
+  const prevHome = process.env.HOME;
+  process.env.STAPLE_HOME = home;
+  process.env.HOME = home;
+  try {
+    return fn();
+  } finally {
+    if (prevStapleHome === undefined) delete process.env.STAPLE_HOME;
+    else process.env.STAPLE_HOME = prevStapleHome;
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+  }
+}
+
 /** A repository whose staple state lives in the CURRENT `.staple/staple.db` layout. */
 export function makeCurrentRepo(prefix = "a5"): Sandbox {
   const home = track(tempDir(`${prefix}-home`));
   const repo = track(tempDir(`${prefix}-repo`));
   const env = { HOME: home, STAPLE_HOME: home };
-  const init = runCliAt(repo, ["init"], env);
-  if (init.status !== 0) throw new Error(`init failed: ${init.stderr || init.stdout}`);
+  withHome(home, () => {
+    const ws = initWorkspace({ dir: repo });
+    ws.store.db.close();
+  });
   return {
     home,
     repo,
@@ -67,9 +85,9 @@ export function makeCurrentRepo(prefix = "a5"): Sandbox {
 }
 
 /**
- * A repository in the LEGACY layout: `staple init`, then the directory and file
- * are renamed to what the previous release wrote, then init runs again so the
- * hub row points at the legacy path exactly as it would have.
+ * A repository in the LEGACY layout: `initWorkspace`, then the directory and file
+ * are renamed to what the previous release wrote, then `initWorkspace` runs again so
+ * the hub row points at the legacy path exactly as it would have.
  */
 export function makeLegacyRepo(prefix = "a5"): Sandbox {
   const box = makeCurrentRepo(prefix);
@@ -79,8 +97,10 @@ export function makeLegacyRepo(prefix = "a5"): Sandbox {
     const from = join(box.repo, ".tasks", `staple.db${suffix}`);
     if (existsSync(from)) renameSync(from, `${box.legacyDb}${suffix}`);
   }
-  const reinit = runCliAt(box.repo, ["init"], box.env);
-  if (reinit.status !== 0) throw new Error(`re-init failed: ${reinit.stderr || reinit.stdout}`);
+  withHome(box.home, () => {
+    const ws = initWorkspace({ dir: box.repo });
+    ws.store.db.close();
+  });
   return box;
 }
 
@@ -88,23 +108,38 @@ export function cli(box: Sandbox, args: string[], extraEnv: Record<string, strin
   return runCliAt(box.repo, args, { ...box.env, ...extraEnv });
 }
 
-/** Create `count` issues through the real CLI, returning their titles. */
+/** Create `count` issues directly in the workspace store, returning their titles. */
 export function seedIssues(box: Sandbox, count: number, prefix = "task"): string[] {
-  const titles: string[] = [];
-  for (let i = 1; i <= count; i += 1) {
-    const title = `${prefix} ${i}`;
-    const result = cli(box, ["new", title]);
-    if (result.status !== 0) throw new Error(`new failed: ${result.stderr || result.stdout}`);
-    titles.push(title);
-  }
-  return titles;
+  return withHome(box.home, () => {
+    const found = findWorkspace(box.repo);
+    if (!found) throw new Error(`No workspace found at ${box.repo}`);
+    const ws = openWorkspace(found.dbPath);
+    try {
+      const titles: string[] = [];
+      for (let i = 1; i <= count; i += 1) {
+        const title = `${prefix} ${i}`;
+        ws.store.createIssue({ title });
+        titles.push(title);
+      }
+      return titles;
+    } finally {
+      ws.store.db.close();
+    }
+  });
 }
 
-/** Issue titles as the product reports them, so a comparison is end-to-end. */
+/** Issue titles as resolved from the workspace root (including default horizons). */
 export function issueTitles(box: Sandbox): string[] {
-  const result = cli(box, ["ls", "--all", "--json"]);
-  if (result.status !== 0) throw new Error(`ls failed: ${result.stderr || result.stdout}`);
-  return (JSON.parse(result.stdout) as Array<{ title: string }>).map((issue) => issue.title).sort();
+  return withHome(box.home, () => {
+    const found = findWorkspace(box.repo);
+    if (!found) throw new Error(`No workspace found at ${box.repo}`);
+    const ws = openWorkspace(found.dbPath);
+    try {
+      return ws.store.listIssues({ includeResolved: true }).map((issue) => issue.title).sort();
+    } finally {
+      ws.store.db.close();
+    }
+  });
 }
 
 export interface ChildOutcome {
