@@ -485,6 +485,16 @@ interface PlanFacts {
    * record id, read in one statement on the first view that asks.
    */
   classifications: () => Map<string, string>;
+  /** Every record's breakdown rows, read once in {@link buildPlanFacts}. */
+  breakdowns: Map<string, BreakdownRow[]>;
+  /**
+   * Every plan record's standing plan documents (sections, brief, questions, decisions, delivered
+   * note, proposal, classify), read in one statement on first use and shared by `stepInputsOf` and
+   * `buildIdeaViews`.
+   */
+  planDocs: () => Map<string, Map<string, string>>;
+  /** Every plan record's parsed sections, derived once on first use and shared by `stepInputsOf` and `buildIdeaViews`. */
+  sections: () => Map<string, PlanSections>;
   /** The workspace's status categories, read once for the build. */
   categoryOf: (status: string) => StatusCategory | null;
   records: Map<string, RecordFacts>;
@@ -2007,13 +2017,15 @@ export class PlanStore {
    * each with what is above it. `children` counts nothing beneath one, as a milestone does; a row
    * that sits there all the same names the nearest ancestor that stands as its parent.
    */
-  private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]>; voided: Map<string, string | null> } {
+  private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]>; voided: Map<string, string | null>; allIds: Set<string> } {
     const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent, assignee, origin_kind, origin_id, voided_at, voided_by, void_reason, void_root, ${voidedSql(this.db)} AS hidden FROM issues`)
       .all() as unknown as Array<WorkRow & { hidden: number }>;
     const rows = new Map<string, WorkRow>();
     const children = new Map<string, string[]>();
     const voided = new Map<string, string | null>();
+    const allIds = new Set<string>();
     for (const row of all) {
+      allIds.add(row.id);
       if (row.hidden === 1) voided.set(row.id, row.parent_id);
       else if (!isPlanKind(row.kind)) rows.set(row.id, row);
     }
@@ -2024,7 +2036,7 @@ export class PlanStore {
       children.set(row.parent_id, list);
     }
     for (const row of rows.values()) row.parent_id = standingAbove(row.parent_id, voided);
-    return { rows, children, voided };
+    return { rows, children, voided, allIds };
   }
 
   private subtree(root: string, children: Map<string, string[]>): string[] {
@@ -2224,22 +2236,56 @@ export class PlanStore {
     }
     const blockers = standing(allPlanBlockers(this.db));
     const held = holdsOf(rows, byId, records, blockers);
-    const stepInputs = this.stepInputsOf(rows, byId, records, sizes, carrier, breakdowns, held);
+    let docsCache: Map<string, Map<string, string>> | null = null;
+    const planDocs = (): Map<string, Map<string, string>> => (docsCache ??= this.allPlanDocuments());
+    let sectionsCache: Map<string, PlanSections> | null = null;
+    const sections = (): Map<string, PlanSections> => {
+      if (sectionsCache !== null) return sectionsCache;
+      const heads = planDocs();
+      sectionsCache = new Map(
+        rows.map((row) => [row.id, sectionsFrom((key) => heads.get(row.id)?.get(key) ?? null, breakdowns.get(row.id) ?? [])]),
+      );
+      return sectionsCache;
+    };
+    const stepInputs = this.stepInputsOf(rows, byId, records, sizes, carrier, held, planDocs, sections);
     let proposals: Map<string, ShapeProposal> | null = null;
     let classifications: Map<string, string> | null = null;
-    return { rows, byId, childIds, horizons, horizonDates, work, links, explorations, blockers, held, proposals: () => (proposals ??= this.proposals()), classifications: () => (classifications ??= this.classifications()), categoryOf, records, sizes, carried, carrier, stepInputs, steps: null, accounting: new Map(), plainEpics: null };
+    const classificationsOf = (): Map<string, string> => {
+      if (classifications !== null) return classifications;
+      classifications = new Map<string, string>();
+      for (const [issueId, docs] of planDocs()) {
+        const body = (docs.get(CLASSIFY_KEY) ?? "").trim();
+        if (body !== "") classifications.set(issueId, body);
+      }
+      return classifications;
+    };
+    return { rows, byId, childIds, horizons, horizonDates, work, links, explorations, blockers, held, proposals: () => (proposals ??= this.proposals()), classifications: classificationsOf, breakdowns, planDocs, sections, categoryOf, records, sizes, carried, carrier, stepInputs, steps: null, accounting: new Map(), plainEpics: null };
   }
 
-  /** Every record that waits to be classified, with its file's name, in one statement: an emptied one is none. */
-  private classifications(): Map<string, string> {
-    const out = new Map<string, string>();
-    for (const row of this.store.stmt(`SELECT d.issue_id, r.body FROM documents d
+  /** Every plan record's standing plan documents in one statement, reused by both steps and views. */
+  private allPlanDocuments(): Map<string, Map<string, string>> {
+    const keys = [
+      BRIEF_KEY,
+      QUESTIONS_KEY,
+      DECISIONS_KEY,
+      DELIVERED_NOTE_KEY,
+      SHAPE_PROPOSAL_KEY,
+      CLASSIFY_KEY,
+      ...DOCUMENT_SECTIONS.map((name) => SECTION_KEYS[name]),
+    ];
+    const heads = new Map<string, Map<string, string>>();
+    for (const row of this.store
+      .stmt(
+        `SELECT d.issue_id, d.key, r.body FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key = ? AND ${standingSql(this.db)} AND trim(r.body) <> ''`)
-      .all(CLASSIFY_KEY) as Array<{ issue_id: string; body: string }>) {
-      out.set(row.issue_id, row.body.trim());
+          WHERE d.key IN (${keys.map(() => "?").join(", ")}) AND ${standingSql(this.db)} AND d.issue_id IN (SELECT id FROM issues WHERE plan_maturity IS NOT NULL)`,
+      )
+      .all(...keys) as Array<{ issue_id: string; key: string; body: string }>) {
+      let docs = heads.get(row.issue_id);
+      if (!docs) heads.set(row.issue_id, (docs = new Map<string, string>()));
+      docs.set(row.key, row.body);
     }
-    return out;
+    return heads;
   }
 
   /** Every record's standing proposal to be marked shaped, in one statement: an emptied one is none. */
@@ -2265,26 +2311,14 @@ export class PlanStore {
     records: ReadonlyMap<string, RecordFacts>,
     sizes: ReadonlyMap<string, RecordSizeView>,
     carrier: ReadonlyMap<string, string>,
-    breakdowns: ReadonlyMap<string, BreakdownRow[]>,
     held: ReadonlyMap<string, IdeaHold>,
+    planDocs: () => Map<string, Map<string, string>>,
+    getSections: () => Map<string, PlanSections>,
   ): Map<string, Omit<PlanStepInput, "today">> {
     const out = new Map<string, Omit<PlanStepInput, "today">>();
     if (carrier.size === 0) return out;
-    // A standing proposal rides the same statement: it makes the step the person's.
-    const keys = [QUESTIONS_KEY, SHAPE_PROPOSAL_KEY, CLASSIFY_KEY, ...DOCUMENT_SECTIONS.map((name) => SECTION_KEYS[name])];
-    const heads = new Map<string, Map<string, string>>();
-    for (const row of this.db
-      .prepare(
-        `SELECT d.issue_id, d.key, r.body FROM documents d
-           JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key IN (${keys.map(() => "?").join(", ")}) AND ${standingSql(this.db)} AND d.issue_id IN (SELECT id FROM issues WHERE plan_maturity IS NOT NULL)`,
-      )
-      .all(...keys) as Array<{ issue_id: string; key: string; body: string }>) {
-      const docs = heads.get(row.issue_id) ?? new Map<string, string>();
-      docs.set(row.key, row.body);
-      heads.set(row.issue_id, docs);
-    }
-    const sectionsOf = new Map(rows.map((row) => [row.id, sectionsFrom((key) => heads.get(row.id)?.get(key) ?? null, breakdowns.get(row.id) ?? [])]));
+    const heads = planDocs();
+    const sectionsOf = getSections();
     const dependsOn = dependencyResolver(
       rows.filter((row) => !records.get(row.id)!.voided).map((row) => ({ id: row.id, identifier: shownIdentifier(row.identifier), title: row.title, rowKeys: sectionsOf.get(row.id)!.breakdown.map((entry) => entry.key), parentId: row.parent_id })),
     );
@@ -2430,8 +2464,10 @@ export class PlanStore {
     const { byId, childIds, horizonDates, work, categoryOf, records, sizes } = facts;
     const { rolledWork, rolledPlanned, rolledDelivered } = this.rollup(facts);
     const rows = facts.rows.filter((row) => records.get(row.id)!.voided === voidedOnes);
+    const heads = rows.length === 0 ? new Map<string, Map<string, string>>() : facts.planDocs();
+    const docBody = (id: string, key: string): string | null => heads.get(id)?.get(key) ?? null;
     // Every record's sections first: a depends-on cell may name a row of another record's breakdown.
-    const sectionsOf = new Map(rows.map((row) => [row.id, this.sectionsOf(row.id)]));
+    const sectionsOf = rows.length === 0 ? new Map<string, PlanSections>() : facts.sections();
     const dependsOn = dependencyResolver(
       rows.map((row) => ({ id: row.id, identifier: shownIdentifier(row.identifier), title: row.title, rowKeys: sectionsOf.get(row.id)!.breakdown.map((entry) => entry.key), parentId: row.parent_id })),
     );
@@ -2442,12 +2478,14 @@ export class PlanStore {
       const { promoted, voided, ownLinks, ownWork, maturity, horizonId, stage, state } = records.get(row.id)!;
       const sized = sizes.get(row.id)!;
       const sections = sectionsOf.get(row.id)!;
-      const questions = parseQuestions(this.documentBody(row.id, QUESTIONS_KEY));
-      const delivered = isDelivered(row.plan_delivered_on) ? { on: row.plan_delivered_on, note: this.documentBody(row.id, DELIVERED_NOTE_KEY) || null } : null;
+      const questions = parseQuestions(docBody(row.id, QUESTIONS_KEY));
+      const delivered = isDelivered(row.plan_delivered_on) ? { on: row.plan_delivered_on, note: docBody(row.id, DELIVERED_NOTE_KEY) || null } : null;
       // The rollup adds its sub-records' work: what the record displays, never its state.
+      const rec = records.get(row.id)!;
       const workIds = [...rolledWork(row.id)];
       const present = workIds.filter((id) => work.rows.has(id));
-      const measured = this.measure(present, work, categoryOf);
+      const hasSubRecords = (childIds.get(row.id)?.length ?? 0) > 0;
+      const measured = !hasSubRecords && stage !== "dropped" && workIds.length === ownWork.length ? rec.own : this.measure(present, work, categoryOf);
       const rolled = units(measured.done + rolledDelivered(row.id), measured.leaves - measured.done, rolledPlanned(row.id));
       const activity = this.activityOf(present, work, categoryOf, row.updated_at, since);
       const rolledShipped = present.length > 0 && measured.resolved >= present.length;
@@ -2471,11 +2509,11 @@ export class PlanStore {
       // epic. A task of one of its rows exists, or it is a promoted umbrella with no rows, whose
       // Scaffold made the same epic Promote makes and builds nothing but its sub-ideas.
       const hasScaffoldTasks =
-        state === "started" && promoted && sections.breakdown.length > 0 && planRowsOf(this.db, row.id).some((planRow) => this.issueExists(scaffoldTaskId(row.id, planRow.id, row.scaffold_generation)));
+        state === "started" && promoted && sections.breakdown.length > 0 && sections.breakdown.some((planRow) => work.allIds.has(scaffoldTaskId(row.id, planRow.id, row.scaffold_generation)));
       const scaffolded =
         state === "started" && promoted && (hasScaffoldTasks || (row.scaffold_generation ?? 0) > 0 || (sections.breakdown.length === 0 && subIdea));
       // A shaped plan is held to the gate again before anything is built from it.
-      const planIncomplete = maturity === "shaped" && (state === "shaped" || scaffolded) ? this.gateOf(row.id, undefined, subIdea) : [];
+      const planIncomplete = maturity === "shaped" && (state === "shaped" || scaffolded) ? shapedGate(sections, questions, { subIdea }) : [];
       const heldBy = facts.held.get(row.id) ?? null;
       const blockedBy = facts.blockers.get(row.id) ?? [];
       // A voided record counts as a dropped one, and shows what it was: nobody dropped it, and a restore brings that back.
@@ -2488,7 +2526,7 @@ export class PlanStore {
         maturity,
         delivered: delivered !== null,
         ownLinks: ownLinks.length,
-        gate: maturity === "raw" || maturity === "exploring" ? () => this.gateOf(row.id, undefined, subIdea) : () => [],
+        gate: maturity === "raw" || maturity === "exploring" ? () => shapedGate(sections, questions, { subIdea }) : () => [],
         scaffolded,
         planIncomplete,
         heldBy,
@@ -2503,7 +2541,7 @@ export class PlanStore {
         kind: row.kind,
         title: row.title,
         description: row.description,
-        briefLine: firstLine(this.documentBody(row.id, BRIEF_KEY)),
+        briefLine: firstLine(docBody(row.id, BRIEF_KEY)),
         maturity: own,
         stage: shown.stage,
         parentId: row.parent_id !== null && byId.has(row.parent_id) ? row.parent_id : null,
@@ -2538,7 +2576,7 @@ export class PlanStore {
         delivered,
         childIds: childIds.get(row.id) ?? [],
         openQuestions: questions.filter((q) => !q.resolved).length,
-        completeness: completeness(sections, questions, parseDecisions(this.documentBody(row.id, DECISIONS_KEY))),
+        completeness: completeness(sections, questions, parseDecisions(docBody(row.id, DECISIONS_KEY))),
         dependsOn: [...new Set([...blockedBy.filter((id) => byId.has(id) && !relatedRecords(byId, id, row.id)), ...dependsOn(row.id, sections)])],
         blockedBy,
         heldBy,

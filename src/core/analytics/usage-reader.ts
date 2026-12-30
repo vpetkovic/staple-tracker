@@ -3,7 +3,7 @@ import { readConfig } from "../../config/file.js";
 import { discoveredKey, readUsageAccountsWithMappings, usageHome, type BillingMode, type UsageAccount } from "../telemetry/account-mappings.js";
 import { attributeRequest, usageBindings } from "../telemetry/usage-attribution.js";
 import { hasTokens, requestColumns, sourcePriority, type UsageRequest, type UsageSessionCost } from "../telemetry/usage-ledger.js";
-import { sumCosts, sumTokens, usageTotals, type UsageCostTotal, type UsageTotals } from "../telemetry/usage-totals.js";
+import { reconcileSessionRequests, sumCosts, sumTokens, usageTotals, type UsageCostTotal, type UsageTotals } from "../telemetry/usage-totals.js";
 import { monthLength } from "./cost-model.js";
 import { nextDate, Zone } from "./local-time.js";
 
@@ -57,6 +57,27 @@ function requestPrice(row: UsageRequest, selected: boolean, options: UsageReader
     ? { amount: price.amount, currency: price.currency, costProvenance: "model_priced" } : null;
 }
 
+function addTokensInPlace(entry: UsageGroup, row: UsageRequest): void {
+  if (row.totalTokens != null) entry.tokens = (entry.tokens ?? 0) + row.totalTokens;
+  if (row.inputTokens != null) entry.inputTokens = (entry.inputTokens ?? 0) + row.inputTokens;
+  if (row.outputTokens != null) entry.outputTokens = (entry.outputTokens ?? 0) + row.outputTokens;
+  if (row.cacheReadTokens != null) entry.cacheReadTokens = (entry.cacheReadTokens ?? 0) + row.cacheReadTokens;
+  if (row.cacheWriteTokens != null) entry.cacheWriteTokens = (entry.cacheWriteTokens ?? 0) + row.cacheWriteTokens;
+  if (row.reasoningTokens != null) entry.reasoningTokens = (entry.reasoningTokens ?? 0) + row.reasoningTokens;
+}
+
+function addCostInPlace(costs: UsageCostTotal[], price: UsageCostTotal): void {
+  const life = !!price.sessionLifetime;
+  for (let i = 0; i < costs.length; i++) {
+    const existing = costs[i]!;
+    if (existing.currency === price.currency && existing.costProvenance === price.costProvenance && !!existing.sessionLifetime === life) {
+      existing.amount += price.amount;
+      return;
+    }
+  }
+  costs.push({ ...price });
+}
+
 /** Return uses inclusive local date keys. Exact instants already describe [from, to). */
 export function readAnalyticsUsage(
   hubDb: DatabaseSync,
@@ -90,14 +111,19 @@ export function readAnalyticsUsage(
   const billing = new Map<string, UsageGroup>();
   function group(target: typeof buckets, at: string, account: UsageAccount | null, workspaceSlug: string | null): UsageGroup {
     const day = zone.dateOf(at);
-    const key = JSON.stringify([account?.costAccountId, account?.costAccountId ? null : account?.discoveredKey,
-      account?.billingMode, workspaceSlug, day]);
+    const costId = account?.costAccountId ?? "\x01";
+    const disc = account?.costAccountId ? "\x01" : (account?.discoveredKey ?? "\x01");
+    const mode = account?.billingMode ?? "\x01";
+    const ws = workspaceSlug ?? "\x01";
+    const key = `${costId}\0${disc}\0${mode}\0${ws}\0${day}`;
     let entry = target.get(key);
     if (!entry) {
       entry = {
         day, month: day.slice(0, 7), workspaceSlug, costAccountId: account?.costAccountId ?? null,
         discoveredKey: account?.discoveredKey ?? null, billingMode: account?.billingMode ?? "unclassified",
-        label: account?.label ?? null, capturedRequests: 0, pricedRequests: 0, ...sumTokens([]), costs: [],
+        label: account?.label ?? null, capturedRequests: 0, pricedRequests: 0,
+        tokens: null, inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, reasoningTokens: null,
+        costs: [],
       };
       target.set(key, entry);
     } else if (entry.discoveredKey !== account?.discoveredKey) {
@@ -156,19 +182,22 @@ export function readAnalyticsUsage(
       }
     }
     let unmatched = false;
-    const owners = new Set<UsageAccount | null>();
-    const workspaces = new Set<string | null>();
-    const total = usageTotals(rows, lifetime, [], [], (request, pricing) => {
+    const trackLifetimeOwners = lifetime.length > 0;
+    const owners = trackLifetimeOwners ? new Set<UsageAccount | null>() : null;
+    const workspaces = trackLifetimeOwners ? new Set<string | null>() : null;
+    const sessionLifetimeWon = reconcileSessionRequests(rows, lifetime, (request, pricing) => {
       const row = attributeRequest(request, attempts);
       const account = row.accountId ? accounts.get(discoveredKey(row.providerId ?? null, row.accountId)) ?? null : null;
       const workspace = row.workspaceSlug ?? null;
-      owners.add(account);
-      workspaces.add(workspace);
+      if (trackLifetimeOwners) {
+        owners!.add(account);
+        workspaces!.add(workspace);
+      }
       if (!account) unmatched = true;
       const entry = group(target, row.observedAt, account, workspace);
       entry.capturedRequests++;
       if (inWindow && entry.billingMode === "unclassified") coverage.unclassifiedRequests++;
-      Object.assign(entry, sumTokens([entry, { ...row, tokens: row.totalTokens }]));
+      addTokensInPlace(entry, row);
       if (pricing === "session") entry.pricedRequests++;
       else {
         let price = estimates?.get(request);
@@ -178,26 +207,27 @@ export function readAnalyticsUsage(
         }
         if (price) {
           entry.pricedRequests++;
-          entry.costs = sumCosts([...entry.costs, price]);
+          addCostInPlace(entry.costs, price);
         }
       }
     });
     if (inWindow && unmatched) coverage.unmatchedSessions++;
-    if (total.costs.some(price => price.sessionLifetime)) {
+    if (sessionLifetimeWon) {
       for (const snapshot of lifetime) {
         // A session-wide charge cannot be assigned to one of several owners.
-        const owner = owners.size === 1 ? [...owners][0]! : null;
-        const workspace = workspaces.size === 1 ? [...workspaces][0]! : null;
+        const owner = owners!.size === 1 ? [...owners!][0]! : null;
+        const workspace = workspaces!.size === 1 ? [...workspaces!][0]! : null;
         const entry = group(target, snapshot.observedAt, owner, workspace);
-        entry.costs = sumCosts([...entry.costs, {
+        addCostInPlace(entry.costs, {
           amount: snapshot.costAmount, currency: snapshot.currency, costProvenance: snapshot.costProvenance, sessionLifetime: true,
-        }]);
+        });
       }
     }
   }
 
-  // One ledger scan. Partial billing months need two reconciliations:
-  // a lifetime price valid for the month might be invalid for the selected days.
+  // One ledger scan along the observed_at index (no temp B-tree sort over 100k rows).
+  // Partial billing months need two reconciliations: a lifetime price valid for the month
+  // might be invalid for the selected days.
   const edges = new Set([...(scanFrom !== from ? [start] : []), ...(scanUntil !== until ? [end] : [])]);
   const selected = (row: UsageRequest | UsageSessionCost) => row.observedAt >= from && row.observedAt < until;
   function consume(rows: UsageRequest[]) {
@@ -212,14 +242,26 @@ export function readAnalyticsUsage(
       reconcile(rows, candidates.filter(selected), buckets, from, until);
     }
   }
-  const requests = hubDb.prepare(`SELECT ${requestColumns} FROM usage_requests
+  // Stream one session at a time so V8 keeps only one session's rows live instead of retaining the full ledger.
+  // Omit `request_key` and `model` from the projection when `priceRequest` is absent (saves 2 string properties/row).
+  const selectCols = options.priceRequest
+    ? requestColumns
+    : `harness, session_ref AS sessionRef, observed_at AS observedAt,
+       input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens,
+       output_tokens AS outputTokens, reasoning_tokens AS reasoningTokens, total_tokens AS totalTokens,
+       token_source AS tokenSource, source, cost_amount AS costAmount, cost_currency AS costCurrency,
+       cost_provenance AS costProvenance, provider_id AS providerId, account_id AS accountId, workspace_slug AS workspaceSlug`;
+  const requests = hubDb.prepare(`SELECT ${selectCols} FROM usage_requests
     WHERE observed_at >= ? AND observed_at < ? ORDER BY harness, session_ref, observed_at, request_key`).iterate(scanFrom, scanUntil);
   let session: UsageRequest[] = [];
+  let currentKey = "";
   for (const row of requests as unknown as Iterable<UsageRequest>) {
-    if (session.length && sessionKey(session[0]!) !== sessionKey(row)) {
+    const rowKey = sessionKey(row);
+    if (session.length && currentKey !== rowKey) {
       consume(session);
       session = [];
     }
+    currentKey = rowKey;
     session.push(row);
   }
   consume(session);

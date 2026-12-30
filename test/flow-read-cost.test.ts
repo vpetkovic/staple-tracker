@@ -77,7 +77,7 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-const BEFORE_FLOWS = { ls: 65, show: 126, inbox: 60, next: 101, get_task: 98, list_tasks: 22 };
+const BEFORE_FLOWS = { ls: 65, show: 116, inbox: 60, next: 101, get_task: 88, list_tasks: 22 };
 /** A ticket's own detail also reads the reviews, checks and findings recorded on it, in one statement. No list does. */
 const NOW = { ...BEFORE_FLOWS, show: BEFORE_FLOWS.show + 1, get_task: BEFORE_FLOWS.get_task + 1 };
 
@@ -86,7 +86,7 @@ it("is what it was and a ticket's records, in a workspace with no flow", async (
 }, 60_000);
 
 it("is what it was to claim a ticket, on no flow", async () => {
-  expect(await claimCosts()).toEqual({ checkout: 179, checkout_task: 216 });
+  expect(await claimCosts()).toEqual({ checkout: 169, checkout_task: 187 });
 }, 60_000);
 
 it("is what it was and a ticket's records, for a ticket that follows one", async () => {

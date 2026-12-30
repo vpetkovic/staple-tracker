@@ -23,15 +23,24 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { isOrphanEnd } from "../cloud/attempt-ends.js";
-import { attemptsOfIssue, laneOf, transitionsOf, type AttemptRecord, type AttemptTransition } from "./attempt-records.js";
+import { attemptsOfIssue, attemptsOfIssueIds, isWorkerAttempt, laneOf, transitionsOf, type AttemptRecord, type AttemptTransition } from "./attempt-records.js";
 import {
+  EVIDENCE_TRANSITIONS,
+  batchLastActivity,
+  batchNewerOrchestrators,
+  batchSubtreeIds,
+  buildAttemptView,
   earliest,
+  evaluateIssue,
   evaluateLanes,
+  evaluateOrchestratorWithNext,
   evidenceBefore,
   issueFacts,
   newerOrchestratorAttempt,
   replicatedEvidence,
   rowBoundOf,
+  workedSql,
+  type AttemptView,
   type Evaluation,
   type IssueFacts,
 } from "./attempt-derive.js";
@@ -73,19 +82,24 @@ const secondsBetween = (from: string, to: string): number => Math.max(0, Math.fl
 
 /** The paused intervals of an attempt, each clipped to `[start, end)`, from its transitions. */
 export function pausesOf(transitions: readonly AttemptTransition[], start: string, end: string): Array<[string, string]> {
+  if (transitions.length === 0 || end <= start) return [];
   const out: Array<[string, string]> = [];
   let pausedAt: string | null = null;
-  for (const transition of transitions) {
+  for (let i = 0; i < transitions.length; i++) {
+    const transition = transitions[i]!;
     if (transition.kind === "attempt_paused" && pausedAt === null) pausedAt = transition.at;
     else if (transition.kind === "attempt_resumed" && pausedAt !== null) {
-      out.push([pausedAt, transition.at]);
+      const from = pausedAt < start ? start : pausedAt;
+      const to = transition.at > end ? end : transition.at;
+      if (from < to) out.push([from, to]);
       pausedAt = null;
     }
   }
-  if (pausedAt !== null) out.push([pausedAt, end]);
-  return out
-    .map(([from, to]): [string, string] => [from < start ? start : from, to > end ? end : to])
-    .filter(([from, to]) => from < to);
+  if (pausedAt !== null) {
+    const from = pausedAt < start ? start : pausedAt;
+    if (from < end) out.push([from, end]);
+  }
+  return out;
 }
 
 /** Seconds of `[start, end)` minus the paused seconds inside it, floored as `attempt.activeSeconds` floors them. */
@@ -100,17 +114,37 @@ export function contribution(transitions: readonly AttemptTransition[], start: s
  * apart once the paused time between them is taken out. The bounds of the working time count
  * as evidence: a silence up to the end is a gap like any other.
  */
-function isSparse(instants: readonly string[], start: string, end: string, pauses: ReadonlyArray<[string, string]>): boolean {
-  const points = [start, ...instants.filter((at) => at > start && at < end), end].sort();
-  for (let i = 1; i < points.length; i += 1) {
-    const from = ms(points[i - 1]!);
-    const to = ms(points[i]!);
-    let gap = to - from;
-    for (const [pausedFrom, pausedTo] of pauses) {
-      const overlap = Math.min(to, ms(pausedTo)) - Math.max(from, ms(pausedFrom));
-      if (overlap > 0) gap -= overlap;
+function isSparse(
+  instants: readonly string[],
+  start: string,
+  end: string,
+  startMs: number,
+  endMs: number,
+  pausesMs: ReadonlyArray<[number, number]>,
+): boolean {
+  if (endMs <= startMs) return false;
+  if (endMs - startMs <= SPARSE_GAP_MS) return false;
+  // `instants` is already sorted ascending in callers (`replicatedEvidence` and `getEvidence`).
+  let prevMs = startMs;
+  for (let i = 0; i <= instants.length; i++) {
+    let currMs: number;
+    if (i < instants.length) {
+      const at = instants[i]!;
+      if (at <= start || at >= end) continue;
+      currMs = ms(at);
+    } else {
+      currMs = endMs;
     }
-    if (gap > SPARSE_GAP_MS) return true;
+    let gap = currMs - prevMs;
+    if (gap > SPARSE_GAP_MS) {
+      for (let p = 0; p < pausesMs.length; p++) {
+        const [pausedFrom, pausedTo] = pausesMs[p]!;
+        const overlap = Math.min(currMs, pausedTo) - Math.max(prevMs, pausedFrom);
+        if (overlap > 0) gap -= overlap;
+      }
+      if (gap > SPARSE_GAP_MS) return true;
+    }
+    prevMs = currMs;
   }
   return false;
 }
@@ -174,55 +208,68 @@ export function effectiveEnd(
   return { end: evidenceBefore(evidence, attempt.startedAt, next), inputs };
 }
 
-/**
- * One issue's own effort, both lanes, from replicated data. `workers` is `ownWorkSeconds`'
- * measurement; `orchestrators` the issue's own orchestration (children not included).
- */
-export function issueEffort(db: DatabaseSync, issueId: string): { workers: LaneEffort; orchestrators: LaneEffort; firstWorkerStart: string | null } {
-  const attempts = attemptsOfIssue(db, issueId);
-  const facts = issueFacts(db, issueId);
-  const evaluation = evaluateLanes(db, attempts, facts, "read");
-  /**
-   * Two devices ended one attempt differently, and nobody has settled it: each holds its own end,
-   * so the contribution is this device's reading of an open question (`conflicts.ts`, the
-   * attempt's `end`). Contested, as the telemetry contract has it, until the record is resolved.
-   */
-  const endDisputed = new Set(
-    (stmt(db, "SELECT entity_id AS id FROM sync_conflicts WHERE entity = 'attempt' AND field = 'end' AND resolved_at IS NULL")
-      .all() as Array<{ id: string }>).map((row) => row.id),
-  );
+export interface IssueEffortResult {
+  readonly workers: LaneEffort;
+  readonly orchestrators: LaneEffort;
+  readonly firstWorkerStart: string | null;
+}
+
+const EMPTY_LANE: LaneEffort = { seconds: null, attempts: [], inputs: [], reconstructed: false };
+export const EMPTY_ISSUE_EFFORT: IssueEffortResult = { workers: EMPTY_LANE, orchestrators: EMPTY_LANE, firstWorkerStart: null };
+const MISSING_ISSUE_FACTS: IssueFacts = { exists: false, active: false, checkoutAgent: null, category: null, completedAt: null, cancelledAt: null };
+
+function computeIssueEffort(
+  attempts: readonly AttemptRecord[],
+  facts: IssueFacts,
+  evaluation: ReadonlyMap<string, Evaluation>,
+  endDisputed: ReadonlySet<string>,
+  transitionsOfAttempt: (attempt: AttemptRecord) => readonly AttemptTransition[],
+  evidenceOfAttempt: (attempt: AttemptRecord, transitions: readonly AttemptTransition[]) => readonly string[],
+  nextOrchestratorOfAttempt: (attempt: AttemptRecord) => string | null,
+): IssueEffortResult {
   const workers = attempts.filter((attempt) => laneOf(attempt) === "worker");
   const orchestrators = attempts.filter((attempt) => laneOf(attempt) === "orchestrator");
 
   const lane = (members: readonly AttemptRecord[], role: "worker" | "orchestrator"): LaneEffort => {
-    if (members.length === 0) return { seconds: null, attempts: [], inputs: [], reconstructed: false };
+    if (members.length === 0) return EMPTY_LANE;
     const out: AttemptEffort[] = [];
     const laneInputs = new Set<EffortInput>();
     for (const attempt of members) {
-      const transitions = transitionsOf(db, attempt.id);
-      const evidence = replicatedEvidence(db, attempt, transitions);
+      const transitions = transitionsOfAttempt(attempt);
+      const evidence = evidenceOfAttempt(attempt, transitions);
       /**
        * The successor limit: the next worker attempt on the issue; for an orchestrator, the
        * agent's next orchestrator attempt anywhere in the workspace (clause 3's bound), so one
        * agent's orchestration never overlaps itself.
        */
-      const next = role === "worker" ? successorOf(members, attempt) : (newerOrchestratorAttempt(db, attempt)?.startedAt ?? null);
+      const next = role === "worker" ? successorOf(members, attempt) : nextOrchestratorOfAttempt(attempt);
       const read = evaluation.get(attempt.id);
       const { end, inputs } = effectiveEnd(attempt, transitions, evidence, read, facts, next);
       const attemptInputs = new Set<EffortInput>(inputs);
       if (read?.contested || endDisputed.has(attempt.id)) attemptInputs.add("contested");
-      if (ms(end) + TOLERANCE_MS < ms(attempt.startedAt)) attemptInputs.add("clock_skew");
+      const startMs = ms(attempt.startedAt);
+      const endMs = ms(end);
+      if (endMs + TOLERANCE_MS < startMs) attemptInputs.add("clock_skew");
       const bound = rowBoundOf(facts);
-      if (bound !== null && ms(bound) + TOLERANCE_MS < ms(attempt.startedAt)) attemptInputs.add("clock_skew");
-      const pauses = pausesOf(transitions, attempt.startedAt, end > attempt.startedAt ? end : attempt.startedAt);
-      if (isSparse(evidence, attempt.startedAt, end, pauses)) attemptInputs.add("sparse");
+      if (bound !== null && ms(bound) + TOLERANCE_MS < startMs) attemptInputs.add("clock_skew");
+      const pauses = end > attempt.startedAt ? pausesOf(transitions, attempt.startedAt, end) : [];
+      const pausesMs: Array<[number, number]> = pauses.length === 0 ? [] : pauses.map(([from, to]) => [ms(from), ms(to)]);
+      if (isSparse(evidence, attempt.startedAt, end, startMs, endMs, pausesMs)) attemptInputs.add("sparse");
       for (const input of attemptInputs) laneInputs.add(input);
+      let seconds = 0;
+      if (end > attempt.startedAt) {
+        let paused = 0;
+        for (let p = 0; p < pausesMs.length; p++) {
+          paused += Math.max(0, Math.floor((pausesMs[p]![1] - pausesMs[p]![0]) / 1000));
+        }
+        seconds = Math.max(0, Math.max(0, Math.floor((endMs - startMs) / 1000)) - paused);
+      }
       out.push({
         id: attempt.id,
         role,
         startedAt: attempt.startedAt,
         end,
-        seconds: contribution(transitions, attempt.startedAt, end),
+        seconds,
         provenance: attempt.provenance,
         inputs: [...attemptInputs].sort(),
       });
@@ -236,6 +283,230 @@ export function issueEffort(db: DatabaseSync, issueId: string): { workers: LaneE
   };
 
   return { workers: lane(workers, "worker"), orchestrators: lane(orchestrators, "orchestrator"), firstWorkerStart: workers[0]?.startedAt ?? null };
+}
+
+/**
+ * One issue's own effort, both lanes, from replicated data. `workers` is `ownWorkSeconds`'
+ * measurement; `orchestrators` the issue's own orchestration (children not included).
+ */
+export function issueEffort(db: DatabaseSync, issueId: string): IssueEffortResult {
+  const attempts = attemptsOfIssue(db, issueId);
+  const facts = issueFacts(db, issueId);
+  const evaluation = evaluateLanes(db, attempts, facts, "read");
+  /**
+   * Two devices ended one attempt differently, and nobody has settled it: each holds its own end,
+   * so the contribution is this device's reading of an open question (`conflicts.ts`, the
+   * attempt's `end`). Contested, as the telemetry contract has it, until the record is resolved.
+   */
+  const endDisputed = new Set(
+    (stmt(db, "SELECT entity_id AS id FROM sync_conflicts WHERE entity = 'attempt' AND field = 'end' AND resolved_at IS NULL")
+      .all() as Array<{ id: string }>).map((row) => row.id),
+  );
+  return computeIssueEffort(
+    attempts,
+    facts,
+    evaluation,
+    endDisputed,
+    (attempt) => transitionsOf(db, attempt.id),
+    (attempt, transitions) => replicatedEvidence(db, attempt, transitions),
+    (attempt) => newerOrchestratorAttempt(db, attempt)?.startedAt ?? null,
+  );
+}
+
+export interface BatchEffortData {
+  readonly effortByIssue: Map<string, IssueEffortResult>;
+  readonly attemptsByIssue: Map<string, AttemptRecord[]>;
+  readonly transitionsByAttempt: Map<string, AttemptTransition[]>;
+  readonly evaluationByIssue: Map<string, Map<string, Evaluation>>;
+  readonly evidenceByAttempt: Map<string, string[]>;
+  readonly orchestratorSubtrees: Map<string, string[]>;
+}
+
+/**
+ * Batched equivalent of {@link issueEffort} over pre-fetched `attempts` and `transitions`:
+ * runs a constant number of SQL queries (0 when `attempts` is empty, 2-4 otherwise) instead of
+ * N+1 per issue and per attempt.
+ */
+export function batchEffortsForAttempts(
+  db: DatabaseSync,
+  attempts: readonly AttemptRecord[],
+  transitions: readonly AttemptTransition[],
+  factsByIssue: ReadonlyMap<string, IssueFacts>,
+): BatchEffortData {
+  const effortByIssue = new Map<string, IssueEffortResult>();
+  const attemptsByIssue = new Map<string, AttemptRecord[]>();
+  const transitionsByAttempt = new Map<string, AttemptTransition[]>();
+  const evaluationByIssue = new Map<string, Map<string, Evaluation>>();
+  const evidenceByAttempt = new Map<string, string[]>();
+  const orchestratorSubtrees = new Map<string, string[]>();
+  if (attempts.length === 0) {
+    return { effortByIssue, attemptsByIssue, transitionsByAttempt, evaluationByIssue, evidenceByAttempt, orchestratorSubtrees };
+  }
+
+  for (const attempt of attempts) {
+    let list = attemptsByIssue.get(attempt.issueId);
+    if (!list) attemptsByIssue.set(attempt.issueId, (list = []));
+    list.push(attempt);
+  }
+  for (const transition of transitions) {
+    let list = transitionsByAttempt.get(transition.attemptId);
+    if (!list) transitionsByAttempt.set(transition.attemptId, (list = []));
+    list.push(transition);
+  }
+
+  const endDisputed = new Set(
+    (stmt(db, "SELECT entity_id AS id FROM sync_conflicts WHERE entity = 'attempt' AND field = 'end' AND resolved_at IS NULL")
+      .all() as Array<{ id: string }>).map((row) => row.id),
+  );
+  const newerOrchs = batchNewerOrchestrators(db, attempts);
+  const orchestratorIssueIds = [...new Set(attempts.filter((attempt) => !isWorkerAttempt(attempt)).map((attempt) => attempt.issueId))];
+  if (orchestratorIssueIds.length > 0) {
+    for (const [root, ids] of batchSubtreeIds(db, orchestratorIssueIds)) orchestratorSubtrees.set(root, ids);
+  }
+
+  const evidenceIssueIds = new Set<string>(attemptsByIssue.keys());
+  for (const ids of orchestratorSubtrees.values()) for (const id of ids) evidenceIssueIds.add(id);
+  const jsonEvidenceIds = JSON.stringify([...evidenceIssueIds]);
+  const written = stmt(
+    db,
+    `SELECT issue_id, author, created_at AS at FROM comments
+      WHERE ${workedSql(db)} AND issue_id IN (SELECT value FROM json_each(?))
+     UNION ALL
+     SELECT issue_id, author, created_at AS at FROM document_revisions
+      WHERE author IS NOT NULL AND issue_id IN (SELECT value FROM json_each(?))`,
+  ).all(jsonEvidenceIds, jsonEvidenceIds) as Array<{ issue_id: string; author: string; at: string }>;
+  const writing = new Map<string, string[]>();
+  for (const { issue_id, author, at } of written) {
+    const key = `${issue_id}\0${author}`;
+    let list = writing.get(key);
+    if (!list) writing.set(key, (list = []));
+    list.push(at);
+  }
+
+  const getEvidence = (attempt: AttemptRecord, moves: readonly AttemptTransition[]): string[] => {
+    const cached = evidenceByAttempt.get(attempt.id);
+    if (cached !== undefined) return cached;
+    const instants: string[] = [];
+    for (let i = 0; i < moves.length; i++) {
+      const move = moves[i]!;
+      if (EVIDENCE_TRANSITIONS.has(move.kind)) instants.push(move.at);
+    }
+    const scope = isWorkerAttempt(attempt) ? [attempt.issueId] : (orchestratorSubtrees.get(attempt.issueId) ?? [attempt.issueId]);
+    for (let s = 0; s < scope.length; s++) {
+      const entries = writing.get(`${scope[s]!}\0${attempt.agent}`);
+      if (!entries) continue;
+      for (let e = 0; e < entries.length; e++) {
+        const at = entries[e]!;
+        if (at > attempt.startedAt) instants.push(at);
+      }
+    }
+    if (instants.length > 1) instants.sort();
+    evidenceByAttempt.set(attempt.id, instants);
+    return instants;
+  };
+
+  for (const [issueId, issueAttempts] of attemptsByIssue) {
+    const facts = factsByIssue.get(issueId) ?? MISSING_ISSUE_FACTS;
+    const evaluation = evaluateIssue(issueAttempts, facts, "read");
+    for (const attempt of issueAttempts) {
+      if (!isWorkerAttempt(attempt)) {
+        evaluation.set(attempt.id, evaluateOrchestratorWithNext(attempt, facts, newerOrchs.get(attempt.id) ?? null));
+      }
+    }
+    evaluationByIssue.set(issueId, evaluation);
+    effortByIssue.set(
+      issueId,
+      computeIssueEffort(
+        issueAttempts,
+        facts,
+        evaluation,
+        endDisputed,
+        (attempt) => transitionsByAttempt.get(attempt.id) ?? [],
+        getEvidence,
+        (attempt) => newerOrchs.get(attempt.id)?.startedAt ?? null,
+      ),
+    );
+  }
+
+  return { effortByIssue, attemptsByIssue, transitionsByAttempt, evaluationByIssue, evidenceByAttempt, orchestratorSubtrees };
+}
+
+export interface BatchIssueTelemetry {
+  readonly effortByIssue: Map<string, IssueEffortResult>;
+  readonly viewsByIssue: Map<string, AttemptView[]>;
+  readonly transitionsByAttempt: Map<string, AttemptTransition[]>;
+  readonly attemptsById: Map<string, AttemptRecord>;
+}
+
+/**
+ * Batched effort + (optionally) attempt views for `timingFor`: replaces per-issue `issueEffort`,
+ * `viewsOfIssue` and per-attempt `transitionsOf` with a constant number of SQL queries.
+ */
+export function batchIssueTelemetry(
+  db: DatabaseSync,
+  issueIds: readonly string[],
+  factsByIssue: ReadonlyMap<string, IssueFacts>,
+  identifiersByIssue: ReadonlyMap<string, string | null>,
+  asOf: string,
+  includeViews = true,
+): BatchIssueTelemetry {
+  const { attempts, transitions } = attemptsOfIssueIds(db, issueIds);
+  const attemptsById = new Map(attempts.map((attempt) => [attempt.id, attempt]));
+  const batch = batchEffortsForAttempts(db, attempts, transitions, factsByIssue);
+  const viewsByIssue = new Map<string, AttemptView[]>();
+  if (attempts.length === 0 || !includeViews) {
+    return { effortByIssue: batch.effortByIssue, viewsByIssue, transitionsByAttempt: batch.transitionsByAttempt, attemptsById };
+  }
+
+  // Only stored-open worker attempts and non-orphaned stored-open orchestrator attempts read local lastActivityOf.
+  const activityIssueIds = new Set<string>();
+  for (const [issueId, issueAttempts] of batch.attemptsByIssue) {
+    const evaluation = batch.evaluationByIssue.get(issueId)!;
+    for (const attempt of issueAttempts) {
+      if (attempt.state === "ended") continue;
+      const evalEntry = evaluation.get(attempt.id)!;
+      const orphaned = evalEntry.orphanReason !== null;
+      if (isWorkerAttempt(attempt)) {
+        activityIssueIds.add(issueId);
+      } else if (!orphaned) {
+        for (const id of batch.orchestratorSubtrees.get(issueId) ?? [issueId]) activityIssueIds.add(id);
+      }
+    }
+  }
+  const lastActivity = batchLastActivity(db, [...activityIssueIds]);
+
+  for (const [issueId, issueAttempts] of batch.attemptsByIssue) {
+    const evaluation = batch.evaluationByIssue.get(issueId)!;
+    const identifier = identifiersByIssue.get(issueId) ?? null;
+    const views = issueAttempts.map((attempt, index) => {
+      const evalEntry = evaluation.get(attempt.id)!;
+      const storedOpen = attempt.state !== "ended";
+      const orphaned = storedOpen && evalEntry.orphanReason !== null;
+      const orchestrator = !isWorkerAttempt(attempt);
+      const moves = batch.transitionsByAttempt.get(attempt.id) ?? [];
+      let lastActivityAt: string;
+      if (!storedOpen) {
+        lastActivityAt = attempt.endedAt ?? attempt.startedAt;
+      } else if (orchestrator && orphaned) {
+        const evidence = batch.evidenceByAttempt.get(attempt.id) ?? [];
+        lastActivityAt = evidenceBefore(evidence, attempt.startedAt, evalEntry.limit ?? null);
+      } else if (orchestrator) {
+        let newest = attempt.startedAt;
+        for (const id of batch.orchestratorSubtrees.get(issueId) ?? [issueId]) {
+          const at = lastActivity.get(`${id}\0${attempt.agent}`);
+          if (at && at > newest) newest = at;
+        }
+        lastActivityAt = newest;
+      } else {
+        const at = lastActivity.get(`${issueId}\0${attempt.agent}`);
+        lastActivityAt = at && at > attempt.startedAt ? at : attempt.startedAt;
+      }
+      return buildAttemptView(attempt, index + 1, evalEntry, identifier, issueAttempts, moves, lastActivityAt, asOf);
+    });
+    viewsByIssue.set(issueId, views);
+  }
+
+  return { effortByIssue: batch.effortByIssue, viewsByIssue, transitionsByAttempt: batch.transitionsByAttempt, attemptsById };
 }
 
 /** What {@link inferredEndsOf} reads of an attempt view. */
