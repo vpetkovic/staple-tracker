@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod/v4";
 import { writeFileAtomic } from "../../config/atomic.js";
-import { waitForFileLock } from "../file-lock.js";
+import { recoverInterrupted, withLocalLock } from "./snapshot.js";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError } from "../types.js";
 import { checkCompatibility, HOST_METHODS, type Capability } from "./compatibility.js";
@@ -22,16 +22,17 @@ const common = {
   format: z.literal(1), id: pluginIdSchema, digest: z.string().regex(/^[a-f0-9]{64}$/),
   enabledAt: z.iso.datetime(), consent: z.uuid(),
 };
-const schema = z.discriminatedUnion("scope", [
+export const activationSchema = z.discriminatedUnion("scope", [
   z.strictObject({ ...common, scope: z.literal("machine"), config: z.strictObject({}) }),
   z.strictObject({ ...common, scope: z.literal("workspace"),
+    workspace: z.strictObject({ slug: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/).max(64), prefix: z.string().min(1).max(256) }).optional(),
     config: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
     subscriptions: z.array(z.strictObject({
       name: contributionNameSchema, events: z.array(z.enum(publicEventNames)).max(publicEventNames.length),
     })).max(PLUGIN_LIMITS.contributionsPerType).optional(),
     grants: z.array(z.enum(HOST_METHODS)).max(HOST_METHODS.length).refine(a => new Set(a).size === a.length) }),
 ]);
-export type Activation = z.infer<typeof schema>;
+export type Activation = z.infer<typeof activationSchema>;
 
 /** Old approvals without an event list grant no delivery rights. */
 export function subscriptionApproved(record: Activation | undefined, subscription: string, event: PublicEventName): boolean {
@@ -61,9 +62,10 @@ function read(paths: PluginPaths, file: string) {
 }
 function activation(t: Target): Activation | undefined {
   try {
+    recoverInterrupted(t.paths, t.id);
     const text = read(t.paths, t.file);
     if (text === undefined) return;
-    const record = schema.parse(parsePluginJson(text));
+    const record = activationSchema.parse(parsePluginJson(text));
     if (record.id === t.id && record.scope === (t.key ? "workspace" : "machine")) return record;
   } catch { /* A malformed local record cannot confer authority. */ }
   throw new StapleError("validation", "Cannot read consent. Run staple plugins disable " + t.id + t.suffix + " and enable again.");
@@ -116,7 +118,7 @@ export function activationStatus(id: string, store?: WorkspaceStore, home?: stri
   const t = target(id, store, home);
   const enable = "staple plugins enable " + id + t.suffix;
   const plugin = inspectPlugin(id, home, "manifest");
-  if ("problem" in plugin) return { state: "content changed", command: "staple plugins info " + id, reason: plugin.problem };
+  if ("problem" in plugin) return { state: plugin.incompatible ? "incompatible" : "content changed", command: "staple plugins info " + id, reason: plugin.problem };
   try { checkScope(plugin, t); }
   catch { return { state: "incompatible", command: "staple plugins enable " + id + (store ? "" : " --ws <slug>") }; }
   const compat = checkCompatibility(plugin.manifest, { platform: process.platform, nodeVersion: process.versions.node });
@@ -154,9 +156,7 @@ export function activationCheck(record: Activation, store?: WorkspaceStore, home
 
 // Disable shares only the short activation write, never a download, prompt or inventory lock.
 async function mutate<T>(t: Target, run: () => T): Promise<T> {
-  pluginDirectory(t.paths, t.paths.locks, true);
-  const lock = await waitForFileLock(join(t.paths.locks, "activation-" + (t.key ?? "machine") + "-" + t.id + ".lock"));
-  try { return run(); } finally { lock.release(); }
+  return withLocalLock(t.paths, t.id, run);
 }
 export async function disablePlugin(id: string, store?: WorkspaceStore, home?: string) {
   const t = target(id, store, home);
@@ -214,7 +214,7 @@ export async function changeActivation(id: string, options: ChangeOptions) {
     throw new StapleError("validation", "Review changes to configuration and grants separately.");
   const t = target(id, store, home);
   const plugin = inspectPlugin(id, home);
-  if ("problem" in plugin) throw new StapleError("validation", plugin.problem);
+  if ("problem" in plugin) throw new StapleError(plugin.incompatible ? "protocol_unsupported" : "validation", plugin.problem);
   checkScope(plugin, t);
   const compatibility = checkCompatibility(plugin.manifest, { platform: process.platform, nodeVersion: process.versions.node });
   if (!compatibility.compatible) throw new StapleError("protocol_unsupported", compatibility.reasons.join(" "));
@@ -243,7 +243,7 @@ export async function changeActivation(id: string, options: ChangeOptions) {
     const subscriptions = action === "enable"
       ? (plugin.manifest.contributes.events ?? []).map(({ name, events }) => ({ name, events }))
       : previous?.scope === "workspace" ? previous.subscriptions ?? [] : [];
-    record = { ...common, scope: "workspace", config, subscriptions, grants: selectGrants(plugin, previous, options) };
+    record = { ...common, scope: "workspace", workspace: { slug: store.slug, prefix: store.prefix }, config, subscriptions, grants: selectGrants(plugin, previous, options) };
   } else {
     if (action !== "enable" || options.grant?.length || options.revoke?.length || options.grantRequested || options.config || options.set?.length)
       throw new StapleError("validation", "Providers have no host grants. Configure each connection separately. See staple plugins info " + id + ".");
@@ -264,7 +264,7 @@ export async function changeActivation(id: string, options: ChangeOptions) {
       if (target(id, store, home).file !== t.file || JSON.stringify(activation(t)) !== JSON.stringify(previous)) throw changed;
       pluginDirectory(t.paths, dirname(t.file), true);
       writeFileAtomic(t.file, bytes, { mode: 0o600, dirMode: 0o700, validate(path) {
-        schema.parse(parsePluginJson(readFileSync(path, "utf8")));
+        activationSchema.parse(parsePluginJson(readFileSync(path, "utf8")));
       } });
       return true;
     });

@@ -128,6 +128,7 @@ describe("the JSON contract", () => {
       "retained-versions",
       "ui-assets",
       "harnesses",
+      "plugins",
     ]);
   }, 40_000);
 
@@ -248,7 +249,7 @@ describe("read-only by default", () => {
     expect(workspace.detail).toContain("Ambiguous workspace");
     expect(workspace.data.ambiguous).toBe(true);
     // Every other check still ran — a guard per check, not one try around the run.
-    expect(parsed.checks).toHaveLength(25);
+    expect(parsed.checks).toHaveLength(26);
     expect(parsed.checks.find((c) => c.id === "node-runtime")!.status).toBe("pass");
   }, 60_000);
 });

@@ -79,6 +79,7 @@ const ALL = [...TICKETS, ...IDEAS] as const;
 const OWN = "about the record asked for alone";
 const FIGURES = "figures, naming none of what they count";
 const PROCESS = "a flow's own stages and versions";
+const PLUGIN_READS = "plugin commands can return ticket content through task.list and task.read, which hide voided tickets as proved in plugin-host-methods.test.ts";
 const STARTED = "tickets somebody started: one that was is not voided";
 /** A flow set on a ticket is no flow once the ticket is voided, and is listed among the removed ones: tickets may be pinned to it. */
 const REMOVED = "the flow set on a mistake is one more removed flow";
@@ -196,7 +197,8 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
     ...verbs("budget ingest|history|forget|setup|unsetup|bind|unbind|bindings|capture|collect|live|status"),
     ...verbs("run hook status|clear|install|remove|pair|unpair|bind|unbind"),
   ],
-  "the programs a person installed and what each may ask for: what one reads is held in plugin-host-methods.test.ts": verbs("plugins add|list|info|enable|disable|configure|grants|remove"),
+  // Event projection uses visibleSql to omit voided tickets, exercised by plugin-origin.test.ts.
+  [`the programs a person installed and what each may ask for. ${PLUGIN_READS}`]: verbs("plugins add|list|info|enable|disable|configure|grants|remove|run|update|rollback|doctor|watch|subscriptions", "plugins subscriptions retry|skip|reset"),
   "sharing: who and what is connected, by device and member": verbs(
     "cloud status|connect|move|sync|disconnect|join|requests|approve|deny|share|share-endpoint|restore|purge|fork-id",
     "cloud auto on|off", "cloud devices ls|revoke", "cloud members ls|rename|remove", "cloud backup enable|disable|create|ls|rm", "cloud lease status|acquire|renew|release",
@@ -221,6 +223,8 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
   "labs.ts": { commands: ["labs"] },
   "milestone.ts": { commands: ["milestone"] },
   "plan.ts": { commands: ["plan", "idea", "horizon"] },
+  "plugins-update.ts": { commands: ["plugins"], not: ["unchanged", "restored", "updated", "node", "github"] },
+  "plugins-watch.ts": { commands: ["plugins"], not: ["held", "unapproved", "started", "stopped", "active", "inactive", "replay", "delivered", "failed", "paused"] },
   "plugins.ts": { commands: ["plugins"], not: ["declined", "unchanged", "installed", "removed"] },
   "queue.ts": { commands: ["queue"] },
   "run.ts": { commands: ["run"], not: ["take", "wait"] },
@@ -231,7 +235,7 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
 };
 /** Command modules with no verb of their own, and what they compare that looks like one. */
 const VERBLESS: Record<string, readonly string[]> = Object.fromEntries(
-  ["attempts", "branch", "calibrate", "catchup", "checkpoint", "compare", "doctor", "exit-codes", "flow-records", "forecast", "guide", "open", "retract-actor", "timing", "discover"].map((name) => [`${name}.ts`, []]),
+  ["attempts", "branch", "calibrate", "catchup", "checkpoint", "compare", "doctor", "exit-codes", "flow-records", "forecast", "guide", "open", "plugins-run", "retract-actor", "timing", "discover"].map((name) => [`${name}.ts`, []]),
 );
 Object.assign(VERBLESS, { "add.ts": ["adopt", "blocked", "create", "migrate", "open", "resume"], "bare.ts": ["blocked", "create"], "init.ts": ["blocked"], "run-drive.ts": ["attached", "stop", "take", "wait"] });
 
@@ -308,6 +312,8 @@ const TOOLS_ELSEWHERE: Record<string, readonly string[]> = {
   ],
   "a void's preview, an undone scaffold's or a taken back actor's, which names what it would take": ["void_issue", "unscaffold_idea", "retract_actor"],
   "the vocabulary and the settings": ["list_statuses", "list_kinds", "list_settings", "get_setting"],
+  "installed plugin metadata and local consent": ["list_plugins", "get_plugin", "plugin_doctor", "disable_plugin"],
+  [PLUGIN_READS]: ["run_plugin_read_command", "run_plugin_write_command"],
   "this machine, its accounts and services": ["integration_read", "check_guide", "cloud_status", "get_budget", "list_budget_samples", "list_acp_usage"],
   "what two devices disagree on, a void among it, which a person must see to settle": ["conflict_list"],
   "a comparison with another revision of a source": ["source_change"],

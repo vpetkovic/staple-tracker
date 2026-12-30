@@ -82,10 +82,16 @@ at `$` and use dot-separated keys and zero-based indices.
 * Installation alone runs no plugin. Installation, updates, enablement and new
   grants require deliberate CLI approval. Executables, credentials configuration,
   approvals, cursors and state stay on the machine.
-  Workspace approval, grants, state and subscription positions belong to one
-  database file. Enable separately for each clone or moved folder. An update
-  keeps only previously approved subscriptions and event names. Run enable
-  again to approve additions.
+* An update keeps only events that the workspace approved under the same
+  subscription name and that the new version still declares. A missing list
+  grants no event access. Run `staple plugins enable <id> --ws <slug>` to
+  review new subscriptions and events. Rollback restores the older approvals
+  and leaves delivery cursors in place.
+* Workspace approval, grants, state and subscription positions belong to one
+  database file. Enable separately for each clone or manually moved folder.
+  `staple config home <path> --move` transfers those records and rollback
+  snapshots for databases it moves. Databases outside the home keep their
+  existing approvals.
 
 ## Contributions
 
@@ -266,7 +272,12 @@ never count as completion. The payload contains no comment preview, document
 body or conflict ID. Read a document separately with a grant.
 
 An explicit watch session delivers local-origin events, suppressing plugin
-actors to prevent loops. The key is `<origin device or local>:<dedup key>:<event name>`.
+actors to prevent loops. Delivery requires workspace approval for both the
+subscription and the event name. A newly approved event starts at the log
+head when the watcher first sees that approval, even after a restart. This
+preserves the backlog for previously approved names without replaying past
+events for new ones. An explicit replay includes only approved names.
+The key is `<origin device or local>:<dedup key>:<event name>`.
 A retry can repeat an effect. Use that key with an idempotent receiver.
 Delivery is at least once on the originating device. Acknowledgment advances
 the cursor. After five failures the subscription pauses.

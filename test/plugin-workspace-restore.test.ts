@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cursorAt, mismatch } from "../src/core/plugins/cursor.js";
 import { removePluginTree } from "../src/core/plugins/inventory.js";
 import { activationStatus, changeActivation, disablePlugin } from "../src/core/plugins/activation.js";
 import { installPlugin } from "../src/core/plugins/install.js";
@@ -61,6 +62,21 @@ it("keeps the approval and local data of a workspace restored in place", () => {
     expect(readStoredRepositoryId(store.db)).toBe(identity);
     expect(activationStatus(id, store, home)).toMatchObject({ state: "enabled", activation: { grants: base.capabilities.map((c: { name: string }) => c.name) } });
     expect(readPluginState(id, workspaceKey(store, home), home).value).toBe("private notes");
+  } finally { store.db.close(); }
+});
+
+it("stops a watcher whose position lies in history the restore took away, even after new events pass it", () => {
+  const { store: before } = openWorkspace(path);
+  for (const title of ["Water herbs", "Pick basil"]) before.createIssue({ title });
+  const position = cursorAt(before);
+  before.db.close();
+  restoreWorkspace(backup, { db: path, yes: true });
+  const { store } = openWorkspace(path);
+  try {
+    expect(mismatch(store, position)).toBe("The event sequence is behind the saved cursor.");
+    for (let n = 0; cursorAt(store).seq <= position.seq; n++) store.createIssue({ title: "Something else " + n });
+    expect(mismatch(store, position)).toBe("The event key at the saved cursor changed.");
+    expect(mismatch(store, cursorAt(store))).toBeUndefined();
   } finally { store.db.close(); }
 });
 

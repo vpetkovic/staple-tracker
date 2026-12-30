@@ -8,6 +8,7 @@ import type { PublicEvent } from "./events.js";
 import type { Invocation } from "./grants.js";
 import { createHostHandlers } from "./host-methods.js";
 import { inspectPlugin } from "./inventory.js";
+import { PLUGIN_LIMITS } from "./limits.js";
 import type { PluginPool, PluginSession } from "./pool.js";
 import { workspaceKey } from "./workspace-key.js";
 
@@ -21,7 +22,7 @@ function consent(id: string, store?: WorkspaceStore, home?: string) {
   }
   // launchPlugin verifies the tree before every spawn. A running child only needs fresh consent.
   const plugin = inspectPlugin(id, home, "manifest");
-  if ("problem" in plugin) throw new StapleError("validation", plugin.problem);
+  if ("problem" in plugin) throw new StapleError(plugin.incompatible ? "protocol_unsupported" : "validation", plugin.problem);
   const record = status.activation;
   const isActive = activationCheck(record, store, home);
   if (plugin.active.digest !== record.digest || !isActive())
@@ -35,7 +36,7 @@ export function machineSession(id: string, options: { home?: string; envNames?: 
   const { record, isActive } = consent(id, undefined, options.home);
   const envNames = options.envNames ?? [];
   pluginEnvironment(id, envNames);
-  return { id, digest: record.digest, scope: { type: "machine" }, envNames, config: {}, grants: [], isActive };
+  return { id, digest: record.digest, consent: record.consent, scope: { type: "machine" }, envNames, config: {}, grants: [], isActive };
 }
 
 /** Resolves local consent without starting a process. Rejects the wrong scope,
@@ -47,7 +48,7 @@ export function workspaceSession(id: string, store: WorkspaceStore, options: { h
   if (record.scope !== "workspace") throw new StapleError("forbidden", "Run staple plugins enable " + id + " --ws " + store.slug + ".");
   const { grants, config } = record;
   const session: PluginSession = {
-    id, digest: record.digest, config, grants, isActive, envNames: environmentNames(manifest.config ?? [], config),
+    id, digest: record.digest, consent: record.consent, config, grants, isActive, envNames: environmentNames(manifest.config ?? [], config),
     scope: { type: "workspace", slug: store.slug, prefix: store.prefix, key: workspaceKey(store, home) },
   };
   const handlers = (invocation: Invocation) => createHostHandlers({
@@ -66,7 +67,12 @@ export function workspaceSession(id: string, store: WorkspaceStore, options: { h
         throw new StapleError("validation", (describeProblems(fields) || "Check command input.") + " Run staple plugins info " + id + ".", { fields });
       }
       const invocationId = randomUUID();
-      return pool.request(session, "command.run", { invocationId, name, input: values }, {
+      const params = { invocationId, name, input: values };
+      // Defaults and JSON escapes count too. Reserve room for any numeric request id before launch.
+      const line = JSON.stringify({ jsonrpc: "2.0", id: Number.MAX_SAFE_INTEGER, method: "command.run", params });
+      if (Buffer.byteLength(line) + 1 > PLUGIN_LIMITS.messageBytes)
+        throw new StapleError("payload_too_large", "Supply less input. The full command request must fit in 1 MiB.");
+      return pool.request(session, "command.run", params, {
         signal: options.signal, handlers: handlers({ type: "command", invocationId, access: command.access, caller: options.caller }),
       });
     },

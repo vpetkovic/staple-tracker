@@ -127,7 +127,7 @@ try {
   // Recording what came of a stage adds record_flow_outcome: 132.
   // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 134.
   // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 136.
-  assert(tools.tools.length === 137, `tools/list exposes ${tools.tools.length} tools`);
+  assert(tools.tools.length === 143, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -136,7 +136,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 51 &&
+    readOnly.length === 55 &&
       [
         "integration_read",
         "inbox",
@@ -217,8 +217,9 @@ try {
         "retract_actor",
         // Agent flows: every read of them.
         "flow_read",
+        "list_plugins", "get_plugin", "plugin_doctor", "run_plugin_read_command",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 51 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 55 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1032,7 +1033,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 137,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 143,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1089,7 +1090,7 @@ try {
   // Recording what came of a stage adds record_flow_outcome, 120.
   // Undoing a scaffold adds unscaffold_idea and unscaffold_from_view, 122.
   // Taking an actor's work back adds retract_actor and retract_actor_from_view, 124.
-  assert(wsTargetable.length === 125, `125 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  assert(wsTargetable.length === 131, `131 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1328,6 +1329,7 @@ try {
         // STA-168: a queue mutation is an actor-attributed event, which is what
         // makes an agent that reorders VISIBLE rather than forbidden.
         "dequeue_task",
+        "disable_plugin",
         // Dismissing a row on the attention list records an attention_dismissed event with actor.
         "dismiss_attention",
         "enqueue_task",
@@ -1368,6 +1370,7 @@ try {
         "retract_comment",
         "retract_document",
         "revert_document",
+        "run_plugin_write_command",
         // Scaffolding creates an epic's tasks: attributed like any write.
         "scaffold_idea",
         "set_blocked_by",

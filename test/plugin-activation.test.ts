@@ -176,6 +176,16 @@ it("does not reactivate a disabled plugin from a configure prompt waiting for th
   expect(activationStatus(id, store, home).state).toBe("not enabled");
 });
 
+it("reads only the manifest for consent and verifies the full tree before starting a process", async () => {
+  await enable();
+  const { digest } = workspaceSession(id, store, { home });
+  const program = join(pluginPaths(home).artifacts, id, digest, "main.mjs");
+  chmodSync(program, 0o600);
+  writeFileSync(program, "changed");
+  const session = workspaceSession(id, store, { home });
+  await expect(session.runCommand(pool, "title", { ref: "DEMO-4" })).rejects.toThrow(/changed/);
+  expect(existsSync(marker)).toBe(false);
+});
 it("records subscription names and event names only at enable", async () => {
   await enable();
   const initial = JSON.parse(readFileSync(file, "utf8"));
