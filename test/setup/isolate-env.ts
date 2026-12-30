@@ -26,9 +26,22 @@ process.env.STAPLE_TEST_SANDBOX = sandbox;
 const bundles = inject("testBundles");
 if (bundles) {
   process.env.STAPLE_TEST_CLI_BUNDLE = bundles.cli;
+  process.env.STAPLE_TEST_PRELOADED_CLI_BUNDLE = bundles.preloadedCli;
   process.env.STAPLE_TEST_MCP_BUNDLE = bundles.mcp;
   process.env.STAPLE_TEST_MIGRATE_BUNDLE = bundles.migrateChild;
   process.env.STAPLE_TEST_PACKAGE_ENTRY_BUNDLE = bundles.packageEntry;
+  process.env.STAPLE_TEST_PRELOAD_LABS_SURFACE = bundles.preloadLabsSurface;
+  process.env.STAPLE_TEST_PRELOAD_LABS_PERSON = bundles.preloadLabsPerson;
+  process.env.STAPLE_TEST_PRELOAD_VERIFICATION_SETTING = bundles.preloadVerificationSetting;
+  process.env.STAPLE_TEST_PRELOAD_RELATE_POST_WRITE = bundles.preloadRelatePostWrite;
+  process.env.STAPLE_TEST_LABS_GATE_ENTRY = bundles.labsGateEntry;
+  process.env.STAPLE_TEST_LABS_ENV_ENTRY = bundles.labsEnvEntry;
+  process.env.STAPLE_TEST_CHECKOUT_WORKER = bundles.checkoutWorker;
+  process.env.STAPLE_TEST_ENQUEUE_WORKER = bundles.enqueueWorker;
+  process.env.STAPLE_TEST_MIGRATE_WORKER = bundles.migrateWorker;
+  process.env.STAPLE_TEST_WAL_HOLD_WORKER = bundles.walHoldWorker;
+  process.env.STAPLE_TEST_THREAD_SELECTIONS_CHILD = bundles.threadSelectionsChild;
+  process.env.STAPLE_TEST_PLUGIN_LIFECYCLE_WORKER = bundles.pluginLifecycleWorker;
   if (bundles.chromiumAvailable !== undefined) {
     process.env.STAPLE_TEST_CHROMIUM_AVAILABLE = bundles.chromiumAvailable ? "1" : "0";
   } else {

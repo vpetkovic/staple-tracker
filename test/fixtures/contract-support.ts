@@ -535,7 +535,7 @@ export interface CliResult {
 export function runCli(args: string[], env: Record<string, string>): CliResult {
   const childEnv = cleanEnv(env);
   const useSource = Boolean(childEnv.NODE_OPTIONS?.includes("tsx/dist/loader"));
-  const result = spawnSync(process.execPath, useSource ? [TSX_CLI, CLI_ENTRY, ...args] : cliNodeArgs(args), {
+  const result = spawnSync(process.execPath, useSource ? [TSX_CLI, CLI_ENTRY, ...args] : cliNodeArgs(args, childEnv.NODE_OPTIONS), {
     cwd: REPO_ROOT,
     env: childEnv,
     encoding: "utf8",
@@ -552,7 +552,7 @@ export function runCli(args: string[], env: Record<string, string>): CliResult {
 export async function runCliAsync(args: string[], env: Record<string, string>): Promise<CliResult> {
   const childEnv = cleanEnv(env);
   const useSource = Boolean(childEnv.NODE_OPTIONS?.includes("tsx/dist/loader"));
-  const result = await spawnAsync(process.execPath, useSource ? [TSX_CLI, CLI_ENTRY, ...args] : cliNodeArgs(args), {
+  const result = await spawnAsync(process.execPath, useSource ? [TSX_CLI, CLI_ENTRY, ...args] : cliNodeArgs(args, childEnv.NODE_OPTIONS), {
     cwd: REPO_ROOT,
     env: childEnv,
     encoding: "utf8",

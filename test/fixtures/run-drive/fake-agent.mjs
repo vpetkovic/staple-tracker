@@ -33,8 +33,13 @@ console.log(
   }),
 );
 
+const cliBundle = process.env.STAPLE_TEST_CLI_BUNDLE;
+const cliArgs = cliBundle && existsSync(cliBundle)
+  ? [cliBundle]
+  : [join(root, "node_modules/tsx/dist/cli.mjs"), join(root, "src/cli.ts")];
+
 const staple = (...args) =>
-  spawnSync(process.execPath, [join(root, "node_modules/tsx/dist/cli.mjs"), join(root, "src/cli.ts"), ...args, "--json"], {
+  spawnSync(process.execPath, [...cliArgs, ...args, "--json"], {
     encoding: "utf8",
   });
 

@@ -19,10 +19,10 @@ import { configPath, updateConfig } from "../src/config/file.js";
 import { resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
+import { bundleEntryNodeArgs } from "./fixtures/test-bundles.js";
 import {
   CONTRACT_AGENT,
   REPO_ROOT,
-  TSX_CLI,
   cleanEnv,
   cliEnvelope,
   mcpEnvelope,
@@ -50,7 +50,7 @@ function childEnv(): Record<string, string> {
 }
 
 async function cli(...args: string[]): Promise<CliResult> {
-  const result = await spawnAsync(process.execPath, [TSX_CLI, ENTRY, "cli", ...args], { cwd: REPO_ROOT, env: childEnv(), encoding: "utf8" });
+  const result = await spawnAsync(process.execPath, bundleEntryNodeArgs("STAPLE_TEST_LABS_GATE_ENTRY", ENTRY, ["cli", ...args]), { cwd: REPO_ROOT, env: childEnv(), encoding: "utf8" });
   return { status: result.status ?? 0, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -81,7 +81,7 @@ beforeAll(async () => {
   const init = await cli("init", "--global", WS);
   expect(init.status, init.stderr).toBe(0);
 
-  const transport = new StdioClientTransport({ command: process.execPath, args: [TSX_CLI, ENTRY, "mcp"], cwd: emptyDir, env: childEnv(), stderr: "ignore" });
+  const transport = new StdioClientTransport({ command: process.execPath, args: bundleEntryNodeArgs("STAPLE_TEST_LABS_GATE_ENTRY", ENTRY, ["mcp"]), cwd: emptyDir, env: childEnv(), stderr: "ignore" });
   mcp = new Client({ name: "staple-labs-gates", version: "0.0.0" });
   await mcp.connect(transport);
   await mcp.listTools();

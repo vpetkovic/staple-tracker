@@ -29,14 +29,6 @@ import { credentialStoreFor } from "../src/core/cloud/credential-store.js";
 import { REGISTRY_DISCLOSURE } from "../src/core/cloud/hub-registry-service.js";
 
 const REPO_ROOT = process.cwd();
-/**
- * ABSOLUTE, both of them, for the reason `network-silence.test.ts` records: a relative
- * entry path resolves against the child's cwd, the child dies with
- * `ERR_MODULE_NOT_FOUND` before executing a line of staple, and every "makes no
- * network call" assertion then passes against a process that never ran.
- */
-const TSX = join(REPO_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
-const CLI = join(REPO_ROOT, "src", "cli.ts");
 const PRELOAD = join(REPO_ROOT, "test", "fixtures", "network-spy-preload.mjs");
 
 const HUB_ID = "cf0ea872-1111-4111-8111-111111111111";

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import { bundleEntryNodeArgs, hasPrebuiltBundle } from "./fixtures/test-bundles.js";
 
 /**
  * STA-168, extended by STA-170 — the pickup queue under real concurrency: two OS
@@ -28,7 +29,7 @@ import { WorkspaceStore } from "../src/core/store.js";
  */
 
 const WORKER = join(dirname(fileURLToPath(import.meta.url)), "fixtures/queue/checkout-worker.ts");
-const TSX_CLI = join(dirname(fileURLToPath(import.meta.url)), "../node_modules/tsx/dist/cli.mjs");
+const RUNWAY_MS = () => (hasPrebuiltBundle("STAPLE_TEST_CHECKOUT_WORKER") ? 500 : 2_500);
 
 interface WorkerResult {
   outcome: "claimed" | "refused" | "reordered";
@@ -46,9 +47,10 @@ function worker(
   reorderTo?: string,
   overrideReason?: string,
 ): Promise<WorkerResult> {
-  const args = [TSX_CLI, WORKER, path, agent, String(startAt), ref];
-  if (reorderTo || overrideReason) args.push(reorderTo ?? "");
-  if (overrideReason) args.push(overrideReason);
+  const workerArgs = [path, agent, String(startAt), ref];
+  if (reorderTo || overrideReason) workerArgs.push(reorderTo ?? "");
+  if (overrideReason) workerArgs.push(overrideReason);
+  const args = bundleEntryNodeArgs("STAPLE_TEST_CHECKOUT_WORKER", WORKER, workerArgs);
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
@@ -110,7 +112,7 @@ afterEach(() => {
 describe("strict under two processes", () => {
   it("two processes cannot both pass strict next-item checkout", async () => {
     const { head } = seed();
-    const startAt = Date.now() + 2_500;
+    const startAt = Date.now() + RUNWAY_MS();
     const results = await Promise.all([
       worker(path, "agent-a", startAt, head),
       worker(path, "agent-b", startAt, head),
@@ -136,7 +138,7 @@ describe("strict under two processes", () => {
 
   it("a second process is refused out_of_order rather than jumping the head", async () => {
     const { head, second } = seed();
-    const startAt = Date.now() + 2_500;
+    const startAt = Date.now() + RUNWAY_MS();
     const results = await Promise.all([
       worker(path, "agent-a", startAt, head),
       // agent-b asks for the SECOND row while the head is still up for grabs.
@@ -160,7 +162,7 @@ describe("strict under two processes", () => {
 
   it("a reorder committed during a checkout has a deterministic, serializable outcome", async () => {
     const { head, third } = seed();
-    const startAt = Date.now() + 2_500;
+    const startAt = Date.now() + RUNWAY_MS();
     // One process claims the current head; the other moves the third row to
     // position 1. Both are immediate transactions on one file, so they serialize
     // — and whichever order they land in, the result is one of exactly two legal
@@ -202,7 +204,7 @@ describe("strict under two processes", () => {
    */
   it("a human override lands beside a concurrent checkout and records what it stepped over", async () => {
     const { head, second, third } = seed();
-    const startAt = Date.now() + 2_500;
+    const startAt = Date.now() + RUNWAY_MS();
     const [claim, override] = await Promise.all([
       worker(path, "agent-a", startAt, head),
       worker(path, "vp", startAt, third, "", "CI is red for everyone"),
@@ -240,7 +242,7 @@ describe("strict under two processes", () => {
    */
   it("releasing a stale claim re-derives the effective order for the next process", async () => {
     const { head, second } = seed();
-    const startAt = Date.now() + 2_500;
+    const startAt = Date.now() + RUNWAY_MS();
     expect(await worker(path, "agent-a", startAt, head)).toMatchObject({ outcome: "claimed" });
 
     // agent-a is gone. Its claim is not: nothing expires on its own.

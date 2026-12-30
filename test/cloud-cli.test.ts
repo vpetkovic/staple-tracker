@@ -20,9 +20,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { initWorkspace } from "../src/core/workspace.js";
 import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
-const REPO_ROOT = process.cwd();
-const TSX = join(REPO_ROOT, "node_modules", "tsx", "dist", "cli.mjs");
-const CLI = join(REPO_ROOT, "src", "cli.ts");
 const ENDPOINT = "https://staple-sync-dev.example.workers.dev";
 
 let home: string;

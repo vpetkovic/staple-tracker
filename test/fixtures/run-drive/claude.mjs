@@ -28,9 +28,13 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const [mode, ref] = process.argv.slice(2);
 const env = { ...process.env, CLAUDE_CODE_SESSION_ID: randomUUID() };
+const cliBundle = process.env.STAPLE_TEST_CLI_BUNDLE;
+const cliArgs = cliBundle && existsSync(cliBundle)
+  ? [cliBundle]
+  : [join(root, "node_modules/tsx/dist/cli.mjs"), join(root, "src/cli.ts")];
 
 function staple(...args) {
-  const { status, stdout, stderr } = spawnSync(process.execPath, [join(root, "node_modules/tsx/dist/cli.mjs"), join(root, "src/cli.ts"), ...args, "--json"], { encoding: "utf8", env });
+  const { status, stdout, stderr } = spawnSync(process.execPath, [...cliArgs, ...args, "--json"], { encoding: "utf8", env });
   if (status !== 0) {
     process.stderr.write(`${args.join(" ")}: ${stderr}`);
     process.exit(9);

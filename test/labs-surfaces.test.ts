@@ -18,7 +18,8 @@ import { configPath } from "../src/config/file.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
-import { cleanEnv, cliEnvelope, runCliAsync, startMcpClient, TSX_CLI, REPO_ROOT, type McpHarness } from "./fixtures/contract-support.js";
+import { cleanEnv, cliEnvelope, runCliAsync, startMcpClient, type McpHarness } from "./fixtures/contract-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
 import {
   COMPUTER_DEPENDENT,
@@ -198,7 +199,8 @@ describe("staple labs", () => {
   });
 
   it("lists this computer's experiments where no workspace resolves", async () => {
-    const result = await spawnAsync(process.execPath, [TSX_CLI, join(REPO_ROOT, "src/cli.ts"), "labs"], { cwd: emptyDir, env: cleanEnv(env()), encoding: "utf8" });
+    const childEnv = cleanEnv(env());
+    const result = await spawnAsync(process.execPath, cliNodeArgs(["labs"], childEnv.NODE_OPTIONS), { cwd: emptyDir, env: childEnv, encoding: "utf8" });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("This computer");
     expect(result.stdout).toContain(`${RESTART_FLAG}  off (default)  Fixture restart`);

@@ -4,7 +4,7 @@
  */
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TSX_CLI = join(REPO_ROOT, "node_modules/tsx/dist/cli.mjs");
@@ -13,14 +13,33 @@ const CLI_ENTRY = join(REPO_ROOT, "src/cli.ts");
 const MCP_ENTRY = join(REPO_ROOT, "src/mcp.ts");
 const MIGRATE_CHILD = join(REPO_ROOT, "test/fixtures/migrate-child.ts");
 const PACKAGE_ENTRY = join(REPO_ROOT, "src/package/staple.ts");
+const RELATE_POST_WRITE = join(REPO_ROOT, "test/fixtures/relate-post-write.ts");
 
 function existing(envKey: string): string | null {
   const value = process.env[envKey];
   return value && existsSync(value) ? value : null;
 }
 
-export function cliNodeArgs(args: readonly string[]): string[] {
-  const bundle = existing("STAPLE_TEST_CLI_BUNDLE");
+export function hasPrebuiltBundle(envKey: string): boolean {
+  return existing(envKey) !== null;
+}
+
+export function bundleEntryNodeArgs(envKey: string, sourceEntry: string, args: readonly string[] = []): string[] {
+  const bundle = existing(envKey);
+  return bundle ? [bundle, ...args] : [TSX_CLI, sourceEntry, ...args];
+}
+
+export function preloadRelatePostWriteNodeOptions(): string {
+  const bundle = existing("STAPLE_TEST_PRELOAD_RELATE_POST_WRITE");
+  if (bundle) return `--import ${pathToFileURL(bundle).href}`;
+  return `--import ${pathToFileURL(TSX_LOADER).href} --import ${pathToFileURL(RELATE_POST_WRITE).href}`;
+}
+
+export function cliNodeArgs(args: readonly string[], nodeOptions?: string): string[] {
+  const usesPreload = Boolean(nodeOptions?.includes("/preload-"));
+  const bundle = usesPreload
+    ? existing("STAPLE_TEST_PRELOADED_CLI_BUNDLE") ?? existing("STAPLE_TEST_CLI_BUNDLE")
+    : existing("STAPLE_TEST_CLI_BUNDLE");
   return bundle ? [bundle, ...args] : [TSX_CLI, CLI_ENTRY, ...args];
 }
 

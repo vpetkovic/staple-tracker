@@ -12,7 +12,7 @@ import { IntegrationOperations } from "../src/core/integrations/operations.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { bareEnv } from "./fixtures/characterize-support.js";
 import { mcpEnvelope, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
-import { directCliNodeArgs } from "./fixtures/test-bundles.js";
+import { directCliNodeArgs, preloadRelatePostWriteNodeOptions } from "./fixtures/test-bundles.js";
 
 const pluginId = "demo.tools";
 const ws = "orchard";
@@ -219,10 +219,8 @@ it("keeps errors and untrusted controls in the plugin data and bounds MCP output
 });
 
 it("requests post-write sync only after a successful write command", async () => {
-  const loader = new URL("../node_modules/tsx/dist/loader.mjs", import.meta.url);
-  const spy = new URL("./fixtures/relate-post-write.ts", import.meta.url);
   const mcp = harness = await startMcpClient({ home, cwd: home, agent: "writer", env: {
-    STAPLE_DB: workspace.dbPath, DEMO_KEY: sample, NODE_OPTIONS: `--import ${loader.href} --import ${spy.href}`,
+    STAPLE_DB: workspace.dbPath, DEMO_KEY: sample, NODE_OPTIONS: preloadRelatePostWriteNodeOptions(),
   } });
   const writes = join(home, "post-writes");
   for (const name of ["list_plugins", "get_plugin", "plugin_doctor", read]) {
