@@ -7,7 +7,7 @@ import type { WorkspaceStore } from "../store.js";
 import { type Issue, StapleError } from "../types.js";
 import { sourceReviewLine } from "./brief-lines.js";
 import { baselineOf, primeStanding, readStanding, sourceName, standingFromMemory, type EdgeStanding, type StandingOptions } from "./standing.js";
-import { checkpointRevisions, sourceReviewOriginId } from "./verify.js";
+import { sourceReviewOriginId } from "./close-decision.js";
 
 export const SOURCE_REVIEW_ORIGIN_KIND = "source_review";
 
@@ -59,7 +59,9 @@ export async function markAnyCriterion(store: WorkspaceStore, ref: string, posit
   assertVerdict(input.verdict);
   if (store.writeTarget(ref).kind !== MILESTONE_KIND) return markCriterion(store, ref, position, input, actor);
   await primeReviewContext(store);
-  const snapshot = input.verdict === "met" && store.labFlagState("coordination").effective ? await checkpointRevisions(store, ref, position) : {};
+  const snapshot = input.verdict === "met" && store.labFlagState("coordination").effective
+    ? await (await import("./verify.js")).checkpointRevisions(store, ref, position)
+    : {};
   return markCriterion(store, ref, position, { ...snapshot, ...input }, actor);
 }
 

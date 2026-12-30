@@ -25,7 +25,7 @@ import { CONFIG_SCHEMA_VERSION, configPath } from "../config/index.js";
 import type { SchemaState } from "../core/migrations/types.js";
 import { WORKSPACE_SCHEMA_VERSION, inspectWorkspaceSchema } from "../core/schema.js";
 import { readCurrent } from "./current.js";
-import { launcherPath } from "./launcher.js";
+import { launcherPath } from "./bin-dir.js";
 import { payloadWorkspaceSchema } from "./payload.js";
 import { versionDir, versionsDir } from "./types.js";
 

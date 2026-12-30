@@ -23,6 +23,7 @@ import { IntegrationOperations, integrationCommandSchema, INTEGRATION_READ_ACTIO
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { enableListToolsCache } from "./mcp-tools-cache.js";
 import { findLaunchWorkspace, initWorkspace, normalizePath, resolveWorkspace } from "./core/workspace.js";
 import type { OpenedWorkspace } from "./core/workspace.js";
 import { compareWorkspaceGuide } from "./core/guide-check.js";
@@ -253,6 +254,7 @@ const STAPLE_VERSION = typeof __STAPLE_VERSION__ === "string" ? __STAPLE_VERSION
 const server = new McpServer({ name: "staple", version: STAPLE_VERSION }, {
   instructions: "Every workspace has planning: ideas, horizons and the Plan view. Ideas have their own numbers, I-<PREFIX>-<n>, and are never pickup work. A brainstorm or a new, unplanned capability found while working a ticket is an idea (capture_idea), a defect is a ticket (create_task), and what the ticket you hold needs is fixed in that ticket. In the rare workspace where issues already use the kind idea for other work, planning is not set up and plan tools refuse; show_about says so.",
 });
+const toolsListCache = enableListToolsCache(server);
 const PLANNING_TOOLS = new Set(["list_ideas", "get_idea", "list_horizons", "capture_idea", "import_idea", "update_idea", "scaffold_idea", "start_idea", "unlink_idea", "convert_to_idea", "reset_idea_baseline"]);
 
 /**
@@ -6752,6 +6754,7 @@ registerFlowTools(server, { storeFor, requireActor, run, wsSchema, actorSchema }
 registerPluginTools(server, { storeFor, requireActor, runAsync, wsSchema, actorSchema });
 
 const transport = new StdioServerTransport();
+toolsListCache.attachStdioTransport(transport);
 await server.connect(transport);
 /**
  * S10: startup and the long-running-session tick, after the transport is up.
