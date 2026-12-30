@@ -54,6 +54,7 @@ const OFFERED: Record<string, OfferedAction[]> = {
 
 function idea(state: keyof typeof OFFERED, patch: Partial<IdeaData> = {}): IdeaData {
   return {
+    underway: false, activeWork: null, moving: false, lastActivityAt: "2026-01-01T00:00:00.000Z",
     id: ID,
     identifier: null,
     number: null,
@@ -223,6 +224,7 @@ describe("an idea as the server sends it", () => {
 
 describe("a horizon in the shared drawer", () => {
   const horizon = (state: HorizonData["state"], actions: OfferedAction[]): HorizonData => ({
+    openWork: 0, held: 0, queued: false, archived: false, effectivelyArchived: false, reopened: false, shippedAt: null,
     id: "h1",
     identifier: "LAR-3",
     name: "Now · Beta",

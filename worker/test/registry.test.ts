@@ -6,11 +6,11 @@
  * snapshot, the backup, the restore — applies unchanged, and the point of this file
  * is to prove that rather than to assert it.
  *
- * Every test drives the real routes through `SELF.fetch`. The shapes come from
+ * Every test drives the real routes through `fetchService`. The shapes come from
  * `registry-fixture.ts`, which the ROOT suite reads too — see that file's header for
  * why one shared artifact rather than two independent sets of literals.
  */
-import { env } from "cloudflare:test";
+import { env } from "./harness.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   DEVICE,

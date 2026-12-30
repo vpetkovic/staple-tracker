@@ -65,6 +65,7 @@ import {
   setRemoteBackupConsent,
 } from "./client.js";
 import { requireSession } from "./connect.js";
+import { connectionGuard } from "./connection-guard.js";
 import { type CloudConnection, readConnection, setConsent } from "./connection.js";
 import type { SelectOptions } from "./credential-store.js";
 import { parseEndpoint } from "./endpoint.js";
@@ -154,6 +155,7 @@ export async function setBackupConsent(
   enabled: boolean,
   options: Options = {},
 ): Promise<ConsentOutcome> {
+  using _guard = connectionGuard(home, repositoryId);
   const { connection, token } = requireSession(home, repositoryId, options);
   const call = {
     repositoryId,
@@ -308,6 +310,7 @@ export async function restoreFromBackup(
   backupId: string,
   options: Options & { actor?: string | null } = {},
 ): Promise<RestoreReport> {
+  using _guard = connectionGuard(home, repositoryId);
   const connection = requireConnection(home, repositoryId);
   requireBackupConsent(connection);
   const { token } = requireSession(home, repositoryId, options);

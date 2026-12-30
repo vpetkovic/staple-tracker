@@ -1,10 +1,11 @@
 /**
- * Typecheck the Cloudflare Worker package.
+ * Typecheck the sync service, once per platform: the Cloudflare entry against the Workers types
+ * (`tsconfig.json`), and the self-hosted Node entry against `@types/node` (`tsconfig.node.json`).
  *
  * Outside CI (unless `--no-cache` or `STAPLE_TYPECHECK_NO_CACHE=1` is set):
  *   1. Runs `wrangler types` only when `worker-configuration.d.ts` is missing or
  *      `wrangler.toml` / `package-lock.json` changed.
- *   2. Runs `tsc --noEmit --incremental` with `.cache/worker.tsbuildinfo`, skipping
+ *   2. Runs `tsc --noEmit --incremental` with a `.tsbuildinfo` per project in `.cache/`, skipping
  *      `tsc` when every file in the previous clean program and source tree is unchanged.
  */
 import { spawnSync } from "node:child_process";
@@ -19,8 +20,10 @@ const wranglerBin = join(workerRoot, "node_modules", ".bin", process.platform ==
 const tscBin = join(workerRoot, "node_modules", "typescript", "bin", "tsc");
 const typesFile = join(workerRoot, "worker-configuration.d.ts");
 const typesStampPath = join(cacheDir, "wrangler-types.stamp");
-const buildInfoPath = join(cacheDir, "worker.tsbuildinfo");
-const tscStampPath = join(cacheDir, "worker-tsc.stamp");
+const projects = [
+  { config: "tsconfig.json", name: "worker" },
+  { config: "tsconfig.node.json", name: "worker-node" },
+];
 
 const SRC_EXT_RE = /\.(?:[cm]?[jt]sx?|d\.[cm]?ts)$/;
 
@@ -73,9 +76,9 @@ function computeWranglerTypesFingerprint() {
   ]);
 }
 
-function computeTscFingerprint() {
+function computeTscFingerprint(buildInfoPath) {
   const files = [
-    join(workerRoot, "tsconfig.json"),
+    ...projects.map(({ config }) => join(workerRoot, config)),
     join(workerRoot, "package-lock.json"),
     join(workerRoot, "wrangler.toml"),
     join(workerRoot, "vitest.config.ts"),
@@ -124,30 +127,29 @@ if (needWranglerTypes) {
   if (!noCache) writeFileSync(typesStampPath, `${typesFp}\n`);
 }
 
-// 2. Run tsc --noEmit (incremental + fingerprinted locally)
-if (noCache) {
-  const res = spawnSync(process.execPath, [tscBin, "--noEmit"], {
+// 2. Run tsc --noEmit for each project (incremental + fingerprinted locally)
+function check({ config, name }) {
+  const args = [tscBin, "--noEmit", "-p", config];
+  if (noCache) return spawnSync(process.execPath, args, { cwd: workerRoot, stdio: "inherit" }).status ?? 1;
+
+  const buildInfoPath = join(cacheDir, `${name}.tsbuildinfo`);
+  const stampPath = join(cacheDir, `${name}-tsc.stamp`);
+  const prevStamp = readStamp(stampPath);
+  const beforeFp = prevStamp && existsSync(buildInfoPath) ? computeTscFingerprint(buildInfoPath) : null;
+  if (beforeFp && beforeFp === prevStamp) return 0;
+
+  const res = spawnSync(process.execPath, [...args, "--incremental", "--tsBuildInfoFile", buildInfoPath], {
     cwd: workerRoot,
     stdio: "inherit",
   });
-  process.exit(res.status ?? 1);
+  if (res.status === 0) {
+    const afterFp = computeTscFingerprint(buildInfoPath);
+    if (afterFp) writeFileSync(stampPath, `${afterFp}\n`);
+  } else {
+    rmSync(stampPath, { force: true });
+  }
+  return res.status ?? 1;
 }
 
-const prevStamp = readStamp(tscStampPath);
-const beforeFp = prevStamp && existsSync(buildInfoPath) ? computeTscFingerprint() : null;
-if (beforeFp && beforeFp === prevStamp) {
-  process.exit(0);
-}
-
-const res = spawnSync(
-  process.execPath,
-  [tscBin, "--noEmit", "--incremental", "--tsBuildInfoFile", buildInfoPath],
-  { cwd: workerRoot, stdio: "inherit" },
-);
-if (res.status === 0) {
-  const afterFp = computeTscFingerprint();
-  if (afterFp) writeFileSync(tscStampPath, `${afterFp}\n`);
-} else {
-  rmSync(tscStampPath, { force: true });
-}
-process.exit(res.status ?? 1);
+// Both run even when the first fails, so one pass shows every error.
+process.exit(Math.max(...projects.map(check)));

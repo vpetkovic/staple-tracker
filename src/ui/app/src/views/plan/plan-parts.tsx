@@ -63,11 +63,22 @@ export function CaptureForm({ onCapture, autoFocus, className, inputClassName }:
  * shaped a plain ring, started a ring with a wedge filled to the server's percent, shipped the
  * check. Hidden from assistive technology: it sits beside the state word (`word`), or in a row
  * whose name says the state.
+ *
+ * `tone` (Features' rows, unified workflow; left out, the glyph is exactly as it always was): the
+ * row's ring. Started is filled to the percent in the in-progress blue while work is being done
+ * now (`live`), else in a quiet grey (`quiet`), with a centre dot when it has no percent; shaped,
+ * and a plain epic not started, an empty grey ring; raw and exploring the dashed ring with its dot.
  */
-export function StateGlyph({ state, percent = null, word = false, className }: { state: IdeaState; percent?: number | null; word?: boolean; className?: string }) {
+export function StateGlyph({ state, percent = null, word = false, tone, className }: { state: IdeaState | "not_started"; percent?: number | null; word?: boolean; tone?: "live" | "quiet"; className?: string }) {
   const glyph = (
-    <span aria-hidden="true" data-plan-glyph={state} className={cn("inline-flex size-3.5 shrink-0", className)}>
-      {state === "shipped" ? <ShippedCheck label="" className="size-3.5 [&_svg]:size-2.5" /> : <GlyphSvg state={state} percent={percent} />}
+    <span aria-hidden="true" data-plan-glyph={state} data-plan-glyph-tone={tone} className={cn("inline-flex size-3.5 shrink-0", className)}>
+      {state === "shipped" ? (
+        <ShippedCheck label="" className={tone ? "size-full [&_svg]:size-[70%]" : "size-3.5 [&_svg]:size-2.5"} />
+      ) : tone ? (
+        <RingSvg state={state} percent={percent} tone={tone} />
+      ) : (
+        <GlyphSvg state={state === "not_started" ? "shaped" : state} percent={percent} />
+      )}
     </span>
   );
   if (!word) return glyph;
@@ -76,6 +87,46 @@ export function StateGlyph({ state, percent = null, word = false, className }: {
       {glyph}
       <span>{STATE_WORDS[state] ?? state}</span>
     </span>
+  );
+}
+
+/** The Features ring (`StateGlyph`'s `tone`): opt-in, so every other surface keeps `GlyphSvg`. */
+function RingSvg({ state, percent, tone }: { state: Exclude<IdeaState, "shipped"> | "not_started"; percent: number | null; tone: "live" | "quiet" }) {
+  const ring = { cx: 8, cy: 8, r: 6.6, fill: "none", stroke: "currentColor", strokeWidth: 1.5 };
+  if (state === "started") {
+    const color = tone === "live" ? "text-[color:var(--status-task-icon-in_progress)]" : "text-[var(--ds-gray-800)]";
+    if (percent === null) {
+      return (
+        <svg viewBox="0 0 16 16" className={cn("size-full", color)} data-plan-ring="dot">
+          <circle {...ring} />
+          <circle cx={8} cy={8} r={2.2} fill="currentColor" />
+        </svg>
+      );
+    }
+    // Never read as empty or done: at least a sliver, never the whole disc.
+    const share = Math.max(0.04, Math.min(0.999, percent / 100));
+    const angle = share * 2 * Math.PI;
+    const x = (8 + 4.2 * Math.sin(angle)).toFixed(2);
+    const y = (8 - 4.2 * Math.cos(angle)).toFixed(2);
+    return (
+      <svg viewBox="0 0 16 16" className={cn("size-full", color)} data-plan-ring="filled">
+        <circle {...ring} />
+        <path d={`M8 8 L8 3.8 A4.2 4.2 0 ${share > 0.5 ? 1 : 0} 1 ${x} ${y} Z`} fill="currentColor" />
+      </svg>
+    );
+  }
+  if (state === "raw" || state === "exploring") {
+    return (
+      <svg viewBox="0 0 16 16" className="size-full text-[color:var(--status-task-icon-todo)]" data-plan-ring="dashed">
+        <circle {...ring} strokeDasharray="3.4 2.4" />
+        <circle cx={8} cy={8} r={1.9} fill="currentColor" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 16 16" className="size-full text-[var(--ds-gray-700)]" data-plan-ring="hollow">
+      <circle {...ring} />
+    </svg>
   );
 }
 
@@ -247,9 +298,19 @@ export function HorizonSummary({ horizon, today, heading, risk = true, noun = "i
  * Done, open and planned, each segment growing by the server's count, never a width of the page's;
  * then the server's percent as the CLI prints it (a whole 100 that is not complete says so).
  */
-export function SegmentedBar({ units, percent, complete, size = "sm", className }: { units: Pick<PlanUnits, "done" | "open" | "planned">; percent: number | null; complete: boolean; size?: "sm" | "lg"; className?: string }) {
+export function SegmentedBar({ units, percent, complete, size = "sm", meter = false, className }: { units: Pick<PlanUnits, "done" | "open" | "planned">; percent: number | null; complete: boolean; size?: "sm" | "lg"; /** Features (unified workflow): one done-green fill to the server's percent over a neutral track; left out, the segments. */ meter?: boolean; className?: string }) {
   const text = percentText(percent, complete);
   const incomplete = text !== null && text.endsWith("incomplete");
+  if (meter) {
+    return (
+      <div className={cn("flex min-w-0 items-center gap-2", className)} aria-label={percent === null ? undefined : `${percent}% done${incomplete ? ", incomplete" : ""}`} data-plan-tree-bar={`${units.done}/${units.open}/${units.planned}`} data-plan-meter="">
+        <div className="h-1.5 min-w-5 flex-1 overflow-hidden rounded-full bg-[var(--ds-gray-300)] dark:bg-[var(--ds-gray-400)]" title={`${units.done} done · ${units.open} open · ${units.planned} planned`}>
+          {percent !== null && percent > 0 ? <span className="block h-full min-w-[3px] rounded-full bg-[color:var(--status-task-done)]" style={{ width: `${Math.min(100, percent)}%` }} data-segment="done" /> : null}
+        </div>
+        {text !== null ? <span className="shrink-0 tabular-nums">{text}</span> : null}
+      </div>
+    );
+  }
   return (
     <div className={cn("mt-1.5 flex items-center gap-2", className)} aria-label={percent === null ? undefined : `${percent}% done${incomplete ? ", incomplete" : ""}`} data-plan-tree-bar={`${units.done}/${units.open}/${units.planned}`}>
       <div className={cn("flex min-w-0 flex-1 overflow-hidden rounded-full bg-muted", size === "lg" ? "h-2" : "h-1.5")} title={`${units.done} done · ${units.open} open · ${units.planned} planned`}>

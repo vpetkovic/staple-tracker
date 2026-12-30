@@ -78,6 +78,7 @@ import { resolveWorkspace } from "../core/workspace.js";
 import { StapleError, errorEnvelope } from "../core/types.js";
 import { confirm, isInteractive } from "../onboarding/prompts.js";
 import { exitCodeFor } from "./exit-codes.js";
+import { moveConnection } from "../core/cloud/move.js";
 import { readConnection, setConsent } from "../core/cloud/connection.js";
 import {
   fetchDevices,
@@ -129,7 +130,7 @@ import { createShareOffer, resolveJoinTarget, type JoinTarget } from "../core/cl
 import { looksLikeShareLink, parseShareLink, type ShareLink } from "../core/cloud/share-link.js";
 
 const USAGE =
-  "Use: status, connect, join, disconnect, auto, sync, lease, devices, requests, approve, deny, members, " +
+  "Use: status, connect, move, join, disconnect, auto, sync, lease, devices, requests, approve, deny, members, " +
   "share-endpoint, conflicts, resolve, backup, restore, fork-id, purge (staple cloud --help)";
 
 const HELP = `staple cloud — connect this repository to a sync service, and manage the
@@ -170,6 +171,11 @@ synchronizing automatically, and backing up. None of them implies another.
               are, so re-running after a staple init connects only the new one.
               --reconnect replaces every existing credential instead.
               Automatic sync stays OFF for every one of them.
+  cloud move --to <url> [--hub] [--yes]
+              point this device at a copy of its sync service. The preview
+              checks public capabilities only. --yes sends the existing
+              credential and checks the copy before switching addresses.
+              --hub moves just the hub registry.
   cloud disconnect [--yes] [--all]
               remove this device's credential and stop all later cloud
               traffic. LOCAL ONLY: your database, your pending operations and
@@ -327,7 +333,7 @@ with their own devices. The member who connected first is the owner.)
               older staple builds refuse until they upgrade.
 
 Agents may not (there is no MCP tool for any of these, on purpose): connect,
-share, join, approve, deny, members rename, members remove, share-endpoint, disconnect,
+move, share, join, approve, deny, members rename, members remove, share-endpoint, disconnect,
 devices revoke, restore, purge. Each is a person's decision about who can read
 the workspace or whether it exists, and its preview or typed confirmation only
 means something to that person.`;
@@ -480,6 +486,8 @@ export function runCloudCommand(argv: string[]): void {
       return runStatus(rest);
     case "connect":
       return runConnect(rest);
+    case "move":
+      return runMove(rest);
     case "disconnect":
       return runDisconnect(rest);
     case "auto":
@@ -549,6 +557,26 @@ function refuseTargeted(values: { all?: boolean; db?: string; ws?: string }, ver
     `--all ${verb} every registered workspace, so it cannot be combined with ` +
       `${values.db !== undefined ? "--db" : "--ws"}, which names one. Drop one of them.`,
   );
+}
+
+function runMove(argv: string[]): void {
+  const { values } = parseArgs({ args: argv, options: {
+    ...common, to: { type: "string" }, hub: { type: "boolean" }, yes: { type: "boolean" },
+  } });
+  if (!values.to) throw new StapleError("validation", "Use staple cloud move --to <url> [--hub] [--yes].");
+  // Two subjects in one sentence, as in `refuseTargeted`: moving the hub while a workspace was
+  // named would send the wrong credential.
+  if (values.hub && (values.db !== undefined || values.ws !== undefined)) {
+    throw new StapleError(
+      "validation",
+      `--hub moves this computer's list of workspaces, so it cannot be combined with ` +
+        `${values.db !== undefined ? "--db" : "--ws"}, which names one. Drop one of them.`,
+    );
+  }
+  settle(moveConnection({ ...values, to: values.to, home: stapleHome() }).then(result => {
+    console.log(values.json ? JSON.stringify(result) : result.lines.join("\n"));
+    if (result.preview) process.exitCode = 2;
+  }), !!values.json);
 }
 
 function runStatus(argv: string[]): void {

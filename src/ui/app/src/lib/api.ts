@@ -400,7 +400,7 @@ export const getPoll = (signal?: AbortSignal) => request<Poll>("/api/poll", { si
  * Same-origin loopback to the local server, which answers it from three files
  * and the local database. There is no `refresh` parameter to pass and that is
  * structural, not an omission: *"a polled UI with a refreshing status endpoint
- * would turn one human's page-open into a heartbeat to Cloudflare every few
+ * would turn one human's page-open into a heartbeat to the sync service every few
  * seconds."*
  *
  * Call this ONCE per mount. It is deliberately not part of the 1.5s fingerprint

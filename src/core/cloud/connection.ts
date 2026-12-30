@@ -32,6 +32,7 @@
  * which one. This file is `0600` too, but the separation is what lets the
  * keychain hold the only copy of the secret on a machine that has one.
  */
+import { connectionGuard } from "./connection-guard.js";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../../config/atomic.js";
@@ -232,6 +233,7 @@ export function readConnection(home: string, repositoryId: string): CloudConnect
  */
 export function markRemoved(home: string, repositoryId: string, by: string, now: Date = new Date()): boolean {
   try {
+    using _guard = connectionGuard(home, repositoryId);
     const existing = readConnection(home, repositoryId);
     if (!existing || existing.removed?.by === by) return false;
     writeConnection(home, { ...existing, removed: { by, at: now.toISOString() } });
@@ -244,6 +246,7 @@ export function markRemoved(home: string, repositoryId: string, by: string, now:
 /** Forget a recorded removal, when the service has since accepted this device again. */
 export function clearRemoved(home: string, repositoryId: string): boolean {
   try {
+    using _guard = connectionGuard(home, repositoryId);
     const existing = readConnection(home, repositoryId);
     if (!existing?.removed) return false;
     const { removed: _removed, ...rest } = existing;
@@ -285,6 +288,7 @@ export function setConsent(
   repositoryId: string,
   patch: { auto?: boolean; backup?: boolean; registry?: boolean },
 ): CloudConnection {
+  using _guard = connectionGuard(home, repositoryId);
   const existing = readConnection(home, repositoryId);
   if (!existing) {
     throw new StapleError(
@@ -385,6 +389,7 @@ export function listConnections(home: string): CloudConnection[] {
  */
 export function lockAutoSyncForSharedWorkspace(home: string, repositoryId: string): boolean {
   try {
+    using _guard = connectionGuard(home, repositoryId);
     const existing = readConnection(home, repositoryId);
     if (!existing || existing.removed) return false;
     if (existing.auto && existing.autoReason === "shared-workspace") return false;

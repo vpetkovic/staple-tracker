@@ -99,9 +99,41 @@ export interface HorizonData {
   planSteps: PlanStepData[];
   /** How many of those steps wait on the person: the "Needs you" its header prints. */
   needsYou: number;
+  /** Members it holds that are not resolved: what makes it active. */
+  openWork: number;
+  /** Records it carries that keep it from shipping. */
+  held: number;
+  /** It sits in the queue. */
+  queued: boolean;
+  /** The person archived it (stored; derivation never writes it). */
+  archived: boolean;
+  /** Archived and finished with (no open work, no hold, no approval waiting, not queued): drawn in History, never a move target. */
+  effectivelyArchived: boolean;
+  /** Archived, and work or a hold came back to it since: drawn on the Roadmap again until the person restores or re-archives it. */
+  reopened: boolean;
+  /** When its milestone closed, while it is shipped; null otherwise. */
+  shippedAt: string | null;
 }
 
-export interface IdeaData {
+/** The ticket a feature's work is moving on (`ActiveWork`): its number, who holds or is assigned it, and its status. */
+export interface ActiveWorkData {
+  ref: string;
+  agent: string | null;
+  status: string;
+}
+
+/** Where a feature's work stands now (`FeatureActivity`), on every idea and plain epic. */
+export interface FeatureActivityData {
+  /** An open ticket under it is in progress, in review or awaiting approval, or checked out. Never an edit alone. */
+  underway: boolean;
+  activeWork: ActiveWorkData | null;
+  /** Underway, or anything under it changed in the last seven days. */
+  moving: boolean;
+  /** The newest change to it or anything beneath it. */
+  lastActivityAt: string;
+}
+
+export interface IdeaData extends FeatureActivityData {
   id: string;
   /** The ticket number once promoted; null while it is an idea, which has none. */
   identifier: string | null;
@@ -219,6 +251,15 @@ export interface PlainEpicFeatureData {
   updatedAt: string;
   /** Voided on another device while it was worked on here: listed all the same. */
   voided?: IdeaData["voided"];
+  underway: boolean;
+  activeWork: ActiveWorkData | null;
+  moving: boolean;
+  /** Schedule on a horizon (the person's), held back with the reason once it is finished. */
+  actions: OfferedAction[];
+  /** The plain milestone it is in (itself or the nearest ancestor), apart from any horizon. */
+  milestone: { id: string; identifier: string; title: string } | null;
+  /** Linked to an idea only as research or a proof of concept: Not scheduled leaves it out unless asked. */
+  researchOnly: boolean;
 }
 
 /** `/api/plan?scope=all` while the unified workflow is on: a section per workspace. */

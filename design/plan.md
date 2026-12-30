@@ -101,7 +101,9 @@ milestone's target date, so everything a milestone has (progress, state, the que
 the goal check) a horizon has too.
 
 **Only the person removes a horizon.** Issues are never deleted: removing a horizon cancels the
-milestone and unschedules its unstarted ideas. It is refused while the horizon holds open work
+milestone and unschedules what it had not delivered. What it delivered keeps the horizon it
+shipped on: a shipped or dropped record, and a finished plain epic (which no one may schedule
+again), keep their value, and the plan reads each as on no horizon. It is refused while the horizon holds open work
 (planned or placed by hand) or sits in the queue, naming what to move first, and an edit of a
 removed horizon is refused before anything is written. A horizon is listed by its flag
 (`LISTED_HORIZON`): a milestone with a plan rank, unless a person cancelled it. Its derived status
@@ -112,6 +114,30 @@ carries is not** (`PlanStore.heldByPlan`, [Accounting](#accounting)): work that 
 or no work at all, leaves it in the unstarted band while a record on it is still to be built.
 Membership is rebuilt over the same listed horizons, so no rebuild drops a horizon's rows for its
 status, and the outcome does not depend on when rebuilds run.
+
+### Archiving a horizon
+
+**The person archives a horizon they are done with** (migration 041, `plan_archived`), and
+restores it to the Roadmap the same way (`staple horizon archive|unarchive <ref> --person`, the
+page's Archive and Restore to the Roadmap). Archiving changes where a horizon is drawn and nothing
+else: it stays a listed horizon (`LISTED_HORIZON` never reads the flag), so the records it carries
+stay carried, its members stay its members and its accounting is unchanged, and nothing it
+delivered lands in Not scheduled. The page draws it in History; `staple horizon ls` leaves it out
+unless asked (`--archived`). No work is moved onto an archived horizon: the move menus, the drop
+rail, the epic's horizon picker (`horizonChoices`) and bulk moves leave it out, and the plan refuses
+a schedule onto it, naming the way back; a record already on it may stay.
+
+Archive is offered on a planned or shipped horizon, never an active one, and held back with the
+reason while an idea on it is not shipped (`held`), its close waits for the person's approval, or it
+sits in the queue (`archiveHeldBack`), so an empty horizon nobody used is archived as readily as one
+that shipped. The flag is a constant, 1 or null, so two devices archiving offline write the same
+value and converge with no conflict; archive against restore is a difference for the person.
+Derivation never writes it. An archived horizon that work comes back to (a member reopened, a
+record another device scheduled offline) reads `reopened` and is drawn on the Roadmap again until
+the person restores or re-archives it; `effectivelyArchived` is archived with no open work, no hold,
+no approval waiting and no queue entry. An archived horizon offers its state's row without Archive,
+plus Rename (so its name can be freed for a new horizon: names stay unique across archived ones)
+and Restore to the Roadmap (`ARCHIVED_HORIZON`).
 
 ### Unscheduled and optional dates
 
@@ -666,9 +692,10 @@ only a person's removal cancels one.
 | started | edit, ask, decide, schedule, plan dates, reorder, scaffold (only if it was scaffolded), adopt, unlink, reset baseline, open the epic; shape, propose shaped and dismiss the proposal while its maturity is exploring |
 | shipped | adopt (linking more work: landed work keeps it shipped, open work reopens it), open the epic; a promoted record adds edit, ask, decide; a record marked delivered outside the tracker adds edit, ask, decide and clear the mark |
 | dropped | restore |
-| horizon planned | rename, date, reorder, run setting, remove (held back while it is queued) |
+| horizon planned | rename, date, reorder, run setting, remove (held back while it is queued), archive (held back while an idea on it is not shipped, its close waits for approval, or it is queued) |
 | horizon active | rename, date, reorder, queue (held back once it is queued), run setting |
-| horizon shipped | remove |
+| horizon shipped | remove, archive (held back as on planned) |
+| horizon archived | its state's row without archive, plus rename and restore to the Roadmap |
 
 So raw is never scheduled, promoted or linked to work, a started or promoted idea never offers promotion again, an
 unpromoted shipped idea offers no edits (only linking more work) unless the person marked it delivered outside the tracker, and a horizon is removed only
@@ -1461,8 +1488,9 @@ is on, and pinned flag-off by `test/unified-workflow-flag.test.ts`:
   with `plan: null` and a state derived from the epic, never stored: while it is open,
   `not_started` until work under it has begun (a descendant done, underway or ever started, or the
   epic itself in an active status) and `started` after; `shipped` once done, `dropped` once cancelled. Its horizon, parent, progress and last activity
-  come from the tracker. The Roadmap tags it *No plan*; the record page's state track draws Raw, Exploring
-  and Shaped as one dashed span captioned *No plan*.
+  come from the tracker. The Roadmap draws it as any feature row, its Stage track's first three
+  bars one dashed span (*no plan* in the tooltip and accessible name); the record page's state
+  track draws Raw, Exploring and Shaped as one dashed span captioned *No plan*.
 - **Every workspace at once.** `?scope=all` answers one section per workspace, with or without a
   workspace selected, so Features on *All workspaces* is never a "pick a workspace" card.
 - **The rail's features with work moving.** `?summary=started` answers at most fifty started
@@ -1483,6 +1511,47 @@ reports H. `milestonesOf` lists the plain milestones on their own axis. Nothing 
 membership, progress and status derivation read `MILESTONE_MEMBERSHIP` as before.
 `/api/milestones` leaves horizons out, so a horizon is on Features › Roadmap only; an old
 `?view=milestones&focus=<horizon>` address is corrected to Roadmap on that horizon.
+
+#### Features › Roadmap, Not scheduled and History
+
+Features opens on the Roadmap until a lens is remembered. One row and one section header serve
+the Roadmap, Not scheduled, History and All workspaces: `PlanTree` with `track` (the opt-in
+switch; without it the outline is exactly Plan's, the drawer's and Milestones', pinned by
+`plan-leak-guard.test.tsx`) and `PlanSection`.
+
+- **The row** (`feature-row.ts`, pure). Its grid follows the Plan container: from 1040 px Feature,
+  Stage, Progress, Next, Dates and ⋯; from 740 px without Dates; below, two lines. The feature
+  cell is a ring (filled to the server's percent, blue while work is under way now, grey
+  otherwise; hollow when shaped or not started; dashed while thought; the check once shipped),
+  the title, one number (ticket, else idea), at most one cue (Needs you only when the next step
+  is the person's, then Overdue, Start overdue, Blocked, open questions) and one chip (the horizon
+  a sub-feature is carried on, Research, Part of, the milestone). Next shows one signal, the rest
+  in its tooltip and accessible name. A section is one tab stop; the arrows cross phase headings,
+  Left and Right fold, Enter opens, `m` opens the move menu (never right after `g`), `x` picks in
+  Not scheduled, `/` focuses the filter.
+- **Shipped work** never stands among live rows. A section's shipped features sit behind one
+  36 px line that does not move and opens them below it, newest first; a live parent's shipped
+  parts behind their own line. Open parts of a shipped parent are lifted out as `Part of` rows.
+- **A horizon's section**: line 1 is the name (opens it), the date (opens its editor), the bar and
+  percent, *Reopened*, the run setting when set, Queue and ⋯ (Open, Rename, Date, Agents, Add
+  features…, Finish horizon…, Move up, Move down, Archive, Remove…, each only as its offered
+  actions allow, a held-back one with its reason). Line 2 scrolls away: counts by phase from
+  `horizonCounts` (several phases; `2 open · 6 shipped`; one phase with its tasks), which open the
+  breakdown, then its risks and *Finish horizon…* once more has shipped than is open.
+- **Finished and archived horizons** leave the Roadmap for `FinishedLine`. **History**
+  (`plan-sub=history`) is `PlanSection`s with `PlanTree` rows: Finished horizons, Archived
+  horizons by quarter, Unused horizons and Shipped without a horizon, folds kept under
+  `historyFoldKey`. **Not scheduled** (`plan-sub=not-scheduled`) counts `totalOpen` on both
+  pages and never lists shipped work. Opening either pushes an entry, so Back returns to the
+  Roadmap at the same scroll position.
+- **Writes** go through `bulk-schedule` for every move, with one notice (`PlanNotice`) and Undo
+  restoring each record's previous `horizonId`; Archive all sends `horizon-archive` with the
+  `refs` it shows. On All workspaces each workspace has its own writes and move targets.
+- **Timeline** on Features adds plain epics with real dates (read only), leaves out finished and
+  archived horizons, and calls the rest *Not scheduled*.
+
+With the flag off, Plan's Horizons lens leaves archived horizons out, keeps finished ones folded
+where they are, and reaches History (archived horizons with today's idea rows) from one line.
 
 ### Returning to Plan
 

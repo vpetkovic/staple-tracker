@@ -470,6 +470,7 @@ describe("the consent screen shows what consent is being given to", () => {
     const html = panel({ pending: { preview: PREVIEW, consent: { id: "c", digest: "d", expiresAt: "x" } } });
     expect(html).toContain("AUTOMATIC SYNC STAYS OFF");
     expect(html).toContain("PLAINTEXT");
+    expect(html).toContain("Whoever runs the sync service at that address can read everything you sync.");
     expect(html).toContain("Nothing has been sent yet");
   });
 

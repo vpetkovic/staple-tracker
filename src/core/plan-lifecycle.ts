@@ -10,7 +10,7 @@
  */
 import {
   HORIZON_ACTIONS,
-  HORIZON_LIFECYCLE,
+  horizonOffered,
   IDEA_ACTIONS,
   horizonOffers,
   ideaOffered,
@@ -62,9 +62,19 @@ export function ideaLifecycleRefusal(subject: string, state: IdeaState, action: 
   );
 }
 
-export function horizonLifecycleRefusal(subject: string, state: HorizonState, action: HorizonAction): StapleError {
-  const offered = HORIZON_LIFECYCLE[state];
-  const why = state === "active" && action === "remove" ? " while it holds open work" : state === "planned" && action === "queue" ? " while it holds no open work" : "";
+export function horizonLifecycleRefusal(subject: string, state: HorizonState, action: HorizonAction, archived = false): StapleError {
+  const offered = horizonOffered(state, archived);
+  if (action === "unarchive" && !archived) {
+    return new StapleError("validation", `Horizon ${subject} is not archived; it is on the Roadmap already.`, { state, action, offered: [...offered] });
+  }
+  if (action === "archive" && archived) {
+    return new StapleError("validation", `Horizon ${subject} is archived already.`, { state, action, offered: [...offered] });
+  }
+  const why =
+    state === "active" && action === "remove" ? " while it holds open work"
+    : state === "active" && action === "archive" ? " while it holds open work"
+    : state === "planned" && action === "queue" ? " while it holds no open work"
+    : "";
   return new StapleError(
     "validation",
     `Horizon ${subject} is ${state}; it cannot be ${HORIZON_ACTIONS[action].verb}${why}. ${article(state)} ${state} horizon offers: ${offeredWords(offered, HORIZON_ACTIONS)}.`,
@@ -76,8 +86,8 @@ export function assertIdeaAction(subject: string, state: IdeaState, action: Idea
   if (!ideaOffers(state, action, promoted, maturity, delivered)) throw ideaLifecycleRefusal(subject, state, action, promoted, maturity, delivered);
 }
 
-export function assertHorizonAction(subject: string, state: HorizonState, action: HorizonAction): void {
-  if (!horizonOffers(state, action)) throw horizonLifecycleRefusal(subject, state, action);
+export function assertHorizonAction(subject: string, state: HorizonState, action: HorizonAction, archived = false): void {
+  if (!horizonOffers(state, action, archived)) throw horizonLifecycleRefusal(subject, state, action, archived);
 }
 
 function article(word: string): string {

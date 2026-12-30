@@ -30,7 +30,7 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Across machines and repositories',
       collapsible: false,
-      items: ['integrations', 'workspace-backup', 'cloud-sync', 'working-with-a-teammate', 'hub'],
+      items: ['integrations', 'workspace-backup', 'cloud-sync', 'self-hosting', 'working-with-a-teammate', 'hub'],
     },
     {
       type: 'category',

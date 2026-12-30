@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env, worker } from "./harness.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DEVICE, REPO, call, envelope, expectError, jsonOf, pushOps, seedRepo } from "./helpers.js";
 
@@ -173,13 +173,11 @@ describe("rate limiting", () => {
     // the Worker presents when the limiter says no: a typed 429, retryable, with a
     // bounded backoff hint.
     const limited = { limit: async () => ({ success: false }) };
-    const response = await (
-      await import("../src/index.js")
-    ).default.fetch(
+    const response = await worker.fetch(
       new Request(`https://sync.test/v1/repos/${REPO}/ops`, {
         headers: { Authorization: `Bearer ${token}`, "Staple-Protocol": "1" },
       }),
-      { ...env, SYNC_LIMITER: limited } as any,
+      { ...env, SYNC_LIMITER: limited },
     );
 
     const body = await expectError(response, "rate_limited", 429);
@@ -192,13 +190,11 @@ describe("rate limiting", () => {
     // Rate limiting is abuse control, not an authorization control. A missing binding
     // must fail open rather than 500 the service; authorization is the credential
     // lookup, which is never optional.
-    const response = await (
-      await import("../src/index.js")
-    ).default.fetch(
+    const response = await worker.fetch(
       new Request(`https://sync.test/v1/repos/${REPO}/ops`, {
         headers: { Authorization: `Bearer ${token}`, "Staple-Protocol": "1" },
       }),
-      { ...env, SYNC_LIMITER: undefined } as any,
+      { ...env, SYNC_LIMITER: undefined },
     );
     expect(response.status).toBe(200);
   });
@@ -206,16 +202,12 @@ describe("rate limiting", () => {
 
 describe("TLS", () => {
   it("refuses a plaintext request to a non-loopback host", async () => {
-    const response = await (
-      await import("../src/index.js")
-    ).default.fetch(new Request(`http://sync.example.com/v1/capabilities`), env as any);
+    const response = await worker.fetch(new Request(`http://sync.example.com/v1/capabilities`), env);
     await expectError(response, "forbidden", 403);
   });
 
   it("permits plaintext on loopback, which is how wrangler dev --local serves", async () => {
-    const response = await (
-      await import("../src/index.js")
-    ).default.fetch(new Request(`http://127.0.0.1:8787/v1/capabilities`), env as any);
+    const response = await worker.fetch(new Request(`http://127.0.0.1:8787/v1/capabilities`), env);
     expect(response.status).toBe(200);
   });
 

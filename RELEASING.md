@@ -52,6 +52,16 @@ JSON advertising protocol 1 through at least this release's maximum, members,
 fleet and every orphan end reason the client uses. Deployment or verification
 failure blocks `npm publish`. See the [compatibility rules](worker/README.md#deploying).
 
+## Self-hosted sync server image
+
+CI and release runs both execute [the Docker smoke test](worker/scripts/smoke-image.sh).
+After that test and the Worker gate pass, only the release job `publish-image` has
+`packages: write`. It pushes Linux amd64 and arm64 images to
+`ghcr.io/<owner>/staple-sync-server` with the CLI version and either `latest`
+(stable) or `nightly`. npm waits for that push so a failed upload cannot leave a
+CLI release without its image. Re-run the failed jobs to retry the same image tags
+and resume publication.
+
 ## Schema contract — read before tagging or running nightlies
 
 - **This repository is canonical.** It carries the full workspace

@@ -111,6 +111,8 @@ describe("join: the preview, then a code, then a credential", () => {
     expect(rendered).toContain(REPO_ID);
     expect(rendered).toContain("buddy-laptop");
     expect(rendered).toContain("no end-to-end encryption");
+    expect(rendered).toContain("Whoever runs the sync service at that address can read everything you sync.");
+    expect(rendered).toContain("Every member of the workspace can read it too.");
     // Joining makes a shared workspace, so automatic sync is on, and the preview says so first.
     expect(rendered).toContain("automatic sync on (shared workspace)");
     expect(rendered).toContain("AUTOMATIC SYNC IS ON");

@@ -296,7 +296,7 @@ export const CONNECT_DISCLOSURE: readonly string[] = [
   "AUTOMATIC SYNC STAYS OFF. Nothing is uploaded until you run `staple cloud sync`, or turn " +
     "on Automatic sync here — a separate decision.",
   "Issue titles, descriptions, comments and documents are stored in PLAINTEXT on that service. " +
-    "There is no end-to-end encryption. Whoever holds that Cloudflare account can read them.",
+    "There is no end-to-end encryption. Whoever runs the sync service at that address can read everything you sync.",
   "Nothing has been sent yet. Declining leaves no credential, no setting and no remote record.",
 ];
 

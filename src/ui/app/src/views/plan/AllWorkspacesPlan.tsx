@@ -17,7 +17,6 @@
  * workspace. Folds and shelves are view state for the visit; the lens is remembered under the
  * All-workspaces plan memory (`ALL_WORKSPACES`), which the palette's "Features › Roadmap" writes.
  */
-import { ChevronDown, ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { GuardRefusal } from "@/components/GuardRefusal";
@@ -28,7 +27,8 @@ import { personActor } from "@/detail/parts/person";
 import { getAllWorkspacesPlan, planWrite, type AuthError } from "@/lib/api";
 import { ALL_WORKSPACES } from "@/lib/features-lens";
 import { afterHistorySettles, replaceUrl, traversalKind } from "@/lib/back-to-close";
-import { namesIdeaNumber, type AllWorkspacesPlanData, type HorizonData, type PlainEpicFeatureData, type PlanData } from "@/lib/plan-types";
+import { openRecordPage } from "@/lib/record-page";
+import { namesIdeaNumber, type AllWorkspacesPlanData, type PlainEpicFeatureData } from "@/lib/plan-types";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import { onPlanLensRequest } from "@/lib/shell-events";
@@ -36,21 +36,25 @@ import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
 import { useMediaQuery } from "@/lib/use-media";
 import { useResource } from "@/lib/useStaple";
 import { ErrorState } from "@/views/ViewChrome";
-import { VoidedIdeas, VoidedMenuRow, VoidedPlanButton } from "@/components/voided/VoidedSection";
+import { VoidedIdeas, VoidedMenuRow } from "@/components/voided/VoidedSection";
+import { History as HistoryIcon, Inbox, MoreHorizontal } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useShowVoided } from "@/lib/show-voided";
 import { FeaturesLensControl } from "./FeaturesLensControl";
 import { IdeasBoard } from "./IdeasLens";
 import { PlanTimeline } from "./PlanTimeline";
-import { PlanTree } from "./PlanTree";
-import { RoadmapRows } from "./FeatureRows";
-import type { Write } from "./plan-board";
+import { FeatureColumns } from "./PlanTree";
+import { roadmapFinds, usePlanSub, type FeaturesKit, type PlanSub, type Send, type Write } from "./plan-board";
 import { focusPlan, focusing } from "./plan-focus";
-import { dayLabel, horizonDone, inIdeasLens, lensHolds, type Lens } from "./plan-model";
-import { loadPlanMemory, readPlanLens, savePlanMemory, withPlanLens } from "./plan-memory";
-import { SegmentedBar } from "./plan-parts";
-import { percentText } from "./plan-tree";
-import { hasFeatures, sectionHolds, sectionRows, workspaceSummary } from "./roadmap-model";
+import { inIdeasLens, lensHolds, type Lens } from "./plan-model";
+import { hasRememberedLens, loadPlanMemory, readPlanLens, savePlanMemory, withPlanLens } from "./plan-memory";
+import { hasFeatures, sectionHolds, sectionRows, workspaceSummary, type UnifiedRow } from "./roadmap-model";
 import { PlanSearch } from "./plan-search";
+import { RoadmapSections } from "./HorizonsLens";
+import { HistoryView } from "./HistoryView";
+import { NotScheduledView, SubViewBar } from "./NotScheduledView";
+import { PlanNotice, type Notice } from "./PlanNotice";
 
 type Section = AllWorkspacesPlanData["workspaces"][number];
 
@@ -58,7 +62,8 @@ type Section = AllWorkspacesPlanData["workspaces"][number];
 function firstLens(): Lens {
   const params = new URLSearchParams(window.location.search);
   const asked = params.get("view") === "plan" && !params.get("ws") ? readPlanLens(window.location.search) : null;
-  return asked ?? loadPlanMemory(ALL_WORKSPACES).lens;
+  // Features opens on the Roadmap until a lens is remembered here.
+  return asked ?? (hasRememberedLens(ALL_WORKSPACES) ? loadPlanMemory(ALL_WORKSPACES).lens : "horizons");
 }
 
 export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
@@ -67,10 +72,33 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
   const resource = useResource(load, [session.version], onAuthError);
   const [lens, setLens] = useState<Lens>(firstLens);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
-  // A section's fold and its shipped shelf, by "<workspace> <horizon id | none>"; for the visit only.
-  const [folds, setFolds] = useState<Record<string, boolean>>({});
-  const [shelves, setShelves] = useState<ReadonlySet<string>>(() => new Set());
-  useEffect(() => onPlanLensRequest(setLens), []);
+  // Each workspace's folds, by the Roadmap's keys (`roadmapFoldKey`, `historyFoldKey`); for the visit only.
+  const [folds, setFolds] = useState<Record<string, Record<string, boolean>>>({});
+  const subNav = usePlanSub();
+  // Lens requests from a menu, counted: the same lens asked for again still lands in the address.
+  const [asked, setAsked] = useState(0);
+  const sub = subNav.sub;
+  const [subQuery, setSubQuery] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
+  // The row being dragged and its workspace: only that workspace's sections are targets.
+  const [dragging, setDragging] = useState<{ workspace: string; row: UnifiedRow } | null>(null);
+  const openSub = (next: PlanSub | null) => {
+    setSubQuery("");
+    subNav.open(next);
+  };
+  // A lens asked for while History or Not scheduled is open is that lens's own page.
+  useEffect(
+    () =>
+      onPlanLensRequest((next) => {
+        setLens(next);
+        subNav.open(null, { replace: true });
+        // The same lens asked for again changes no lens: the count re-runs the effect that writes it into the address.
+        setAsked((count) => count + 1);
+      }),
+    // Once: the request's handler reads only refs and setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
   useEffect(() => {
     const onPop = () => {
       // An overlay closing (the palette that just asked for a lens) steps back onto the entry it
@@ -78,6 +106,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
       if (traversalKind() === "close") return;
       const next = readPlanLens(window.location.search);
       if (next) setLens(next);
+      subNav.fromAddress();
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -88,26 +117,28 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
       const url = new URL(window.location.href);
       if (url.searchParams.get("view") === "plan") replaceUrl(withPlanLens(url.href, lens));
     });
-  }, [lens]);
+  }, [lens, asked]);
 
   const text = session.filters.text;
   const setText = (next: string) => session.setFilters({ ...session.filters, text: next });
-  const writeFor = useCallback(
-    (ws: string): Write =>
+  // Every write goes to the workspace whose section it was made in, and to no other.
+  const sendFor = useCallback(
+    (ws: string): Send =>
       async (verb, body) => {
         setRefusal(null);
         try {
-          await planWrite(verb, { ws, actor: personActor() ?? "ui", ...body });
+          const result = await planWrite(verb, { ws, actor: personActor() ?? "ui", ...body });
           // The fresh read follows the refresh, as every other view's does.
           session.refresh();
-          return true;
+          return result;
         } catch (error) {
           setRefusal(describeRefusal(error));
-          return false;
+          return null;
         }
       },
     [session],
   );
+  const writeFor = useCallback((ws: string): Write => { const send = sendFor(ws); return async (verb, body) => (await send(verb, body)) !== null; }, [sendFor]);
 
   const showVoided = useShowVoided();
   const phoneSlot = usePhoneHeaderSlot();
@@ -121,21 +152,25 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
     filtering,
     onLens: setLens,
     writeFor,
+    sendFor,
     open: (workspace, ref) => session.open(workspace, ref),
+    openPage: (workspace, ref) => openRecordPage(session, workspace, ref),
     selection: session.selection,
     folds,
-    onFold: (key, folded) => setFolds((current) => ({ ...current, [key]: folded })),
-    shelves,
-    onShelf: (key) =>
-      setShelves((current) => {
-        const next = new Set(current);
-        if (!next.delete(key)) next.add(key);
-        return next;
-      }),
+    onFold: (workspace, changes) => setFolds((current) => ({ ...current, [workspace]: { ...(current[workspace] ?? {}), ...changes } })),
+    notify: setNotice,
+    sub: lens === "horizons" ? sub : null,
+    subQuery,
+    onSub: openSub,
+    dragging,
+    onDrag: setDragging,
   };
+  const subView = lens === "horizons" ? sub : null;
   return (
     <div className="@container/plan relative flex h-full min-h-0 flex-col" data-plan-view={ALL_WORKSPACES} data-plan-all="" data-touch-reach="">
-      {phoneSlot ? (
+      {subView ? (
+        <SubViewBar title={subView === "history" ? "History" : "Not scheduled"} onBack={() => openSub(null)} collapse={false} query={subQuery} onQuery={setSubQuery} placeholder={subView === "history" ? "Filter archived horizons & shipped features…" : "Search not scheduled…"} />
+      ) : phoneSlot ? (
         // A phone: the lens and the filter beside the page name (as Milestones' do), no line under it; an open filter takes the name's row over.
         // Under 352px they do not both fit beside the name: the lens fills a line of its own under it, as a single workspace's does with no pill.
         <>
@@ -158,7 +193,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
         <FeaturesLensControl lens={lens} onLens={setLens} ideas={ideas} />
         <span aria-hidden className="ms-auto" />
         <PlanSearch text={text} onText={setText} label="Filter features" overlay />
-        <VoidedPlanButton />
+        <AllMore lens={lens} onSub={openSub} />
       </div>
       )}
       {refusal ? (
@@ -170,7 +205,8 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
       {!data ? (
         resource.error ? <ErrorState error={resource.error} /> : <AllSkeleton />
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto pb-6" data-plan-board data-plan-lens-on={lens}>
+        <div className="min-h-0 flex-1 overflow-y-auto pb-16" data-plan-board data-plan-lens-on={lens}>
+          {lens === "horizons" && data.workspaces.length > 0 ? <FeatureColumns first={subView === "history" ? "Horizon or feature" : "Feature"} /> : null}
           {data.workspaces.length === 0 ? (
             <EmptyState kind="empty" title="No workspaces yet" data-plan-all-none="" />
           ) : (
@@ -180,6 +216,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
           {phoneSlot ? <VoidedMenuRow className="focus-ring-inset flex min-h-11 w-full items-center gap-2 px-3 text-left text-label text-text-secondary" /> : null}
         </div>
       )}
+      <PlanNotice notice={notice} onDismiss={() => setNotice(null)} />
     </div>
   );
 }
@@ -190,12 +227,53 @@ interface SectionContext {
   filtering: boolean;
   onLens: (lens: Lens) => void;
   writeFor: (ws: string) => Write;
+  sendFor: (ws: string) => Send;
   open: (workspace: string, ref: string) => void;
+  openPage: (workspace: string, ref: string) => void;
   selection: { workspace: string; ref: string; id?: string } | null;
-  folds: Record<string, boolean>;
-  onFold: (key: string, folded: boolean) => void;
-  shelves: ReadonlySet<string>;
-  onShelf: (key: string) => void;
+  folds: Record<string, Record<string, boolean>>;
+  onFold: (workspace: string, changes: Record<string, boolean>) => void;
+  notify: (notice: Notice | null) => void;
+  /** History or all of Not scheduled, each workspace's in its own section; null on the Roadmap. */
+  sub: PlanSub | null;
+  subQuery: string;
+  onSub: (sub: PlanSub | null) => void;
+  dragging: { workspace: string; row: UnifiedRow } | null;
+  onDrag: (dragging: { workspace: string; row: UnifiedRow } | null) => void;
+}
+
+/** All workspaces' ⋯, as one workspace's: History and All not scheduled on the Roadmap, and Show voided. */
+function AllMore({ lens, onSub }: { lens: Lens; onSub: (sub: PlanSub) => void }) {
+  const [open, setOpen] = useState(false);
+  const row = "focus-ring-inset flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-body hover:bg-surface-hover pointer-coarse:min-h-11";
+  const choose = (sub: PlanSub) => () => {
+    setOpen(false);
+    onSub(sub);
+  };
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button variant="outline" size="icon" className="relative size-8 min-h-0" aria-label="More" data-plan-more="">
+          <MoreHorizontal aria-hidden />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" collisionPadding={8} className="w-64 max-w-[calc(100vw-1rem)] p-1.5" data-touch-reach="" data-plan-more-menu="">
+        {lens === "horizons" ? (
+          <>
+            <button type="button" className={row} onClick={choose("history")} data-plan-more-history="">
+              <HistoryIcon aria-hidden className="size-4 shrink-0 text-text-secondary" />
+              History
+            </button>
+            <button type="button" className={row} onClick={choose("not-scheduled")} data-plan-more-not-scheduled="">
+              <Inbox aria-hidden className="size-4 shrink-0 text-text-secondary" />
+              All not scheduled
+            </button>
+          </>
+        ) : null}
+        <VoidedMenuRow className={row} onDone={() => setOpen(false)} />
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 /** A quiet line under a workspace's header: nothing here, and why. */
@@ -212,6 +290,7 @@ function WorkspaceSection({ section, context }: { section: Section; context: Sec
   const shown = useMemo(() => (plan.enabled ? focusPlan(plan, "all", context.text) : plan), [plan, context.text]);
   const summary = plan.enabled ? workspaceSummary(plan) : null;
   const write = useMemo(() => context.writeFor(workspace), [context.writeFor, workspace]);
+  const send = useMemo(() => context.sendFor(workspace), [context.sendFor, workspace]);
   const selected = context.selection && context.selection.workspace === workspace ? context.selection : null;
   // The drawer's open record, as a row knows it: an idea by its id, a plain epic by its ticket number.
   const selectedIdea = selected ? (plan.ideas.find((idea) => idea.id === selected.ref || idea.id === selected.id || idea.identifier === selected.ref || namesIdeaNumber(idea, selected.ref))?.id ?? null) : null;
@@ -222,16 +301,41 @@ function WorkspaceSection({ section, context }: { section: Section; context: Sec
     context.open(workspace, idea?.identifier ?? idea?.number ?? horizon?.identifier ?? id);
   };
   const openFeature = (feature: PlainEpicFeatureData) => context.open(workspace, feature.identifier);
+  // This workspace's own kit: its writes, its move targets, its folds; nothing reaches another workspace.
+  const kit: FeaturesKit = {
+    plan,
+    shown,
+    send,
+    write,
+    notify: context.notify,
+    onOpen: openIdea,
+    onOpenFeature: openFeature,
+    onOpenPage: (row) => context.openPage(workspace, row.item.kind === "idea" ? (row.item.idea.identifier ?? row.item.idea.number ?? row.item.idea.id) : row.item.feature.identifier),
+    filtering: context.filtering,
+    text: context.text,
+    selected: selectedIdea ?? selectedFeature,
+    folded: context.folds[workspace] ?? {},
+    onFold: (changes) => context.onFold(workspace, changes),
+    onSub: context.onSub,
+    stick: "workspace",
+    dragging: context.dragging?.workspace === workspace ? context.dragging.row : null,
+    onDrag: (row) => context.onDrag(row ? { workspace, row } : null),
+    workspace,
+  };
   let body: ReactNode;
   if (!plan.enabled) body = <Quiet data-plan-workspace-off="">Planning is not set up in this workspace yet.</Quiet>;
+  // History and Not scheduled have their own search, and History holds what no live feature does: neither waits on the Roadmap's.
+  else if (context.lens === "horizons" && context.sub === "history") body = <HistoryView kit={kit} onBack={() => context.onSub(null)} embedded={{ query: context.subQuery }} />;
+  else if (context.lens === "horizons" && context.sub === "not-scheduled") body = <NotScheduledView kit={kit} onBack={() => context.onSub(null)} embedded={{ query: context.subQuery }} />;
   // On Ideas a workspace with nothing yet still gets Raw's capture field: that is where its first feature starts.
   else if (!hasFeatures(plan) && !(context.lens === "ideas" && !context.filtering)) body = <Quiet data-plan-workspace-empty="">No features yet</Quiet>;
-  else if (context.filtering && !lensHolds(context.lens, shown)) body = <Quiet data-plan-workspace-nothing="">Nothing here matches.</Quiet>;
-  else if (context.lens === "horizons") body = <WorkspaceRoadmap workspace={workspace} plan={shown} context={context} selectedIdea={selectedIdea} selectedFeature={selectedFeature} onOpenIdea={openIdea} onOpenFeature={openFeature} />;
+  // The Roadmap's search also finds horizons by name and what History holds, as on one workspace.
+  else if (context.filtering && !lensHolds(context.lens, shown) && !(context.lens === "horizons" && roadmapFinds(plan, context.text))) body = <Quiet data-plan-workspace-nothing="">Nothing here matches.</Quiet>;
+  else if (context.lens === "horizons") body = <WorkspaceRoadmap kit={kit} context={context} />;
   else if (context.lens === "ideas") {
     body = (
       <div data-plan-workspace-ideas="">
-        <IdeasBoard plan={shown} write={write} onOpen={openIdea} selected={selectedIdea} filtering={context.filtering} capture={(title) => write("capture", { title })} />
+        <IdeasBoard plan={shown} write={write} onOpen={openIdea} selected={selectedIdea} filtering={context.filtering} capture={(title) => write("capture", { title })} kit={kit} />
       </div>
     );
   } else {
@@ -239,13 +343,13 @@ function WorkspaceSection({ section, context }: { section: Section; context: Sec
     const rows = shown.ideas.filter((idea) => idea.maturity !== "dropped").length + shown.horizons.length;
     body = (
       <div style={{ height: Math.min(560, Math.max(220, 34 * (rows + 2) + 44)) }} data-plan-workspace-timeline="">
-        <PlanTimeline plan={shown} write={write} onOpen={openIdea} selected={selectedIdea} filtering={context.filtering} />
+        <PlanTimeline plan={shown} write={write} onOpen={openIdea} selected={selectedIdea} filtering={context.filtering} roadmap onOpenFeature={openFeature} />
       </div>
     );
   }
   return (
     <section aria-label={workspace} data-plan-workspace={workspace}>
-      <header className="sticky top-0 z-20 flex h-9 min-w-0 items-center gap-2 border-b bg-surface-sunken px-4 @max-[760px]/plan:px-3" data-plan-workspace-header={workspace}>
+      <header className={`sticky top-0 z-20 flex h-9 min-w-0 items-center gap-2 border-b bg-surface-sunken px-4 @max-[760px]/plan:px-3 ${context.lens === "horizons" ? "@min-[740px]/plan:top-7" : ""}`} data-plan-workspace-header={workspace}>
         <WorkspaceTile name={prefix || workspace} size="sm" />
         <h2 className="m-0 min-w-0 truncate text-body font-semibold">{workspace}</h2>
         <span className="shrink-0 font-mono text-caption text-text-tertiary">{prefix}</span>
@@ -256,26 +360,10 @@ function WorkspaceSection({ section, context }: { section: Section; context: Sec
   );
 }
 
-/** One workspace's Roadmap: its horizons that hold something, then Not scheduled, folded. */
-function WorkspaceRoadmap({
-  workspace,
-  plan,
-  context,
-  selectedIdea,
-  selectedFeature,
-  onOpenIdea,
-  onOpenFeature,
-}: {
-  workspace: string;
-  plan: PlanData;
-  context: SectionContext;
-  selectedIdea: string | null;
-  selectedFeature: string | null;
-  onOpenIdea: (id: string) => void;
-  onOpenFeature: (feature: PlainEpicFeatureData) => void;
-}) {
-  const horizons = plan.horizons.filter((horizon) => sectionHolds(plan, horizon.id));
-  const unscheduled = sectionHolds(plan, null);
+/** One workspace's Roadmap: its horizons that hold something, Not scheduled, and its finished line. */
+function WorkspaceRoadmap({ kit, context }: { kit: FeaturesKit; context: SectionContext }) {
+  const horizons = kit.plan.horizons.filter((horizon) => sectionHolds(kit.plan, horizon.id));
+  const unscheduled = sectionHolds(kit.plan, null);
   if (horizons.length === 0 && !unscheduled) {
     // What it holds is still being thought through: on Ideas, one click away.
     return (
@@ -287,36 +375,7 @@ function WorkspaceRoadmap({
       </Quiet>
     );
   }
-  const section = (horizon: HorizonData | null) => {
-    const key = `${workspace} ${horizon?.id ?? "none"}`;
-    const rows = sectionRows(plan, horizon?.id ?? null);
-    // Not scheduled starts folded, a done horizon too; a filter unfolds everything.
-    const folded = !context.filtering && (context.folds[key] ?? (horizon === null || horizonDone(horizon)));
-    return (
-      <div key={key} data-plan-column={horizon ? `h:${horizon.id}` : "none"}>
-        <SubHeader horizon={horizon} rows={rows} folded={folded} onFold={context.filtering ? null : () => context.onFold(key, !folded)} />
-        {folded ? null : (
-          <RoadmapRows
-            section={key}
-            ideas={rows.ideas}
-            features={rows.features}
-            tree={(shown) => <PlanTree rows={shown} opener={{ onOpen: onOpenIdea }} unfold={context.filtering} selected={selectedIdea} label={horizon?.name ?? "Not scheduled"} track />}
-            onOpenFeature={onOpenFeature}
-            selected={selectedFeature}
-            filtering={context.filtering}
-            shelfOpen={context.shelves.has(key)}
-            onShelf={() => context.onShelf(key)}
-          />
-        )}
-      </div>
-    );
-  };
-  return (
-    <>
-      {horizons.map((horizon) => section(horizon))}
-      {unscheduled ? section(null) : null}
-    </>
-  );
+  return <RoadmapSections kit={kit} hideEmpty />;
 }
 
 /** "3 features · 2 started · 1 not started": a section's top rows, ideas and plain epics alike; a plain epic nothing under has begun is not started. */
@@ -325,36 +384,6 @@ export function sectionWords(rows: ReturnType<typeof sectionRows>): string {
   const started = states.filter((state) => state === "started").length;
   const notStarted = states.filter((state) => state === "not_started").length;
   return `${states.length} feature${states.length === 1 ? "" : "s"}${started > 0 ? ` · ${started} started` : ""}${notStarted > 0 ? ` · ${notStarted} not started` : ""}`;
-}
-
-/** A horizon's 32px sub-header on All workspaces (or Not scheduled's): fold, `◇`, name, date, counts, and its bar and percent. */
-function SubHeader({ horizon, rows, folded, onFold }: { horizon: HorizonData | null; rows: ReturnType<typeof sectionRows>; folded: boolean; onFold: (() => void) | null }) {
-  const name = horizon?.name ?? "Not scheduled";
-  const Icon = folded ? ChevronRight : ChevronDown;
-  const percent = horizon ? percentText(horizon.percent, horizon.complete) : null;
-  return (
-    <div className="sticky top-9 z-10 flex h-8 min-w-0 items-center gap-2 border-b bg-card px-4 @max-[760px]/plan:px-3" data-plan-sub-horizon={horizon?.identifier ?? "none"}>
-      {onFold ? (
-        <button type="button" aria-expanded={!folded} aria-label={`${folded ? "Show" : "Hide"} ${name}`} onClick={onFold} className="focus-ring relative -ml-1 inline-flex size-5 min-h-0 shrink-0 items-center justify-center rounded text-text-tertiary hover:bg-surface-hover pointer-coarse:before:absolute pointer-coarse:before:-inset-3 pointer-coarse:before:content-['']" data-plan-sub-fold="">
-          <Icon aria-hidden className="size-3.5" />
-        </button>
-      ) : (
-        <span aria-hidden className="-ml-1 size-5 shrink-0" />
-      )}
-      {horizon ? <span aria-hidden className="ms-0.5 me-0.5 size-[7px] shrink-0 rotate-45 border border-text-tertiary" data-plan-horizon-mark="" /> : null}
-      <h3 className="m-0 min-w-0 truncate text-body font-semibold">{name}</h3>
-      {horizon ? <span className="shrink-0 text-caption text-text-tertiary">{horizon.date ? dayLabel(horizon.date, false) : "no date"}</span> : null}
-      <span className="min-w-0 truncate text-caption text-text-tertiary" data-plan-sub-words="">
-        {sectionWords(rows)}
-      </span>
-      {horizon && horizon.percent !== null ? (
-        <span className="ms-auto flex shrink-0 items-center gap-2 @max-[620px]/plan:hidden">
-          <SegmentedBar units={horizon.units} percent={horizon.percent} complete={horizon.complete} className="mt-0 w-[160px] flex-none [&>div]:w-[120px] [&>div]:flex-none [&>span]:text-caption" />
-        </span>
-      ) : null}
-      {horizon && percent !== null ? <span className="ms-auto hidden shrink-0 text-caption font-semibold tabular-nums @max-[620px]/plan:inline">{percent}</span> : null}
-    </div>
-  );
 }
 
 /** While the read is on its way: three ghost sections with two ghost rows each. */

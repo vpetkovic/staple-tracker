@@ -140,8 +140,8 @@ export function renderConnectPreview(preview: ConnectPreview): string {
   lines.push("  - AUTOMATIC SYNC STAYS OFF. Nothing is uploaded until you run `staple cloud sync`.");
   lines.push("    Turning it on is a separate decision: `staple cloud auto on`.");
   lines.push("  - issue titles, descriptions, comments and documents are stored in PLAINTEXT on that");
-  lines.push("    service. There is no end-to-end encryption. Whoever holds that Cloudflare account");
-  lines.push("    can read them.");
+  lines.push("    service. There is no end-to-end encryption.");
+  lines.push("    Whoever runs the sync service at that address can read everything you sync.");
   lines.push("");
   lines.push("Nothing has been sent yet. Declining leaves no credential, no setting and no remote record.");
   return lines.join("\n");

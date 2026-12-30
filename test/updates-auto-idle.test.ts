@@ -246,6 +246,6 @@ it("defers auto_idle until a consented probe confirms the Worker protocol and ca
   expect(ctx.requests).toEqual(["/staple-cli"]);
   await observe(6, true);
   expect(await runAutomaticLocalUpdate(ctx)).toMatchObject({ outcome: "installed", warnings: expect.not.arrayContaining([
-    expect.stringMatching(/Worker/),
+    expect.stringMatching(/sync service/),
   ]) });
 });

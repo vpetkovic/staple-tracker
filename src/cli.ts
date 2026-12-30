@@ -1315,6 +1315,7 @@ Cloud (optional, off until you turn it on — see staple cloud --help)
   cloud deny <code>                     refuse a pending join request
   cloud members [ls|rename <m> <name>|remove <m> --confirm <name>]
               who is in the workspace; removing is owner only and revokes their devices
+  cloud move --to <url> [--hub] [--yes]  switch to a copy of the sync service without rejoining
   cloud share-endpoint [--yes]          publish the service address in .staple/repository.json
   cloud backup enable|disable           THIS device's consent to keep point-in-time copies
               on the service. A THIRD consent: neither connecting nor automatic sync
@@ -1712,11 +1713,13 @@ Next, which are milestones, are set up when a workspace is first opened)
               dropped, acceptance criteria, and every question answered or deferred)
   idea decide <ref> <decision>          record a decision
   idea reset-baseline <ref> --person    the current planned window becomes the baseline
-  horizon ls
+  horizon ls [--archived]               the Roadmap's horizons; --archived lists the archived ones
   horizon new <name> [--date D] --person
   horizon set <ref> [--name N] [--date D|none] [--run work|goal|epic|none] [--goal TEXT]... [--no-goal] --person
   horizon mv <ref> (--before H|--end) --person
-  horizon rm <ref> --person             cancels the horizon; its ideas become unscheduled.
+  horizon archive <ref> --person        done with it: moves to History; what it carries stays on it
+  horizon unarchive <ref> --person      back on the Roadmap
+  horizon rm <ref> --person             cancels the horizon; what it has not delivered becomes unscheduled.
               A horizon is a milestone: its ideas' work is its membership
               --person records a steering write as the person's, under the machine's
               configured humanName; maturity, horizons, dates and the baseline need it
@@ -4497,7 +4500,7 @@ try {
  * S10: the CLI's entire automatic-sync registration.
  *
  * Contract: `design/sync.md`, "Three consents" — *"After automatic — bounded
- * triggers only … A tracker command never blocks indefinitely on Cloudflare."*
+ * triggers only … A tracker command never blocks indefinitely on the sync service."*
  *
  * **After the command, never around it.** Output is printed, `process.exitCode`
  * is set, and the error envelope is on stderr before this line is reached, so

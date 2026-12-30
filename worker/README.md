@@ -1,28 +1,34 @@
-# staple-sync — the Cloudflare Worker and its D1 operation log
+# Staple sync service
 
-The server half of [cloud sync](../design/sync.md). It stores an ordered operation log per
-repository, assigns the total order every device replays, and arbitrates leases. It is
-trusted for exactly those two things and nothing else.
+One service assigns the order of operations for each repository and arbitrates
+leases. Both deployments speak the same [sync protocol](../design/sync.md).
+Whoever operates either service can read everything you sync.
 
-**This directory is deployed infrastructure, not shipped library code.** It is excluded
-from the published `staple-cli` package — see [Packaging](#packaging) — and it is a
-self-contained npm package with its own `package.json`, its own lockfile and its own
-test runner.
+- **Self-hosted.** Run the Node server with SQLite and local files or an
+  S3-compatible bucket. Start with the [operator guide](../docs/self-hosting.md)
+  for Docker Compose, TLS, provisioning, backup and restore.
+- **Cloudflare.** Run the Worker with D1 and R2. See [Deploying](#deploying)
+  for Wrangler configuration, migrations and provisioning on Cloudflare.
 
----
+This package is separate from the published `staple-cli` package.
+The service imports shared code from the repository root.
 
 ## Quick start
 
+For development, install both dependency sets from the repository root.
+
 ```bash
-cd worker
-npm install --legacy-peer-deps   # see "Why --legacy-peer-deps" below
-npm test                          # 309 tests, in the Workers runtime, no network
-npm run typecheck
-npm run lint:logs                 # no console.* outside src/log.ts
+npm ci
+npm ci --prefix worker
+npm run build:server --prefix worker
+npm run typecheck:worker
+npm run lint:logs --prefix worker
+npm test --prefix worker
 ```
 
-`npm test` needs no Cloudflare account, no credentials and no network. It runs inside
-`workerd` against Miniflare's D1, with the real `migrations/*.sql` applied.
+The tests use local Miniflare D1 and R2 on workerd and SQLite and temporary
+files on Node. They need no Cloudflare account. For the MinIO integration
+tests, use Docker and `bash worker/scripts/with-minio.sh npm run test:node --prefix worker`.
 
 ---
 
@@ -30,31 +36,35 @@ npm run lint:logs                 # no console.* outside src/log.ts
 
 ```
 worker/
-  migrations/          D1 migrations, numbered 0001+ (see "Migration numbering")
+  migrations/          shared SQL migrations, numbered 0001+ (see "Migration numbering")
   src/
-    index.ts           router; the order of its checks is the security design
+    index.ts           Cloudflare entry
+    node.ts            Node HTTP server and operator command entry
+    service.ts         shared router and security checks
+    adapters/          storage adapters for each deployment
+    operator/          repository, backup, restore and import commands
     http.ts            TLS, protocol negotiation, body size, rate limiting
     auth.ts            credential lookup by digest, token minting
     envelope.ts        envelope shape and scope validation
     push.ts            sequence reservation and idempotent insert
     pull.ts            cursor-paged read
     snapshot.ts        bootstrap; serves the fold at a pinned cutoff
-    blobs.ts           attachment bytes in R2: the blob routes, push offload, purge
+    blobs.ts           attachment routes, push offload and purge
     leases.ts          fenced, server-expired leases
     devices.ts         connect, list, revoke
     fleet.ts           a hub's computers: what each runs, and their one update policy
     backups.ts         backup, epoch-safe restore, purge
     vocabulary.ts      a repository holds a hub registry or a workspace, never both
     fold.ts            the fold's rule: how one operation changes the fold
-    fold-store.ts      the fold kept in D1, advanced in steps bounded by their work
+    fold-store.ts      the fold kept in SQL, advanced in steps bounded by their work
     fold-revisions.ts  placing a revision through indexes, not through its document
     fold-work.ts       what folding, paging and staging cost, estimated from sizes
-    catch-up.ts        the Cron Trigger: folds the repositories furthest behind
+    catch-up.ts        scheduled folding on both platforms
     cursor.ts          opaque cursors
     errors.ts          the error taxonomy
     limits.ts          everything /v1/capabilities advertises
-    log.ts             THE ONLY console.* in this Worker
-  test/                309 tests
+    log.ts             structured service logs
+  test/                workerd and Node projects
   scripts/lint-logs.mjs
   scripts/migrate-blobs.mjs   operator one-off: attachment bytes already in D1 -> R2
   scripts/blob-migration.js   its work, shared with test/blob-migration.test.ts
@@ -266,7 +276,12 @@ repository that was contaminated before the migration ran.
 
 ---
 
-### Attachment bytes live in R2, never in D1
+### Attachment storage
+
+Node stores the same keys in local files or S3. The following details
+describe the Cloudflare deployment and the migration of older D1 data.
+
+#### Attachment bytes live in R2, never in D1
 
 An attachment create used to carry its file, base64, inside the operation. `ops` keeps every
 operation and `fold_versions` keeps a full copy of every create, so each file was stored twice
@@ -584,7 +599,7 @@ re-measure both. Do not raise it because this table says 1,100 worked.
 
 ---
 
-## Local development
+## Local development on Cloudflare Workers
 
 ```bash
 npm run dev        # wrangler dev --local --persist-to ./.wrangler/state
@@ -606,7 +621,62 @@ id: Miniflare keys its SQLite file by that id, so local dev, the vitest integrat
 
 ---
 
+## Self-hosted Node deployment
+
+Follow the [self-hosting guide](../docs/self-hosting.md) for the full setup.
+`node dist/server.mjs` starts the service from this directory after the build.
+The Docker image wraps it as `staple-sync`. It applies migrations automatically.
+Use `repo create`, `repo ls`, `repo rotate` and `backup` while serving.
+Stop the server before `restore` or `import`.
+
+### Self-hosted server variables
+
+- `DATA_DIR` defaults to `./data`. Use a persistent local directory for the database,
+  server lock and filesystem attachments. Network filesystems may not honor the OS
+  lock that keeps two servers from using the same directory.
+- `HOST` and `PORT` default to `127.0.0.1` and `8787`. In a container, use
+  `HOST=0.0.0.0` to listen on the container network.
+- `TRUST_PROXY=1` trusts the last `X-Forwarded-Proto` value and the rightmost
+  untrusted `X-Forwarded-For` address. Enable it only behind a TLS proxy that sets
+  both headers, replacing any client-supplied values at the public edge. Bind to
+  loopback or an unpublished private network so clients cannot reach Node directly.
+  By default the server ignores forwarded headers and allows plain HTTP only on loopback.
+- `PLAN` defaults to `selfhost`, with the same limits as `paid`. `READ_ONLY=1`
+  freezes writes and scheduled catch-up while keeping reads available.
+  Both `READ_ONLY` and `TRUST_PROXY` accept `1`, `true`, `yes` or `on` to enable,
+  and `0`, `false`, `no`, `off`, empty or unset to disable. Case and surrounding
+  whitespace do not matter. The Node server and its commands refuse any other value.
+- `BLOB_STORE` defaults to `fs` for attachments under `DATA_DIR`. Set it to `s3`
+  for an existing bucket. Set `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`,
+  `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and `S3_FORCE_PATH_STYLE` (`1` for
+  the bucket in the path, `0` for the bucket in the hostname). Use HTTPS. Signing
+  the payload hash does not hide attachment bytes or headers sent over HTTP.
+
+---
+
+## Moving a Cloudflare deployment to your own server
+
+Follow [Move from Cloudflare](../docs/self-hosting.md#move-from-cloudflare)
+for the freeze, drain, export, import, device switch and recovery procedure.
+The destination must be empty apart from the filesystem's `lost+found` directory.
+Never allow both services to accept writes.
+
+Import reads the SQL export twice. Before applying newer migrations, it checks
+each exported row against SQLite by value, then checks for extra rows. A mismatch
+reports the table and row number without printing the row. Keep the export
+unchanged during both passes. Downloaded files are checked against their SHA-256
+names. Reusing a bucket in place only checks that the objects exist.
+
+The local D1 binding replaces lone UTF-16 surrogates with U+FFFD before export.
+The importer preserves that exported value. Wrangler can emit a raw NUL byte
+inside a SQL string. Import refuses that file to prevent truncation. Correct
+the original text and export again. Escaped NULs in JSON are safe.
+
+---
+
 ## Deploying
+
+### Cloudflare Worker, D1 and R2
 
 Both stable and nightly releases run `deploy-worker` before `npm publish`.
 The [release setup](../RELEASING.md#sync-worker-release-gate) lists the
@@ -743,6 +813,13 @@ cp wrangler.toml wrangler.local.toml            # then edit: add account_id,
 git check-ignore -v wrangler.local.toml         # must print a match
 ```
 
+To freeze writes before moving the service, set `READ_ONLY = "1"` beside `PLAN` under
+`[vars]` and redeploy. Reads stay available. Writes and approved join collections return
+a retryable 503, and scheduled catch-up pauses. The values `1`, `true`, `yes` and `on`
+freeze writes. An absent or empty setting, `0`, `false`, `no` or `off` allows writes.
+Case and surrounding whitespace do not matter. An unrecognized value freezes the
+Worker for safety. Remove the variable and redeploy to resume writes.
+
 **Every remote operation** goes through the override:
 
 ```bash
@@ -756,8 +833,10 @@ and database names do not.
 
 ### Provisioning a repository
 
-`design/sync.md` defines no provisioning route and no account model, so this Worker does
-not invent one. A repository and its first enrollment secret are created out of band:
+For Node, use [repo create](../docs/self-hosting.md#create-a-repository-and-connect).
+On Cloudflare, create the repository and its first enrollment secret out of band.
+Generate 32 random bytes for the secret and give it privately to the first user.
+Store only its SHA-256 digest in D1.
 
 ```sql
 -- enroll_sha256 is SHA-256 of the enrollment secret. Store only the hash.
@@ -780,8 +859,8 @@ Setting it explicitly is what makes a mistyped id at the first connect a refusal
 a claim. The column has a `CHECK`, so a typo such as `'Hub'` refuses the `INSERT` itself.
 
 The first device then calls `POST /v1/repos/{repoId}/connect` presenting the enrollment
-secret as its bearer, and receives a device token. Later devices may present either the
-enrollment secret or an existing device token. An unknown `repoId` fails closed with
+secret as its bearer, and receives a device token. For workspaces with members, later devices must join by approval.
+Hubs still accept the enrollment secret or an existing device token. An unknown `repoId` fails closed with
 `forbidden` and is **never** auto-created — an unknown id is far more likely to be a
 copied manifest than a new repository, and auto-creating turns that into a silently
 forked workspace.
@@ -797,7 +876,8 @@ device token. `src/members.ts` covers the routes and who may do what.
 
 ### Provisioning a HUB
 
-A hub is a repository. There is no hub table and no separate route. Provisioning one is
+On Node, follow [Hub registry](../docs/self-hosting.md#hub-registry).
+On Cloudflare, a hub uses the same repository table. Provisioning one is
 the `INSERT` above with the hub's id in place of a workspace's, and `vocabulary = 'hub'`:
 
 ```sql
@@ -1113,7 +1193,9 @@ guarantee — `REDACTED` for header names containing `auth`, `key`, `secret`, `t
 `jwt` or `cookie` — applies to Tail Worker events, not to anything you `console.log`
 yourself. So redaction here is by construction:
 
-1. `src/log.ts` is the only file that may call `console.*`. Its `LogFields` type is a
+1. Only `src/log.ts` writes service logs. The Node operator command has a single
+   exception for `printSecret` in `src/operator/repos.ts`. It prints a new enrollment
+   secret once to standard output. The logger's `LogFields` type is a
    closed record of primitives — no spread, no rest parameter, no `unknown` — so a
    credential cannot be logged because there is no parameter it would fit in.
 2. Credentials are accepted **only** from the `Authorization` header, never from a URL

@@ -356,8 +356,8 @@ describe("Review", () => {
 
   it("replaces the server's Worker warnings with one sentence, and keeps the others", () => {
     const workers = [{ repositoryId: "repo-1", protocol: 6, workerProtocolMin: 6, missing: ["fleet"] }];
-    const said = words(step(ready({ workers, warnings: ["repo-1 Worker capabilities missing or unconfirmed: fleet", "Workspace unavailable: old"] })));
-    expect(said).toContain("Its Worker may need a deploy.");
+    const said = words(step(ready({ workers, warnings: ["repo-1 sync service capabilities missing or unconfirmed: fleet", "Workspace unavailable: old"] })));
+    expect(said).toContain("Ask the operator if it needs an update.");
     expect(said).toContain("Workspace unavailable: old.");
     expect(said).not.toMatch(/fleet/i);
   });

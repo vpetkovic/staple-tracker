@@ -7,9 +7,8 @@
  * failed for a reason an operator could have acted on. The wire code stays `unavailable`:
  * a new code would be unknown to every released client.
  */
-import { env } from "cloudflare:test";
+import { env, worker } from "./harness.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import worker from "../src/index.js";
 import { DEVICE, ORIGIN, REPO, envelope, seedRepo } from "./helpers.js";
 
 const FULL = "D1_ERROR: Exceeded maximum DB size.";

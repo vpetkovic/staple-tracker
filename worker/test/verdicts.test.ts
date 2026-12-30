@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { env } from "cloudflare:test";
+import { env } from "./harness.js";
 import { REPO, call, envelope, expectError, jsonOf, pushOps, seedRepo } from "./helpers.js";
 
 let token: string;

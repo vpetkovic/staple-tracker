@@ -7578,6 +7578,34 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             plan.removeHorizon(ref, actor, person);
             idea = null;
             break;
+          case "/api/plan/horizon-archive": {
+            // One horizon (ref), refused as any write is; or the visible ones an Archive all names (refs), each
+            // its own write, the refused ones listed. Never every horizon in the workspace.
+            if (!Array.isArray(body.refs)) {
+              if (typeof ref !== "string" || ref.trim() === "") throw new StapleError("validation", "Archiving needs the horizons to archive: ref, or refs.", { field: "ref" });
+              const archived = plan.archiveHorizon(ref, actor, person);
+              json(res, 200, { plan: planAnswer(), idea: null, archived: [archived.id], refused: [] });
+              return;
+            }
+            const { done, refused } = plan.archiveHorizons((body.refs as unknown[]).map((one) => String(one)), actor, person);
+            json(res, 200, { plan: planAnswer(), idea: null, archived: done, refused });
+            return;
+          }
+          case "/api/plan/horizon-unarchive":
+            plan.unarchiveHorizon(ref, actor, person);
+            idea = null;
+            break;
+          case "/api/plan/bulk-schedule": {
+            // Many ideas and plain epics onto one horizon, or off every horizon (null); each held to its own state.
+            if (!Array.isArray(body.refs)) throw new StapleError("validation", "Moving needs refs: the ideas or epics to move.", { field: "refs" });
+            if (!("horizonId" in body) || (body.horizonId !== null && typeof body.horizonId !== "string")) {
+              throw new StapleError("validation", "Moving needs horizonId: a horizon's id or identifier, or null to take them off.", { field: "horizonId" });
+            }
+            // A plain epic is scheduled on a horizon only in the unified workflow, as `epic-horizon` is: off, each is refused.
+            const { done, unchanged, refused } = plan.bulkSchedule((body.refs as unknown[]).map((one) => String(one)), body.horizonId, actor, { ...person, plainEpics: unified });
+            json(res, 200, { plan: planAnswer(), idea: null, moved: done, unchanged, refused });
+            return;
+          }
           case "/api/plan/horizon-run":
             // The horizon's run setting: the person's, as every horizon setting is. Nothing runs from it.
             plan.setHorizonRun(
@@ -7602,7 +7630,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             }
             if (!("horizon" in body)) throw new StapleError("validation", "Scheduling an epic needs horizon: a horizon's id or identifier, or null to take it off.");
             const epic = plan.scheduleEpic(ref, (body.horizon ?? null) as string | null, actor, person);
-            json(res, 200, { plan: plan.view(), idea: null, epic });
+            // The whole plan with its plain epics, so the page's Roadmap keeps every feature it lists.
+            json(res, 200, { plan: planAnswer(), idea: null, epic });
             return;
           }
           case "/api/plan/horizon-queue":

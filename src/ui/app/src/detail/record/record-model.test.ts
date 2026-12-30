@@ -51,6 +51,7 @@ function plainEpic(patch: Partial<IssueDetail> = {}, status: IssueDetail["issue"
 
 function idea(patch: Partial<IdeaData> = {}): IdeaData {
   return {
+    underway: false, activeWork: null, moving: false, lastActivityAt: "2026-01-01T00:00:00.000Z",
     id: "idea-1",
     identifier: null,
     number: "I-APP-9",
