@@ -26,6 +26,7 @@
  *     it fails loudly, naming it — the same rule the pull loop applies to one page.
  */
 import type { DatabaseSync } from "node:sqlite";
+import { stmt, withStatementCache } from "../db.js";
 import { recordInheritedFieldWrites, type Journal } from "../journal.js";
 import {
   ReferentMissing,
@@ -274,25 +275,85 @@ export interface HydrateOutcome {
   readonly applied: number;
   /** Entities still waiting for a referent. Empty whenever `final` was set. */
   readonly parked: SnapshotEntity[];
+  /** Entities newly parked (or loop-updated while parked) by this call. */
+  readonly newlyParked?: readonly SnapshotEntity[];
+  /** Keys (`"<entity> <entityId>"`) of previously parked entities that landed on this call. */
+  readonly unparkedKeys?: readonly string[];
+}
+
+interface ParkedIndex {
+  readonly db: DatabaseSync;
+  readonly snapshotKey: string;
+  readonly byReferent: Map<string, SnapshotEntity[]>;
+  readonly vocabOrder: SnapshotEntity[];
+  readonly unknown: SnapshotEntity[];
+  readonly missing: Map<SnapshotEntity, ReferentMissing>;
+  readonly preParked: Set<SnapshotEntity>;
+  readonly count: number;
+}
+
+const parkedIndices = new WeakMap<readonly SnapshotEntity[], ParkedIndex>();
+
+function entityKey(entity: { entity: string; entityId: string }): string {
+  return `${entity.entity} ${entity.entityId}`;
 }
 
 /**
- * Apply what is in hand, park what cannot land yet, and retry until nothing moves.
+ * Fast read-only pre-check for entities that unconditionally require an issue row before
+ * they can apply. Avoids opening and rolling back a SAVEPOINT + `sync_applied` write +
+ * constructing a `ReferentMissing` stack trace for every comment/document/revision that
+ * arrives on an earlier snapshot page than its issue.
  *
- * MUST run inside the caller's transaction. `parked` carries entities an earlier page
- * could not place; they are tried again here, after this page's entities, because a
- * later page is exactly where their referents come from.
- *
- * A vocabulary order is parked until `final` regardless of whether it would apply: it
- * names every status of its class, and one applied before the last of them has arrived
- * silently skips the ids it cannot find — the order is then wrong with nothing to say
- * so. There is no referent check that could catch that, which is why it is a rule.
- *
- * With `final` set, anything still parked names what the snapshot never delivered. It is set
- * aside (`quarantine.ts`) and the rest of the snapshot applies: failing the read whole, as
- * this did, stopped every device that read it and every device that joined, for ever, over
- * one entity. It lands once what it names arrives.
+ * Only runs for non-final pages when required fields are well-formed so validation errors
+ * still surface immediately through `applySnapshotEntity`.
  */
+function preCheckMissingReferent(db: DatabaseSync, entity: SnapshotEntity): string | null {
+  if (entity.deletedAt !== null || entity.verb !== "create") return null;
+  const s = entity.state;
+  let issueId: unknown = null;
+  switch (entity.entity) {
+    case "comment":
+      issueId = s.issueId ?? s.issue_id;
+      break;
+    case "documentRevision":
+      if (typeof s.key !== "string" || typeof s.revision !== "number") return null;
+      issueId = s.issueId ?? s.issue_id;
+      break;
+    case "document": {
+      const slash = entity.entityId.indexOf("/");
+      if (slash <= 0) return null;
+      issueId = entity.entityId.slice(0, slash);
+      break;
+    }
+    case "lease":
+      issueId = entity.entityId;
+      break;
+    default:
+      return null;
+  }
+  if (typeof issueId !== "string" || issueId === "") return null;
+  const hit = stmt(db, "SELECT 1 AS hit FROM issues WHERE id = ?").get(issueId);
+  return hit === undefined ? `issue ${issueId}` : null;
+}
+
+function parkEntity(
+  byReferent: Map<string, SnapshotEntity[]>,
+  unknown: SnapshotEntity[],
+  entity: SnapshotEntity,
+  referentKey: string | undefined,
+): void {
+  if (referentKey !== undefined && referentKey !== "") {
+    let bucket = byReferent.get(referentKey);
+    if (bucket === undefined) {
+      bucket = [];
+      byReferent.set(referentKey, bucket);
+    }
+    bucket.push(entity);
+  } else {
+    unknown.push(entity);
+  }
+}
+
 export function hydrate(
   db: DatabaseSync,
   journal: Journal,
@@ -316,54 +377,185 @@ export function hydrate(
    * this build, which merged two revisions into one.
    */
   rewind = true,
+  /** Optional periodic budget/abort guard checked every few dozen entities during large hydrations. */
+  checkBudget?: () => void,
 ): HydrateOutcome {
-  let applied = 0;
-  const loops = breakSnapshotParentLoops(db, [...entities, ...parked]);
-  entities = entities.map((entity) => loops.replaced.get(entity) ?? entity);
-  parked = parked.map((entity) => loops.replaced.get(entity) ?? entity);
-  let pending = orderForHydration([...entities, ...parked]);
-  const missing = new Map<SnapshotEntity, ReferentMissing>();
+  return withStatementCache(db, () => {
+    const snapshotKey = `${ledger}:${cutoffSeq}`;
+    const prev = parkedIndices.get(parked);
+    const reusable =
+      prev !== undefined &&
+      prev.db === db &&
+      prev.snapshotKey === snapshotKey &&
+      prev.count === parked.length;
 
-  for (;;) {
-    const next: SnapshotEntity[] = [];
-    let progressed = false;
-    for (const entity of pending) {
-      if (!final && isVocabularyOrder(entity)) {
-        next.push(entity);
-        continue;
-      }
-      try {
-        applySnapshotEntity(db, journal, entity, cutoffSeq, at, sameTimeline, ledger);
-        applied += 1;
-        progressed = true;
-      } catch (error) {
-        if (!(error instanceof ReferentMissing)) throw error;
-        missing.set(entity, error);
-        next.push(entity);
-      }
+    const byReferent = new Map<string, SnapshotEntity[]>();
+    const vocabOrder: SnapshotEntity[] = [];
+    const unknown: SnapshotEntity[] = [];
+    const missing = new Map<SnapshotEntity, ReferentMissing>();
+    const preParked = new Set<SnapshotEntity>();
+
+    if (reusable) {
+      for (const [k, list] of prev.byReferent) byReferent.set(k, [...list]);
+      vocabOrder.push(...prev.vocabOrder);
+      unknown.push(...prev.unknown);
+      for (const [e, err] of prev.missing) missing.set(e, err);
+      for (const e of prev.preParked) preParked.add(e);
     }
-    pending = next;
-    if (!progressed || pending.length === 0) break;
-  }
 
-  keepChildEdgesInLogOrder(db, entities);
-  // Each loop broken above, said on the ticket and written to the log once it has landed.
-  for (const broken of loops.broken) {
-    const held = db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?");
-    if (held.get(broken.victim) === undefined || held.get(broken.from) === undefined) continue;
-    // The link it had, put back only to name it: the event and the settlement read it off the row.
-    db.prepare("UPDATE issues SET parent_id = ? WHERE id = ?").run(broken.from, broken.victim);
-    detachFromLoop(db, broken.victim, broken.loop, { actor: null, deviceId: null, at, seq: cutoffSeq });
-  }
-
-  if (final) {
-    for (const entity of pending) {
-      quarantineSnapshotEntity(db, entity, missing.get(entity) ?? new ReferentMissing(`what ${entity.entity} ${entity.entityId} names`), { cutoffSeq, ledger, sameTimeline });
+    const freshSet = new Set<SnapshotEntity>(entities);
+    let active: SnapshotEntity[];
+    if (reusable) {
+      active = [...entities];
+      // Wake only parked entities whose missing referent (or an ancestor referent) arrived on this page.
+      const wakeQueue: string[] = [];
+      for (const entity of entities) wakeQueue.push(entityKey(entity));
+      while (wakeQueue.length > 0) {
+        const key = wakeQueue.pop()!;
+        const waiting = byReferent.get(key);
+        if (waiting === undefined) continue;
+        byReferent.delete(key);
+        for (const dep of waiting) {
+          active.push(dep);
+          wakeQueue.push(entityKey(dep));
+        }
+      }
+      if (final && vocabOrder.length > 0) {
+        active.push(...vocabOrder);
+        vocabOrder.length = 0;
+      }
+      if ((entities.length > 0 || final) && unknown.length > 0) {
+        active.push(...unknown);
+        unknown.length = 0;
+      }
+    } else {
+      active = [...entities, ...parked];
     }
-    pending = [];
-    settleRevisionsAfterRead(db, snapshotRead(cutoffSeq, ledger), rewind);
-  }
-  return { applied, parked: pending };
+
+    const loops = breakSnapshotParentLoops(db, active);
+    const replacedSet = new Set<SnapshotEntity>();
+    if (loops.replaced.size > 0) {
+      entities = entities.map((entity) => loops.replaced.get(entity) ?? entity);
+      active = active.map((entity) => {
+        const next = loops.replaced.get(entity);
+        if (next !== undefined) {
+          if (freshSet.has(entity)) freshSet.add(next);
+          replacedSet.add(next);
+          return next;
+        }
+        return entity;
+      });
+    }
+
+    let applied = 0;
+    let steps = 0;
+    const unparkedKeys: string[] = [];
+    let pending = orderForHydration(active);
+    const newlyParked = new Set<SnapshotEntity>();
+
+    for (;;) {
+      const stillPending: SnapshotEntity[] = [];
+      let progressed = false;
+      for (const entity of pending) {
+        if (checkBudget !== undefined && (steps & 63) === 0) checkBudget();
+        steps += 1;
+        if (!final && isVocabularyOrder(entity)) {
+          vocabOrder.push(entity);
+          if (freshSet.has(entity) || replacedSet.has(entity)) newlyParked.add(entity);
+          continue;
+        }
+        if (!final) {
+          const missingRef = preCheckMissingReferent(db, entity);
+          if (missingRef !== null) {
+            preParked.add(entity);
+            parkEntity(byReferent, unknown, entity, missingRef);
+            if (freshSet.has(entity) || replacedSet.has(entity)) newlyParked.add(entity);
+            continue;
+          }
+        }
+        try {
+          applySnapshotEntity(db, journal, entity, cutoffSeq, at, sameTimeline, ledger);
+          applied += 1;
+          progressed = true;
+          preParked.delete(entity);
+          missing.delete(entity);
+          newlyParked.delete(entity);
+          if (!freshSet.has(entity)) unparkedKeys.push(entityKey(entity));
+          // Wake any entity parked earlier on this or previous pages that was waiting on this entity.
+          const woken = byReferent.get(entityKey(entity));
+          if (woken !== undefined) {
+            byReferent.delete(entityKey(entity));
+            stillPending.push(...woken);
+          }
+        } catch (error) {
+          if (!(error instanceof ReferentMissing)) throw error;
+          preParked.delete(entity);
+          missing.set(entity, error);
+          stillPending.push(entity);
+        }
+      }
+      if (!progressed || stillPending.length === 0) {
+        for (const entity of stillPending) {
+          const err = missing.get(entity);
+          parkEntity(byReferent, unknown, entity, err?.referentKey);
+          if (freshSet.has(entity) || replacedSet.has(entity)) newlyParked.add(entity);
+        }
+        break;
+      }
+      pending = orderForHydration(stillPending);
+    }
+
+    keepChildEdgesInLogOrder(db, entities);
+    // Each loop broken above, said on the ticket and written to the log once it has landed.
+    for (const broken of loops.broken) {
+      const held = stmt(db, "SELECT 1 AS hit FROM issues WHERE id = ?");
+      if (held.get(broken.victim) === undefined || held.get(broken.from) === undefined) continue;
+      // The link it had, put back only to name it: the event and the settlement read it off the row.
+      stmt(db, "UPDATE issues SET parent_id = ? WHERE id = ?").run(broken.from, broken.victim);
+      detachFromLoop(db, broken.victim, broken.loop, { actor: null, deviceId: null, at, seq: cutoffSeq });
+    }
+
+    const resultParked: SnapshotEntity[] = [];
+    for (const list of byReferent.values()) resultParked.push(...list);
+    resultParked.push(...vocabOrder, ...unknown);
+
+    if (final) {
+      for (const entity of resultParked) {
+        let error = missing.get(entity);
+        if (error === undefined && preParked.has(entity)) {
+          // Run once on final so validation errors and exact `ReferentMissing` messages match.
+          try {
+            applySnapshotEntity(db, journal, entity, cutoffSeq, at, sameTimeline, ledger);
+            applied += 1;
+            continue;
+          } catch (caught) {
+            if (!(caught instanceof ReferentMissing)) throw caught;
+            error = caught;
+          }
+        }
+        quarantineSnapshotEntity(
+          db,
+          entity,
+          error ?? new ReferentMissing(`what ${entity.entity} ${entity.entityId} names`),
+          { cutoffSeq, ledger, sameTimeline },
+        );
+      }
+      settleRevisionsAfterRead(db, snapshotRead(cutoffSeq, ledger), rewind);
+      return { applied, parked: [], newlyParked: [], unparkedKeys };
+    }
+
+    parkedIndices.set(resultParked, {
+      db,
+      snapshotKey,
+      byReferent,
+      vocabOrder,
+      unknown,
+      missing,
+      preParked,
+      count: resultParked.length,
+    });
+    return { applied, parked: resultParked, newlyParked: [...newlyParked], unparkedKeys };
+  });
 }
 
 /**
@@ -375,6 +567,7 @@ export function hydrate(
  */
 function keepChildEdgesInLogOrder(db: DatabaseSync, entities: readonly SnapshotEntity[]): void {
   const sets = new Map(entities.filter((entity) => entity.entity === "relation").map((entity) => [entity.entityId, entity]));
+  if (sets.size === 0) return;
   for (const entity of entities) {
     if (entity.entity !== "issue" || entity.deletedAt !== null) continue;
     const state = entity.state;
@@ -391,13 +584,13 @@ function keepChildEdgesInLogOrder(db: DatabaseSync, entities: readonly SnapshotE
       const moved = entity.fieldWrites?.parentId?.seq ?? entity.fieldWrites?.parent_id?.seq;
       const childSeq = typeof moved === "number" && typeof entity.createdSeq === "number" ? Math.max(moved, entity.createdSeq) : entity.createdSeq;
       if (typeof childSeq !== "number" || typeof setSeq !== "number" || childSeq < setSeq) continue;
-      const made = db.prepare("SELECT created_by, created_at FROM issues WHERE id = ?").get(entity.entityId) as
+      const made = stmt(db, "SELECT created_by, created_at FROM issues WHERE id = ?").get(entity.entityId) as
         | { created_by: string | null; created_at: string }
         | undefined;
-      if (!made || db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?").get(blockedId) === undefined) continue;
+      if (!made || stmt(db, "SELECT 1 AS hit FROM issues WHERE id = ?").get(blockedId) === undefined) continue;
       // The child's edge needs it still under that parent; a moved child's create no longer speaks for it.
-      if (blockedId === parentId && blockedId !== scope && db.prepare("SELECT 1 AS hit FROM issues WHERE id = ? AND parent_id = ?").get(entity.entityId, parentId) === undefined) continue;
-      db.prepare(`INSERT OR IGNORE INTO relations (blocker_id, blocked_id, type, created_by, created_at) VALUES (?, ?, 'blocks', ?, ?)`).run(
+      if (blockedId === parentId && blockedId !== scope && stmt(db, "SELECT 1 AS hit FROM issues WHERE id = ? AND parent_id = ?").get(entity.entityId, parentId) === undefined) continue;
+      stmt(db, `INSERT OR IGNORE INTO relations (blocker_id, blocked_id, type, created_by, created_at) VALUES (?, ?, 'blocks', ?, ?)`).run(
         entity.entityId,
         blockedId,
         made.created_by,
@@ -425,29 +618,39 @@ function breakSnapshotParentLoops(
   const parentKey = (state: Record<string, unknown>): "parentId" | "parent_id" | null =>
     "parentId" in state ? "parentId" : "parent_id" in state ? "parent_id" : null;
   const carried = new Map<string, SnapshotEntity>();
+  const parents = new Map<string, string | null>();
+  const withParent: string[] = [];
   for (const entity of entities) {
-    if (entity.entity === "issue" && entity.deletedAt === null && parentKey(entity.state) !== null) carried.set(entity.entityId, entity);
+    if (entity.entity !== "issue" || entity.deletedAt !== null) continue;
+    const key = parentKey(entity.state);
+    if (key === null) continue;
+    carried.set(entity.entityId, entity);
+    const value = entity.state[key];
+    const parentId = typeof value === "string" ? value : null;
+    parents.set(entity.entityId, parentId);
+    if (parentId !== null) withParent.push(entity.entityId);
   }
-  if (carried.size === 0) return { replaced, broken };
-  const parents = new Map<string, string | null>(
-    (db.prepare("SELECT id, parent_id FROM issues").all() as Array<{ id: string; parent_id: string | null }>).map((row) => [row.id, row.parent_id]),
-  );
-  for (const [id, entity] of carried) {
-    const value = entity.state[parentKey(entity.state)!];
-    parents.set(id, typeof value === "string" ? value : null);
-  }
+  if (withParent.length === 0) return { replaced, broken };
+  const parentQuery = stmt(db, "SELECT parent_id FROM issues WHERE id = ?");
+  const parentOf = (id: string): string | null => {
+    if (parents.has(id)) return parents.get(id)!;
+    const row = parentQuery.get(id) as { parent_id: string | null } | undefined;
+    const parent = row?.parent_id ?? null;
+    parents.set(id, parent);
+    return parent;
+  };
   const position = (id: string): number => {
     const entity = carried.get(id);
     if (entity === undefined) return parentWritePosition(db, id);
     return entity.fieldWrites?.parentId?.seq ?? entity.fieldWrites?.parent_id?.seq ?? entity.createdSeq ?? 0;
   };
   const settled = new Set<string>();
-  for (const start of carried.keys()) {
+  for (const start of withParent) {
     const path: string[] = [];
     let cursor: string | null = start;
     while (cursor !== null && !settled.has(cursor) && !path.includes(cursor) && path.length <= MAX_TREE_DEPTH) {
       path.push(cursor);
-      cursor = parents.get(cursor) ?? null;
+      cursor = parentOf(cursor);
     }
     if (cursor !== null && path.includes(cursor)) {
       const loop = path.slice(path.indexOf(cursor));
@@ -455,14 +658,14 @@ function breakSnapshotParentLoops(
         const [a, b] = [position(best), position(next)];
         return b > a || (b === a && next > best) ? next : best;
       });
-      const from = parents.get(victim)!;
+      const from = parentOf(victim)!;
       parents.set(victim, null);
       broken.push({ victim, from, loop });
       const entity = carried.get(victim);
       if (entity !== undefined) {
         replaced.set(entity, { ...entity, state: { ...entity.state, [parentKey(entity.state)!]: null } });
       } else {
-        db.prepare("UPDATE issues SET parent_id = NULL WHERE id = ?").run(victim);
+        stmt(db, "UPDATE issues SET parent_id = NULL WHERE id = ?").run(victim);
       }
     }
     for (const id of path) settled.add(id);

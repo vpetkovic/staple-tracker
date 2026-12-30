@@ -10,6 +10,7 @@
  * timeline cannot hold it twice.
  */
 import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "../db.js";
 import { emitAppliedVerdictEvent, insertVerdict, readVerdict, verdictFromPayload } from "../source-verdict-records.js";
 import { StapleError } from "../types.js";
 import { ReferentMissing, type ApplyInput } from "./apply.js";
@@ -21,8 +22,8 @@ export function applyVerdict(db: DatabaseSync, input: ApplyInput): boolean {
   if (verdict === null) {
     throw new StapleError("validation", `A verdict create for ${input.entityId} is missing a field or holds one this build cannot read.`);
   }
-  if (!db.prepare("SELECT 1 FROM issues WHERE id = ?").get(verdict.consumerIssueId)) {
-    throw new ReferentMissing(`issue ${verdict.consumerIssueId} (consumer of verdict ${input.entityId})`);
+  if (!stmt(db, "SELECT 1 FROM issues WHERE id = ?").get(verdict.consumerIssueId)) {
+    throw new ReferentMissing(`issue ${verdict.consumerIssueId} (consumer of verdict ${input.entityId})`, `issue ${verdict.consumerIssueId}`);
   }
   insertVerdict(db, verdict);
   emitAppliedVerdictEvent(db, verdict, input.at, input.deviceId);

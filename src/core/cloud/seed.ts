@@ -961,6 +961,7 @@ function adoptRepositoryPrefix(
   repositoryId: string,
   now: string,
   renamed: SeedRename[],
+  checkBudget?: () => void,
 ): { from: string; to: string } | null {
   const from = localPrefix(db);
   if (from === null || from === to) return null;
@@ -1042,7 +1043,9 @@ function adoptRepositoryPrefix(
     `INSERT INTO comments (id, issue_id, author, author_type, body, created_at)
      VALUES (?, ?, 'staple', 'system', ?, ?)`,
   );
-  for (const issue of theirs) {
+  for (let i = 0; i < theirs.length; i += 1) {
+    if ((i & 63) === 0) checkBudget?.();
+    const issue = theirs[i]!;
     highest += 1;
     const moved = `${to}-${highest}`;
     moveIdentifier(db, issue.id, moved, now);
@@ -1563,6 +1566,8 @@ export interface SeedArgs {
    * absent leaves the prefix alone. See `repository-prefix.ts`.
    */
   readonly adoptPrefix?: string | null;
+  /** Optional budget/abort guard checked during large local seed/hydration transactions. */
+  readonly checkBudget?: () => void;
 }
 
 /**
@@ -1721,9 +1726,12 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
      * for a prefix — only the numbers, if any, the repository and this workspace share.
      */
     if (mode === "join") yieldHorizonsToRepository(db, index, untouchedDefaultHorizons(db));
-    const prefixMove = mode === "join" && args.adoptPrefix ? adoptRepositoryPrefix(db, index, args.adoptPrefix, repositoryId, now, renamed) : null;
+    args.checkBudget?.();
+    const prefixMove = mode === "join" && args.adoptPrefix ? adoptRepositoryPrefix(db, index, args.adoptPrefix, repositoryId, now, renamed, args.checkBudget) : null;
+    args.checkBudget?.();
 
     yieldToRepository(db, index, willSeed, mode, repositoryId, now, { renamed, cleared });
+    args.checkBudget?.();
 
     let before: Collections | null = null;
     /**
@@ -1745,7 +1753,8 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
        * cursor this snapshot pinned becomes the ordinary pull cursor.
        */
       // Rewinding nothing: what this workspace holds and the repository does not is its own, and is sent below.
-      hydrate(db, journal, survey.entities, [], survey.cutoffSeq, now, true, false, "snap", false);
+      hydrate(db, journal, survey.entities, [], survey.cutoffSeq, now, true, false, "snap", false, args.checkBudget);
+      args.checkBudget?.();
       completeSnapshot(db, survey.tailCursor, survey.epoch);
       // Joined on the epoch the repository is on: nothing to reconcile against (`rewind.ts`).
       recordReconciledEpoch(db, survey.epoch);

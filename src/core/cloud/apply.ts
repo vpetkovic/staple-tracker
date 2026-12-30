@@ -48,6 +48,7 @@ import { normalizePaths } from "../ticket-paths.js";
 import { coordinationPayload, typedEdges } from "./coordination-fields.js";
 import { milestoneStreams, milestoneTables, reconcileStoredStreams, writeMilestoneCoordination, writeTypedEdges } from "./coordination.js";
 import type { DatabaseSync } from "node:sqlite";
+import { stmt, stmtBounded } from "../db.js";
 import { renumberedRanks } from "../milestones.js";
 import { criterionMarkFromValue, criterionMarkPosition, criterionMarkValue } from "../milestone-goal.js";
 import { planLinkFromValue, planLinkIssue, writePlanLink } from "../plan-links.js";
@@ -94,7 +95,10 @@ import type { RemoteOperation, SnapshotEntity } from "./wire.js";
  * `sync.ts` owns the deferral, because only it knows what else is in the page.
  */
 export class ReferentMissing extends Error {
-  constructor(readonly what: string) {
+  constructor(
+    readonly what: string,
+    readonly referentKey?: string,
+  ) {
     super(`referent not present yet: ${what}`);
     this.name = "ReferentMissing";
   }
@@ -454,7 +458,7 @@ export function refreshedIssuePayload(
   issueId: string,
   payload: Record<string, unknown>,
 ): Record<string, unknown> | null {
-  const row = db.prepare("SELECT * FROM issues WHERE id = ?").get(issueId) as Record<string, unknown> | undefined;
+  const row = stmt(db, "SELECT * FROM issues WHERE id = ?").get(issueId) as Record<string, unknown> | undefined;
   if (!row) return null;
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(payload)) {
@@ -740,7 +744,7 @@ export function applyToDatabase(db: DatabaseSync, input: ApplyInput): boolean {
      * every late update.
      */
     if (input.verb !== "create") return false;
-    db.prepare("DELETE FROM sync_tombstones WHERE entity = ? AND entity_id = ?").run(input.entity, input.entityId);
+    stmt(db, "DELETE FROM sync_tombstones WHERE entity = ? AND entity_id = ?").run(input.entity, input.entityId);
   }
 
   switch (input.entity) {
@@ -815,7 +819,7 @@ export function applyToDatabase(db: DatabaseSync, input: ApplyInput): boolean {
  * device journals where it went, so the log agrees.
  */
 function moveOffRemoved(db: DatabaseSync, input: ApplyInput, entity: VocabularyEntity): void {
-  const row = db.prepare(`SELECT ${entity === "status" ? "category" : "NULL AS category"} FROM ${entity === "status" ? "workspace_statuses" : "workspace_kinds"} WHERE id = ?`).get(input.entityId) as
+  const row = stmt(db, `SELECT ${entity === "status" ? "category" : "NULL AS category"} FROM ${entity === "status" ? "workspace_statuses" : "workspace_kinds"} WHERE id = ?`).get(input.entityId) as
     | { category: string | null }
     | undefined;
   const category = row?.category ?? (typeof input.payload.category === "string" ? input.payload.category : null);
@@ -825,11 +829,11 @@ function moveOffRemoved(db: DatabaseSync, input: ApplyInput, entity: VocabularyE
   if (to === null) return;
   recordRemovalTarget(db, entity, input.entityId, to, false);
   const column = entity === "status" ? "status" : "kind";
-  const holding = db.prepare(`SELECT id, voided_at IS NOT NULL AND kind <> 'idea' AS voided FROM issues WHERE ${column} = ?`).all(input.entityId) as Array<{ id: string; voided: number }>;
+  const holding = stmt(db, `SELECT id, voided_at IS NOT NULL AND kind <> 'idea' AS voided FROM issues WHERE ${column} = ?`).all(input.entityId) as Array<{ id: string; voided: number }>;
   // A voided ticket was put in a cancelled status by its void, and stays in one.
   const voidedTo = entity === "status" && (category === null || category === "cancelled") ? voidedTarget(db, input.entityId, to) : to;
   for (const issue of holding) {
-    db.prepare(`UPDATE issues SET ${column} = ? WHERE id = ?`).run(issue.voided === 1 ? voidedTo : to, issue.id);
+    stmt(db, `UPDATE issues SET ${column} = ? WHERE id = ?`).run(issue.voided === 1 ? voidedTo : to, issue.id);
     if (held?.own === true || ownClaimSeq(db, "issue", issue.id, [column]) !== null) {
       oweSettlement(db, { entity: "issue", entityId: issue.id, field: column, from: input.entityId });
     }
@@ -867,7 +871,7 @@ function redirectRemoved(db: DatabaseSync, input: ApplyInput, pairs: Array<[stri
  * behind the order and put it first instead of last (`test/cloud-vocabulary-sort-order.test.ts`).
  */
 export function settingsMoved(db: DatabaseSync, applied: boolean): boolean {
-  db.prepare(
+  stmt(db, 
     `INSERT INTO meta (key, value) VALUES ('settings_revision', '1')
      ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(meta.value AS INTEGER) + 1 AS TEXT)`,
   ).run();
@@ -888,7 +892,7 @@ export function settingsMoved(db: DatabaseSync, applied: boolean): boolean {
  */
 function settleDerivedStatus(db: DatabaseSync, entityId: string, payload: Record<string, unknown>, pairs: Array<[string, unknown]>): void {
   const statusPair = pairs.find(([column]) => column === "status");
-  const held = db.prepare("SELECT status FROM issues WHERE id = ?").get(entityId) as { status: string } | undefined;
+  const held = stmt(db, "SELECT status FROM issues WHERE id = ?").get(entityId) as { status: string } | undefined;
   const resulting = statusPair !== undefined ? statusPair[1] : (held?.status ?? null);
   const index = pairs.findIndex(([column]) => column === "derived_status");
   if (index >= 0) {
@@ -906,7 +910,7 @@ function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
 
   const payload =
     "flowStateVersion" in input.payload
-      ? keepFlowVersion((db.prepare("SELECT flow_state_version AS held FROM issues WHERE id = ?").get(input.entityId) as { held: number | null } | undefined)?.held, input.payload)
+      ? keepFlowVersion((stmt(db, "SELECT flow_state_version AS held FROM issues WHERE id = ?").get(input.entityId) as { held: number | null } | undefined)?.held, input.payload)
       : input.payload;
   // A derived column is computed here from what is written, never taken from the operation.
   const pairs = wholeMark("issue", project(payload, ISSUE_COLUMNS)).filter(([column]) => !DERIVED_ISSUE_COLUMNS.has(column));
@@ -914,7 +918,7 @@ function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
   settleDerivedStatus(db, input.entityId, payload, pairs);
   keepHighestGeneration(db, input, pairs);
 
-  const exists = db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?").get(input.entityId) as
+  const exists = stmt(db, "SELECT 1 AS hit FROM issues WHERE id = ?").get(input.entityId) as
     | { hit: number }
     | undefined;
 
@@ -925,7 +929,7 @@ function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
    */
   const parentId = payload.parentId;
   if (typeof parentId === "string" && !issueExists(db, parentId)) {
-    throw new ReferentMissing(`issue ${parentId} (parent of ${input.entityId})`);
+    throw new ReferentMissing(`issue ${parentId} (parent of ${input.entityId})`, `issue ${parentId}`);
   }
 
   if (!exists) {
@@ -938,7 +942,7 @@ function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
      */
     const edges = createdEdgesOf(db, input);
     for (const edge of edges.targets) {
-      db.prepare(
+      stmt(db, 
         `INSERT OR IGNORE INTO relations (blocker_id, blocked_id, type, created_by, created_at) VALUES (?, ?, 'blocks', ?, ?)`,
       ).run(input.entityId, edge, edges.createdBy, edges.createdAt);
     }
@@ -952,7 +956,7 @@ function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
     settleIssueKeys(db, input, values);
     deriveIssueColumns(db, values);
     const parentBefore = values.has("parent_id")
-      ? ((db.prepare("SELECT parent_id FROM issues WHERE id = ?").get(input.entityId) as { parent_id: string | null }).parent_id)
+      ? ((stmt(db, "SELECT parent_id FROM issues WHERE id = ?").get(input.entityId) as { parent_id: string | null }).parent_id)
       : null;
     // A settlement that lost its number to an earlier claim carries nothing else to write.
     if (values.size > 0) updateRow(db, "issues", "id", input.entityId, [...values]);
@@ -981,8 +985,7 @@ function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
       recordIdentifierMove(db, { issueId: input.entityId, from: before, to: after, at: nowIso() });
       if (input.seq !== undefined && input.seq !== null) {
         // Not when this very apply put it on a stand-in for a later claim: that is what the record is about.
-        const waits = db
-          .prepare("SELECT remote_value FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ? AND field = 'identifier' AND resolved_at IS NULL")
+        const waits = stmt(db, "SELECT remote_value FROM sync_conflicts WHERE entity = 'issue' AND entity_id = ? AND field = 'identifier' AND resolved_at IS NULL")
           .all(input.entityId) as Array<{ remote_value: string | null }>;
         const standIn = waits.some((record) => record.remote_value !== null && after.startsWith(`${JSON.parse(record.remote_value) as string}+`));
         if (!standIn) closeIdentifierConflict(db, input, after);
@@ -1002,7 +1005,7 @@ function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
    * here by the set's version: every device that applied or wrote it holds one, and a rewind
    * forgets the version of a set the epoch does not hold (`rewind.ts`).
    */
-  const setLogged = db.prepare("SELECT 1 AS hit FROM sync_entity_versions WHERE entity = 'relation' AND entity_id = ?").get(input.entityId) !== undefined;
+  const setLogged = stmt(db, "SELECT 1 AS hit FROM sync_entity_versions WHERE entity = 'relation' AND entity_id = ?").get(input.entityId) !== undefined;
   /**
    * And only when this apply made the issue: a create arriving over one this device already
    * holds — its own coming back, above all — would replace the set with the one the issue was
@@ -1031,7 +1034,7 @@ function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
 function keepHighestGeneration(db: DatabaseSync, input: ApplyInput, pairs: Array<[string, unknown]>): void {
   const index = pairs.findIndex(([column]) => column === "scaffold_generation");
   if (index < 0) return;
-  const held = db.prepare("SELECT scaffold_generation AS n FROM issues WHERE id = ?").get(input.entityId) as { n: number | null } | undefined;
+  const held = stmt(db, "SELECT scaffold_generation AS n FROM issues WHERE id = ?").get(input.entityId) as { n: number | null } | undefined;
   if (held === undefined) return;
   const fields = ["scaffoldGeneration", "scaffold_generation"];
   const mine = ownClaimSeq(db, "issue", input.entityId, fields);
@@ -1057,7 +1060,7 @@ function keepChildEdgeAgainstEarlierSet(db: DatabaseSync, input: ApplyInput): vo
   const edges = createdEdgesOf(db, input);
   for (const blockedId of edges.targets) {
     if (setWrittenLater(db, blockedId, input)) continue;
-    db.prepare(`INSERT OR IGNORE INTO relations (blocker_id, blocked_id, type, created_by, created_at) VALUES (?, ?, 'blocks', ?, ?)`).run(
+    stmt(db, `INSERT OR IGNORE INTO relations (blocker_id, blocked_id, type, created_by, created_at) VALUES (?, ?, 'blocks', ?, ?)`).run(
       input.entityId,
       blockedId,
       edges.createdBy,
@@ -1079,8 +1082,7 @@ export function parentWritePosition(db: DatabaseSync, issueId: string, input?: P
     const here = input.fieldSeqs?.parentId ?? input.fieldSeqs?.parent_id ?? input.seq ?? Number.POSITIVE_INFINITY;
     return Math.max(here, own ?? Number.NEGATIVE_INFINITY);
   }
-  const applied = db
-    .prepare(
+  const applied = stmt(db, 
       `SELECT MAX(a.seq) AS seq FROM sync_field_writes w JOIN sync_applied a ON a.op_id = w.op_id
         WHERE w.entity = 'issue' AND w.entity_id = ? AND w.field IN ('parentId', 'parent_id')`,
     )
@@ -1090,7 +1092,7 @@ export function parentWritePosition(db: DatabaseSync, issueId: string, input?: P
 
 /** The loop of parents through `issueId`, starting at it, or null when its ancestry ends. */
 function parentLoopThrough(db: DatabaseSync, issueId: string): string[] | null {
-  const read = db.prepare("SELECT parent_id FROM issues WHERE id = ?");
+  const read = stmt(db, "SELECT parent_id FROM issues WHERE id = ?");
   const path = [issueId];
   let cursor = (read.get(issueId) as { parent_id: string | null } | undefined)?.parent_id ?? null;
   for (let hops = 0; cursor !== null && hops <= MAX_TREE_DEPTH; hops += 1) {
@@ -1125,11 +1127,11 @@ function breakParentLoop(db: DatabaseSync, input: ApplyInput): void {
 /** Detach one ticket of a parent loop to the top level, and record it. Shared with hydration. */
 export function detachFromLoop(db: DatabaseSync, victimId: string, loop: readonly string[], input: Pick<ApplyInput, "actor" | "deviceId" | "at" | "seq">): void {
   const identifier = (id: string | null) =>
-    id === null ? null : ((db.prepare("SELECT identifier FROM issues WHERE id = ?").get(id) as { identifier: string } | undefined)?.identifier ?? id);
-  const parentOf = (id: string) => (db.prepare("SELECT parent_id FROM issues WHERE id = ?").get(id) as { parent_id: string | null } | undefined)?.parent_id ?? null;
+    id === null ? null : ((stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(id) as { identifier: string } | undefined)?.identifier ?? id);
+  const parentOf = (id: string) => (stmt(db, "SELECT parent_id FROM issues WHERE id = ?").get(id) as { parent_id: string | null } | undefined)?.parent_id ?? null;
   const moves = loop.map((id) => ({ identifier: identifier(id), parent: identifier(parentOf(id)), by: moveAuthor(db, id) }));
   const from = parentOf(victimId);
-  db.prepare("UPDATE issues SET parent_id = NULL, depth = 0 WHERE id = ?").run(victimId);
+  stmt(db, "UPDATE issues SET parent_id = NULL, depth = 0 WHERE id = ?").run(victimId);
   rederiveSubtreeDepths(db, victimId);
   moveChildEdge(db, { ...input, entityId: victimId } as ApplyInput, from, null);
   writeEventRow(db, {
@@ -1153,15 +1155,13 @@ export function detachFromLoop(db: DatabaseSync, victimId: string, loop: readonl
 
 /** Who made an issue's last parent write, as far as this device knows: its own outbox, else its event log. */
 function moveAuthor(db: DatabaseSync, issueId: string): string | null {
-  const own = db
-    .prepare(
+  const own = stmt(db, 
       `SELECT actor FROM sync_outbox WHERE entity = 'issue' AND entity_id = ?
           AND (payload LIKE '%"parentId"%' OR payload LIKE '%"parent_id"%') ORDER BY client_seq DESC LIMIT 1`,
     )
     .get(issueId) as { actor: string | null } | undefined;
   if (own !== undefined) return own.actor;
-  const written = db
-    .prepare("SELECT device_id FROM sync_field_writes WHERE entity = 'issue' AND entity_id = ? AND field IN ('parentId', 'parent_id')")
+  const written = stmt(db, "SELECT device_id FROM sync_field_writes WHERE entity = 'issue' AND entity_id = ? AND field IN ('parentId', 'parent_id')")
     .get(issueId) as { device_id: string | null } | undefined;
   return written?.device_id ? `device ${written.device_id}` : null;
 }
@@ -1174,8 +1174,7 @@ function moveAuthor(db: DatabaseSync, issueId: string): string | null {
  */
 function setWrittenLater(db: DatabaseSync, blockedId: string, input: ApplyInput): boolean {
   if (typeof input.seq !== "number") return false;
-  const write = db
-    .prepare(
+  const write = stmt(db, 
       `SELECT a.seq AS seq, w.op_id AS op FROM sync_field_writes w LEFT JOIN sync_applied a ON a.op_id = w.op_id
         WHERE w.entity = 'relation' AND w.entity_id = ? AND w.field = 'blockedBy'`,
     )
@@ -1193,15 +1192,15 @@ function setWrittenLater(db: DatabaseSync, blockedId: string, input: ApplyInput)
  */
 function moveChildEdge(db: DatabaseSync, input: ApplyInput, from: string | null, to: string | null): void {
   const childId = input.entityId;
-  const row = db.prepare("SELECT block_parent_until_done, created_by, created_at FROM issues WHERE id = ?").get(childId) as
+  const row = stmt(db, "SELECT block_parent_until_done, created_by, created_at FROM issues WHERE id = ?").get(childId) as
     | { block_parent_until_done: number; created_by: string | null; created_at: string }
     | undefined;
   if (row === undefined || row.block_parent_until_done !== 1) return;
   if (from !== null && from !== to && !setWrittenLater(db, from, input)) {
-    db.prepare("DELETE FROM relations WHERE blocker_id = ? AND blocked_id = ? AND type = 'blocks'").run(childId, from);
+    stmt(db, "DELETE FROM relations WHERE blocker_id = ? AND blocked_id = ? AND type = 'blocks'").run(childId, from);
   }
   if (to !== null && issueExists(db, to) && !setWrittenLater(db, to, input)) {
-    db.prepare(`INSERT OR IGNORE INTO relations (blocker_id, blocked_id, type, created_by, created_at) VALUES (?, ?, 'blocks', ?, ?)`).run(
+    stmt(db, `INSERT OR IGNORE INTO relations (blocker_id, blocked_id, type, created_by, created_at) VALUES (?, ?, 'blocks', ?, ?)`).run(
       childId,
       to,
       row.created_by,
@@ -1217,7 +1216,7 @@ function moveChildEdge(db: DatabaseSync, input: ApplyInput, from: string | null,
  * was there when the finding was filed, so it can only have been removed since.
  */
 function createdEdgesOf(db: DatabaseSync, input: ApplyInput): { targets: string[]; createdBy: string | null; createdAt: string } {
-  const row = db.prepare("SELECT parent_id, block_parent_until_done, created_by, created_at FROM issues WHERE id = ?").get(input.entityId) as
+  const row = stmt(db, "SELECT parent_id, block_parent_until_done, created_by, created_at FROM issues WHERE id = ?").get(input.entityId) as
     | { parent_id: string | null; block_parent_until_done: number; created_by: string | null; created_at: string }
     | undefined;
   if (!row) return { targets: [], createdBy: null, createdAt: input.at };
@@ -1254,7 +1253,7 @@ function insertIssue(db: DatabaseSync, input: ApplyInput, pairs: Array<[string, 
      * one so the page defers it and a sync can recover (see `sync.ts`). A build before
      * the seed produced exactly these, by pushing edits to issues it had never uploaded.
      */
-    throw new ReferentMissing(`the create of issue ${input.entityId}, which no operation so far has carried`);
+    throw new ReferentMissing(`the create of issue ${input.entityId}, which no operation so far has carried`, `issue ${input.entityId}`);
   }
   if (!values.has("title")) {
     /**
@@ -1263,7 +1262,7 @@ function insertIssue(db: DatabaseSync, input: ApplyInput, pairs: Array<[string, 
      * it sends it again, create and all, `rewind.ts`). Written, it failed the page on the
      * title's NOT NULL.
      */
-    throw new ReferentMissing(`the create of issue ${input.entityId}, which no operation so far has carried`);
+    throw new ReferentMissing(`the create of issue ${input.entityId}, which no operation so far has carried`, `issue ${input.entityId}`);
   }
 
   const identifier = values.get("identifier") as string;
@@ -1296,7 +1295,8 @@ function insertIssue(db: DatabaseSync, input: ApplyInput, pairs: Array<[string, 
   settleIssueKeys(db, input, values);
 
   const columns = [...values.keys()];
-  db.prepare(
+  stmtBounded(
+    db,
     `INSERT INTO issues (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
   ).run(...(([...values.values()] as never[]) satisfies never[]));
 
@@ -1322,11 +1322,11 @@ function insertIssue(db: DatabaseSync, input: ApplyInput, pairs: Array<[string, 
  * records, both reach this.
  */
 function claimKeptIdeaNumbers(db: DatabaseSync, input: ApplyInput): void {
-  const row = db.prepare("SELECT identifier, plan_idea_number FROM issues WHERE id = ?").get(input.entityId) as
+  const row = stmt(db, "SELECT identifier, plan_idea_number FROM issues WHERE id = ?").get(input.entityId) as
     | { identifier: string; plan_idea_number: string | null }
     | undefined;
   if (!row) return;
-  const keptBy = db.prepare("SELECT id FROM issues WHERE plan_idea_number = ? AND id <> ?");
+  const keptBy = stmt(db, "SELECT id FROM issues WHERE plan_idea_number = ? AND id <> ?");
   const decision = input.verb === "renumber" && input.actor !== "staple";
 
   // This record holds an idea number as an idea; promoted records of this device's keep it too.
@@ -1350,7 +1350,7 @@ function claimKeptIdeaNumbers(db: DatabaseSync, input: ApplyInput): void {
   const kept = row.plan_idea_number;
   if (kept === null) return;
   const keptClaim = claimSeqOf(input, ["planIdeaNumber"]);
-  const live = db.prepare("SELECT id FROM issues WHERE identifier = ? AND id <> ?").get(kept, input.entityId) as { id: string } | undefined;
+  const live = stmt(db, "SELECT id FROM issues WHERE identifier = ? AND id <> ?").get(kept, input.entityId) as { id: string } | undefined;
   if (live !== undefined) {
     const ideaClaim = ownValueClaimSeq(db, live.id, kept);
     if (ideaClaim !== null && keptClaim !== null && ideaClaim > keptClaim) {
@@ -1380,7 +1380,7 @@ function deriveIssueColumns(db: DatabaseSync, values: Map<string, unknown>, inse
     const parentId = values.get("parent_id");
     const parent =
       typeof parentId === "string"
-        ? (db.prepare("SELECT depth FROM issues WHERE id = ?").get(parentId) as { depth: number } | undefined)
+        ? (stmt(db, "SELECT depth FROM issues WHERE id = ?").get(parentId) as { depth: number } | undefined)
         : undefined;
     values.set("depth", parent === undefined ? 0 : parent.depth + 1);
   }
@@ -1419,12 +1419,12 @@ function advanceIssueNumber(db: DatabaseSync, identifier: string): void {
   const number = Number(identifier.slice(dash + 1));
   if (!Number.isInteger(number) || number < 1) return;
 
-  const prefix = db.prepare("SELECT value FROM meta WHERE key = 'prefix'").get() as
+  const prefix = stmt(db, "SELECT value FROM meta WHERE key = 'prefix'").get() as
     | { value: string }
     | undefined;
   if (prefix && identifier.slice(0, dash) !== prefix.value) return;
 
-  db.prepare(
+  stmt(db, 
     `INSERT INTO meta (key, value) VALUES ('next_issue_number', ?)
      ON CONFLICT(key) DO UPDATE SET
        value = CASE WHEN CAST(meta.value AS INTEGER) > CAST(excluded.value AS INTEGER)
@@ -1433,7 +1433,7 @@ function advanceIssueNumber(db: DatabaseSync, identifier: string): void {
 }
 
 function identifierOwner(db: DatabaseSync, identifier: string): string | null {
-  const row = db.prepare("SELECT id FROM issues WHERE identifier = ?").get(identifier) as
+  const row = stmt(db, "SELECT id FROM issues WHERE identifier = ?").get(identifier) as
     | { id: string }
     | undefined;
   return row?.id ?? null;
@@ -1497,7 +1497,7 @@ function recordIdentifierConflict(
   contested: string,
   provisional: string,
 ): void {
-  db.prepare(
+  stmt(db, 
     `INSERT INTO sync_conflicts
        (id, entity, entity_id, field, base_value, local_value, remote_value,
         local_op_id, remote_op_id, local_device_id, remote_device_id,
@@ -1563,7 +1563,7 @@ function displaceIdentifierHolder(
    */
   if (isIdeaNumber(incoming[1])) {
     const kindIndex = pairs.findIndex(([column]) => column === "kind");
-    const kind = kindIndex >= 0 ? pairs[kindIndex]![1] : (db.prepare("SELECT kind FROM issues WHERE id = ?").get(input.entityId) as { kind: string } | undefined)?.kind;
+    const kind = kindIndex >= 0 ? pairs[kindIndex]![1] : (stmt(db, "SELECT kind FROM issues WHERE id = ?").get(input.entityId) as { kind: string } | undefined)?.kind;
     if (typeof kind === "string" && kind !== IDEA_KIND) {
       pairs.splice(index, 1);
       const mine = ownClaimSeq(db, "issue", input.entityId, ["identifier"]);
@@ -1675,12 +1675,12 @@ function displaceIdentifierHolder(
 function heldAheadOfRead(db: DatabaseSync, input: ApplyInput, entity: string, holderId: string): boolean {
   if (input.read === undefined || placedInRead(db, input.read, entity, holderId)) return false;
   // A row nothing ever journaled or applied is this workspace's own, not a value of a timeline.
-  return db.prepare("SELECT 1 AS hit FROM sync_entity_versions WHERE entity = ? AND entity_id = ?").get(entity, holderId) !== undefined;
+  return stmt(db, "SELECT 1 AS hit FROM sync_entity_versions WHERE entity = ? AND entity_id = ?").get(entity, holderId) !== undefined;
 }
 
 /** Whether a snapshot read has applied an entity yet. */
 function placedInRead(db: DatabaseSync, read: SnapshotRead, entity: string, entityId: string): boolean {
-  return db.prepare("SELECT 1 AS hit FROM sync_applied WHERE op_id = ?").get(`${read.prefix}${entity} ${entityId}`) !== undefined;
+  return stmt(db, "SELECT 1 AS hit FROM sync_applied WHERE op_id = ?").get(`${read.prefix}${entity} ${entityId}`) !== undefined;
 }
 
 /**
@@ -1707,7 +1707,7 @@ function laterClaimInRead(db: DatabaseSync, input: ApplyInput, pairs: Array<[str
 }
 
 function identifierOf(db: DatabaseSync, issueId: string): string | null {
-  return (db.prepare("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined)
+  return (stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined)
     ?.identifier ?? null;
 }
 
@@ -1720,7 +1720,7 @@ function identifierOf(db: DatabaseSync, issueId: string): string | null {
  * to decide — so no record may go on claiming otherwise.
  */
 function closeIdentifierConflict(db: DatabaseSync, input: ApplyInput, settled: string): void {
-  db.prepare(
+  stmt(db, 
     `UPDATE sync_conflicts SET resolved_at = ?, resolved_by = ?, resolution = ?
       WHERE entity = 'issue' AND entity_id = ? AND field = 'identifier' AND resolved_at IS NULL`,
   ).run(input.at, input.actor ?? "staple", JSON.stringify(settled), input.entityId);
@@ -1737,8 +1737,7 @@ function closeIdentifierConflict(db: DatabaseSync, input: ApplyInput, settled: s
  */
 function giveBackFreedIdentifier(db: DatabaseSync, freed: string, input: ApplyInput): void {
   if (identifierOwner(db, freed) !== null) return;
-  const waiting = db
-    .prepare(
+  const waiting = stmt(db, 
       `SELECT entity_id FROM sync_conflicts
         WHERE entity = 'issue' AND field = 'identifier' AND resolved_at IS NULL AND remote_value = ?`,
     )
@@ -1763,20 +1762,19 @@ function giveBackFreedIdentifier(db: DatabaseSync, freed: string, input: ApplyIn
  * life (`issues_live_origin_uq` spans only the open statuses).
  */
 function settleIssueKeys(db: DatabaseSync, input: ApplyInput, values: Map<string, unknown>): void {
-  const current = (db.prepare("SELECT idempotency_key, origin_kind, origin_id, status FROM issues WHERE id = ?").get(
+  const current = (stmt(db, "SELECT idempotency_key, origin_kind, origin_id, status FROM issues WHERE id = ?").get(
     input.entityId,
   ) ?? {}) as Record<string, unknown>;
   const read = (column: string): unknown => (values.has(column) ? values.get(column) : current[column]);
 
   const key = read("idempotency_key");
   if (values.has("idempotency_key") && typeof key === "string") {
-    const holder = db
-      .prepare("SELECT id FROM issues WHERE idempotency_key = ? AND id <> ?")
+    const holder = stmt(db, "SELECT id FROM issues WHERE idempotency_key = ? AND id <> ?")
       .get(key, input.entityId) as { id: string } | undefined;
     if (holder) {
       const fields = ["idempotencyKey", "idempotency_key"];
       if (holderYields(db, "issue", holder.id, fields, claimSeqOf(input, fields))) {
-        db.prepare("UPDATE issues SET idempotency_key = NULL WHERE id = ?").run(holder.id);
+        stmt(db, "UPDATE issues SET idempotency_key = NULL WHERE id = ?").run(holder.id);
         oweSettlement(db, { entity: "issue", entityId: holder.id, field: "idempotencyKey", from: key });
       } else if ("idempotency_key" in current) {
         // An existing issue keeps the key it has (see `settleProjectSlug`).
@@ -1792,8 +1790,7 @@ function settleIssueKeys(db: DatabaseSync, input: ApplyInput, values: Map<string
   const status = read("status");
   const touchesOrigin = values.has("origin_kind") || values.has("origin_id") || values.has("status");
   if (touchesOrigin && typeof kind === "string" && kind !== "manual" && typeof originId === "string" && holdsLiveOrigin(status)) {
-    const holder = db
-      .prepare(
+    const holder = stmt(db, 
         `SELECT id FROM issues
           WHERE origin_kind = ? AND origin_id = ? AND id <> ?
             AND status NOT IN (SELECT value FROM json_each(?))`,
@@ -1817,7 +1814,7 @@ function settleIssueKeys(db: DatabaseSync, input: ApplyInput, values: Map<string
         return own === null ? logged : logged === null ? own : Math.max(own, logged);
       };
       if (holderYields(db, "issue", holder.id, ORIGIN_CLAIM_FIELDS, incoming, holderClaim)) {
-        db.prepare("UPDATE issues SET origin_id = NULL WHERE id = ?").run(holder.id);
+        stmt(db, "UPDATE issues SET origin_id = NULL WHERE id = ?").run(holder.id);
         // Settled by the device that made the later claim, and only by it (`claims.ts`).
         if (own !== null && incoming !== null && own > incoming) {
           oweSettlement(db, { entity: "issue", entityId: holder.id, field: "originId", from: originId });
@@ -1864,7 +1861,7 @@ function loggedOriginClaim(db: DatabaseSync, issueId: string): number | null {
 }
 
 function issueExists(db: DatabaseSync, id: string): boolean {
-  return (db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?").get(id) as { hit: number } | undefined) !== undefined;
+  return (stmt(db, "SELECT 1 AS hit FROM issues WHERE id = ?").get(id) as { hit: number } | undefined) !== undefined;
 }
 
 function applyComment(db: DatabaseSync, input: ApplyInput): boolean {
@@ -1872,11 +1869,11 @@ function applyComment(db: DatabaseSync, input: ApplyInput): boolean {
 
   const issueId = input.payload.issueId;
   if (typeof issueId === "string" && !issueExists(db, issueId)) {
-    throw new ReferentMissing(`issue ${issueId} (subject of comment ${input.entityId})`);
+    throw new ReferentMissing(`issue ${issueId} (subject of comment ${input.entityId})`, `issue ${issueId}`);
   }
 
   const pairs = wholeMark("comment", project(input.payload, COMMENT_COLUMNS));
-  const exists = db.prepare("SELECT 1 AS hit FROM comments WHERE id = ?").get(input.entityId) as
+  const exists = stmt(db, "SELECT 1 AS hit FROM comments WHERE id = ?").get(input.entityId) as
     | { hit: number }
     | undefined;
 
@@ -1893,7 +1890,7 @@ function applyComment(db: DatabaseSync, input: ApplyInput): boolean {
   // A comment this database does not hold, and an operation that does not say which issue
   // it is on: its create has not arrived. See `insertIssue`.
   if (typeof (issueId ?? input.payload.issue_id) !== "string") {
-    throw new ReferentMissing(`the create of comment ${input.entityId}, which no operation so far has carried`);
+    throw new ReferentMissing(`the create of comment ${input.entityId}, which no operation so far has carried`, `comment ${input.entityId}`);
   }
 
   const values = new Map(pairs);
@@ -1903,7 +1900,8 @@ function applyComment(db: DatabaseSync, input: ApplyInput): boolean {
   if (!values.has("created_at")) values.set("created_at", input.at);
   settleCommentKey(db, input, values);
   const columns = [...values.keys()];
-  db.prepare(
+  stmtBounded(
+    db,
     `INSERT INTO comments (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
   ).run(...([...values.values()] as never[]));
   return true;
@@ -1920,20 +1918,19 @@ function settleCommentKey(db: DatabaseSync, input: ApplyInput, values: Map<strin
   if (typeof key !== "string") return;
   const issueId =
     (values.get("issue_id") as string | undefined) ??
-    (db.prepare("SELECT issue_id FROM comments WHERE id = ?").get(input.entityId) as { issue_id: string } | undefined)
+    (stmt(db, "SELECT issue_id FROM comments WHERE id = ?").get(input.entityId) as { issue_id: string } | undefined)
       ?.issue_id;
   if (issueId === undefined) return;
-  const holder = db
-    .prepare("SELECT id FROM comments WHERE issue_id = ? AND idempotency_key = ? AND id <> ?")
+  const holder = stmt(db, "SELECT id FROM comments WHERE issue_id = ? AND idempotency_key = ? AND id <> ?")
     .get(issueId, key, input.entityId) as { id: string } | undefined;
   if (!holder) return;
   const fields = ["idempotencyKey", "idempotency_key"];
   if (holderYields(db, "comment", holder.id, fields, claimSeqOf(input, fields))) {
-    db.prepare("UPDATE comments SET idempotency_key = NULL WHERE id = ?").run(holder.id);
+    stmt(db, "UPDATE comments SET idempotency_key = NULL WHERE id = ?").run(holder.id);
     oweSettlement(db, { entity: "comment", entityId: holder.id, field: "idempotencyKey", from: key });
   } else {
     values.delete("idempotency_key");
-    if (!db.prepare("SELECT 1 AS hit FROM comments WHERE id = ?").get(input.entityId)) values.set("idempotency_key", null);
+    if (!stmt(db, "SELECT 1 AS hit FROM comments WHERE id = ?").get(input.entityId)) values.set("idempotency_key", null);
   }
 }
 
@@ -1989,7 +1986,7 @@ function applyDocumentRevision(db: DatabaseSync, input: ApplyInput): boolean {
     );
   }
   if (!issueExists(db, issueId)) {
-    throw new ReferentMissing(`issue ${issueId} (owner of document ${key})`);
+    throw new ReferentMissing(`issue ${issueId} (owner of document ${key})`, `issue ${issueId}`);
   }
 
   /**
@@ -2019,8 +2016,7 @@ function applyDocumentRevision(db: DatabaseSync, input: ApplyInput): boolean {
 
 /** The head revision of a document and whether it is instructions, or null when there is none. */
 function instructionHead(db: DatabaseSync, issueId: string, key: string): { revision: number; instructions: boolean } | null {
-  const head = db
-    .prepare(
+  const head = stmt(db, 
       `SELECT d.current_revision AS revision, COALESCE(r.instructions, 0) AS instructions
          FROM documents d
          LEFT JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
@@ -2078,8 +2074,7 @@ interface HeldRevision {
 }
 
 function heldRevisions(db: DatabaseSync, issueId: string, key: string): HeldRevision[] {
-  const rows = db
-    .prepare(
+  const rows = stmt(db, 
       `SELECT revision, body, author, created_at AS createdAt, change_summary AS changeSummary, instructions, retracted
          FROM document_revisions WHERE issue_id = ? AND key = ? ORDER BY revision`,
     )
@@ -2088,14 +2083,14 @@ function heldRevisions(db: DatabaseSync, issueId: string, key: string): HeldRevi
 }
 
 function insertRevision(db: DatabaseSync, issueId: string, key: string, row: HeldRevision): void {
-  db.prepare(
+  stmt(db, 
     `INSERT INTO document_revisions (issue_id, key, revision, body, author, change_summary, created_at, instructions, retracted)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(issueId, key, row.revision, row.body, row.author, row.changeSummary, row.createdAt, Number(row.instructions), row.retracted);
 }
 
 function deleteRevision(db: DatabaseSync, issueId: string, key: string, revision: number): void {
-  db.prepare("DELETE FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?").run(issueId, key, revision);
+  stmt(db, "DELETE FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?").run(issueId, key, revision);
 }
 
 /**
@@ -2171,7 +2166,7 @@ function placeOwnAgain(
  */
 function renumberOwnEvents(db: DatabaseSync, issueId: string, key: string, own: OwnRevision | null, revision: number): void {
   if (own === null) return;
-  db.prepare(
+  stmt(db, 
     `UPDATE events SET payload = json_set(payload, '$.revision', ?)
       WHERE seq IN (SELECT json_extract(event.value, '$.seq')
                       FROM sync_outbox AS op, json_each(op.payload, '$.originEvents') AS event
@@ -2238,18 +2233,18 @@ function placeFromSnapshot(
     // Keep the original claim identifiable while its row is parked above the snapshot.
     const aside = Math.max(...rows.map((row) => row.revision)) + 1;
     const summary = ownRevisionOf(own, atNumber) === null ? atNumber.changeSummary : summaryAt(atNumber.changeSummary, atNumber.revision, aside);
-    db.prepare("UPDATE document_revisions SET revision = ?, change_summary = ? WHERE issue_id = ? AND key = ? AND revision = ?")
+    stmt(db, "UPDATE document_revisions SET revision = ?, change_summary = ? WHERE issue_id = ? AND key = ? AND revision = ?")
       .run(aside, summary, issueId, key, atNumber.revision);
   }
   if (held === undefined) {
     insertRevision(db, issueId, key, incoming);
     return;
   }
-  db.prepare("UPDATE document_revisions SET revision = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(incoming.revision, issueId, key, held.revision);
+  stmt(db, "UPDATE document_revisions SET revision = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(incoming.revision, issueId, key, held.revision);
   renumberOwnEvents(db, issueId, key, ownRevisionOf(own, held), incoming.revision);
   if (!later(held)) takeLogFields(db, issueId, key, incoming.revision, input);
   // Moved to where the log placed this device's own, it says so, as above.
-  else db.prepare("UPDATE document_revisions SET change_summary = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(incoming.changeSummary, issueId, key, incoming.revision);
+  else stmt(db, "UPDATE document_revisions SET change_summary = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(incoming.changeSummary, issueId, key, incoming.revision);
 }
 
 /**
@@ -2265,22 +2260,22 @@ function takeLogFields(db: DatabaseSync, issueId: string, key: string, revision:
   const canonical = canonicalCreate(input);
   const createdAt = typeof payload.createdAt === "string" ? payload.createdAt : canonical?.at;
   const author = payload.author === null || typeof payload.author === "string" ? payload.author : (canonical?.actor ?? undefined);
-  if (createdAt !== undefined) db.prepare(`UPDATE document_revisions SET created_at = ? ${where}`).run(createdAt, issueId, key, revision);
-  if (author !== undefined) db.prepare(`UPDATE document_revisions SET author = ? ${where}`).run(author, issueId, key, revision);
+  if (createdAt !== undefined) stmt(db, `UPDATE document_revisions SET created_at = ? ${where}`).run(createdAt, issueId, key, revision);
+  if (author !== undefined) stmt(db, `UPDATE document_revisions SET author = ? ${where}`).run(author, issueId, key, revision);
   if ("changeSummary" in payload) {
     const summary = typeof payload.changeSummary === "string" ? payload.changeSummary : null;
-    db.prepare(`UPDATE document_revisions SET change_summary = ? ${where}`).run(summary, issueId, key, revision);
+    stmt(db, `UPDATE document_revisions SET change_summary = ? ${where}`).run(summary, issueId, key, revision);
   }
   if (typeof payload.instructions === "boolean") {
-    db.prepare(`UPDATE document_revisions SET instructions = ? ${where}`).run(payload.instructions ? 1 : 0, issueId, key, revision);
+    stmt(db, `UPDATE document_revisions SET instructions = ? ${where}`).run(payload.instructions ? 1 : 0, issueId, key, revision);
   }
   // Absent says false here: every build that can retract names a retraction.
-  db.prepare(`UPDATE document_revisions SET retracted = ? ${where}`).run(payload.retracted === true ? 1 : 0, issueId, key, revision);
+  stmt(db, `UPDATE document_revisions SET retracted = ? ${where}`).run(payload.retracted === true ? 1 : 0, issueId, key, revision);
 }
 
 /** Whether a snapshot read has applied its revision `revision` of a document yet. */
 function settledInRead(db: DatabaseSync, read: SnapshotRead, issueId: string, key: string, revision: number): boolean {
-  return db.prepare("SELECT 1 AS hit FROM sync_applied WHERE op_id = ?").get(`${read.prefix}documentRevision ${issueId}/${key}/${revision}`) !== undefined;
+  return stmt(db, "SELECT 1 AS hit FROM sync_applied WHERE op_id = ?").get(`${read.prefix}documentRevision ${issueId}/${key}/${revision}`) !== undefined;
 }
 
 /**
@@ -2292,7 +2287,7 @@ function settledInRead(db: DatabaseSync, read: SnapshotRead, issueId: string, ke
  * snapshot from a fold before this build) they stay where they are.
  */
 export function settleRevisionsAfterRead(db: DatabaseSync, read: SnapshotRead, rewind: boolean): void {
-  const documents = db.prepare("SELECT DISTINCT issue_id AS issueId, key FROM document_revisions").all() as Array<{ issueId: string; key: string }>;
+  const documents = stmt(db, "SELECT DISTINCT issue_id AS issueId, key FROM document_revisions").all() as Array<{ issueId: string; key: string }>;
   for (const { issueId, key } of documents) {
     const rows = heldRevisions(db, issueId, key);
     const unsettled = rows.filter((row) => !settledInRead(db, read, issueId, key, row.revision));
@@ -2321,14 +2316,13 @@ export function settleRevisionsAfterRead(db: DatabaseSync, read: SnapshotRead, r
  * it, and stamped the document with its older time on every device reading the tail.
  */
 function writeHead(db: DatabaseSync, issueId: string, key: string, title: string | null): void {
-  const top = db
-    .prepare("SELECT revision, created_at AS createdAt FROM document_revisions WHERE issue_id = ? AND key = ? ORDER BY revision DESC LIMIT 1")
+  const top = stmt(db, "SELECT revision, created_at AS createdAt FROM document_revisions WHERE issue_id = ? AND key = ? ORDER BY revision DESC LIMIT 1")
     .get(issueId, key) as { revision: number; createdAt: string } | undefined;
   if (top === undefined) {
-    db.prepare("DELETE FROM documents WHERE issue_id = ? AND key = ?").run(issueId, key);
+    stmt(db, "DELETE FROM documents WHERE issue_id = ? AND key = ?").run(issueId, key);
     return;
   }
-  db.prepare(
+  stmt(db, 
     `INSERT INTO documents (issue_id, key, current_revision, title, updated_at)
      VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (issue_id, key) DO UPDATE SET
@@ -2341,9 +2335,9 @@ function writeHead(db: DatabaseSync, issueId: string, key: string, title: string
 /** A bare `document` operation: the head pointer and its title, nothing else. */
 function applyDocument(db: DatabaseSync, input: ApplyInput): boolean {
   const [issueId, key] = splitDocumentKey(input.entityId);
-  if (!issueExists(db, issueId)) throw new ReferentMissing(`issue ${issueId}`);
+  if (!issueExists(db, issueId)) throw new ReferentMissing(`issue ${issueId}`, `issue ${issueId}`);
   const revision = typeof input.payload.currentRevision === "number" ? input.payload.currentRevision : 0;
-  db.prepare(
+  stmt(db, 
     `INSERT INTO documents (issue_id, key, current_revision, title, updated_at)
      VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (issue_id, key) DO UPDATE SET
@@ -2373,7 +2367,7 @@ export function splitDocumentKey(entityId: string): [string, string] {
 // that list readable by older clients. Bind watches to the original link so a
 // stale snapshot cannot narrow a replacement link between the same tickets.
 export function relationScopes(db: DatabaseSync, owner: string) {
-  const rows = db.prepare(`SELECT blocker_id AS issueId, type, created_at AS createdAt, scope
+  const rows = stmt(db, `SELECT blocker_id AS issueId, type, created_at AS createdAt, scope
     FROM relations WHERE blocked_id = ? AND type IN ('contract', 'may-affect') AND scope IS NOT NULL
     ORDER BY blocker_id, type`).all(owner) as Array<{ issueId: string; type: string; createdAt: string; scope: string }>;
   return rows.map(row => ({ ...row, scope: JSON.parse(row.scope) as string[] }));
@@ -2403,23 +2397,23 @@ function applyRelation(db: DatabaseSync, input: ApplyInput): boolean {
   const scope = input.payload.scope;
   if (scope !== undefined && !validRelationScopes(scope)) return false;
   if (!Array.isArray(blockedBy) && !typed && !scope) return false;
-  if (!issueExists(db, input.entityId)) throw new ReferentMissing(`issue ${input.entityId}`);
+  if (!issueExists(db, input.entityId)) throw new ReferentMissing(`issue ${input.entityId}`, `issue ${input.entityId}`);
   // Defer the operation as a unit. A foreign endpoint need not be present here.
   for (const edge of typed ?? []) {
-    if (!edge.repositoryId && !issueExists(db, edge.issueId)) throw new ReferentMissing(`issue ${edge.issueId} (producer of ${input.entityId})`);
+    if (!edge.repositoryId && !issueExists(db, edge.issueId)) throw new ReferentMissing(`issue ${edge.issueId} (producer of ${input.entityId})`, `issue ${edge.issueId}`);
   }
   if (Array.isArray(blockedBy)) writeBlockers(db, input.entityId, blockedBy, input);
   const watches = scope ?? (typed ? relationScopes(db, input.entityId) : undefined);
   if (typed) writeTypedEdges(db, input.entityId, typed);
   if (watches) {
-    if (!typed) db.prepare("UPDATE relations SET scope = NULL WHERE blocked_id = ? AND scope IS NOT NULL").run(input.entityId);
-    const set = db.prepare("UPDATE relations SET scope = ? WHERE blocked_id = ? AND blocker_id = ? AND type = ? AND created_at = ?");
+    if (!typed) stmt(db, "UPDATE relations SET scope = NULL WHERE blocked_id = ? AND scope IS NOT NULL").run(input.entityId);
+    const set = stmt(db, "UPDATE relations SET scope = ? WHERE blocked_id = ? AND blocker_id = ? AND type = ? AND created_at = ?");
     for (const row of watches) set.run(JSON.stringify(normalizePaths(row.scope)), input.entityId, row.issueId, row.type, row.createdAt);
   }
   // A folded snapshot can combine two offline choices before either writer
   // has settled their conflict. Keep the stricter gate active until the
   // resolution replaces both sets. Never suppress advisory edges.
-  db.prepare(`DELETE FROM relations WHERE blocked_id = ? AND type = 'contract'
+  stmt(db, `DELETE FROM relations WHERE blocked_id = ? AND type = 'contract'
     AND blocker_id IN (SELECT blocker_id FROM relations WHERE blocked_id = ? AND type = 'blocks')`)
     .run(input.entityId, input.entityId);
   return true;
@@ -2433,7 +2427,7 @@ function writeBlockers(
 ): void {
   const ids = blockers.filter((id): id is string => typeof id === "string");
   for (const id of ids) {
-    if (!issueExists(db, id)) throw new ReferentMissing(`issue ${id} (blocker of ${blockedId})`);
+    if (!issueExists(db, id)) throw new ReferentMissing(`issue ${id} (blocker of ${blockedId})`, `issue ${id}`);
   }
   /**
    * Each edge's own author and time: as the operation describes it (`edges`, which every
@@ -2458,16 +2452,16 @@ function writeBlockers(
   }
   const held = new Map(
     (
-      db.prepare("SELECT blocker_id, created_by, created_at FROM relations WHERE blocked_id = ? AND type = 'blocks'").all(blockedId) as Array<{
+      stmt(db, "SELECT blocker_id, created_by, created_at FROM relations WHERE blocked_id = ? AND type = 'blocks'").all(blockedId) as Array<{
         blocker_id: string;
         created_by: string | null;
         created_at: string;
       }>
     ).map((row) => [row.blocker_id, row]),
   );
-  const remove = db.prepare("DELETE FROM relations WHERE blocker_id = ? AND blocked_id = ? AND type = 'blocks'");
+  const remove = stmt(db, "DELETE FROM relations WHERE blocker_id = ? AND blocked_id = ? AND type = 'blocks'");
   for (const id of held.keys()) if (!ids.includes(id)) remove.run(id, blockedId);
-  const upsert = db.prepare(
+  const upsert = stmt(db, 
     `INSERT INTO relations (blocker_id, blocked_id, type, created_by, created_at)
      VALUES (?, ?, 'blocks', ?, ?)
      ON CONFLICT (blocker_id, blocked_id, type) DO UPDATE SET created_by = excluded.created_by, created_at = excluded.created_at`,
@@ -2512,7 +2506,7 @@ function applyProject(db: DatabaseSync, input: ApplyInput): boolean {
       typeof payload.sourceKind === "string"
         ? payload.sourceKind
         : ((
-            db.prepare("SELECT source_kind FROM projects WHERE id = ?").get(input.entityId) as
+            stmt(db, "SELECT source_kind FROM projects WHERE id = ?").get(input.entityId) as
               | { source_kind: string | null }
               | undefined
           )?.source_kind ?? null);
@@ -2521,7 +2515,7 @@ function applyProject(db: DatabaseSync, input: ApplyInput): boolean {
 
   const pairs = project(payload, PROJECT_COLUMNS);
   settleProjectSlug(db, input, pairs);
-  const exists = db.prepare("SELECT 1 AS hit FROM projects WHERE id = ?").get(input.entityId) as
+  const exists = stmt(db, "SELECT 1 AS hit FROM projects WHERE id = ?").get(input.entityId) as
     | { hit: number }
     | undefined;
 
@@ -2535,7 +2529,7 @@ function applyProject(db: DatabaseSync, input: ApplyInput): boolean {
    * nobody, and never matched the device that made it. See `insertIssue`.
    */
   if (typeof payload.slug !== "string") {
-    throw new ReferentMissing(`the create of project ${input.entityId}, which no operation so far has carried`);
+    throw new ReferentMissing(`the create of project ${input.entityId}, which no operation so far has carried`, `project ${input.entityId}`);
   }
 
   const values = new Map(pairs);
@@ -2544,7 +2538,8 @@ function applyProject(db: DatabaseSync, input: ApplyInput): boolean {
   if (!values.has("created_at")) values.set("created_at", input.at);
   if (!values.has("updated_at")) values.set("updated_at", input.at);
   const columns = [...values.keys()];
-  db.prepare(
+  stmtBounded(
+    db,
     `INSERT INTO projects (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
   ).run(...([...values.values()] as never[]));
   return true;
@@ -2562,22 +2557,22 @@ function settleProjectSlug(db: DatabaseSync, input: ApplyInput, pairs: Array<[st
   if (index < 0) return;
   const slug = pairs[index]![1];
   if (typeof slug !== "string") return;
-  const holder = db.prepare("SELECT id FROM projects WHERE slug = ? AND id <> ?").get(slug, input.entityId) as
+  const holder = stmt(db, "SELECT id FROM projects WHERE slug = ? AND id <> ?").get(slug, input.entityId) as
     | { id: string }
     | undefined;
   if (!holder) return;
   const free = (): string => {
     let n = 2;
-    while (db.prepare("SELECT 1 AS hit FROM projects WHERE slug = ?").get(`${slug}-${n}`)) n += 1;
+    while (stmt(db, "SELECT 1 AS hit FROM projects WHERE slug = ?").get(`${slug}-${n}`)) n += 1;
     return `${slug}-${n}`;
   };
   if (holderYields(db, "project", holder.id, ["slug"], claimSeqOf(input, ["slug"]))) {
-    db.prepare("UPDATE projects SET slug = ? WHERE id = ?").run(free(), holder.id);
+    stmt(db, "UPDATE projects SET slug = ? WHERE id = ?").run(free(), holder.id);
     oweSettlement(db, { entity: "project", entityId: holder.id, field: "slug", from: slug });
   } else if (heldAheadOfRead(db, input, "project", holder.id)) {
     // Held only as this device had it: the snapshot's order decides (`heldAheadOfRead`).
-    db.prepare("UPDATE projects SET slug = ? WHERE id = ?").run(free(), holder.id);
-  } else if (db.prepare("SELECT 1 AS hit FROM projects WHERE id = ?").get(input.entityId)) {
+    stmt(db, "UPDATE projects SET slug = ? WHERE id = ?").run(free(), holder.id);
+  } else if (stmt(db, "SELECT 1 AS hit FROM projects WHERE id = ?").get(input.entityId)) {
     // An existing project keeps the slug it has — which is never this one, the index being
     // unique. The case is this device's own create coming back after it gave the slug up.
     pairs.splice(index, 1);
@@ -2606,7 +2601,7 @@ function applyVocabulary(
   if (input.entityId === VOCABULARY_ORDER_ID) {
     const order = input.payload.order;
     if (!Array.isArray(order)) return false;
-    const write = db.prepare(`UPDATE ${table} SET sort_order = ? WHERE id = ?`);
+    const write = stmt(db, `UPDATE ${table} SET sort_order = ? WHERE id = ?`);
     // Two passes: `sort_order` is not unique, but writing final positions in one
     // pass over a list that is a permutation of itself is still the shape that
     // trips a unique index the day somebody adds one. Cheap insurance.
@@ -2627,7 +2622,7 @@ function applyVocabulary(
      * puts an entry it has never seen, so every device ends in the same order.
      */
     const listed = new Set(order.filter((id): id is string => typeof id === "string"));
-    const rest = (db.prepare(`SELECT id FROM ${table} ORDER BY sort_order, id`).all() as Array<{ id: string }>).filter(
+    const rest = (stmt(db, `SELECT id FROM ${table} ORDER BY sort_order, id`).all() as Array<{ id: string }>).filter(
       (row) => !listed.has(row.id),
     );
     rest.forEach((row, index) => write.run((listed.size + index + 1) * 1000, row.id));
@@ -2650,7 +2645,7 @@ function applyVocabulary(
      */
     writeTombstone(db, input);
     moveOffRemoved(db, input, table === "workspace_statuses" ? "status" : "kind");
-    db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(input.entityId);
+    stmt(db, `DELETE FROM ${table} WHERE id = ?`).run(input.entityId);
     return true;
   }
 
@@ -2666,7 +2661,7 @@ function applyVocabulary(
    */
   const builtinValue = input.verb === "create" ? (input.payload.isBuiltin ?? input.payload.is_builtin) : undefined;
   const builtin = typeof builtinValue === "boolean" ? (builtinValue ? 1 : 0) : null;
-  const exists = db.prepare(`SELECT 1 AS hit FROM ${table} WHERE id = ?`).get(input.entityId) as
+  const exists = stmt(db, `SELECT 1 AS hit FROM ${table} WHERE id = ?`).get(input.entityId) as
     | { hit: number }
     | undefined;
 
@@ -2678,13 +2673,13 @@ function applyVocabulary(
      * that does not exist. See `insertIssue`.
      */
     if (table === "workspace_statuses" && typeof category !== "string") {
-      throw new ReferentMissing(`the create of status ${input.entityId}, which no operation so far has carried`);
+      throw new ReferentMissing(`the create of status ${input.entityId}, which no operation so far has carried`, `status ${input.entityId}`);
     }
-    const next = db.prepare(`SELECT COALESCE(MAX(sort_order), 0) + 1000 AS n FROM ${table}`).get() as {
+    const next = stmt(db, `SELECT COALESCE(MAX(sort_order), 0) + 1000 AS n FROM ${table}`).get() as {
       n: number;
     };
     if (table === "workspace_statuses") {
-      db.prepare(
+      stmt(db, 
         `INSERT INTO workspace_statuses (id, label, category, sort_order, is_builtin) VALUES (?, ?, ?, ?, ?)`,
       ).run(
         input.entityId,
@@ -2694,14 +2689,14 @@ function applyVocabulary(
         builtin ?? 0,
       );
     } else {
-      db.prepare(
+      stmt(db, 
         `INSERT INTO workspace_kinds (id, label, sort_order, is_builtin) VALUES (?, ?, ?, ?)`,
       ).run(input.entityId, typeof label === "string" ? label : input.entityId, next.n, builtin ?? 0);
     }
     return true;
   }
 
-  if (builtin !== null) db.prepare(`UPDATE ${table} SET is_builtin = ? WHERE id = ?`).run(builtin, input.entityId);
+  if (builtin !== null) stmt(db, `UPDATE ${table} SET is_builtin = ? WHERE id = ?`).run(builtin, input.entityId);
   /**
    * A create puts its entry last, wherever this device held it — as it puts one this device
    * never held. The rule is one for every device: a built-in removed and added back went last
@@ -2717,15 +2712,15 @@ function applyVocabulary(
    * wrote with the create, later in the log, places it again as it does everywhere.
    */
   if (input.verb === "create" && input.atIsCreate === true) {
-    const last = db.prepare(`SELECT COALESCE(MAX(sort_order), 0) + 1000 AS n FROM ${table} WHERE id <> ?`).get(input.entityId) as { n: number };
-    db.prepare(`UPDATE ${table} SET sort_order = ? WHERE id = ?`).run(last.n, input.entityId);
+    const last = stmt(db, `SELECT COALESCE(MAX(sort_order), 0) + 1000 AS n FROM ${table} WHERE id <> ?`).get(input.entityId) as { n: number };
+    stmt(db, `UPDATE ${table} SET sort_order = ? WHERE id = ?`).run(last.n, input.entityId);
   }
 
   if (typeof label === "string") {
-    db.prepare(`UPDATE ${table} SET label = ? WHERE id = ?`).run(label, input.entityId);
+    stmt(db, `UPDATE ${table} SET label = ? WHERE id = ?`).run(label, input.entityId);
   }
   if (table === "workspace_statuses" && typeof category === "string") {
-    db.prepare("UPDATE workspace_statuses SET category = ? WHERE id = ?").run(
+    stmt(db, "UPDATE workspace_statuses SET category = ? WHERE id = ?").run(
       category,
       input.entityId,
     );
@@ -2756,7 +2751,7 @@ function applySetting(db: DatabaseSync, input: ApplyInput): boolean {
     // A tombstone, as for every deletion: a late `update` of this setting is turned away,
     // and a `create` — a reset setting set again — lifts it (`applyToDatabase`).
     writeTombstone(db, input);
-    db.prepare("DELETE FROM meta WHERE key = ?").run(metaKey);
+    stmt(db, "DELETE FROM meta WHERE key = ?").run(metaKey);
     return true;
   }
   if (!("value" in input.payload)) return false;
@@ -2766,7 +2761,7 @@ function applySetting(db: DatabaseSync, input: ApplyInput): boolean {
     ? encodeStoredSetting(definition, input.payload.value as never)
     : JSON.stringify({ v: 1, value: input.payload.value });
 
-  db.prepare(
+  stmt(db, 
     "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
   ).run(metaKey, encoded);
   return true;
@@ -2847,7 +2842,7 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
   const fieldsOnly = marks.length + links.length + rows.length + blockers.length + Number(coordinated);
   if (!hasMembers && !hasTarget && !hasStart && !hasUpdated && fieldsOnly === 0) return false;
 
-  if (!issueExists(db, input.entityId)) throw new ReferentMissing(`milestone ${input.entityId}`);
+  if (!issueExists(db, input.entityId)) throw new ReferentMissing(`milestone ${input.entityId}`, `issue ${input.entityId}`);
   const priorStreams = Array.isArray(input.payload.streams) ? milestoneStreams(db, input.entityId) : undefined;
   if (coordinated) writeMilestoneCoordination(db, input.entityId, input.payload);
   for (const { key, position } of marks) {
@@ -2882,7 +2877,7 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
    */
   const updatedAt = hasUpdated ? (input.payload.updatedAt as string) : (input.lastWriteAt ?? input.at);
   if (hasUpdated && !hasMembers && !hasTarget && !hasStart) {
-    db.prepare(
+    stmt(db, 
       `INSERT INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)
        ON CONFLICT (issue_id) DO UPDATE SET updated_at = excluded.updated_at`,
     ).run(input.entityId, updatedAt);
@@ -2891,20 +2886,19 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
   if (hasMembers) {
     const ids = members.filter((id): id is string => typeof id === "string");
     for (const id of ids) {
-      if (!issueExists(db, id)) throw new ReferentMissing(`issue ${id} (member of ${input.entityId})`);
+      if (!issueExists(db, id)) throw new ReferentMissing(`issue ${id} (member of ${input.entityId})`, `issue ${id}`);
     }
 
     const held = entryMetadata(
-      db
-        .prepare(
+      stmt(db, 
           `SELECT issue_id, added_by, added_at, note FROM milestone_members
             WHERE milestone_id = ? OR issue_id IN (SELECT value FROM json_each(?))`,
         )
         .all(input.entityId, JSON.stringify(ids)) as unknown as EntryRow[],
     );
-    db.prepare("DELETE FROM milestone_members WHERE milestone_id = ?").run(input.entityId);
+    stmt(db, "DELETE FROM milestone_members WHERE milestone_id = ?").run(input.entityId);
     const ranks = renumberedRanks(ids.length);
-    const insert = db.prepare(
+    const insert = stmt(db, 
       `INSERT INTO milestone_members (issue_id, milestone_id, rank, added_by, added_at, note)
        VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (issue_id) DO UPDATE SET
@@ -2921,7 +2915,7 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
      * does not replicate; it is bumped on apply like any other local write so
      * that an open editor's optimistic-concurrency check notices the change.
      */
-    db.prepare(
+    stmt(db, 
       `INSERT INTO milestone_meta (issue_id, members_revision, updated_at)
        VALUES (?, 1, ?)
        ON CONFLICT (issue_id) DO UPDATE SET
@@ -2938,7 +2932,7 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
      * conflict, an unnamed column keeps the value it already had rather than taking the
      * null this statement had to bind for it.
      */
-    db.prepare(
+    stmt(db, 
       `INSERT INTO milestone_meta (issue_id, target_date, start_date, updated_at)
        VALUES (?, ?, ?, ?)
        ON CONFLICT (issue_id) DO UPDATE SET
@@ -2960,7 +2954,7 @@ function applyMilestone(db: DatabaseSync, input: ApplyInput): boolean {
   // Stream, reference and membership edits share a local revision. Update it after any
   // metadata insert, once per edit, without giving a metadata-free owner a row.
   if (!hasMembers && (Array.isArray(input.payload.refs) || Array.isArray(input.payload.streams) || Array.isArray(input.payload.checkpointLinks))) {
-    db.prepare("UPDATE milestone_meta SET members_revision = members_revision + 1 WHERE issue_id = ?").run(input.entityId);
+    stmt(db, "UPDATE milestone_meta SET members_revision = members_revision + 1 WHERE issue_id = ?").run(input.entityId);
   }
 
   return true;
@@ -3029,15 +3023,15 @@ function applyQueue(db: DatabaseSync, input: ApplyInput): boolean {
   if (!Array.isArray(order)) return false;
   const ids = order.filter((id): id is string => typeof id === "string");
   for (const id of ids) {
-    if (!issueExists(db, id)) throw new ReferentMissing(`issue ${id} (queued)`);
+    if (!issueExists(db, id)) throw new ReferentMissing(`issue ${id} (queued)`, `issue ${id}`);
   }
 
   const held = entryMetadata(
-    db.prepare("SELECT issue_id, added_by, added_at, note FROM queue_entries").all() as unknown as EntryRow[],
+    stmt(db, "SELECT issue_id, added_by, added_at, note FROM queue_entries").all() as unknown as EntryRow[],
   );
-  db.prepare("DELETE FROM queue_entries").run();
+  stmt(db, "DELETE FROM queue_entries").run();
   const ranks = renumberedRanks(ids.length);
-  const insert = db.prepare(
+  const insert = stmt(db, 
     "INSERT INTO queue_entries (issue_id, rank, added_by, added_at, note) VALUES (?, ?, ?, ?, ?)",
   );
   ids.forEach((id, index) => {
@@ -3046,7 +3040,7 @@ function applyQueue(db: DatabaseSync, input: ApplyInput): boolean {
   });
 
   // The local CAS token, bumped so an open editor notices. Local, never sent.
-  db.prepare(
+  stmt(db, 
     `INSERT INTO meta (key, value) VALUES ('queue_revision', '1')
      ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`,
   ).run();
@@ -3086,14 +3080,13 @@ function applyQueue(db: DatabaseSync, input: ApplyInput): boolean {
  */
 function applyLease(db: DatabaseSync, input: ApplyInput): boolean {
   if (!issueExists(db, input.entityId)) {
-    throw new ReferentMissing(`issue ${input.entityId} (subject of a lease)`);
+    throw new ReferentMissing(`issue ${input.entityId} (subject of a lease)`, `issue ${input.entityId}`);
   }
 
   const payload = input.payload;
   const incoming = typeof payload.fencingToken === "number" ? payload.fencingToken : null;
   const holder = typeof payload.holder === "string" ? payload.holder : input.actor;
-  const existing = db
-    .prepare("SELECT fencing_token AS token, holder FROM sync_leases WHERE entity_id = ?")
+  const existing = stmt(db, "SELECT fencing_token AS token, holder FROM sync_leases WHERE entity_id = ?")
     .get(input.entityId) as { token: number; holder: string } | undefined;
 
   if (input.verb === "delete") {
@@ -3106,8 +3099,8 @@ function applyLease(db: DatabaseSync, input: ApplyInput): boolean {
     if (existing && incoming !== null && incoming < existing.token) return false;
     if (existing && holder !== null && existing.holder !== holder) return false;
 
-    db.prepare("DELETE FROM sync_leases WHERE entity_id = ?").run(input.entityId);
-    db.prepare(
+    stmt(db, "DELETE FROM sync_leases WHERE entity_id = ?").run(input.entityId);
+    stmt(db, 
       `UPDATE issues SET checkout_agent = NULL, checkout_at = NULL, updated_at = ?
         WHERE id = ? AND checkout_agent = ?`,
     ).run(input.at, input.entityId, holder);
@@ -3126,7 +3119,7 @@ function applyLease(db: DatabaseSync, input: ApplyInput): boolean {
   const renewedAt = typeof payload.renewedAt === "string" ? payload.renewedAt : null;
   const deviceId = typeof payload.deviceId === "string" ? payload.deviceId : input.deviceId;
 
-  db.prepare(
+  stmt(db, 
     `INSERT INTO sync_leases
        (entity_id, fencing_token, holder, device_id, server_expires_at, acquired_at, renewed_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -3149,7 +3142,7 @@ function applyLease(db: DatabaseSync, input: ApplyInput): boolean {
    * beat would make an issue's age reset every thirty seconds.
    */
   if (input.verb === "create") {
-    db.prepare(
+    stmt(db, 
       "UPDATE issues SET checkout_agent = ?, checkout_at = ?, updated_at = ? WHERE id = ?",
     ).run(holder, acquiredAt, input.at, input.entityId);
   }
@@ -3159,8 +3152,7 @@ function applyLease(db: DatabaseSync, input: ApplyInput): boolean {
 // ---------------------------------------------------------------- tombstones
 
 function isTombstoned(db: DatabaseSync, entity: string, entityId: string): boolean {
-  const row = db
-    .prepare("SELECT 1 AS hit FROM sync_tombstones WHERE entity = ? AND entity_id = ?")
+  const row = stmt(db, "SELECT 1 AS hit FROM sync_tombstones WHERE entity = ? AND entity_id = ?")
     .get(entity, entityId) as { hit: number } | undefined;
   return row !== undefined;
 }
@@ -3174,12 +3166,12 @@ function isTombstoned(db: DatabaseSync, entity: string, entityId: string): boole
  */
 function tombstone(db: DatabaseSync, input: ApplyInput, table: string, key: string): boolean {
   writeTombstone(db, input);
-  db.prepare(`DELETE FROM ${table} WHERE ${key} = ?`).run(input.entityId);
+  stmt(db, `DELETE FROM ${table} WHERE ${key} = ?`).run(input.entityId);
   return true;
 }
 
 function writeTombstone(db: DatabaseSync, input: ApplyInput): void {
-  db.prepare(
+  stmt(db, 
     `INSERT INTO sync_tombstones (entity, entity_id, deleted_at, device_id, op_id)
      VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (entity, entity_id) DO NOTHING`,
@@ -3196,7 +3188,7 @@ function updateRow(
   pairs: Array<[string, unknown]>,
 ): void {
   const set = pairs.map(([column]) => `${column} = ?`).join(", ");
-  db.prepare(`UPDATE ${table} SET ${set} WHERE ${key} = ?`).run(
+  stmtBounded(db, `UPDATE ${table} SET ${set} WHERE ${key} = ?`).run(
     ...([...pairs.map(([, value]) => value), id] as never[]),
   );
 }
@@ -3218,8 +3210,7 @@ function updateRow(
  * the counter in use rather than on the fold's restarted one.
  */
 export function localEntityVersion(db: DatabaseSync, entity: string, entityId: string): number {
-  const row = db
-    .prepare("SELECT version FROM sync_entity_versions WHERE entity = ? AND entity_id = ?")
+  const row = stmt(db, "SELECT version FROM sync_entity_versions WHERE entity = ? AND entity_id = ?")
     .get(entity, entityId) as { version: number } | undefined;
   return row?.version ?? 0;
 }
@@ -3230,7 +3221,7 @@ export function setEntityVersion(
   entityId: string,
   version: number,
 ): void {
-  db.prepare(
+  stmt(db, 
     `INSERT INTO sync_entity_versions (entity, entity_id, version) VALUES (?, ?, ?)
      ON CONFLICT (entity, entity_id) DO UPDATE SET version = MAX(version, excluded.version)`,
   ).run(entity, entityId, version);
@@ -3245,7 +3236,7 @@ export function setEntityVersion(
  * receiver would read it as a conflict.
  */
 export function bumpEntityVersion(db: DatabaseSync, entity: string, entityId: string): void {
-  db.prepare(
+  stmt(db, 
     `INSERT INTO sync_entity_versions (entity, entity_id, version) VALUES (?, ?, 1)
      ON CONFLICT (entity, entity_id) DO UPDATE SET version = version + 1`,
   ).run(entity, entityId);

@@ -29,6 +29,7 @@
  * journaled — an applied remote operation, above all, which journals nothing.
  */
 import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "../db.js";
 import {
   COMMENT_FIELDS,
   DERIVED_ISSUE_FIELDS,
@@ -72,6 +73,12 @@ export const CAPTURED_TABLES: readonly CapturedTable[] = [
   { table: "projects", entity: "project", key: "id", fields: PROJECT_FIELDS },
   { table: "milestone_meta", entity: "milestone", key: "issue_id", fields: MILESTONE_FIELDS, insertNullsAreDefaults: true },
 ];
+
+const CAPTURED_BY_TABLE = new Map(CAPTURED_TABLES.map((spec) => [spec.table, spec]));
+const FIELD_ENTRIES_BY_TABLE = new Map(
+  CAPTURED_TABLES.map((spec) => [spec.table, Object.entries(spec.fields)]),
+);
+const ROW_FETCH_BATCH_SIZE = 500;
 
 const prepared = new WeakSet<DatabaseSync>();
 
@@ -134,9 +141,9 @@ export function ensureRowCapture(db: DatabaseSync): void {
  */
 export function armRowCapture(db: DatabaseSync, armed: boolean, fresh = false): boolean {
   if (!prepared.has(db)) return false;
-  const was = (db.prepare("SELECT armed FROM temp.staple_capture").get() as { armed: number } | undefined)?.armed === 1;
-  if (was !== armed) db.prepare("UPDATE temp.staple_capture SET armed = ?").run(armed ? 1 : 0);
-  if (fresh) db.prepare("DELETE FROM temp.staple_row_before").run();
+  const was = (stmt(db, "SELECT armed FROM temp.staple_capture").get() as { armed: number } | undefined)?.armed === 1;
+  if (was !== armed) stmt(db, "UPDATE temp.staple_capture SET armed = ?").run(armed ? 1 : 0);
+  if (fresh) stmt(db, "DELETE FROM temp.staple_row_before").run();
   return was;
 }
 
@@ -162,23 +169,60 @@ function sameValue(before: unknown, after: unknown): boolean {
  */
 export function takeRowChanges(db: DatabaseSync): RowChange[] {
   if (!prepared.has(db)) return [];
-  const images = db.prepare("SELECT tbl, row_key, image FROM temp.staple_row_before ORDER BY rowid").all() as Array<{
+  const images = stmt(db, "SELECT tbl, row_key, image FROM temp.staple_row_before ORDER BY rowid").all() as Array<{
     tbl: string;
     row_key: string;
     image: string | null;
   }>;
-  db.prepare("DELETE FROM temp.staple_row_before").run();
+  stmt(db, "DELETE FROM temp.staple_row_before").run();
+  if (images.length === 0) return [];
+
+  // Group captured keys by table and fetch current rows in batches instead of one prepare/query per row.
+  const keysByTable = new Map<string, string[]>();
+  for (const captured of images) {
+    if (!CAPTURED_BY_TABLE.has(captured.tbl)) continue;
+    let keys = keysByTable.get(captured.tbl);
+    if (keys === undefined) {
+      keys = [];
+      keysByTable.set(captured.tbl, keys);
+    }
+    keys.push(captured.row_key);
+  }
+
+  const rowsByTable = new Map<string, Map<string, Record<string, unknown>>>();
+  for (const [tbl, keys] of keysByTable) {
+    const spec = CAPTURED_BY_TABLE.get(tbl)!;
+    const byKey = new Map<string, Record<string, unknown>>();
+    if (keys.length === 1) {
+      const row = stmt(db, `SELECT * FROM ${spec.table} WHERE ${spec.key} = ?`).get(keys[0]!) as
+        | Record<string, unknown>
+        | undefined;
+      if (row) byKey.set(keys[0]!, row);
+    } else {
+      for (let i = 0; i < keys.length; i += ROW_FETCH_BATCH_SIZE) {
+        const chunk = keys.slice(i, i + ROW_FETCH_BATCH_SIZE);
+        const placeholders = chunk.map(() => "?").join(", ");
+        const fetched = db
+          .prepare(`SELECT * FROM ${spec.table} WHERE ${spec.key} IN (${placeholders})`)
+          .all(...chunk) as Array<Record<string, unknown>>;
+        for (const row of fetched) {
+          const id = row[spec.key];
+          if (typeof id === "string") byKey.set(id, row);
+        }
+      }
+    }
+    rowsByTable.set(tbl, byKey);
+  }
+
   const changes: RowChange[] = [];
   for (const captured of images) {
-    const spec = CAPTURED_TABLES.find((table) => table.table === captured.tbl);
+    const spec = CAPTURED_BY_TABLE.get(captured.tbl);
     if (!spec) continue;
-    const row = db.prepare(`SELECT * FROM ${spec.table} WHERE ${spec.key} = ?`).get(captured.row_key) as
-      | Record<string, unknown>
-      | undefined;
+    const row = rowsByTable.get(captured.tbl)?.get(captured.row_key);
     if (!row) continue;
     const before = captured.image === null ? null : (JSON.parse(captured.image) as Record<string, unknown>);
     const fields: Record<string, unknown> = {};
-    for (const [field, column] of Object.entries(spec.fields)) {
+    for (const [field, column] of FIELD_ENTRIES_BY_TABLE.get(captured.tbl)!) {
       if (!(column.column in row)) continue;
       const after = row[column.column];
       if (before !== null && (!(column.column in before) || sameValue(before[column.column], after))) continue;

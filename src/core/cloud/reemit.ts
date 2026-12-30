@@ -25,6 +25,7 @@
  * own operations coming back are skipped: it wrote those events when it made the change.
  */
 import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "../db.js";
 import { insertEvent } from "../event-log.js";
 import { heldRevision } from "./apply.js";
 import { keepIfWithheld } from "./withheld-events.js";
@@ -54,7 +55,7 @@ export function beforeApply(db: DatabaseSync, op: Pick<RemoteOperation, "entity"
   // Nothing about the issue decides what these narrate.
   if (OCCASIONAL.has(op.entity)) return { status: null, exists: true };
   if (op.entity !== "issue" && op.entity !== "relation") return null;
-  const row = db.prepare("SELECT status FROM issues WHERE id = ?").get(op.entityId) as { status: string } | undefined;
+  const row = stmt(db, "SELECT status FROM issues WHERE id = ?").get(op.entityId) as { status: string } | undefined;
   return { status: row?.status ?? null, exists: row !== undefined };
 }
 
@@ -92,11 +93,11 @@ function carriedEvents(payload: Record<string, unknown>, entityId: string): Carr
 function issueOf(db: DatabaseSync, op: Pick<RemoteOperation, "entity" | "entityId">): string | null {
   if (op.entity === "documentRevision") return op.entityId.slice(0, op.entityId.indexOf("/"));
   if (op.entity !== "comment") return op.entityId;
-  return (db.prepare("SELECT issue_id FROM comments WHERE id = ?").get(op.entityId) as { issue_id: string } | undefined)?.issue_id ?? null;
+  return (stmt(db, "SELECT issue_id FROM comments WHERE id = ?").get(op.entityId) as { issue_id: string } | undefined)?.issue_id ?? null;
 }
 
 const born = (db: DatabaseSync, issueId: string): boolean =>
-  db.prepare("SELECT 1 FROM events WHERE issue_id = ? AND kind = 'issue_created' LIMIT 1").get(issueId) !== undefined;
+  stmt(db, "SELECT 1 FROM events WHERE issue_id = ? AND kind = 'issue_created' LIMIT 1").get(issueId) !== undefined;
 
 /**
  * Write the events an applied operation narrates. Inside the apply's transaction and its
@@ -116,7 +117,7 @@ export function reemitEvents(db: DatabaseSync, op: RemoteOperation, before: Befo
   if (OCCASIONAL.has(op.entity) && !Array.isArray(payload.originEvents)) return;
   const issueId = issueOf(db, op);
   if (issueId === null) return;
-  const row = db.prepare("SELECT status, identifier, title FROM issues WHERE id = ?").get(issueId) as
+  const row = stmt(db, "SELECT status, identifier, title FROM issues WHERE id = ?").get(issueId) as
     | { status: string; identifier: string; title: string }
     | undefined;
   if (!row) return;
@@ -170,5 +171,5 @@ export function reemitEvents(db: DatabaseSync, op: RemoteOperation, before: Befo
 }
 
 function identifierOf(db: DatabaseSync, issueId: string): string | null {
-  return (db.prepare("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined)?.identifier ?? null;
+  return (stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined)?.identifier ?? null;
 }
