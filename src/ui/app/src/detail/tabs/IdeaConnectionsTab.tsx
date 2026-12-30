@@ -44,13 +44,13 @@ export function IdeaConnectionsTab(props: TabProps) {
       }} summary={parts.join(" · ") || (parent ? "Part of " + parent.title : "Nothing is connected to this idea.")}>
         {showMap ? <MapTab {...props} /> : <>
           {empty && <DetailEmptyState form="block" icon={<Network />} title="Nothing is attached yet">
-            Add a parent, horizon, sub-idea, linked work or research in Plan.
+            {unified ? "Add a parent, roadmap milestone, sub-idea, linked work or research in Features." : "Add a parent, horizon, sub-idea, linked work or research in Plan."}
           </DetailEmptyState>}
           {parent && <Group label="Part of">
             <DetailRow lead={<Diamond aria-hidden className="size-4" />} title={parent.title} reference={parent.identifier}
               onClick={() => openFeature(parent.identifier ?? parent.id)} data-idea-connection="parent" />
           </Group>}
-          {horizon && <Group label="Horizon">
+          {horizon && <Group label={unified ? "Roadmap" : "Horizon"}>
             <DetailRow lead={<CalendarDays aria-hidden className="size-4" />} title={horizon.name}
               sub={horizon.date ? dayLabel(horizon.date) : null} meta={STATE_WORDS[horizon.state]?.toLowerCase()}
               onClick={() => openHorizon(horizon.identifier)} data-idea-connection="horizon" />

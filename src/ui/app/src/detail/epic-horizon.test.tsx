@@ -39,9 +39,9 @@ function Content({ d, presentation = "full" }: { d: IssueDetail; presentation?: 
   );
 }
 
-function render(d: IssueDetail, presentation: "drawer" | "full" = "full"): string {
+function render(d: IssueDetail, presentation: "drawer" | "full" = "full", unifiedWorkflow = false): string {
   return renderToStaticMarkup(
-    <SessionContext.Provider value={fakeSession()}>
+    <SessionContext.Provider value={fakeSession({ labs: { computer: { unifiedWorkflow }, workspaces: {} } })}>
       <Content d={d} presentation={presentation} />
     </SessionContext.Provider>,
   );
@@ -51,6 +51,13 @@ const epic = (patch: Partial<IssueDetail> & { epicHorizon?: EpicHorizonDetail })
   detail({ issue: issue({ identifier: "ACM-12", title: "Checkout redesign", kind: "epic" }), ...patch });
 
 describe("a plain epic's horizon in its detail", () => {
+  it("names the property and its editor Roadmap in the unified workflow", () => {
+    const html = render(epic({ epicHorizon: { horizon: NEXT, effective: NEXT, horizons: [NEXT], refusal: null } }), "full", true);
+    expect(html).toContain(">Roadmap<");
+    expect(html).toMatch(/data-edit-horizon[^>]+aria-label="[^"]*Roadmap/);
+    expect(html).not.toContain(">Horizon<");
+  });
+
   it("offers the person a picker naming the horizon it is on, and no Milestone row for that horizon", () => {
     const html = render(epic({ milestone: ON_NEXT, epicHorizon: { horizon: NEXT, effective: NEXT, horizons: [NOW, NEXT], refusal: null } }));
     expect(html).toContain(">Horizon<");

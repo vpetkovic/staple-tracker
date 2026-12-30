@@ -13,7 +13,7 @@ export function fieldTarget(ws: string, ref: string): { ws: string; ref: string;
 type Refresh = () => void | Promise<void>;
 
 /** Lock synchronously, including a second event before React renders the disabled editor. */
-function usePropertyWrite(refresh: Refresh) {
+export function usePropertyWrite(refresh: Refresh) {
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);

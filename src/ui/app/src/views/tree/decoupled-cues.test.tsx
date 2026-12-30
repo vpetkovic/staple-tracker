@@ -76,7 +76,7 @@ describe("the two axes on a row", () => {
     const desk = draw(both, 1440);
     expect(desk).toContain('data-testid="row-horizon-cue"');
     expect(desk).toContain('data-horizon-chip="LAR-3"');
-    expect(desk).toContain('aria-label="Horizon Now · Beta"');
+    expect(desk).toContain('aria-label="Roadmap milestone Now · Beta"');
     expect(desk).toContain('class="staple-row-signpost-chip"');
     expect(desk).toContain('data-milestone="LAR-20"');
     expect(desk).toContain('data-milestone-more="1"');
@@ -99,7 +99,7 @@ describe("the two axes on a row", () => {
     expect(phone.match(/staple-row-axes-indicator/g)).toHaveLength(1);
     expect(phone).toContain('data-horizon-indicator="LAR-3"');
     expect(phone).toContain('data-milestone-indicator="LAR-20"');
-    expect(phone).toContain('aria-label="Horizon Now · Beta; Milestone Spring launch, and 1 more: Partner demo — tap for the full name"');
+    expect(phone).toContain('aria-label="Roadmap milestone Now · Beta; Milestone Spring launch, and 1 more: Partner demo — tap for the full name"');
     expect(phone).not.toContain('data-testid="row-milestone-cue"');
   });
 

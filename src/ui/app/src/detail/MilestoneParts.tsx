@@ -12,13 +12,13 @@
  * The member list reuses `memberListRows`, the Milestones page's own model, so the two
  * surfaces cannot disagree about what a milestone holds or how its epics indent.
  */
-import { Milestone as MilestoneIcon } from "lucide-react";
+import { Maximize2, Milestone as MilestoneIcon } from "lucide-react";
 import { useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { TaskList } from "@/components/task-list";
 import { getQueue } from "@/lib/api";
 import { passesDone, withShowDone } from "@/lib/filters";
-import { useSession } from "@/lib/session";
+import { useOptionalSession, useSession } from "@/lib/session";
 import type { EffectiveMilestone, EffectiveQueueRow, IssueDetail, IssueRow, MilestoneView } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import {
@@ -32,11 +32,12 @@ import {
 import { MilestoneDueControl, useSetMilestoneTarget } from "@/views/milestones/MilestoneDue";
 import { hiddenMemberCount, memberListRows, milestoneRisk } from "@/views/milestones/milestones-model";
 import { HiddenDoneNotice } from "@/views/milestones/HiddenDone";
-import { openRecordPage } from "@/lib/record-page";
+import { openPageFromDrawer, openRecordPage } from "@/lib/record-page";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { openMilestoneIn } from "@/views/milestones/open-milestone";
 import { requestLanding } from "@/views/milestones/landing-requests";
 import { ProgressStrip } from "@/views/ProgressStrip";
+import { horizonPlanOf } from "./plan-record";
 import { DetailCard, SectionHeading, cn, useNow } from "./parts";
 
 /** The milestone plan on a milestone's own detail, or null on every other issue. */
@@ -45,11 +46,11 @@ export function planOf(detail: IssueDetail): MilestoneView | null {
 }
 
 /**
- * Does the primary action show the milestone on the Milestones page? Only for an open
- * milestone: a finished one sits on the page's Finished shelf, read-only, and its primary is
- * the ordinary Reopen.
+ * Unified drawers open every milestone as a page. In the original drawer, finished
+ * milestones keep Reopen instead of linking to the read-only Finished shelf.
  */
-export function opensPlan(detail: IssueDetail): boolean {
+export function opensPlan(detail: IssueDetail, unified = false): boolean {
+  if (unified) return !!planOf(detail);
   const state = planOf(detail)?.milestone.state;
   return state !== undefined && state !== "done" && state !== "cancelled";
 }
@@ -59,25 +60,31 @@ export function opensPlan(detail: IssueDetail): boolean {
  * with the due date said as the Milestones page says it (`dueText`): the set target, else the
  * projection from the work left, marked as an estimate.
  */
-export function milestoneSentence(plan: MilestoneView, now: Date, projection: ProjectedDue | null = null): string {
-  return `${progressSentence(plan.progress)} ${dueText(plan.milestone, projection, now)}.`;
+export function milestoneSentence(plan: MilestoneView, now: Date, projection: ProjectedDue | null = null, unified = false): string {
+  return `${progressSentence(plan.progress, unified ? "feature" : "idea")} ${dueText(plan.milestone, projection, now)}.`;
 }
 
 /** The sentence as markup. Its own component so only a milestone's detail reads the clock. */
 export function MilestoneSentence({ plan }: { plan: MilestoneView }) {
   const now = useNow();
   const projection = projectedDue(plan.remaining, now);
-  return <span data-milestone-sentence="">{milestoneSentence(plan, now, projection)}</span>;
+  const unified = unifiedWorkflowOn(useOptionalSession()?.labs);
+  return <span data-milestone-sentence="">{milestoneSentence(plan, now, projection, unified)}</span>;
 }
 
 /**
  * The Due property's value: the Milestones page's own due control, calendar and all, so the
  * date is set the same way in both places.
  */
-export function MilestoneDue({ plan, workspace = "" }: { plan: MilestoneView; workspace?: string }) {
+export function MilestoneDue({ detail }: { detail: IssueDetail }) {
+  const session = useSession();
+  const { workspace } = detail;
+  const plan = detail.milestonePlan!;
+  const horizon = unifiedWorkflowOn(session.labs) ? horizonPlanOf(detail)?.horizon : null;
+  const dateAction = horizon?.actions.find(action => action.id === "date");
   const now = useNow();
   const projection = projectedDue(plan.remaining, now);
-  const write = useSetMilestoneTarget(workspace || undefined, plan.milestone.id);
+  const write = useSetMilestoneTarget(workspace || undefined, plan.milestone.id, !!horizon);
   const finished = plan.milestone.state === "done" || plan.milestone.state === "cancelled";
   return (
     <span data-milestone-due="">
@@ -85,7 +92,7 @@ export function MilestoneDue({ plan, workspace = "" }: { plan: MilestoneView; wo
         milestone={plan.milestone}
         projection={projection}
         now={now}
-        editable={!finished}
+        editable={!finished && (!horizon || (!!dateAction && !dateAction.disabledReason))}
         busy={write.busy}
         error={write.error}
         onSetTarget={write.set}
@@ -95,23 +102,60 @@ export function MilestoneDue({ plan, workspace = "" }: { plan: MilestoneView; wo
   );
 }
 
-/**
- * A milestone's primary action: its plan lives on the Milestones page, where it is edited, so
- * this closes the drawer and lands on its section there (`openMilestoneIn` sets the focus the
- * outline scrolls to; `requestLanding` lands again when the address already names it).
- */
+/** Use the same workspace, lens and focus navigation as a roadmap chip. */
+export function ShowOnRoadmap({ detail }: { detail: IssueDetail }) {
+  const session = useSession();
+  return (
+    <Button asChild variant="outline" size="sm">
+      <a
+        href={`?${new URLSearchParams({ ws: detail.workspace, view: "plan", "plan-lens": "horizons", focus: detail.issue.identifier })}`}
+        onClick={event => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          session.close();
+          session.openHorizon(detail.workspace, detail.issue.identifier);
+        }}
+      >
+        Show on Roadmap
+      </a>
+    </Button>
+  );
+}
+
+/** Unified drawers open the record. The original drawer lands on its Milestones section. */
 export function OpenPlanAction({
-  workspace,
-  identifier,
+  detail,
   size = "sm",
   className,
+  compact = false,
 }: {
-  workspace: string;
-  identifier: string;
+  detail: IssueDetail;
   size?: "sm" | "lg";
   className?: string;
+  compact?: boolean;
 }) {
   const session = useSession();
+  const { workspace, issue: { identifier } } = detail;
+  if (unifiedWorkflowOn(session.labs)) {
+    return (
+      <>
+        <Button
+          size={size}
+          data-action="primary"
+          data-primary="open-page"
+          data-detail-open-page=""
+          aria-keyshortcuts="Meta+Enter Control+Enter"
+          title="Open page (Ctrl or Cmd+Enter)"
+          onClick={() => openPageFromDrawer()}
+          className={cn("gap-1.5", className, size === "lg" && "min-w-28")}
+        >
+          <Maximize2 aria-hidden className="size-4" />
+          Open page
+        </Button>
+        {!compact && horizonPlanOf(detail) && <ShowOnRoadmap detail={detail} />}
+      </>
+    );
+  }
   return (
     <Button
       size={size}
@@ -205,11 +249,12 @@ export function MilestoneProgressSummary({
   /** The queue's effective rows; empty until the queue has answered, which counts statuses only. */
   effective: readonly EffectiveQueueRow[];
 }) {
-  if (plan.progress.countable === 0) return null;
+  const unified = unifiedWorkflowOn(useOptionalSession()?.labs);
+  if (plan.progress.countable === 0 && !(unified && plan.progress.planned)) return null;
   const risk = effective.length > 0 ? milestoneRisk(plan, effective) : null;
   return (
     <div className="mb-3" data-milestone-progress="">
-      <ProgressStrip segments={progressSegments(plan.progress, risk)} label={progressSentence(plan.progress)} />
+      <ProgressStrip segments={progressSegments(plan.progress, risk)} label={progressSentence(plan.progress, unified ? "feature" : "idea")} />
       <p className="mt-1.5 mb-0 text-label text-text-secondary" data-milestone-detail-sentence="">
         {progressDetailSentence(plan, risk)}
       </p>

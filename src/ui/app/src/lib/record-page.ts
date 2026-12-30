@@ -281,12 +281,11 @@ export function hasRecordPage(kind: string): boolean {
 
 /**
  * Straight to a record's page, with no drawer behind it: a rail sub-row, a milestone chip, a
- * "Part of" link, a palette result, Cmd/Ctrl+Enter on a row (DESIGN-SPEC §3). Overview, as every
- * page opens. A ref that turns out to be a task is shown as the drawer (`leaveRecordPage`).
+ * "Part of" link, a palette result, Cmd/Ctrl+Enter on a row (DESIGN-SPEC §3). Defaults to Overview. A ref that turns out to be a task is shown as the drawer (`leaveRecordPage`).
  * Callers ask `unifiedWorkflowOn` first; off, they open the drawer as they always did.
  */
-export function openRecordPage(session: { open: (workspace: string, ref: string) => void }, workspace: string, ref: string): void {
-  askRecordPage();
+export function openRecordPage(session: { open: (workspace: string, ref: string) => void }, workspace: string, ref: string, options?: { tab: string }): void {
+  askRecordPage(options?.tab);
   session.open(workspace, ref);
 }
 

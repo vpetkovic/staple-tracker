@@ -35,7 +35,8 @@ import {
   type FilterContext,
 } from "@/lib/filter-dimensions";
 import { clearFilters, UNASSIGNED, withDimension, type FilterState } from "@/lib/filters";
-import { useSession } from "@/lib/session";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
+import { useOptionalSession, useSession } from "@/lib/session";
 import { configuredKindOrder, configuredStatusOrder, statusCategory } from "@/lib/settings";
 import type { IssueRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -241,6 +242,7 @@ export function FilterChipStrip({
   lead,
   views = lead !== undefined,
 }: FilterChipStripProps) {
+  const unified = unifiedWorkflowOn(useOptionalSession()?.labs);
   const presets = useMemo(() => filterPresets(presetContext), [presetContext]);
   const [asking, setAsking] = useState(false);
   useBackToClose(asking, () => setAsking(false));
@@ -353,7 +355,7 @@ export function FilterChipStrip({
       ) : null}
 
       {chips.map((chip) => {
-        const phrase = chipPhrase(chip);
+        const phrase = chipPhrase(chip, unified);
         const remove = (
           <button
             type="button"

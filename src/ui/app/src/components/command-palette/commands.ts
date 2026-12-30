@@ -568,7 +568,7 @@ function pushUnifiedViews(commands: PaletteCommand[], context: PaletteContext): 
         id: `view:${view}`,
         group: "view",
         label: `Go to ${label}`,
-        keywords: `view switch ${view} ${label} lens ${FORMER_VIEW_NAMES[view] ?? ""} ${former?.words ?? ""}`,
+        keywords: `view switch ${view} ${label} lens ${FORMER_VIEW_NAMES[view] ?? ""} ${former?.words ?? ""}${view === "milestones" ? " horizon" : ""}`,
         ...(former ? { former } : {}),
         action: { type: "view", view },
       });
@@ -606,7 +606,7 @@ function pushCreateCommands(commands: PaletteCommand[], context: PaletteContext)
       group: "actions",
       label: `${item.label}…`,
       ...(item.key ? { hint: item.key } : {}),
-      keywords: `create new add ${item.id} ${item.hint}`,
+      keywords: `create new add ${item.id} ${item.hint}${item.id === "milestone" ? " horizon" : ""}`,
       action: { type: "create", request: item.request },
     });
   }

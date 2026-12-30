@@ -173,21 +173,22 @@ export function WorkTree({ work, items: shownItems }: { work: WorkTreeProps; ite
   const focus = useRovingFocus(keys);
   // A move says where it landed once its result is drawn; a failed one says nothing.
   const [announcement, setAnnouncement] = useState("");
+  const manual = useMemo(() => view.members.filter(member => member.origin !== "plan"), [view.members]);
   const moving = useRef<{ identifier: string; to: number } | null>(null);
   const onMove = (from: number, to: number) => {
-    const subject = view.members[from]?.identifier;
-    if (subject && to >= 0 && to < view.members.length && to !== from) moving.current = { identifier: subject, to };
+    const subject = manual[from]?.identifier;
+    if (subject && to >= 0 && to < manual.length && to !== from) moving.current = { identifier: subject, to };
     work.onMove(from, to);
   };
   useEffect(() => {
     const pending = moving.current;
     if (!pending) return;
     if (work.failure) moving.current = null;
-    else if (view.members[pending.to]?.identifier === pending.identifier) {
+    else if (manual[pending.to]?.identifier === pending.identifier) {
       moving.current = null;
-      setAnnouncement(movedAnnouncement(pending.to, view.members.length));
+      setAnnouncement(movedAnnouncement(pending.to, manual.length));
     }
-  }, [view.members, work.failure]);
+  }, [manual, work.failure]);
   const onRowKey = (event: KeyboardEvent<HTMLDivElement>, index: number) => {
     const action = memberRowKey(event, members, index);
     if (!action) return;
@@ -236,7 +237,7 @@ export function WorkTree({ work, items: shownItems }: { work: WorkTreeProps; ite
               <WorkRow
                 key={identifier}
                 entry={entry}
-                count={view.members.length}
+                count={manual.length}
                 readOnly={finished}
                 next={flagged.has(identifier)}
                 work={{ ...work, onMove }}
@@ -387,14 +388,15 @@ function WorkRow({
   // The member the controls act on: this row's own, or the hidden one it stands for.
   const target =
     role === "member" ? { identifier, memberIndex: entry.memberIndex } : entry.standsFor ? { identifier: entry.standsFor.member.identifier, memberIndex: entry.standsFor.memberIndex } : null;
-  const editable = target !== null && !readOnly;
+  const fromPlan = (member ?? entry.standsFor?.member)?.origin === "plan";
+  const editable = target !== null && !readOnly && !fromPlan;
   const memberIndex = target?.memberIndex ?? -1;
   const subject = editable ? target.identifier : identifier;
   const { busy } = work;
   const open = () => work.onOpen(row.workspace, identifier);
   const kind = issue.kind === "task" || issue.kind === "epic" ? null : kindLabel(issue.kind).toLowerCase();
   const note = member?.note ?? null;
-  const placed = role === "member" && !readOnly;
+  const placed = role === "member" && editable;
   // Quiet words after the title: the identifier, a kind worth naming, the parent a lifted row
   // came from, the flag, the note. On one line from 760px; on a compact tree, the second line.
   const tags = (
@@ -402,6 +404,7 @@ function WorkRow({
       <span className="shrink-0 font-mono text-caption text-text-tertiary" data-work-id="">
         {identifier}
       </span>
+      {fromPlan ? <span className="shrink-0 text-caption text-text-tertiary">From plan</span> : null}
       {kind ? (
         <span className="shrink-0 text-caption text-text-tertiary" data-work-kind="">
           {kind}

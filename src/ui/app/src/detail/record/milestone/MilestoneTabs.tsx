@@ -12,9 +12,11 @@
  *                          on the strip only when the milestone has streams, a tracked source or
  *                          a verified-with edge.
  *
- * What a part shows, and when, is `milestone-model.ts`. Everything is read from the milestone the
- * page loaded and the task list's rows; nothing is invented.
+ *   Features               the roadmap tree, including directly scheduled epics.
  */
+import { HorizonPlanTree } from "../../PlanActions";
+import { ShowOnRoadmap } from "../../MilestoneParts";
+import { horizonPlanOf } from "../../plan-record";
 import { CheckpointMarker, Tile } from "./MilestoneMarkers";
 import { behindOf, UsedBy } from "./UsedBy";
 import { labEnabled } from "@/lib/labs";
@@ -29,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useFieldText } from "@/lib/unified-workflow";
 import { action, getMilestone } from "@/lib/api";
+import { MilestoneFeatures } from "@/views/milestones/MilestoneFeatures";
 import { viewRunTarget } from "@/lib/run-link";
 import { useResource } from "@/lib/useStaple";
 import { formatEffort } from "@/lib/forecast-text";
@@ -82,6 +85,21 @@ function useMilestoneFacts(detail: TabProps["detail"]): { view: MilestoneView; d
 const TAP = "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
 const ROW_BUTTON = "focus-ring-inset flex w-full min-w-0 items-center gap-2.5 px-3 text-left hover:bg-surface-hover";
+
+/** Issue detail carries the idea tree. Only the open Features tab needs the plan's plain epics too. */
+export function MilestoneFeaturesTab({ detail, workspace, onAuthError }: TabProps) {
+  const roadmap = horizonPlanOf(detail);
+  if (!roadmap) return null;
+  const { horizon } = roadmap;
+  return (
+    <section className="space-y-3">
+      <SectionHeading action={<ShowOnRoadmap detail={detail} />}>Features</SectionHeading>
+      <MilestoneFeatures workspace={workspace} id={horizon.id} name={horizon.name} onAuthError={onAuthError}>
+        {roadmap.ideas.length > 0 ? <HorizonPlanTree workspace={workspace} {...roadmap} risk className="overflow-hidden rounded-lg border" /> : null}
+      </MilestoneFeatures>
+    </section>
+  );
+}
 
 // ---------------------------------------------------------------- Overview
 

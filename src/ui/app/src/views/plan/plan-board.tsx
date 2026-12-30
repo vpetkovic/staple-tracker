@@ -4,6 +4,8 @@
  */
 import { MoreHorizontal } from "lucide-react";
 import { useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { openRecordPage } from "@/lib/record-page";
+import type { PlanMoveResult } from "@/lib/types";
 import { pushPage, replaceUrl } from "@/lib/back-to-close";
 import { Button } from "@/components/ui/button";
 import {
@@ -130,8 +132,18 @@ export function openOnKey(event: KeyboardEvent, open: () => void): void {
 // ──────────────────────────────────────── Features (unified workflow): moves, undo and the row's ⋯
 
 /** What a write answered, whole: the plan, and the batch verbs' lists (`archived`, `moved`, `refused`). Null when it was refused. */
-export type SendResult = PlanWriteResult & { archived?: string[]; moved?: string[]; refused?: Array<{ ref: string; message: string }> };
+export type SendResult = PlanWriteResult & PlanMoveResult & { archived?: string[] };
 export type Send = (verb: string, body: Record<string, unknown>) => Promise<SendResult | null>;
+
+export function stayedNotes(result: PlanMoveResult): string[] {
+  return (result.stayedOnMilestone ?? []).map(item => `${item.identifier} stayed on ${item.milestoneTitle} (added directly).`);
+}
+
+/** A single move made by the Ideas editor has no bulk-move notice of its own. */
+export function notifyPlacement(result: PlanMoveResult, notify: (notice: Notice) => void) {
+  const detail = stayedNotes(result);
+  if (detail.length) notify({ key: `placement:${Date.now()}`, text: "Directly added work stayed in place.", detail });
+}
 
 /** The horizon a row sits on now, as the server stores it: an idea's `horizonId` (never `carriedBy`), a plain epic's. */
 export function horizonIdOf(row: UnifiedRow): string | null {
@@ -149,7 +161,7 @@ export function canMove(row: UnifiedRow, horizonId: string | null): boolean {
   return schedule !== undefined && !schedule.disabledReason;
 }
 
-const name = (plan: Pick<PlanData, "horizons">, horizonId: string | null) => (horizonId === null ? "Not scheduled" : (plan.horizons.find((horizon) => horizon.id === horizonId)?.name ?? "the horizon"));
+const name = (plan: Pick<PlanData, "horizons">, horizonId: string | null) => (horizonId === null ? "Not scheduled" : (plan.horizons.find((horizon) => horizon.id === horizonId)?.name ?? "the milestone"));
 const count = (n: number, word = "feature") => (n === 1 ? `1 ${word}` : `${n} ${word}s`);
 
 /**
@@ -176,12 +188,18 @@ export async function moveRows(send: Send, plan: Pick<PlanData, "horizons">, row
       groups.set(was, [...(groups.get(was) ?? []), id]);
     }
     const back: Array<{ ref: string; message: string }> = [];
+    const stayed: string[] = [];
     for (const [was, refs] of groups) {
       const answer = await send("bulk-schedule", { refs, horizonId: was });
       back.push(...(answer?.refused ?? []));
+      if (answer) stayed.push(...stayedNotes(answer));
     }
     // What could not go back is said, by name, never dropped.
-    if (back.length > 0) notify({ key: `undo:${Date.now()}`, text: `${count(back.length)} could not be moved back.`, detail: back.map((refusal) => `${titleOf.get(refusal.ref) ?? refusal.ref}: ${refusal.message}`) });
+    if (back.length || stayed.length) notify({
+      key: `undo:${Date.now()}`,
+      text: back.length ? `${count(back.length)} could not be moved back.` : "Move undone.",
+      detail: [...back.map(refusal => `${titleOf.get(refusal.ref) ?? refusal.ref}: ${refusal.message}`), ...stayed],
+    });
   };
   const target = name(plan, horizonId);
   const text = words && moved.length > 0 ? words(moved.length) : moved.length === 0 ? `Nothing moved to ${target}.` : moved.length === 1 && rows.length === 1 ? `Moved ${rows[0]!.title} to ${target}.` : `Moved ${count(moved.length)} to ${target}.`;
@@ -189,7 +207,7 @@ export async function moveRows(send: Send, plan: Pick<PlanData, "horizons">, row
     key: `move:${Date.now()}`,
     text: refused.length > 0 && moved.length > 0 ? `${text} ${refused.length} could not move.` : text,
     actions: undoable ? [{ id: "undo", label: "Undo", run: () => void undo() }] : [],
-    detail: refused.map((refusal) => `${titleOf.get(refusal.ref) ?? refusal.ref}: ${refusal.message}`),
+    detail: [...refused.map(refusal => `${titleOf.get(refusal.ref) ?? refusal.ref}: ${refusal.message}`), ...stayedNotes(result)],
   });
   return result;
 }
@@ -215,7 +233,7 @@ export interface FeaturesKit {
   send: Send;
   write: Write;
   notify: (notice: Notice | null) => void;
-  onOpen: (id: string) => void;
+  onOpen: (id: string, options?: { tab: "work" }) => void;
   onOpenFeature: (feature: PlainEpicFeatureData) => void;
   onOpenPage?: (row: UnifiedRow) => void;
   filtering: boolean;
@@ -230,6 +248,21 @@ export interface FeaturesKit {
   onDrag: (row: UnifiedRow | null) => void;
   /** All workspaces: the workspace's name, for its sub-view's sections. */
   workspace?: string;
+}
+
+/** The same navigation in a single workspace and in each section of All workspaces. */
+export function planOpener(
+  session: { open: (workspace: string, ref: string) => void },
+  workspace: string,
+  plan: Pick<PlanData, "ideas" | "horizons">,
+  unified: boolean,
+): FeaturesKit["onOpen"] {
+  return (id, options) => {
+    const horizon = plan.horizons.find(candidate => candidate.id === id);
+    if (horizon && unified) return openRecordPage(session, workspace, horizon.identifier, options);
+    const idea = plan.ideas.find(candidate => candidate.id === id);
+    session.open(workspace, idea?.identifier ?? idea?.number ?? horizon?.identifier ?? id);
+  };
 }
 
 /** What a row of this plan needs to know: the plan's day, and each horizon's date. */

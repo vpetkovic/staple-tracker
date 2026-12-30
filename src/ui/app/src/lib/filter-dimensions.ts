@@ -99,8 +99,8 @@ export interface FilterContext {
   textMatches?: TextMatches | null;
   /**
    * The horizons the rows are on, identifier -> name, read only from rows the unified workflow
-   * sent (`IssueRow.milestones` present). There a horizon has left `/api/milestones`, so a saved
-   * Milestone filter that names one is answered on the horizon axis rather than matching nothing.
+   * sent (`IssueRow.milestones` present). Tasks keeps roadmap milestones on a separate filter
+   * axis and resolves saved Milestone filters naming them through this map.
    * Empty without the experiment.
    */
   horizons?: ReadonlyMap<string, string>;

@@ -5,9 +5,10 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { recordPageState, resetRecordPageForTests } from "@/lib/record-page";
 import type { OfferedAction } from "@/lib/plan-types";
 import { feature, horizon, idea, kitOf, planOf, shippedFeature } from "./fixtures";
-import { canMove, horizonIdOf, liveRowsDeep, moveRows, readPlanSub, withPlanSub, type SendResult } from "./plan-board";
+import { canMove, horizonIdOf, liveRowsDeep, moveRows, planOpener, readPlanSub, withPlanSub, type SendResult } from "./plan-board";
 import type { Notice } from "./PlanNotice";
 import { liftOpenFromShipped, unifiedSection } from "./roadmap-model";
 import { RoadmapBoard } from "./HorizonsLens";
@@ -136,4 +137,44 @@ describe("Undo after a move", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(notices.at(-1)).toMatchObject({ text: "1 feature could not be moved back.", detail: ["Epic on Now: Now is shipped."] });
   });
+});
+
+it("names work that stayed on its original milestone alongside refusals and Undo", async () => {
+  const notices: Array<Notice | null> = [];
+  await moveRows(async () => ({
+    plan, idea: null, moved: ["a"], refused: [{ ref: "b", message: "Already shipped." }],
+    stayedOnMilestone: [{ identifier: "APP-7", title: "Documentation", milestoneIdentifier: "APP-2", milestoneTitle: "Now" }],
+  }), plan, [rows["Inherits Now"]!, rows["Set on Now"]!], "next", notice => notices.push(notice));
+  expect(notices[0]?.detail).toEqual(["Set on Now: Already shipped.", "APP-7 stayed on Now (added directly)."]);
+  expect(notices[0]?.actions?.[0]?.id).toBe("undo");
+});
+
+it("links direct work even with no features and offers Finish milestone when most features shipped", () => {
+  const mixed = planOf({
+    horizons: [horizon("now", { memberCount: 3, otherWorkCount: 0 }), horizon("next", { memberCount: 1, ideaCount: 0, otherWorkCount: 1 })],
+    features: [feature("a"), shippedFeature("b", "2026-10-11"), shippedFeature("c", "2026-10-12")],
+  });
+  const html = renderToStaticMarkup(<RoadmapBoard kit={kitOf(mixed)} />);
+  expect(html).not.toContain('data-plan-milestone-work="ACM-now"');
+  expect(html).toContain("Other work · 1 item");
+  expect(html).toContain("Finish milestone…");
+});
+
+it("opens a Roadmap milestone at Work or Overview and keeps classic Plan in the drawer", () => {
+  const calls: string[] = [];
+  const session = { open: (ws: string, ref: string) => calls.push(`${ws}/${ref}`) };
+  try {
+    planOpener(session, "acme", plan, false)("now");
+    expect(recordPageState()).toBeNull();
+    const open = planOpener(session, "other", plan, true);
+    open("a");
+    expect(recordPageState()).toBeNull();
+    open("now", { tab: "work" });
+    expect(recordPageState()?.tab).toBe("work");
+    open("next");
+    expect(recordPageState()?.tab).toBe("overview");
+    expect(calls).toEqual(["acme/ACM-now", "other/I-ACM-a", "other/ACM-now", "other/ACM-next"]);
+  } finally {
+    resetRecordPageForTests();
+  }
 });

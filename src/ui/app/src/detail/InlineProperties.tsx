@@ -30,6 +30,7 @@ import { getMilestone } from "@/lib/api";
 import { useResource } from "@/lib/useStaple";
 import { projectsForWorkspace } from "@/lib/projects";
 import type { Refusal } from "@/lib/refusal";
+import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useSession } from "@/lib/session";
 import { configuredKindOrder, kindLabel } from "@/lib/settings";
 import { cn } from "./parts/cn";
@@ -363,6 +364,7 @@ const horizonLabel = (horizon: EpicHorizonChoice) => `◇ ${horizon.name}${horiz
  */
 export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row", report }: EditorProps & { epic: EpicHorizonDetail }) {
   const { schedule, busy, refusal, dismiss } = useHorizonSchedule(issue, workspace, refresh);
+  const unified = useUnifiedWorkflow();
   const current = epic.horizon;
   // Not scheduled itself, it may still sit on a horizon it takes from above it.
   const inherited = current === null ? epic.effective : null;
@@ -372,7 +374,7 @@ export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row"
     return (
       <span
         data-epic-horizon=""
-        title={epic.refusal}
+        title={unified ? epic.refusal.replace("its horizon is", "its roadmap milestone is").replace("the horizon it finished on", "the milestone it finished on") : epic.refusal}
         className={cn(variant === "fact" && "inline-flex h-7 min-w-0 items-center px-2 text-body whitespace-nowrap", !epic.effective && "text-text-tertiary")}
       >
         {epic.effective ? horizonLabel(epic.effective) : "Not scheduled"}
@@ -383,7 +385,7 @@ export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row"
   return (
     <>
       <Select value={current?.id ?? NO_HORIZON} disabled={busy} onValueChange={(value) => void schedule(value === NO_HORIZON ? null : value)}>
-        <SelectTrigger size="sm" data-edit-horizon aria-label={triggerLabel(variant, "Horizon", words)} className={triggerClass(variant)}>
+        <SelectTrigger size="sm" data-edit-horizon aria-label={triggerLabel(variant, unified ? "Roadmap" : "Horizon", words)} className={triggerClass(variant)}>
           <span className={cn("truncate", !current && "text-text-tertiary")}>{words}</span>
         </SelectTrigger>
         <SelectContent position="popper" align="start">

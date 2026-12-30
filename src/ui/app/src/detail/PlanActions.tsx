@@ -10,7 +10,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { holdChip, holdNames, type HorizonData, type IdeaData, type IdeaDetailData } from "@/lib/plan-types";
-import { useSession } from "@/lib/session";
+import { useOptionalSession, useSession } from "@/lib/session";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import type { IssueDetail } from "@/lib/types";
 import { PlanTree } from "@/views/plan/PlanTree";
 import { Amber, Flag, HorizonSummary, StateGlyph } from "@/views/plan/plan-parts";
@@ -187,11 +188,12 @@ export function PlanOverflow({ detail, idea, controller, triggerClassName }: { d
  * wide form from its own width.
  */
 export function HorizonPlanTree({ workspace, horizon, ideas, horizons, risk = false, className }: { workspace: string; horizon: HorizonData; ideas: IdeaData[]; horizons: Array<{ id: string; name: string }>; risk?: boolean; className?: string }) {
+  const unified = unifiedWorkflowOn(useOptionalSession()?.labs);
   const rows = planTree({ horizonId: horizon.id, ideas, horizons });
   return (
-    <section aria-label="Planned ideas" className={className} data-horizon-plan-tree={horizon.id}>
-      <HorizonSummary horizon={horizon} heading={null} risk={risk} className="px-4 pt-3 pb-3" />
-      {rows.length === 0 ? <p className="m-0 border-t px-4 py-3 text-label text-text-secondary">No ideas are scheduled on it yet.</p> : <div className="border-t"><PlanTree rows={rows} opener={{ workspace }} label={`Ideas on ${horizon.name}`} /></div>}
+    <section aria-label={unified ? "Planned features" : "Planned ideas"} className={className} data-horizon-plan-tree={horizon.id}>
+      <HorizonSummary horizon={horizon} heading={null} noun={unified ? "feature" : "idea"} risk={risk} className="px-4 pt-3 pb-3" />
+      {rows.length === 0 ? <p className="m-0 border-t px-4 py-3 text-label text-text-secondary">{unified ? "No features are scheduled yet." : "No ideas are scheduled on it yet."}</p> : <div className="border-t"><PlanTree rows={rows} opener={{ workspace }} label={`${unified ? "Features" : "Ideas"} on ${horizon.name}`} /></div>}
     </section>
   );
 }
@@ -206,6 +208,7 @@ export function HorizonSection({
   horizon,
   ideas,
   horizons = [],
+  page = false,
   controller,
   className,
 }: {
@@ -214,24 +217,28 @@ export function HorizonSection({
   ideas: IdeaData[];
   /** Every horizon's name, so a sub-idea carried elsewhere says where. */
   horizons?: Array<{ id: string; name: string }>;
+  /** On the record page, Features holds the tree and Overview shows the goal checkpoints. */
+  page?: boolean;
   controller: IssueActionsController;
   className?: string;
 }) {
   const [running, setRunning] = useState(false);
-  const items = horizonActionItems(detail.workspace, horizon);
+  const unified = unifiedWorkflowOn(useSession().labs);
+  const items = horizonActionItems(detail.workspace, horizon, unified);
   return (
-    <section aria-label="Horizon" className={cn("overflow-hidden rounded-lg border", className)} data-horizon-section={horizon.id} data-horizon-state={horizon.state}>
-      <div className="p-4 pb-0">
+    <section aria-label={unified ? "Roadmap" : "Horizon"} className={cn(!page && "overflow-hidden rounded-lg border", className)} data-horizon-section={horizon.id} data-horizon-state={horizon.state}>
+      <div className={page ? undefined : "p-4 pb-0"}>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex h-7 items-center rounded-full border bg-surface-raised px-2.5 text-label font-medium" data-horizon-state-chip={horizon.state}>
-            Horizon · {STATE_WORDS[horizon.state]}
+          <span className={page ? "text-label text-text-secondary" : "inline-flex h-7 items-center rounded-full border bg-surface-raised px-2.5 text-label font-medium"} data-horizon-state-chip={horizon.state}>
+            {page ? "◇ On roadmap" : unified ? "On roadmap" : "Horizon"} · {STATE_WORDS[horizon.state]}
           </span>
+          {page && <span className="text-label text-text-secondary" data-horizon-run-setting={horizon.runMode ?? "unset"}>{runSettingLabel(horizon.runMode)}</span>}
           <div className="ml-auto flex flex-wrap gap-2">
             {items.map((item) => (
               <Button
                 key={item.id}
                 size="sm"
-                variant={item.id === "queue" ? "default" : "outline"}
+                variant={item.id === "queue" && (page || !unified) ? "default" : "outline"}
                 disabled={controller.busy || Boolean(item.disabledReason)}
                 title={item.disabledReason}
                 onClick={() => (item.call ? void controller.run(item.call) : item.opens === "run" ? setRunning(true) : undefined)}
@@ -249,17 +256,8 @@ export function HorizonSection({
               {item.label}: {item.disabledReason}
             </p>
           ))}
-        {running ? (
-          <RunSettingDialog
-            horizon={horizon}
-            onClose={() => setRunning(false)}
-            write={async (verb, body) => {
-              await controller.run({ route: "plan", ws: detail.workspace, verb, body, actor: { from: "person" } });
-              return true;
-            }}
-          />
-        ) : null}
-        <div className="mt-3 text-label" data-horizon-run-setting={horizon.runMode ?? "unset"}>
+        {running && <HorizonRunDialog workspace={detail.workspace} horizon={horizon} controller={controller} onClose={() => setRunning(false)} />}
+        {!page && <div className="mt-3 text-label" data-horizon-run-setting={horizon.runMode ?? "unset"}>
           <span className="font-medium">{runSettingLabel(horizon.runMode)}</span>
           {horizon.goal.length > 0 ? (
             <ul className="m-0 mt-1 list-disc space-y-0.5 pl-5 text-text-secondary" data-horizon-goal>
@@ -270,9 +268,29 @@ export function HorizonSection({
           ) : (
             <p className="m-0 mt-1 text-text-secondary">No goal yet. Set it with how agents run it.</p>
           )}
-        </div>
+        </div>}
       </div>
-      <HorizonPlanTree workspace={detail.workspace} horizon={horizon} ideas={ideas} horizons={horizons} risk className="mt-1" />
+      {!page && <HorizonPlanTree workspace={detail.workspace} horizon={horizon} ideas={ideas} horizons={horizons} risk className="mt-1" />}
     </section>
+  );
+}
+
+/** The goal and run mode are saved together by the person, through the plan. */
+export function HorizonRunDialog({ workspace, horizon, controller, onClose }: {
+  workspace: string;
+  horizon: HorizonData;
+  controller: IssueActionsController;
+  onClose: () => void;
+}) {
+  return (
+    <RunSettingDialog
+      horizon={horizon}
+      onClose={onClose}
+      write={async (verb, body) => {
+        await controller.run({ route: "plan", ws: workspace, verb, body, actor: { from: "person" } });
+        // Refusals appear in the shared feedback slot once the modal closes.
+        return true;
+      }}
+    />
   );
 }

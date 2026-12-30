@@ -15,6 +15,7 @@ import { useIssueActions } from "@/detail/IssueActions";
 import { clearedMarkText } from "@/detail/MilestoneGoal";
 import { SessionContext, type StapleSession } from "@/lib/session";
 import type { EffectiveQueueRow, MilestoneListRow, MilestoneView } from "@/lib/types";
+import { horizon, idea } from "@/views/plan/fixtures";
 import { fakeSession } from "@/views/fake-session";
 import { effective } from "@/views/queue/fixtures";
 import { criterion, goal, listRow, member, progress, view, work } from "./fixtures";
@@ -593,4 +594,29 @@ describe("the outline", () => {
     expect(landingOf("STA-9", groups)).toEqual({ kind: "missing", identifier: "STA-9" });
     expect(landingOf(null, groups)).toBeNull();
   });
+});
+
+it("names the planned work behind the percentage and leaves plan members out of the editable order", () => {
+  const mixed = view({
+    progress: { ...progress({ counts: { done: 272, ready: 18 }, percent: 85 }), planned: 28 },
+    members: [member({ identifier: "APP-1", origin: "plan" }), member({ identifier: "APP-2", origin: "manual", addedBy: "plan" })],
+  });
+  const html = section({ ...rowOf(mixed), roadmap: { rank: 1, archived: false, reopened: false, featureCount: 1, ideaCount: 1 } }, work(mixed));
+  expect(text(html)).toContain("272 of 290 tasks finished, 28 planned in features");
+  expect(text(html)).toContain("From plan");
+  expect(html.match(/aria-posinset=/g)).toHaveLength(1);
+  expect(html).toMatch(/aria-posinset="1" aria-setsize="1"[^>]*data-member-row="APP-2"/);
+});
+
+it("counts all features on the Roadmap and keeps the classic Plan line about ideas", () => {
+  function Body({ unified }: { unified: boolean }) {
+    const controller = useIssueActions(noop);
+    const plan = { horizon: horizon("now", { identifier: data.milestone.identifier }), ideas: [idea("one")], horizons: [] };
+    const decision = { detail: detail({ horizonPlan: plan }), controller };
+    const roadmap = { rank: 1, archived: false, reopened: false, ideaCount: 1, featureCount: 2 };
+    return <SectionBody work={loaded({ decision })} workspace="staple" row={{ ...rowOf(data), ...(unified ? { roadmap } : {}) }} />;
+  }
+  const enabled = text(inSession(<Body unified />, { labs: { computer: { unifiedWorkflow: true }, workspaces: {} } }));
+  expect(enabled).toContain("Features 2 features View on Roadmap");
+  expect(text(inSession(<Body unified={false} />))).toContain("Plan 1 idea Open in Plan");
 });

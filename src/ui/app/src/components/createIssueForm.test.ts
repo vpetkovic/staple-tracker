@@ -457,3 +457,9 @@ describe("project on the create form", () => {
     expect(withKnownProject(none, [])).toBe(none);
   });
 });
+
+it("requests Roadmap placement only for a checked milestone", () => {
+  expect(buildCreatePayload(form({ kind: "milestone", onRoadmap: true }))).toMatchObject({ kind: "milestone", onRoadmap: true });
+  expect(buildCreatePayload(form({ kind: "milestone" }))).not.toHaveProperty("onRoadmap");
+  expect(buildCreatePayload(form({ kind: "task", onRoadmap: true }))).not.toHaveProperty("onRoadmap");
+});

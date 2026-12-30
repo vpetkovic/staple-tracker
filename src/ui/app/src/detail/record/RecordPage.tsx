@@ -46,12 +46,12 @@ import { Properties } from "../IssueDetailPanel";
 import { useIssueActions, type IssueActionsController } from "../use-issue-actions";
 import { useQueueAhead } from "../use-queue-ahead";
 import { opensPlan } from "../MilestoneParts";
-import { PlanOverflow, PlanPrimary } from "../PlanActions";
+import { HorizonSection, PlanOverflow, PlanPrimary } from "../PlanActions";
 import { UnscaffoldDialog } from "../UndoScaffold";
 import { VoidDialog, VoidedNotice } from "../VoidRecord";
 import { EmptyValue, PropertyList, PropertyRow } from "../PropertyGrid";
 import { RelativeTime } from "../parts";
-import { isIdeaDetail, planRecordOf, STATE_WORDS } from "../plan-record";
+import { horizonPlanOf, isIdeaDetail, planRecordOf, STATE_WORDS } from "../plan-record";
 import { DetailTabStrip } from "../tabs/DetailTabStrip";
 import {
   checkpointTrack,
@@ -92,7 +92,7 @@ export function RecordPage({ selection, page }: { selection: Selection; page: Re
     if (detail) pin(selection.workspace, selection.ref, detail.issue.id);
   }, [detail, pin, selection.workspace, selection.ref]);
 
-  // A task or a horizon asked as a page is the drawer instead.
+  // A task asked as a page is the drawer instead.
   useEffect(() => {
     if (detail && kind === null) leaveRecordPage();
   }, [detail, kind]);
@@ -186,6 +186,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
   const { details, toggleDetails, live, tabs, active, sentinelRef, panelsRef, reserve, selectTab, holdScroll, onBackToDrawer } = useRecordPageFrame(detail, kind, page);
   const rows = session.issues.data;
   const idea = isIdeaDetail(detail);
+  const roadmap = horizonPlanOf(detail);
 
   // A milestone's coordinated parts (milestone-model.ts): none on a simple one.
   const coordination = useMemo(() => {
@@ -249,6 +250,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
             </Button>
           </div>
         </div>
+        {roadmap && <HorizonSection detail={detail} {...roadmap} controller={controller} page />}
         <div className="flex min-h-11 items-center overflow-x-auto" data-record-row="track">
           {kind === "feature" ? <StateTrack model={featureTrack(detail, statusCategory)} onTab={selectTab} tabLabels={tabLabels} /> : <CheckpointTrack
             model={checkpointTrack(detail, coordination ? reverifyCheckpoints(coordination.disclosure) : undefined)}
@@ -404,7 +406,7 @@ function Chips({ detail }: { detail: IssueDetail }) {
         <button
           type="button"
           data-record-chip="horizon"
-          aria-label={`Horizon ${horizon.name}`}
+          aria-label={`Roadmap ${horizon.name}`}
           onClick={() => {
             // Features › Roadmap, landing on this horizon (DESIGN-SPEC §4.2).
             session.close();
@@ -447,8 +449,8 @@ function Chips({ detail }: { detail: IssueDetail }) {
 export function Primary({ detail, kind, controller }: { detail: IssueDetail; kind: RecordKind; controller: IssueActionsController }) {
   // The page says the spec's words: accepting a proposal is Mark shaped, and Scaffold is Scaffold.
   if (isIdeaDetail(detail)) return <PlanPrimary workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} pageWords className={BUTTON_TAP} />;
-  // An open milestone's drawer offers its section on Milestones; on its own page there is nowhere to go.
-  if (opensPlan(detail)) return null;
+  // The roadmap controls own status and queue actions. Only finished plain milestones offer Reopen.
+  if (opensPlan(detail) || horizonPlanOf(detail)) return null;
   // A dropped feature comes back with Restore, not Reopen.
   const state = kind === "feature" ? featureFacts(detail, statusCategory).state : null;
   // A started feature's one action is Queue: its next work goes into the pickup plan (DESIGN-SPEC §6.3).
@@ -530,7 +532,7 @@ function Band({ cells }: { cells: BandCell[] }) {
               ) : null}
               <dt className="text-label text-text-tertiary">{cell.label}</dt>
             </div>
-            {cell.line ? <p className="m-0 mt-0.5 truncate text-caption text-text-secondary">{cell.line}</p> : null}
+            {cell.line ? <p className="m-0 mt-0.5 text-caption text-text-secondary">{cell.line}</p> : null}
           </div>
         ))}
       </dl>
@@ -563,7 +565,7 @@ function DetailsPanel({ detail, kind }: { detail: IssueDetail; kind: RecordKind 
     return (
       <PropertyList layout="rail">
         {state}
-        <PropertyRow label="Horizon">{record.horizon ? <span>{record.horizon.name}</span> : <EmptyValue>None</EmptyValue>}</PropertyRow>
+        <PropertyRow label="Roadmap">{record.horizon ? <span>{record.horizon.name}</span> : <EmptyValue>None</EmptyValue>}</PropertyRow>
         <PropertyRow label="Part of">{record.parent ? <span>{record.parent.title}</span> : <EmptyValue>None</EmptyValue>}</PropertyRow>
         <PropertyRow label="Updated">
           <RelativeTime iso={detail.issue.updatedAt} inSentence />

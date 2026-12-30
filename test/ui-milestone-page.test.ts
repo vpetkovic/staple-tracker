@@ -5,7 +5,7 @@
  * real server and the built app.
  *
  *   The index has "Open | Shipped" beside the page name (the top bar on a desk, the header on a
- *   phone), lists no horizon, and works on one workspace and on All workspaces, sectioned by
+ *   phone), includes roadmap milestones, and works on one workspace and on All workspaces, sectioned by
  *   workspace. The lens is remembered.
  *   A simple milestone's page has Overview, Work and Map (then Activity, Documents, Files), its
  *   Overview is its work in order and its checkpoints, and nothing on it says stream, source,
@@ -26,6 +26,7 @@ import { updateConfig } from "../src/config/file.js";
 import { Hub } from "../src/core/hub.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
+import { READY_PLAN } from "./fixtures/plan-ready.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
 const reason = browserSkipReason("ui-milestone-page");
@@ -48,12 +49,33 @@ beforeAll(async () => {
   process.env.NODE_NO_WARNINGS = "1";
   const ws = initWorkspace({ global: true, slug: "acme" });
   const store = ws.store;
-  // A dated horizon: listed among milestones with the experiment off, never with it on.
+  // A dated roadmap milestone, an undated one with mixed work, and two kinds of archive.
   const plan = store.plan();
   plan.upgradeRecords();
   const [now] = plan.view().horizons;
   plan.updateHorizon(now!.id, { name: "Spring", date: "2030-03-01" }, "Mira", person);
   refs.horizon = now!.identifier;
+  const active = plan.createHorizon({ name: "MVP" }, "Mira", person);
+  const idea = plan.capture({ title: "Search", maturity: "shaped", plan: READY_PLAN, horizon: active.id }, "Mira", person);
+  const delivered = plan.capture({ title: "Pilot survey", maturity: "shaped", plan: READY_PLAN, horizon: active.id }, "Mira", person);
+  plan.update(delivered.id, { delivered: { on: "2026-01-15" } }, "Mira", person);
+  const linked = store.createIssue({ title: "Index records", kind: "epic" });
+  plan.adopt(idea.id, linked.id, "Mira");
+  const first = store.createIssue({ title: "Release notes" });
+  const second = store.createIssue({ title: "Publish guide" });
+  for (const member of [first, second]) store.milestones().addMember(active.id, member.id, {}, "Mira");
+  const empty = plan.createHorizon({ name: "Someday" }, "Mira", person);
+  const unused = plan.createHorizon({ name: "Unused", date: "2029-10-01" }, "Mira", person);
+  plan.archiveHorizon(unused.id, "Mira", person);
+  const released = plan.createHorizon({ name: "Pilot" }, "Mira", person);
+  const pilot = store.createIssue({ title: "Invite testers" });
+  store.milestones().addMember(released.id, pilot.id, {}, "Mira");
+  store.updateIssue(pilot.id, { status: "done" }, "Mira");
+  plan.archiveHorizon(released.id, "Mira", person);
+  Object.assign(refs, {
+    active: active.identifier, activeId: active.id, empty: empty.identifier, unused: unused.identifier, released: released.identifier,
+    linked: linked.identifier, first: first.identifier, second: second.identifier, firstId: first.id, secondId: second.id,
+  });
   // An open milestone with three members (one done) and two checkpoints (one met).
   const open = store.milestones().create({ title: "Account recovery beta", acceptanceCriteria: ["Locked-out users get back in", "Attempts are rate limited"], targetDate: "2030-01-16" }, "vp") as { milestone: { id: string } };
   const a = store.createIssue({ title: "Recovery codes", estimatedSeconds: 3600 });
@@ -121,7 +143,7 @@ const PAGE = "[data-record-page]";
 const tabLabels = (p: Page) => p.locator(`${PAGE} [data-record-tabs] [role="tab"]`).evaluateAll((tabs) => tabs.map((tab) => (tab.textContent ?? "").replace(/\d+$/, "").trim()));
 
 describe.skipIf(Boolean(reason))("the Milestones index", () => {
-  it("has Open | Shipped on the toolbar line on one workspace, without horizons, and remembers the lens", async () => {
+  it("groups active roadmap milestones by date, lists delivered archives on Shipped and remembers the lens", async () => {
     setUnified(true);
     const context = browser.newContext(DESK);
     const { page, errors, close } = await open("/?ws=acme&view=milestones", DESK, context);
@@ -129,15 +151,19 @@ describe.skipIf(Boolean(reason))("the Milestones index", () => {
     const lens = page.locator('[data-milestones-toolbar] [aria-label="Milestones views"]');
     await lens.waitFor();
     expect(await page.locator('[data-top-bar-lens-slot] [aria-label="Milestones views"]').count()).toBe(0);
-    expect(await lens.locator('[role="tab"]').allTextContents()).toEqual(["Open1", "Shipped1"]);
+    expect(await lens.locator('[role="tab"]').allTextContents()).toEqual(["Open3", "Shipped2"]);
     await page.locator(`[data-milestone-section="${refs.open}"]`).waitFor();
-    expect(await page.locator(`[data-milestone-section="${refs.horizon}"]`).count()).toBe(0);
+    expect(await page.locator("[data-milestone-section], h3:text-is('No date')").evaluateAll(nodes =>
+      nodes.map(node => node.getAttribute("data-milestone-section") ?? node.textContent))).toEqual([refs.open, refs.horizon, "No date", refs.active]);
+    for (const ref of [refs.empty, refs.unused]) expect(await page.locator(`[data-milestone-section="${ref}"]`).count()).toBe(0);
     expect(await page.locator("[data-milestones-finished]").count()).toBe(0);
     expect(await page.locator(`[data-milestone-finished-line="${refs.shipped}"]`).count()).toBe(0);
 
     await lens.locator('[data-lens="shipped"]').click();
     await page.locator(`[data-milestones-shipped] [data-milestone-finished-line="${refs.shipped}"]`).waitFor();
     expect(await page.locator(`[data-milestone-section="${refs.open}"]`).count()).toBe(0);
+    expect(await page.locator(`[data-milestone-finished-line="${refs.released}"]`).count()).toBe(1);
+    expect(await page.locator(`[data-milestone-section="${refs.unused}"]`).count()).toBe(0);
     expect(await page.locator("[data-milestones-shelf]").count()).toBe(0);
     // Remembered: the next visit opens on Shipped.
     await page.reload();
@@ -156,7 +182,8 @@ describe.skipIf(Boolean(reason))("the Milestones index", () => {
     expect(await page.locator('[data-milestone-group="acme-web"]').count()).toBe(1);
     expect(await page.locator(`[data-milestone-header-link="${refs.open}"]`).count()).toBe(1);
     expect(await page.locator(`[data-milestone-header-link="${refs.web}"]`).count()).toBe(1);
-    expect(await page.locator(`[data-milestone-header-link="${refs.horizon}"]`).count()).toBe(0);
+    expect(await page.locator(`[data-milestone-header-link="${refs.horizon}"]`).count()).toBe(1);
+    expect(await page.locator(`[data-milestone-header-link="${refs.active}"]`).count()).toBe(1);
     expect(await page.locator("[data-milestone-group-shelf]").count()).toBe(0);
     await page.locator('[data-top-bar-lens-slot] [data-lens="shipped"]').click();
     await page.locator(`[data-milestone-finished-link="${refs.shipped}"]`).waitFor();
@@ -164,6 +191,95 @@ describe.skipIf(Boolean(reason))("the Milestones index", () => {
     expect(await page.locator('[data-milestone-group="acme-web"] [data-milestones-none-shipped]').count()).toBe(1);
     expect(errors).toEqual([]);
     await close();
+  });
+
+  it("sets and clears a folded roadmap milestone's date through the plan", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open("/?ws=acme&view=milestones");
+    try {
+      const section = page.locator(`[data-milestone-section="${refs.active}"]`);
+      await section.locator("[data-milestone-fold]").click();
+      await page.reload();
+      await section.locator("[data-milestone-due-button]").waitFor();
+      expect(await section.getAttribute("data-milestone-folded")).toBe("");
+      for (const date of ["2030-04-01", null]) {
+        await section.locator("[data-milestone-due-button]").click();
+        if (date) await page.locator('[data-milestone-due-picker] input[type="date"]').fill(date);
+        const response = page.waitForResponse(r => /\/api\/(plan\/horizon-update|milestone\/update)$/.test(r.url()));
+        await page.locator(date ? "[data-milestone-due-save]" : "[data-milestone-due-clear]").click();
+        const saved = await response;
+        expect(new URL(saved.url()).pathname).toBe("/api/plan/horizon-update");
+        expect(saved.request().postDataJSON()).toMatchObject({ ws: "acme", ref: refs.activeId, date });
+        expect(saved.ok()).toBe(true);
+        await section.locator(`[data-due-source="${date ? "target" : "none"}"]`).waitFor();
+      }
+      expect(errors).toEqual([]);
+    } finally { await close(); }
+  });
+
+  it("opens the roadmap record and reorders just the manual members beside read-only plan work", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open("/?ws=acme&view=milestones");
+    try {
+      await page.locator(`[data-milestone-open="${refs.active}"]`).click();
+      const record = page.locator('[data-record-page="milestone"]');
+      await record.waitFor();
+      expect(await tabLabels(page)).toEqual(expect.arrayContaining(["Overview", "Features", "Work", "Map"]));
+      await record.getByRole("tab", { name: /^Features/ }).click();
+      await record.getByText("Search", { exact: true }).first().waitFor();
+      await record.getByRole("tab", { name: /^Work/ }).click();
+      const linked = record.locator(`[data-member-row="${refs.linked}"]`);
+      await linked.getByText("From plan").filter({ visible: true }).waitFor();
+      await linked.locator("[data-member-actions]").click();
+      await page.locator('[role=menu] [data-menu-item="open"]').waitFor();
+      expect(await page.locator('[role=menu] [data-menu-item]').allTextContents()).toEqual(["Open details"]);
+      await page.keyboard.press("Escape");
+      const reordered = page.waitForResponse(r => r.url().endsWith("/api/milestone/reorder"));
+      await record.locator(`[data-member-row="${refs.first}"]`).press("Alt+ArrowDown");
+      const saved = await reordered;
+      expect(saved.request().postDataJSON().order).toEqual([refs.secondId, refs.firstId]);
+      expect(saved.ok()).toBe(true);
+      await page.reload();
+      await linked.getByText("From plan").filter({ visible: true }).waitFor();
+      expect(await record.locator("[data-member-row]").evaluateAll(rows => rows.map(r => r.getAttribute("data-member-row")))).toEqual([refs.second, refs.first, refs.linked]);
+      expect(errors).toEqual([]);
+    } finally { await close(); }
+  });
+
+  it("opens a roadmap milestone's drawer with both destinations and returns to it from the page", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open("/?ws=acme&view=milestones");
+    try {
+      await page.locator(`[data-milestone-menu="${refs.active}"]`).click();
+      await page.locator('[role=menu] [data-menu-item="open"]').click();
+      const drawer = page.locator("[data-detail-overlay]");
+      await drawer.getByRole("link", { name: "Show on Roadmap" }).waitFor();
+      await drawer.getByRole("button", { name: "Open page", exact: true }).click();
+      await page.locator('[data-record-page="milestone"]').waitFor();
+      await page.goBack();
+      await page.locator(PAGE).waitFor({ state: "detached" });
+      await drawer.getByRole("link", { name: "Show on Roadmap" }).click();
+      await page.locator("[data-plan-landed]").waitFor();
+      expect(new URL(page.url()).searchParams.get("focus")).toBe(refs.active);
+      expect(errors).toEqual([]);
+    } finally { await close(); }
+  });
+
+  it("links Other work directly to the milestone's Work tab", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open("/?ws=acme&view=plan&plan-lens=horizons");
+    try {
+      const link = page.locator(`[data-plan-milestone-work="${refs.active}"]`);
+      expect(await link.innerText()).toBe("Other work · 2 items");
+      await page.locator(`[data-plan-horizon-menu="${refs.active}"]`).click();
+      await page.locator('[data-plan-horizon-action="finish"]').click();
+      const strip = page.locator(`[data-plan-finish-strip="${refs.active}"]`);
+      expect(await strip.innerText()).toContain("Other open work stays on this milestone.");
+      await link.click();
+      await page.locator(`[data-record-page="milestone"] [data-member-row="${refs.linked}"]`).waitFor();
+      expect(new URL(page.url()).searchParams.get("tab")).toBe("work");
+      expect(errors).toEqual([]);
+    } finally { await close(); }
   });
 
   it("puts the lens in the phone header, drawn small with a 44px reach", async () => {

@@ -34,6 +34,7 @@ export interface CreateFormState {
    * distinguish, exactly as with `priority`.
    */
   kind: IssueKind;
+  onRoadmap?: boolean;
   /** A single ref, or "". Single-select, because a task has one parent. */
   parent: string;
   labels: string[];
@@ -173,6 +174,7 @@ export function buildCreatePayload(
    */
   const kind = state.kind.trim();
   if (kind) payload.kind = kind;
+  if (kind === "milestone" && state.onRoadmap) payload.onRoadmap = true;
 
   const description = state.description.trim();
   if (description) payload.description = description;

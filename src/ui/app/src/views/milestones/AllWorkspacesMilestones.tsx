@@ -40,7 +40,7 @@ import { MilestoneDueControl } from "./MilestoneDue";
 import { HeaderFacts, NAME_LINE, NAME_TEXT, NarrowPercent } from "./MilestoneSection";
 import { groupAllMilestones, type AllMilestones, type WorkspaceMilestonesResult } from "./milestones-model";
 import { MILESTONES_NARROW } from "./milestones-memory";
-import { MilestonesSkeleton, outlineGroups } from "./MilestonesOutline";
+import { MilestonesSkeleton, OpenRows, outlineGroups } from "./MilestonesOutline";
 
 /**
  * Read every workspace's list, and its queue: the same two inputs the workspace page reads, so
@@ -255,9 +255,9 @@ function WorkspaceGroup({
         )
       ) : null}
       {lens !== "shipped" && open.length === 0 ? <NoOpenMilestones /> : null}
-      {(lens === "shipped" ? [] : open).map((row) => (
-        <HeaderLink key={row.milestone.identifier} row={row} workspace={workspace} effective={effective} now={now} narrow={narrow} onOpen={() => onOpen(workspace, row.milestone.identifier)} />
-      ))}
+      <OpenRows rows={open} lens={lens}>{(row) => (
+        <HeaderLink row={row} workspace={workspace} effective={effective} now={now} narrow={narrow} onOpen={() => onOpen(workspace, row.milestone.identifier)} />
+      )}</OpenRows>
       {lens === null && finished.length > 0 ? (
         <>
           <FinishedShelfButton open={shelfOpen} count={finished.length} onToggle={() => setShelfOpen(!shelfOpen)} data-milestone-group-shelf={workspace} />

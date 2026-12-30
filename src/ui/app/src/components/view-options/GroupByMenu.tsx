@@ -39,7 +39,7 @@ export function GroupByMenu({ compact = false }: { compact?: boolean } = {}) {
   const grouped = session.groupBy !== "none";
   // "Group" when off, "Group: Status" when on — the label carries the state, so nothing
   // has to be inferred from a highlight.
-  const label = grouped ? `Group: ${groupByLabel(session.groupBy)}` : "Group";
+  const label = grouped ? `Group: ${groupByLabel(session.groupBy, unified)}` : "Group";
 
   const choose = (next: GroupBy) => {
     session.setGroupBy(next);

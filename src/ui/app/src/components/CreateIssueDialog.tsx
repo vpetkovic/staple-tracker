@@ -221,7 +221,7 @@ export function CreateIssueDialog({
       // Every pick by id (`lib/write-ref.ts`); another workspace's as `<slug>:<id>`.
       const created = await action<Issue>(
         { ws: ws || undefined },
-        buildCreatePayload(form, (ref) => pinnedRef(rows, ws, ref)),
+        buildCreatePayload(unified ? form : { ...form, onRoadmap: false }, (ref) => pinnedRef(rows, ws, ref)),
       );
       if (asksWhere) rememberWorkspace(ws);
       // Refetch, then select what was just made: creating a task and then having to
@@ -402,6 +402,18 @@ export function CreateIssueDialog({
             </div>
 
           </div>
+
+          {unified && form.kind === "milestone" ? (
+            <Label className="flex min-h-9 items-center gap-2">
+              <input
+                type="checkbox"
+                className="size-4 accent-[var(--color-primary)]"
+                checked={form.onRoadmap ?? false}
+                onChange={event => set("onRoadmap", event.target.checked)}
+              />
+              On the Roadmap
+            </Label>
+          ) : null}
 
           {/*
             Parent moved out of the Kind/Priority row and onto a line of its own — O1b
