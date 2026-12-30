@@ -796,7 +796,7 @@
     grid-column: 1 / -1;
   }
 
-  main.page .underneath .legendText {
+  main.page .underneath .legendText:first-child {
     margin-top: 0;
   }
 

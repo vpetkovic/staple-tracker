@@ -1,0 +1,33 @@
+.terminal {
+  display: grid;
+  gap: var(--st-space-3);
+  font-family: var(--st-font-mono);
+  font-size: var(--st-text-xs);
+  line-height: var(--st-leading-relaxed);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+.command {
+  display: flex;
+  gap: var(--st-space-2);
+  color: var(--st-fg-strong);
+}
+
+/* A flag stays with its value when the command wraps. */
+.flag {
+  white-space: nowrap;
+}
+
+.request {
+  padding: var(--st-space-3);
+  border: var(--st-hairline) solid var(--st-border);
+  border-radius: var(--st-radius-md);
+  background: var(--st-bg);
+  color: var(--st-fg-muted);
+}
+
+.accent {
+  color: var(--st-accent-text);
+  font-weight: var(--st-weight-medium);
+}

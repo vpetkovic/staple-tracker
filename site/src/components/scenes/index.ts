@@ -13,6 +13,7 @@ export {default as AutopilotRun} from './AutopilotRun';
 export {default as MilestoneGoal} from './MilestoneGoal';
 export {default as IdeaToShipped} from './IdeaToShipped';
 export {default as TrackerSync} from './TrackerSync';
+export {default as PluginAccess} from './PluginAccess';
 export {default as Budget} from './Budget';
 export {default as Analytics} from './Analytics';
 export {default as ReturnOnSpend} from './ReturnOnSpend';
