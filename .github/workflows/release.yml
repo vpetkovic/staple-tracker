@@ -509,6 +509,7 @@ jobs:
           RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
           RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
           RELEASE_NOTES_FILE: ${{ needs.plan.outputs.channel == 'nightly' && format('{0}/nightly-release-notes.md', runner.temp) || '' }}
+          STAPLE_DRILL_SKIP_BUILD: "1"
         run: npm run drill:npx
 
       # When reusing a green ci.yml run, still execute the 4 non-Chromium release-specific

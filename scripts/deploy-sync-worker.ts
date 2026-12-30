@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { ORPHAN_END_REASONS } from "../src/core/cloud/attempt-ends.js";
 import { CLIENT_PROTOCOL, WORKER_FOLD_VERSION } from "../src/core/cloud/protocol.js";
 
@@ -57,28 +56,79 @@ async function workerUrl(env: NodeJS.ProcessEnv, name: string, request: typeof f
     headers: { Authorization: "Bearer " + env.CLOUDFLARE_API_TOKEN }, redirect: "error", signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error("Cannot read workers.dev subdomain. Set STAPLE_SYNC_URL.");
-  const { result } = z.object({ result: z.object({ subdomain: z.string().regex(/^[\w-]+$/) }) }).parse(await response.json());
-  return `https://${name}.${result.subdomain}.workers.dev`;
+  const subdomain = parseSubdomainResponse(await response.json());
+  return `https://${name}.${subdomain}.workers.dev`;
 }
 
 const sha = /^[0-9a-f]{40}$/i;
-const advertised = z.object({
-  protocol: z.object({ min: z.number().int().positive(), max: z.number().int().positive() }),
-  foldVersion: z.number().int().nonnegative().optional(),
-  commit: z.string().regex(sha).optional(),
-  members: z.boolean().optional(),
-  fleet: z.boolean().optional(),
-  orphanEndReasons: z.array(z.string()).optional(),
-});
+
+export type AdvertisedCapabilities = {
+  protocol: { min: number; max: number };
+  foldVersion?: number;
+  commit?: string;
+  members?: boolean;
+  fleet?: boolean;
+  orphanEndReasons?: string[];
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+export function parseSubdomainResponse(raw: unknown): string {
+  if (!isRecord(raw) || !isRecord(raw.result) || typeof raw.result.subdomain !== "string" || !/^[\w-]+$/.test(raw.result.subdomain)) {
+    throw new Error("Invalid Cloudflare workers.dev subdomain response");
+  }
+  return raw.result.subdomain;
+}
+
+export function parseAdvertisedCapabilities(raw: unknown): AdvertisedCapabilities {
+  if (!isRecord(raw)) throw new Error("Invalid Worker capabilities payload");
+  const { protocol, foldVersion, commit, members, fleet, orphanEndReasons } = raw;
+  if (!isRecord(protocol) || !isPositiveInt(protocol.min) || !isPositiveInt(protocol.max)) {
+    throw new Error("Invalid Worker capabilities: protocol.min and protocol.max must be positive integers");
+  }
+  if (foldVersion !== undefined && !isNonNegativeInt(foldVersion)) {
+    throw new Error("Invalid Worker capabilities: foldVersion must be a non-negative integer");
+  }
+  if (commit !== undefined && (typeof commit !== "string" || !sha.test(commit))) {
+    throw new Error("Invalid Worker capabilities: commit must be a 40-character hex SHA");
+  }
+  if (members !== undefined && typeof members !== "boolean") {
+    throw new Error("Invalid Worker capabilities: members must be a boolean");
+  }
+  if (fleet !== undefined && typeof fleet !== "boolean") {
+    throw new Error("Invalid Worker capabilities: fleet must be a boolean");
+  }
+  if (orphanEndReasons !== undefined && (!Array.isArray(orphanEndReasons) || !orphanEndReasons.every(item => typeof item === "string"))) {
+    throw new Error("Invalid Worker capabilities: orphanEndReasons must be an array of strings");
+  }
+  return {
+    protocol: { min: protocol.min, max: protocol.max },
+    ...(foldVersion === undefined ? {} : { foldVersion }),
+    ...(commit === undefined ? {} : { commit }),
+    ...(members === undefined ? {} : { members }),
+    ...(fleet === undefined ? {} : { fleet }),
+    ...(orphanEndReasons === undefined ? {} : { orphanEndReasons }),
+  };
+}
 
 async function probeWorker(origin: string, request: typeof fetch) {
   const response = await request(origin + "/v1/capabilities", { redirect: "error", signal: AbortSignal.timeout(10_000) });
   if (response.status === 404) return null;
   if (response.status !== 200) throw new Error("Worker capabilities returned HTTP " + response.status);
-  return advertised.parse(await response.json());
+  return parseAdvertisedCapabilities(await response.json());
 }
 
-function requireCompatible(live: z.infer<typeof advertised>, expectedProtocolMax: number) {
+function requireCompatible(live: AdvertisedCapabilities, expectedProtocolMax: number) {
   if (live.protocol.min !== 1 || live.protocol.max < expectedProtocolMax ||
       (live.foldVersion ?? 0) < WORKER_FOLD_VERSION || !live.members || !live.fleet) {
     throw new Error("Worker does not support the required protocols, fold version, members and fleet");
@@ -88,8 +138,24 @@ function requireCompatible(live: z.infer<typeof advertised>, expectedProtocolMax
   }
 }
 
-export async function verifyWorker(origin: string, expectedProtocolMax: number, request: typeof fetch,
-  attempts = 12, delayMs = 5_000, expectedCommit?: string) {
+export const DEFAULT_VERIFY_ATTEMPTS = 15;
+export const DEFAULT_VERIFY_BACKOFF_MS = [1_000, 1_000, 2_000, 2_000, 5_000] as const;
+
+export function retryDelayMs(retryIndex: number, delayMs: number | readonly number[]): number {
+  if (typeof delayMs === "number") return delayMs;
+  if (delayMs.length === 0) return 0;
+  return delayMs[Math.min(retryIndex, delayMs.length - 1)]!;
+}
+
+export async function verifyWorker(
+  origin: string,
+  expectedProtocolMax: number,
+  request: typeof fetch,
+  attempts = DEFAULT_VERIFY_ATTEMPTS,
+  delayMs: number | readonly number[] = DEFAULT_VERIFY_BACKOFF_MS,
+  expectedCommit?: string,
+  wait: (ms: number) => Promise<void> = sleep,
+) {
   for (let attempt = 1; ; attempt++) {
     try {
       const live = await probeWorker(origin, request);
@@ -99,7 +165,7 @@ export async function verifyWorker(origin: string, expectedProtocolMax: number, 
       return;
     } catch (error) {
       if (attempt >= attempts) throw error;
-      await sleep(delayMs);
+      await wait(retryDelayMs(attempt - 1, delayMs));
     }
   }
 }
@@ -155,7 +221,7 @@ export async function deployWorker(env: NodeJS.ProcessEnv, run?: (args: string[]
     const message = [env.RELEASE_CHANNEL?.trim(), env.RELEASE_VERSION?.trim(), commit?.slice(0, 7)].filter(Boolean).join(" ") || "release";
     wrangler(["d1", "migrations", "apply", database, "--remote", "-c", path]);
     wrangler(["deploy", "-c", path, "--message", message, ...(commit ? ["--var", "WORKER_COMMIT:" + commit] : [])]);
-    await verifyWorker(origin, CLIENT_PROTOCOL, request, 12, 5_000, commit);
+    await verifyWorker(origin, CLIENT_PROTOCOL, request, DEFAULT_VERIFY_ATTEMPTS, DEFAULT_VERIFY_BACKOFF_MS, commit);
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, "Deployed and verified Sync Worker " + message + "\n");
   } finally {
     rmSync(dir, { recursive: true, force: true });

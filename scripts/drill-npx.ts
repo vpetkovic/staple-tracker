@@ -41,12 +41,25 @@
  * `npm run drill:npx`.
  */
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+export function shouldSkipBuild(argv: readonly string[], env: NodeJS.ProcessEnv): boolean {
+  return argv.includes("--skip-build") || env.STAPLE_DRILL_SKIP_BUILD === "1";
+}
+
+export function assertPrebuiltPackage(distDir: string): void {
+  const manifestPath = join(distDir, "package.json");
+  if (!existsSync(manifestPath)) {
+    throw new Error(
+      `--skip-build / STAPLE_DRILL_SKIP_BUILD=1 requires a prebuilt package at ${manifestPath}. Run \`npm run build:package\` first.`,
+    );
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Tiny harness: named steps with timings, first failure aborts with exit 1.
@@ -75,9 +88,11 @@ function preview(text: string, max = 400): string {
 }
 
 // ---------------------------------------------------------------------------
-// Temp layout — everything OUTSIDE the repository (its .gitignore has a bare
-// `dist` entry; nothing the drill produces may land in the checkout anyway).
+// Temp layout & drill execution (only when invoked directly so tests can import helpers).
 // ---------------------------------------------------------------------------
+
+async function runDrill(): Promise<number> {
+const skipBuild = shouldSkipBuild(process.argv.slice(2), process.env);
 
 const workRoot = mkdtempSync(join(tmpdir(), "staple-drill-"));
 const packDir = join(workRoot, "pack"); // tarball lands here
@@ -148,9 +163,15 @@ let installedBin = ""; // set after install
 let exitCode = 0;
 
 try {
-  step("build the package (npm run build:package)", () => {
-    npm(["run", "build:package"], repoRoot);
-  });
+  if (skipBuild) {
+    step("use prebuilt package (dist-package/)", () => {
+      assertPrebuiltPackage(join(repoRoot, "dist-package"));
+    });
+  } else {
+    step("build the package (npm run build:package)", () => {
+      npm(["run", "build:package"], repoRoot);
+    });
+  }
 
   const tarball = step("npm pack ./dist-package into a temp dir outside the repo", () => {
     npm(["pack", join(repoRoot, "dist-package"), "--pack-destination", packDir], packDir);
@@ -278,12 +299,7 @@ try {
 } finally {
   rmSync(workRoot, { recursive: true, force: true });
 }
-process.exit(exitCode);
-
-interface McpSession {
-  request(method: string, params: unknown): Promise<any>;
-  close(): void;
-}
+return exitCode;
 
 /**
  * Speaks just enough MCP to prove the installed bin is a live stdio server:
@@ -407,4 +423,14 @@ async function assertViewsServed(session: McpSession): Promise<void> {
   const queue = (tools.result?.tools ?? []).find((tool: any) => tool.name === "show_queue");
   assert(queue?._meta?.ui?.resourceUri === "ui://staple/queue", `show_queue does not declare its view: ${preview(JSON.stringify(queue))}`);
   assert(views.some((view: any) => view.uri === "ui://staple/queue"), "resources/list does not list the queue view");
+}
+}
+
+interface McpSession {
+  request(method: string, params: unknown): Promise<any>;
+  close(): void;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exit(await runDrill());
 }

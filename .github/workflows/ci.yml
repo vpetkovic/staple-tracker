@@ -284,10 +284,12 @@ jobs:
       - name: MCP smoke test
         run: npm run smoke:mcp
 
-      # Builds dist-package itself, packs it, and installs the tarball into an
-      # empty temp prefix with only node+npm on PATH. Exits nonzero on any
-      # failure; writes nothing into the checkout.
+      # Reuses dist-package/ built earlier in this job, packs it, and installs the
+      # tarball into an empty temp prefix with only node+npm on PATH. Exits
+      # nonzero on any failure; writes nothing into the checkout.
       - name: Clean-machine npx drill
+        env:
+          STAPLE_DRILL_SKIP_BUILD: "1"
         run: npm run drill:npx
 
   # The check name everything used to run under, kept so it still means "all of CI
