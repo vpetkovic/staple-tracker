@@ -43,6 +43,7 @@ const token = randomUUID();
 let dir: string, home: string, id: string;
 let workspace: ReturnType<typeof initWorkspace>;
 let source: Awaited<ReturnType<typeof service>>, destination: typeof source;
+let logSpy: ReturnType<typeof vi.spyOn>;
 
 // The production Node adapter and router run with the root install. No worker test runner or bindings.
 async function service(dataDir: string) {
@@ -117,6 +118,9 @@ function connect(repositoryId: string) {
 }
 
 beforeEach(async () => {
+  // The in-process worker logs structured JSON per HTTP request via console.log;
+  // silence it here so CI logs don't bloat with ~150KB of unasserted request logs.
+  logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
   dir = tempDir("move");
   home = join(dir, "home");
   vi.stubEnv("STAPLE_HOME", home);
@@ -135,6 +139,7 @@ afterEach(() => {
   destination.close();
   workspace.store.db.close();
   vi.unstubAllEnvs();
+  logSpy.mockRestore();
   removeDir(dir);
 });
 
