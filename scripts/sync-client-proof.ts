@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { build } from "esbuild";
 
 import type { SyncReport } from "../src/core/cloud/sync.js";
 
@@ -37,6 +38,27 @@ test("the CLI syncs through the bundled server", { timeout: 120_000 }, async (t)
     assert(!existsSync(join(p, ".git")), "run with a temporary directory outside git");
     if (dirname(p) === p) break;
   }
+
+  // Bundle the source CLI once into the scratch tree so ~55 child spawns run
+  // plain Node ESM instead of paying tsx startup on every invocation.
+  const cliBundleDir = join(root, "cli-bundle");
+  await build({
+    entryPoints: [cliPath],
+    outdir: cliBundleDir,
+    entryNames: "cli",
+    chunkNames: "chunks/[name]-[hash]",
+    outExtension: { ".js": ".mjs" },
+    bundle: true,
+    splitting: true,
+    minify: true,
+    format: "esm",
+    platform: "node",
+    target: "node22.16",
+    logLevel: "warning",
+  });
+  const cliBundle = join(cliBundleDir, "cli.mjs");
+  const compileCacheDir = join(root, "compile-cache");
+  mkdirSync(compileCacheDir, { recursive: true });
 
   function redact(text: string) {
     if (approvalCode) text = text.replaceAll(approvalCode, "[redacted]");
@@ -124,7 +146,7 @@ test("the CLI syncs through the bundled server", { timeout: 120_000 }, async (t)
     const manifest = join(cwd, ".staple", "repository.json");
     let db: string;
     function cli(...args: string[]) {
-      return launch(name, ["--import", import.meta.resolve("tsx"), cliPath, ...args, "--json"]);
+      return launch(name, [cliBundle, ...args, "--json"], { NODE_COMPILE_CACHE: compileCacheDir });
     }
     async function init() {
       db = json<{ dbPath: string }>(await cli("init", "--dir", cwd, "--slug", "demo", "--yes").finish()).dbPath;

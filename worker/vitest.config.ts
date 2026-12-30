@@ -2,9 +2,17 @@
  * The Worker package uses Vitest 4 for the Cloudflare plugin, independently
  * of the root suite. Every service test runs in both projects by default.
  */
+import os from "node:os";
 import path from "node:path";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+
+function resolveMaxWorkers(): number {
+  const override = Number.parseInt(process.env.STAPLE_WORKER_TEST_WORKERS ?? "", 10);
+  if (Number.isInteger(override) && override > 0) return override;
+  if (process.env.CI) return 4;
+  return Math.min(4, Math.max(2, Math.floor(os.availableParallelism() / 2)));
+}
 
 const migrations = await readD1Migrations(path.resolve(import.meta.dirname, "migrations"));
 const only = {
@@ -37,7 +45,7 @@ function project(name: "workerd" | "node") {
 
 export default defineConfig({
   test: {
-    maxWorkers: 2,
+    maxWorkers: resolveMaxWorkers(),
     silent: "passed-only",
     projects: [
       {

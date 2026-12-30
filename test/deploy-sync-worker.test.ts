@@ -2,7 +2,17 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { deployPolicy, deployWorker, renderConfig, verifyWorker } from "../scripts/deploy-sync-worker.js";
+import {
+  DEFAULT_VERIFY_ATTEMPTS,
+  DEFAULT_VERIFY_BACKOFF_MS,
+  deployPolicy,
+  deployWorker,
+  parseAdvertisedCapabilities,
+  parseSubdomainResponse,
+  renderConfig,
+  retryDelayMs,
+  verifyWorker,
+} from "../scripts/deploy-sync-worker.js";
 import { ORPHAN_END_REASONS } from "../src/core/cloud/attempt-ends.js";
 import { CLIENT_PROTOCOL, WORKER_FOLD_VERSION } from "../src/core/cloud/protocol.js";
 
@@ -198,4 +208,60 @@ it("stops on a migration error and removes even a failed deployment's config", a
   expect(run).toHaveBeenCalledOnce();
   expect(request).toHaveBeenCalledOnce();
   expect(existsSync(path)).toBe(false);
+});
+
+it("validates Cloudflare subdomain responses natively without zod", () => {
+  expect(parseSubdomainResponse({ result: { subdomain: "staple-sync_1" } })).toBe("staple-sync_1");
+  for (const invalid of [null, {}, { result: null }, { result: {} }, { result: { subdomain: "" } }, { result: { subdomain: "bad.domain" } }]) {
+    expect(() => parseSubdomainResponse(invalid)).toThrow(/subdomain/i);
+  }
+});
+
+it("validates advertised Worker capabilities natively without zod", () => {
+  expect(parseAdvertisedCapabilities({ protocol: { min: 1, max: 7 } })).toEqual({ protocol: { min: 1, max: 7 } });
+  expect(parseAdvertisedCapabilities({ ...live, commit })).toEqual({ ...live, commit });
+  for (const invalid of [
+    null,
+    [],
+    {},
+    { protocol: { min: 0, max: 7 } },
+    { protocol: { min: 1.5, max: 7 } },
+    { protocol: { min: 1, max: -1 } },
+    { protocol: { min: 1, max: 7 }, foldVersion: -1 },
+    { protocol: { min: 1, max: 7 }, foldVersion: 1.2 },
+    { protocol: { min: 1, max: 7 }, commit: "not-a-sha" },
+    { protocol: { min: 1, max: 7 }, members: "yes" },
+    { protocol: { min: 1, max: 7 }, fleet: 1 },
+    { protocol: { min: 1, max: 7 }, orphanEndReasons: ["ok", 42] },
+  ]) {
+    expect(() => parseAdvertisedCapabilities(invalid)).toThrow(/capabilities/i);
+  }
+});
+
+it("uses stepped backoff for verifyWorker while preserving at least the 55s verification window", async () => {
+  expect(DEFAULT_VERIFY_BACKOFF_MS).toEqual([1_000, 1_000, 2_000, 2_000, 5_000]);
+  let totalWindowMs = 0;
+  for (let i = 0; i < DEFAULT_VERIFY_ATTEMPTS - 1; i++) {
+    totalWindowMs += retryDelayMs(i, DEFAULT_VERIFY_BACKOFF_MS);
+  }
+  expect(totalWindowMs).toBeGreaterThanOrEqual(55_000);
+
+  const delays: number[] = [];
+  let calls = 0;
+  const probe = vi.fn<typeof fetch>(async () => {
+    calls++;
+    if (calls <= 6) return Response.json({ ...live, commit: other });
+    return Response.json({ ...live, commit });
+  });
+  await verifyWorker(
+    url,
+    CLIENT_PROTOCOL,
+    probe,
+    DEFAULT_VERIFY_ATTEMPTS,
+    DEFAULT_VERIFY_BACKOFF_MS,
+    commit,
+    async (ms) => { delays.push(ms); },
+  );
+  expect(calls).toBe(7);
+  expect(delays).toEqual([1_000, 1_000, 2_000, 2_000, 5_000, 5_000]);
 });

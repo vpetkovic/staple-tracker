@@ -22,6 +22,10 @@ for (let dir = root; ; dir = dirname(dir)) {
 }
 const dist = join(root, "dist");
 const bundle = join(dist, "server.mjs");
+const cliBundleDir = join(root, "cli-bundle");
+const cliBundle = join(cliBundleDir, "cli.mjs");
+const compileCacheDir = join(root, "compile-cache");
+mkdirSync(compileCacheDir, { recursive: true });
 const wrangler = join(worker, "node_modules/wrangler/bin/wrangler.js");
 const dbName = "staple-sync-dev";
 const common = {
@@ -32,7 +36,7 @@ const common = {
 const children = new Set();
 let approvalCode;
 function launch(args, env = {}, cwd = root) {
-  const guarded = args[0] === wrangler || args[0] === bundle || args[0] === "--import";
+  const guarded = args[0] === wrangler || args[0] === bundle || args[0] === cliBundle || args[0] === "--import";
   const command = guarded ? ["--import", join(repo, "scripts/sync-client-guard.mjs"), ...args] : args;
   const child = spawn(process.execPath, command, { env: { ...common, ...env }, cwd, timeout: 120_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"] });
   children.add(child);
@@ -59,7 +63,7 @@ async function run(label, args, env, cwd, expected = 0) {
 
 function device(name) {
   const dir = join(root, name);
-  const env = { PATH: "", USER: name, TMPDIR: dir, HOME: join(dir, "home"), STAPLE_HOME: join(dir, "state") };
+  const env = { PATH: "", USER: name, TMPDIR: dir, HOME: join(dir, "home"), STAPLE_HOME: join(dir, "state"), NODE_COMPILE_CACHE: compileCacheDir };
   const cwd = join(dir, "work");
   mkdirSync(cwd, { recursive: true });
   mkdirSync(env.HOME);
@@ -68,7 +72,7 @@ function device(name) {
   const cli = (args, status) => {
     const local = args[0] === "init" || (args[0] === "hub" && args[1] === "registry") || args.includes("--hub");
     return run(name + " " + args.slice(0, 2).join(" "), [
-      "--import", join(repo, "node_modules/tsx/dist/loader.mjs"), join(repo, "src/cli.ts"),
+      cliBundle,
       ...args, ...(local ? [] : ["--db", db]),
     ], env, cwd, status);
   };
@@ -113,14 +117,32 @@ const bundleCommand = (data, ...args) => run("Server command", [bundle, ...args]
 try {
   cpSync(join(worker, "wrangler.toml"), join(root, "wrangler.toml"));
   cpSync(join(worker, "migrations"), join(root, "migrations"), { recursive: true });
-  await run("Bundle", [join(worker, "scripts/build-server.mjs"), dist]);
-  await d1("migrations", "apply", dbName);
+  const [, { outputFiles }] = await Promise.all([
+    run("Bundle", [join(worker, "scripts/build-server.mjs"), dist]),
+    build({
+      entryPoints: [join(worker, "src/index.ts")], bundle: true, platform: "neutral",
+      format: "esm", external: ["node:*"], write: false,
+    }),
+    // Bundle the source CLI once into the scratch tree so ~36 child spawns run
+    // plain Node ESM instead of paying tsx startup on every invocation.
+    build({
+      entryPoints: [join(repo, "src/cli.ts")],
+      outdir: cliBundleDir,
+      entryNames: "cli",
+      chunkNames: "chunks/[name]-[hash]",
+      outExtension: { ".js": ".mjs" },
+      bundle: true,
+      splitting: true,
+      minify: true,
+      format: "esm",
+      platform: "node",
+      target: "node22.16",
+      logLevel: "warning",
+    }),
+    d1("migrations", "apply", dbName),
+  ]);
   const sourcePort = await port();
   const source = "http://127.0.0.1:" + sourcePort;
-  const { outputFiles } = await build({
-    entryPoints: [join(worker, "src/index.ts")], bundle: true, platform: "neutral",
-    format: "esm", external: ["node:*"], write: false,
-  });
   const options = {
     modules: true, script: outputFiles[0].text, compatibilityFlags: ["nodejs_compat"],
     compatibilityDate: "2026-09-01", cf: false, host: "127.0.0.1", port: sourcePort,
