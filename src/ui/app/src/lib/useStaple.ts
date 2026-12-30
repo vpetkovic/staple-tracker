@@ -82,11 +82,15 @@ export function useConnection(): Connection {
 }
 
 export interface PollingOptions {
-  poll: (signal: AbortSignal) => Promise<{ fingerprint: string }>;
+  poll: (signal: AbortSignal) => Promise<{ fingerprint: string; clock?: number | null }>;
   /** The fingerprint the page already shows; `bump` moves it too. */
   fingerprint: { current: string | null };
+  /** The 30s clock bucket reported alongside `fingerprint`; decoupled from `onChange`. */
+  clock?: { current: number | null };
   /** Something changed under the page: refetch. */
   onChange: () => void;
+  /** Only the elapsed/idle clock ticked while work is started: update client-side clocks without refetching. */
+  onClock?: (clock: number | null) => void;
   onAuthError: (error: AuthError) => void;
 }
 
@@ -121,7 +125,8 @@ export function startPolling(options: PollingOptions): () => void {
     tracker.attempted(Date.now());
     watch ??= setTimeout(() => publishConnection("reconnecting"), RECONNECTING_AFTER_MS);
     try {
-      const { fingerprint: next } = await options.poll(AbortSignal.timeout(POLL_TIMEOUT_MS));
+      const answer = await options.poll(AbortSignal.timeout(POLL_TIMEOUT_MS));
+      const { fingerprint: next } = answer;
       if (!alive) return;
       tracker.answered();
       stopWatch();
@@ -130,6 +135,13 @@ export function startPolling(options: PollingOptions): () => void {
       // otherwise disappear into the first successful poll. Refresh once then too.
       if (options.fingerprint.current !== next) options.onChange();
       options.fingerprint.current = next;
+      if (options.clock !== undefined) {
+        const nextClock = answer.clock ?? null;
+        if (options.clock.current !== nextClock) {
+          options.clock.current = nextClock;
+          options.onClock?.(nextClock);
+        }
+      }
     } catch (error) {
       if (error instanceof AuthError) {
         // Signed out, not out of reach: the token screen takes over and polling stops,
@@ -210,8 +222,9 @@ export const BASELINE_TIMEOUT_MS = 2000;
  */
 export async function takeBaseline(
   fingerprint: { current: string | null },
-  read: (signal?: AbortSignal) => Promise<{ fingerprint: string }>,
+  read: (signal?: AbortSignal) => Promise<{ fingerprint: string; clock?: number | null }>,
   signal?: AbortSignal,
+  clock?: { current: number | null },
 ): Promise<void> {
   if (fingerprint.current !== null) return;
   const controller = new AbortController();
@@ -227,7 +240,10 @@ export async function takeBaseline(
   });
   try {
     const answer = await Promise.race([read(controller.signal), timedOut]);
-    if (answer) fingerprint.current ??= answer.fingerprint;
+    if (answer) {
+      fingerprint.current ??= answer.fingerprint;
+      if (clock && clock.current === null && answer.clock !== undefined) clock.current = answer.clock;
+    }
   } catch (error) {
     if (error instanceof AuthError) throw error;
   } finally {
@@ -288,13 +304,17 @@ export const RefreshContext = createContext<((read: Promise<unknown>) => void) |
  */
 export function useDataVersion(onAuthError: (error: AuthError) => void): {
   version: number;
+  /** 30s server clock bucket while work is started, else null. Advances without bumping `version`. */
+  clock: number | null;
   bump: () => Promise<void>;
   track: (read: Promise<unknown>) => void;
   /** Read the poll's baseline if there is none yet (`takeBaseline`): the page's first bootstrap waits on it. */
   baseline: (signal?: AbortSignal) => Promise<void>;
 } {
   const [version, setVersion] = useState(0);
+  const [clock, setClock] = useState<number | null>(null);
   const fingerprint = useRef<string | null>(null);
+  const clockRef = useRef<number | null>(null);
   const authRef = useRef(onAuthError);
   authRef.current = onAuthError;
 
@@ -312,13 +332,21 @@ export function useDataVersion(onAuthError: (error: AuthError) => void): {
   }, [advance, tracker]);
 
   useEffect(
-    () => startPolling({ poll: pollPage, fingerprint, onChange: advance, onAuthError: (error) => authRef.current(error) }),
+    () =>
+      startPolling({
+        poll: pollPage,
+        fingerprint,
+        clock: clockRef,
+        onChange: advance,
+        onClock: setClock,
+        onAuthError: (error) => authRef.current(error),
+      }),
     [advance],
   );
 
-  const baseline = useCallback((signal?: AbortSignal) => takeBaseline(fingerprint, pollPage, signal), []);
+  const baseline = useCallback((signal?: AbortSignal) => takeBaseline(fingerprint, pollPage, signal, clockRef), []);
 
-  return { version, bump, baseline, track: tracker.track };
+  return { version, clock, bump, baseline, track: tracker.track };
 }
 
 export interface Resource<T> {

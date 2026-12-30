@@ -28,11 +28,13 @@
  * caller that passes a stale `baseRevision` is refused with `revision_conflict`
  * carrying `{ currentRevision }` while the server order stands untouched.
  */
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import { stapleHome } from "../config/home.js";
 import { flowRow, personStageWords } from "./ticket-flow.js";
 import { queueReviews, SOURCE_REVIEW_ORIGIN_KIND, type SourceReviewMeta } from "./coordination/review-tasks.js";
 import { coordinationGuidanceLines, matchSummary } from "./coordination/brief-lines.js";
-import { activeDeferrals, firstObservedOverlaps, predictOverlaps, type OverlapPair } from "./coordination/overlap.js";
+import { activeDeferrals, firstObservedOverlaps, predictOverlap, predictOverlaps, type OverlapPair } from "./coordination/overlap.js";
 import { memoryBook, standingFromMemory } from "./coordination/standing.js";
 import { withHub, type PeerReaders } from "./hub-read.js";
 import { milestoneGroups } from "./milestone-references.js";
@@ -49,7 +51,7 @@ import { ticketPrefix } from "./ids.js";
 import { type ListPlace, listPlaces, milestoneProgress, milestoneDateBounds, MILESTONE_KIND, nearestMilestone, positionBeside, rankBetween, renumberedRanks } from "./milestones.js";
 import { isPlanKind, planKindRefusal } from "./plan.js";
 import { WorkspaceStore } from "./store.js";
-import { type BuiltinIssueKind, type ClaimActivity, type Issue, MAX_TREE_DEPTH, StapleError, nowIso } from "./types.js";
+import { type BuiltinIssueKind, type ClaimActivity, type Issue, MAX_TREE_DEPTH, type StatusCategory, StapleError, nowIso } from "./types.js";
 import { hasColumn, standingSql, visibleSql, voidedSql } from "./visibility.js";
 
 /**
@@ -905,6 +907,34 @@ export class QueueStore {
     return this.store.readScope(() => this.effectiveQueueInScope({ memberOrder: true }, undefined, { readers, milestoneId }).memberNext!);
   }
 
+  private summaryCache: { key: string; value: EffectiveQueue } | null = null;
+  private runFactsBaseCache: { key: string; value: unknown } | null = null;
+
+  /**
+   * Cheap cache key covering workspace SQLite writes (both same-connection `total_changes()`
+   * and external-connection `PRAGMA data_version`), the caller's member lens, and hub DB stats.
+   * Returns `null` when caching is unsafe (overlapPolicy === "hold" or foreign_relations exist).
+   */
+  private queueCacheKey(pickup: MemberLens | null | undefined): string | null {
+    if (this.store.getSetting("queue.overlapPolicy") === "hold") return null;
+    const hasForeign =
+      (this.store.stmt("SELECT EXISTS(SELECT 1 FROM foreign_relations) AS any").get() as { any: number }).any === 1;
+    if (hasForeign) return null;
+    const dv = (this.store.stmt("PRAGMA data_version").get() as { data_version: number }).data_version;
+    const changes = (this.store.stmt("SELECT total_changes() AS n").get() as { n: number }).n;
+    const home = stapleHome();
+    const hubPath = join(home, "hub.db");
+    const hubStat = statSync(hubPath, { throwIfNoEntry: false });
+    const hubWalStat = hubStat ? statSync(`${hubPath}-wal`, { throwIfNoEntry: false }) : undefined;
+    const hubPart = hubStat
+      ? `${hubStat.mtimeMs}:${hubStat.size}:${hubWalStat?.mtimeMs ?? 0}:${hubWalStat?.size ?? 0}`
+      : "0";
+    const pickupPart = pickup
+      ? `${pickup.cache.self.memberId}|${pickup.cache.members.map((m) => `${m.memberId}=${m.name}:${m.removed ? 1 : 0}`).join(",")}`
+      : "plain";
+    return `${dv}:${changes}:${home}:${hubPart}:${pickupPart}`;
+  }
+
   private effectiveQueueInScope(
     options: EffectiveQueueOptions | string | null,
     capture?: (work: ScopeWork) => void,
@@ -913,15 +943,35 @@ export class QueueStore {
   ): EffectiveQueue {
     const opts: EffectiveQueueOptions =
       typeof options === "string" || options === null ? { actor: options } : options;
-    const { nodes, voided } = this.tree();
-    // Resolved before any of the work below, so a bad scope costs one lookup.
-    const virtual = isFollowUpsScope(opts.scope);
-    const scope = opts.scope == null || virtual ? null : this.scopeOf(opts.scope, nodes);
+    if (
+      opts.summaryOnly &&
+      opts.scope == null &&
+      !opts.memberOrder &&
+      !capture &&
+      !milestones &&
+      !capturePlanHead &&
+      !opts.crossBlockers &&
+      !opts.contracts &&
+      !opts.speculative
+    ) {
+      const ck = this.queueCacheKey(opts.pickup);
+      if (ck !== null && this.summaryCache?.key === ck) return this.summaryCache.value;
+      const fast = this.effectiveQueueSummaryFast(opts);
+      if (fast !== null) {
+        if (ck !== null && !fast.hasCrossBlockers) this.summaryCache = { key: ck, value: fast.result };
+        return fast.result;
+      }
+    }
+    const slim = Boolean(opts.summaryOnly || opts.forRunFacts);
+    const cacheKey =
+      opts.forRunFacts && !opts.memberOrder && !milestones && !opts.crossBlockers && !opts.contracts && !opts.speculative
+        ? `queue.runFactsBase.${opts.pickup ? "pickup" : "plain"}`
+        : null;
+    const persistKey = cacheKey !== null ? this.queueCacheKey(opts.pickup) : null;
+    const canShare = !slim && !opts.crossBlockers && !opts.contracts && !opts.speculative && !opts.pickup && !milestones;
 
-    const open = (node: IssueNode | undefined): node is IssueNode => !!node && !this.store.isResolvedStatus(node.status);
-    const canShare = !opts.crossBlockers && !opts.contracts && !opts.speculative && !opts.pickup && !milestones;
-
-    const computeWhole = () => {
+    const buildBase = () => {
+      const { nodes, voided } = this.tree();
       /**
        * The milestone side, for the whole workspace, in two queries (R3d,
        * STA-174): what a queued milestone expands to, the date those rows inherit,
@@ -938,12 +988,21 @@ export class QueueStore {
        */
       const presentation = this.store.presentationOrder();
       const presentationIndex = new Map(presentation.map((issue, index) => [issue.id, index]));
+      const statusCategory = new Map<string, StatusCategory | null>();
+      const resolvedStatuses = new Set<string>();
+      for (const s of this.store.getStatuses()) {
+        statusCategory.set(s.id, s.category);
+        if (s.category === "done" || s.category === "cancelled") resolvedStatuses.add(s.id);
+      }
+      const categoryOf = (status: string): StatusCategory | null => statusCategory.get(status) ?? null;
+      const isResolved = (status: string): boolean => resolvedStatuses.has(status);
+      const open = (node: IssueNode | undefined): node is IssueNode => !!node && !isResolved(node.status);
       const openChildren = new Map<string, IssueNode[]>();
       for (const node of nodes.values()) {
-        if (node.parent_id === null || this.store.isResolvedStatus(node.status)) continue;
-        const siblings = openChildren.get(node.parent_id) ?? [];
-        siblings.push(node);
-        openChildren.set(node.parent_id, siblings);
+        if (node.parent_id === null || isResolved(node.status)) continue;
+        const siblings = openChildren.get(node.parent_id);
+        if (siblings) siblings.push(node);
+        else openChildren.set(node.parent_id, [node]);
       }
       for (const siblings of openChildren.values()) {
         siblings.sort(
@@ -1037,13 +1096,33 @@ export class QueueStore {
       const reviews = queueReviews(this.store);
       if (reviews.size) {
         const unstarted = ({ node }: typeof raw[number]) => !node.checkout_agent &&
-          ["ready", "unstarted"].includes(this.store.categoryOf(node.status) ?? "");
+          ["ready", "unstarted"].includes(categoryOf(node.status) ?? "");
         const pending = raw.filter(unstarted).sort((a, b) => Number(reviews.has(b.node.id)) - Number(reviews.has(a.node.id)));
         let next = 0;
         for (const [index, row] of raw.entries()) if (unstarted(row)) raw[index] = pending[next++]!;
       }
       const ids = raw.map((row) => row.node.id);
-      const blockers = this.store.unresolvedBlockersFor([...nodes.keys()]);
+      const blockers = this.store.inScope("queue.sparseBlockers", () => {
+        const byIssue = new Map<string, string[]>();
+        // Share the raw relation scan with `WorkspaceStore.unresolvedBlockersFor()` inside a
+        // readScope so callers like `inbox()` don't run the exact same query twice.
+        const all = this.store.inScope("unresolvedBlockers", () =>
+          this.store
+            .stmt(
+              `SELECT r.blocked_id AS blocked_id, b.identifier AS identifier
+                 FROM relations r JOIN issues b ON b.id = r.blocker_id
+                WHERE r.type = 'blocks' AND b.status NOT IN ${this.store.resolvedSql()}
+                ORDER BY b.identifier`,
+            )
+            .all() as Array<{ blocked_id: string; identifier: string }>,
+        );
+        for (const row of all) {
+          const list = byIssue.get(row.blocked_id);
+          if (list) list.push(row.identifier);
+          else byIssue.set(row.blocked_id, [row.identifier]);
+        }
+        return byIssue;
+      });
       const findings = new Map<string, IssueNode>();
       const origins = new Map<string, string>();
       let horizon: IssueNode | undefined;
@@ -1067,25 +1146,30 @@ export class QueueStore {
       }
       const band = this.store.getSetting("queue.followUps") === "band";
       // Inbox supplies both maps from the same read, including items outside its page.
-      const dependencies = opts.crossBlockers && opts.contracts ? null : resolveGates(this.store, { ids, ...milestones?.readers, holdsOnly: !!milestones });
+      const dependencies = opts.crossBlockers && opts.contracts ? null : resolveGates(this.store, { ids, ...milestones?.readers, holdsOnly: !!milestones || slim });
       const contracts = opts.contracts ?? dependencies!.contracts;
       const crossBlockers = opts.crossBlockers ?? dependencies!.crossBlockers;
       const overlapPolicy = this.store.getSetting("queue.overlapPolicy") as OverlapPolicy;
-      const reportPredictionSkipped = this.store.labFlagState("coordination").effective
+      const reportPredictionSkipped = !slim && (
+        this.store.labFlagState("coordination").effective
         || overlapPolicy === "hold"
-        || raw.some(({ node }) => Boolean(node.checkout_agent) || this.store.categoryOf(node.status) === "active");
+        || raw.some(({ node }) => Boolean(node.checkout_agent) || categoryOf(node.status) === "active")
+      );
       const speculative = opts.speculative ?? dependencies?.speculative;
       // A warm standing book can fill an unpinned repository revision without invoking git.
-      const standing = !milestones && memoryBook().now.size ? standingFromMemory(this.store, { consumers: "local" }) : null;
+      const standing = !milestones && !slim && memoryBook().now.size ? standingFromMemory(this.store, { consumers: "local" }) : null;
       const own = standing && readStoredRepositoryId(this.db);
-      const checkPaths = !milestones || overlapPolicy === "hold";
+      const checkPaths = (!milestones && !slim) || overlapPolicy === "hold";
       const deferredRows = this.store.stmt("SELECT issue_id FROM overlap_decisions WHERE decision='defer' AND cleared_at IS NULL").all() as Array<{ issue_id: string }>;
       const deferrals = deferredRows.length ? activeDeferrals(this.store) : null;
       const gates = this.store.queuedByFor(ids);
-      const claimedIds = raw
-        .filter(({ node }) => node.checkout_agent !== null && this.store.isActiveStatus(node.status))
-        .map(({ node }) => node.id);
-      const claims = this.store.claimActivityFor(claimedIds);
+      const claims = slim
+        ? new Map<string, ClaimActivity>()
+        : this.store.claimActivityFor(
+            raw
+              .filter(({ node }) => node.checkout_agent !== null && categoryOf(node.status) === "active")
+              .map(({ node }) => node.id),
+          );
       const checkoutStatuses = new Set(this.store.checkoutExpectedStatuses());
 
       /** The row's own id first, then its parent, then the grandparent — one walk, two paths. */
@@ -1104,7 +1188,7 @@ export class QueueStore {
         const chain = chainOf(origin);
         if (chain.some(id => planReached.has(id) && open(nodes.get(id)))) return "active_commitment";
         const milestone = nodes.get(nearestMilestone(chain, seam.milestoneOf) ?? "");
-        if (open(milestone) && (milestone === horizon || ["active", "review"].includes(this.store.categoryOf(milestone.status) ?? ""))) {
+        if (open(milestone) && (milestone === horizon || ["active", "review"].includes(categoryOf(milestone.status) ?? ""))) {
           return "active_commitment";
         }
         return chain.some((id, index) => {
@@ -1114,11 +1198,15 @@ export class QueueStore {
       };
 
       const waitsOnPerson = (node: IssueNode) => (node.flow_id ? personStageWords(this.store, flowRow(this.store.db, node.id)) : null);
+      const hasCrossBlockers = crossBlockers.size > 0;
+      const hasContracts = contracts.size > 0;
+      const hasGates = gates.size > 0;
+      const EMPTY_ARR: string[] = [];
 
       type DraftRow = {
         row: Raw;
         index: number;
-        category: string | null;
+        category: StatusCategory | null;
         followUp: EffectiveQueueRow["followUp"];
         milestonePath: string[];
         epicPath: string[];
@@ -1126,37 +1214,40 @@ export class QueueStore {
         eligibility: QueueEligibility;
         reason: string | null;
         detail: EffectiveQueueRow["detail"];
-        coordination: QueueRowCoordination;
+        coordination: QueueRowCoordination | null;
       };
 
       const activeOverlapIds: string[] = [];
       const eligibleCandidateIds: string[] = [];
       const drafts: DraftRow[] = raw.map((row, index) => {
         const node = row.node;
-        const chain = chainOf(node.id);
-        const milestoneId = nearestMilestone(chain, seam.milestoneOf);
         const origin = origins.get(node.id);
+        const needChain = !slim || origin !== undefined;
+        const chain = needChain ? chainOf(node.id) : EMPTY_ARR;
+        const milestoneId = needChain ? nearestMilestone(chain, seam.milestoneOf) : null;
         const followUp = origin && row.unqueued && milestoneId === null && !blocksOpen.has(node.id) && open(node)
           ? { foundIn: nodes.get(origin)?.identifier ?? origin, priority: node.priority, proximity: proximity(origin), createdAt: node.created_at }
           : null;
-        const milestonePath = milestoneId === null ? [] : [nodes.get(milestoneId)?.identifier ?? milestoneId];
-        const epicPath = chain
+        const milestonePath = slim ? EMPTY_ARR : (milestoneId === null ? [] : [nodes.get(milestoneId)?.identifier ?? milestoneId]);
+        const epicPath = slim ? EMPTY_ARR : chain
           .slice(1)
           .filter((id) => nodes.get(id)?.kind === EPIC_KIND)
           .map((id) => nodes.get(id)!.identifier)
           .reverse();
-        const category = this.store.categoryOf(node.status);
-        const local = blockers.get(node.id) ?? [];
-        const cross = holdingCrossBlockers(crossBlockers.get(node.identifier) ?? []);
-        const gate = gates.get(node.id) ?? null;
-        const claim = claims.get(node.id) ?? null;
+        const category = categoryOf(node.status);
+        const local = blockers.get(node.id) ?? EMPTY_ARR;
+        const cross = hasCrossBlockers ? holdingCrossBlockers(crossBlockers.get(node.identifier) ?? []) : [];
+        const gate = hasGates ? (gates.get(node.id) ?? null) : null;
+        const claim = slim ? null : (claims.get(node.id) ?? null);
         let eligibility: QueueEligibility = "eligible";
         let reason: string | null = null;
         let detail: EffectiveQueueRow["detail"] = null;
-        if (this.store.isResolvedStatus(node.status)) {
+        if (isResolved(node.status)) {
           eligibility = "resolved";
-          reason = `${node.identifier} is ${node.status}.`;
-          detail = { status: node.status };
+          if (!slim) {
+            reason = `${node.identifier} is ${node.status}.`;
+            detail = { status: node.status };
+          }
         } else if (node.voided_at !== null && node.checkout_agent === null) {
           eligibility = "unavailable";
           reason = `${node.identifier} ${VOIDED_CONFLICT_REASON}`;
@@ -1166,91 +1257,95 @@ export class QueueStore {
           reason = gate
             ? `${node.identifier} is queued behind ${gate.identifier}, awaiting approval by ${gate.owner}.`
             : `${node.identifier} is awaiting approval.`;
-          detail = gate ? { queuedBy: { identifier: gate.identifier, owner: gate.owner } } : { status: node.status };
+          if (!slim) detail = gate ? { queuedBy: { identifier: gate.identifier, owner: gate.owner } } : { status: node.status };
         } else if (node.pickup_hold) {
           const pickupHold = JSON.parse(node.pickup_hold) as NonNullable<Issue["pickupHold"]>;
           eligibility = "blocked";
           reason = `${node.identifier} is on hold for ${pickupHold.owner}: ${pickupHold.action}.`;
-          detail = { pickupHold };
+          if (!slim) detail = { pickupHold };
         } else if (local.length > 0 || cross.length > 0 || category === "blocked") {
           eligibility = "blocked";
-          const named = [...local, ...cross.map(describeCrossBlocker)];
+          const named = cross.length > 0 ? [...local, ...cross.map(describeCrossBlocker)] : local;
           reason =
             named.length > 0
               ? `${node.identifier} is blocked by ${named.join(", ")}.`
               : `${node.identifier} is blocked.`;
-          detail = {
-            blockers: local,
-            crossBlockers: cross.map((blocker) => ({
-              identifier: blocker.identifier,
-              ...(blocker.workspace === undefined ? {} : { workspace: blocker.workspace }),
-              unresolvable: blocker.unresolvable,
-            })),
-          };
+          if (!slim) {
+            detail = {
+              blockers: local,
+              crossBlockers: cross.map((blocker) => ({
+                identifier: blocker.identifier,
+                ...(blocker.workspace === undefined ? {} : { workspace: blocker.workspace }),
+                unresolvable: blocker.unresolvable,
+              })),
+            };
+          }
         } else if (node.checkout_agent !== null) {
           eligibility = "claimed";
           reason = `${node.identifier} is held by ${node.checkout_agent}.`;
           detail = { heldBy: node.checkout_agent, idleSeconds: claim?.idleSeconds ?? null, ...(node.voided_at !== null ? { conflict: VOIDED_CONFLICT } : {}) };
           if (node.voided_at !== null) reason = `${node.identifier} ${VOIDED_CONFLICT_REASON} ${node.checkout_agent} still holds it.`;
-        } else if (contracts.has(node.id)) {
+        } else if (hasContracts && contracts.has(node.id)) {
           const holds = contracts.get(node.id)!;
           eligibility = "blocked";
           reason = holds.map(hold => hold.reason).join(" · ");
-          detail = { contracts: holds };
+          if (!slim) detail = { contracts: holds };
         } else if (!checkoutStatuses.has(node.status)) {
           eligibility = "unavailable";
           reason = `${node.identifier} is ${node.status}, which cannot be checked out.`;
-          detail = { status: node.status };
+          if (!slim) detail = { status: node.status };
         } else {
           const flowWait = waitsOnPerson(node);
           if (flowWait) {
             eligibility = "unavailable";
             reason = flowWait;
-            detail = { status: node.status };
+            if (!slim) detail = { status: node.status };
           } else if (opts.pickup) {
             const other = opts.pickup.otherMember(node.assignee);
             if (other !== null) {
               eligibility = "assigned_to_other_member";
               reason = `${node.identifier} is assigned to ${other.name}, another member.`;
-              detail = { assignee: node.assignee, memberId: other.memberId };
+              if (!slim) detail = { assignee: node.assignee, memberId: other.memberId };
             }
           }
         }
-        const coordination: QueueRowCoordination = {};
+        let coordination: QueueRowCoordination | null = null;
         if (eligibility !== "resolved") {
-          const edges = own ? standing!.uses({ repositoryId: own, issueId: node.id }) : [];
-          const draft = edges.find(edge => edge.state === "may_be_behind" && edge.now.draft && edge.baseline.label);
-          if (draft) coordination.mayBeBehind = { sourceName: draft.source.fact?.source?.definition.name ?? draft.source.ref.identifier,
-            fromLabel: draft.baseline.label!, draftLabel: draft.now.draft!.label };
-          const agreed = speculative?.get(node.id);
-          if (agreed?.length) coordination.speculative = agreed.map(item => {
-            const cached = edges.find(edge => edge.source.ref.issueId === item.producerIssueId
-              && edge.source.ref.repositoryId === (item.producerRepositoryId ?? own))?.now.revision;
-            return { producerIdentifier: item.producerIdentifier, producerWorkspace: item.producerWorkspace, sourceName: item.sourceName,
-              revisionLabel: item.revisionLabel ?? cached?.label ?? null,
-              commitSha: item.revisionLabel ? item.commitSha : cached?.commit ?? null };
-          });
-          const holds = contracts.get(node.id);
-          if (holds && !node.checkout_agent) {
-            coordination.waitsOnAgreement = holds.map(({ identifier, workspace, missingWorkspace, state, reason }) =>
-              ({ producerIdentifier: identifier, workspace, ...(missingWorkspace ? { missingWorkspace } : {}), state, reason }));
-          } else if (holds) {
-            const revoked = holds.flatMap<AgreementRevoked>(hold => hold.state === "revoked" || hold.state === "cancelled"
-              ? [{ producerIdentifier: hold.identifier, state: hold.state, sourceName: hold.sourceName ?? null,
-                  by: hold.revokedBy ?? null, reason: hold.revokedReason ?? null, at: hold.since }] : []);
-            if (revoked.length) coordination.agreementRevoked = revoked;
+          if (!slim) {
+            const edges = own ? standing!.uses({ repositoryId: own, issueId: node.id }) : [];
+            const draft = edges.find(edge => edge.state === "may_be_behind" && edge.now.draft && edge.baseline.label);
+            if (draft) (coordination ??= {}).mayBeBehind = { sourceName: draft.source.fact?.source?.definition.name ?? draft.source.ref.identifier,
+              fromLabel: draft.baseline.label!, draftLabel: draft.now.draft!.label };
+            const agreed = speculative?.get(node.id);
+            if (agreed?.length) (coordination ??= {}).speculative = agreed.map(item => {
+              const cached = edges.find(edge => edge.source.ref.issueId === item.producerIssueId
+                && edge.source.ref.repositoryId === (item.producerRepositoryId ?? own))?.now.revision;
+              return { producerIdentifier: item.producerIdentifier, producerWorkspace: item.producerWorkspace, sourceName: item.sourceName,
+                revisionLabel: item.revisionLabel ?? cached?.label ?? null,
+                commitSha: item.revisionLabel ? item.commitSha : cached?.commit ?? null };
+            });
+            const holds = hasContracts ? contracts.get(node.id) : undefined;
+            if (holds && !node.checkout_agent) {
+              (coordination ??= {}).waitsOnAgreement = holds.map(({ identifier, workspace, missingWorkspace, state, reason }) =>
+                ({ producerIdentifier: identifier, workspace, ...(missingWorkspace ? { missingWorkspace } : {}), state, reason }));
+            } else if (holds) {
+              const revoked = holds.flatMap<AgreementRevoked>(hold => hold.state === "revoked" || hold.state === "cancelled"
+                ? [{ producerIdentifier: hold.identifier, state: hold.state, sourceName: hold.sourceName ?? null,
+                    by: hold.revokedBy ?? null, reason: hold.revokedReason ?? null, at: hold.since }] : []);
+              if (revoked.length) (coordination ??= {}).agreementRevoked = revoked;
+            }
           }
           const deferral = deferrals?.get(node.id);
           if (deferral) {
             const { otherIdentifier, otherWorkspace, files, actor: by, at, pairKey } = deferral;
-            coordination.deferred = { otherIdentifier, otherWorkspace, files, by, at, pairKey };
+            (coordination ??= {}).deferred = { otherIdentifier, otherWorkspace, files, by, at, pairKey };
             if (eligibility === "eligible") {
               eligibility = "blocked";
               reason = "Held · deferred for " + otherIdentifier;
             }
           }
           if (checkPaths) {
-            if (node.checkout_agent || category === "active") activeOverlapIds.push(node.id);
+            if (!slim && (node.checkout_agent || category === "active")) activeOverlapIds.push(node.id);
             else if (eligibility === "eligible") eligibleCandidateIds.push(node.id);
           }
         }
@@ -1274,7 +1369,7 @@ export class QueueStore {
         ? [...activeOverlapIds, ...eligibleCandidateIds.filter(id => evidence.has(id))]
         : [];
       const issues = this.store.issuesById(neededIssueIds);
-      const observedMap = !milestones && activeOverlapIds.length
+      const observedMap = !slim && !milestones && activeOverlapIds.length
         ? firstObservedOverlaps(this.store, activeOverlapIds.filter(id => issues.has(id)), { policy: overlapPolicy })
         : null;
       const predictedIssues = checkPaths
@@ -1285,33 +1380,57 @@ export class QueueStore {
         : null;
 
       const rows: EffectiveQueueRow[] = drafts.map((draft) => {
-        const { row, index, category, followUp, milestonePath, epicPath, claim, coordination } = draft;
+        const { row, index, category, followUp, milestonePath, epicPath, claim } = draft;
         const node = row.node;
-        let { eligibility, reason, detail } = draft;
-        let feedback: PickupFeedback = {};
+        let { eligibility, reason, detail, coordination } = draft;
+        let feedback: PickupFeedback | null = null;
         if (eligibility !== "resolved") {
-          const issue = issues.get(node.id);
-          if (issue && (node.checkout_agent || category === "active")) {
+          const issue = checkPaths ? issues.get(node.id) : undefined;
+          if (!slim && issue && (node.checkout_agent || category === "active")) {
             const pair = observedMap?.get(node.id);
-            if (pair) coordination.overlap = overlapDetail(pair, false, false);
+            if (pair) (coordination ??= {}).overlap = overlapDetail(pair, false, false);
           } else if (checkPaths && eligibility === "eligible") {
             const prediction = issue ? predictionMap?.get(node.id) ?? null : null;
             const first = prediction?.overlaps[0];
-            if (reportPredictionSkipped && (!prediction || prediction.predictionSkipped)) coordination.predictionSkipped = "no_declared_paths_or_branch";
+            if (reportPredictionSkipped && (!prediction || prediction.predictionSkipped)) (coordination ??= {}).predictionSkipped = "no_declared_paths_or_branch";
             if (first && prediction) {
-              coordination.overlap = overlapDetail(first, true, prediction.held);
+              (coordination ??= {}).overlap = overlapDetail(first, true, prediction.held);
               if (prediction.held) {
                 eligibility = "blocked";
                 reason = "Held · overlaps " + first.other.identifier;
               }
             }
-            if (eligibility === "eligible") feedback = pickupFeedback(node.identifier, coordination.speculative,
-              prediction?.overlaps ?? [], coordination.predictionSkipped, reviews.has(node.id) ? [reviews.get(node.id)!] : undefined);
+            if (!slim && eligibility === "eligible") feedback = pickupFeedback(node.identifier, coordination?.speculative,
+              prediction?.overlaps ?? [], coordination?.predictionSkipped, reviews.has(node.id) ? [reviews.get(node.id)!] : undefined);
           }
-          if (Object.keys(coordination).length) detail = { ...detail, coordination };
+          if (coordination !== null) detail = detail ? { ...detail, coordination } : { coordination };
+        }
+        if (slim) {
+          return {
+            issueId: node.id,
+            identifier: node.identifier,
+            title: node.title,
+            kind: node.kind,
+            status: node.status,
+            position: index + 1,
+            planPosition: row.planPosition,
+            via: row.via,
+            unqueued: row.unqueued,
+            band: !row.unqueued ? "plan" : band && followUp ? "follow_up" : "unqueued",
+            followUp,
+            ridesWith: null,
+            eligibility,
+            claim: null,
+            reason,
+            detail,
+            dueAt: row.dueAt,
+            milestonePath: EMPTY_ARR,
+            epicPath: EMPTY_ARR,
+            parent: null,
+          };
         }
         return {
-          ...feedback,
+          ...(feedback ?? {}),
           ...reviewRow(reviews.get(node.id)),
           issueId: node.id,
           identifier: node.identifier,
@@ -1404,10 +1523,25 @@ export class QueueStore {
       const whole = ordered.filter(row => !riders.has(row.issueId)).flatMap(row => [...(before.get(row.issueId) ?? []), row]);
       whole.forEach((row, index) => { row.position = index + 1; });
       const detached = whole.filter(row => row.followUp !== null).sort(compareRows);
-      return { whole, detached, byId, reverse, origins, openChildren, seam, overlapPolicy, expand, closure };
+      return { nodes, seam, openChildren, expand, reverse, origins, byId, closure, whole, detached, overlapPolicy, hasCrossBlockers };
     };
-    const { whole, detached, byId, reverse, origins, openChildren, seam, overlapPolicy, expand, closure } =
-      canShare ? this.store.inScope("queue.whole", computeWhole) : computeWhole();
+
+    const virtual = isFollowUpsScope(opts.scope);
+    const base = cacheKey
+      ? this.store.inScope(cacheKey, () => {
+          if (persistKey !== null && this.runFactsBaseCache?.key === persistKey) {
+            return this.runFactsBaseCache.value as ReturnType<typeof buildBase>;
+          }
+          const built = buildBase();
+          if (persistKey !== null && !built.hasCrossBlockers) this.runFactsBaseCache = { key: persistKey, value: built };
+          return built;
+        })
+      : canShare
+        ? this.store.inScope("queue.whole", buildBase)
+        : buildBase();
+    const { nodes, seam, openChildren, expand, reverse, origins, byId, closure, whole, detached, overlapPolicy } = base;
+    // Resolved before any scope slicing, so a bad scope costs one lookup.
+    const scope = opts.scope == null || virtual ? null : this.scopeOf(opts.scope, nodes);
     if (capturePlanHead) {
       capturePlanHead(whole.find((row) => !row.unqueued && row.eligibility === "eligible") ?? null);
     }
@@ -1520,6 +1654,298 @@ export class QueueStore {
     };
   }
 
+  /**
+   * Fast path for `GET /api/queues?summary=1` (`workspaceQueueSummary`): only counts the
+   * planned rows and finds the first eligible row (`next`), avoiding full-table tree/order
+   * scans and display-only coordination/overlap work. Returns `null` to fall back to the
+   * full resolver when open findings, queued reviews, voided records, or queued milestones
+   * require full graph traversal.
+   */
+  private effectiveQueueSummaryFast(opts: EffectiveQueueOptions): { result: EffectiveQueue; hasCrossBlockers: boolean } | null {
+    const planEntries = this.entries({ all: true });
+    if (planEntries.some((entry) => entry.kind === MILESTONE_KIND)) return null;
+    if (queueReviews(this.store).size > 0) return null;
+    const resolvedSql = this.store.resolvedSql();
+    const visible = visibleSql(this.db);
+    const hasFindings =
+      (
+        this.store
+          .stmt(`SELECT EXISTS(SELECT 1 FROM issues WHERE origin_kind = 'finding' AND status NOT IN ${resolvedSql} AND ${visible}) AS any`)
+          .get() as { any: number }
+      ).any === 1;
+    if (hasFindings) return null;
+    const hasVoided =
+      (this.store.stmt(`SELECT EXISTS(SELECT 1 FROM issues WHERE ${voidedSql(this.db)}) AS any`).get() as { any: number }).any === 1;
+    if (hasVoided) return null;
+
+    const overlapPolicy = this.store.getSetting("queue.overlapPolicy") as OverlapPolicy;
+    const checkoutStatuses = new Set(this.store.checkoutExpectedStatuses());
+    const deferredRows = this.store
+      .stmt("SELECT issue_id FROM overlap_decisions WHERE decision='defer' AND cleared_at IS NULL")
+      .all() as Array<{ issue_id: string }>;
+    const deferrals = deferredRows.length ? activeDeferrals(this.store) : null;
+    const evidence =
+      overlapPolicy === "hold"
+        ? new Set(
+            (
+              this.store
+                .stmt(
+                  `SELECT id FROM issues WHERE paths IS NOT NULL OR branch IS NOT NULL
+                   UNION SELECT d.issue_id FROM documents d JOIN document_revisions r ON r.issue_id=d.issue_id AND r.key=d.key
+                     AND r.revision=d.current_revision WHERE d.key='worklog' AND ${standingSql(this.db)}
+                   UNION SELECT issue_id FROM comments WHERE deleted_at IS NULL AND lower(body) LIKE '%branch%'`,
+                )
+                .all() as Array<{ id: string }>
+            ).map((row) => row.id),
+          )
+        : new Set<string>();
+    const hasVoidedCol = hasColumn(this.db, "issues", "voided_at");
+    const voidedExpr = hasVoidedCol ? "i.voided_at" : "NULL AS voided_at";
+
+    const toRow = (
+      node: Pick<IssueNode, "id" | "identifier" | "title" | "kind" | "status" | "checkout_agent" | "pickup_hold" | "assignee" | "voided_at" | "flow_id">,
+      unqueued: boolean,
+      position: number,
+      planPosition: number | null,
+      via: string | null,
+      eligibility: QueueEligibility,
+    ): EffectiveQueueRow => ({
+      issueId: node.id,
+      identifier: node.identifier,
+      title: node.title,
+      kind: node.kind,
+      status: node.status,
+      position,
+      planPosition,
+      via,
+      unqueued,
+      band: unqueued ? "unqueued" : "plan",
+      followUp: null,
+      ridesWith: null,
+      eligibility,
+      claim: null,
+      reason: null,
+      detail: null,
+      dueAt: null,
+      milestonePath: [],
+      epicPath: [],
+      parent: null,
+    });
+
+    const classifyNode = (
+      node: Pick<IssueNode, "id" | "identifier" | "status" | "checkout_agent" | "pickup_hold" | "assignee" | "voided_at" | "flow_id">,
+      localBlocked: boolean,
+      cross: readonly CrossBlockerLite[],
+      hasGate: boolean,
+      hasContract: boolean,
+      holdPredictions: ReadonlyMap<string, { held: boolean }> | null,
+    ): QueueEligibility => {
+      const category = this.store.categoryOf(node.status);
+      if (this.store.isResolvedStatus(node.status)) return "resolved";
+      if (node.voided_at !== null && node.checkout_agent === null) return "unavailable";
+      if (hasGate || category === "gated") return "gated";
+      if (node.pickup_hold) return "blocked";
+      if (localBlocked || cross.length > 0 || category === "blocked") return "blocked";
+      if (node.checkout_agent !== null) return "claimed";
+      if (hasContract) return "blocked";
+      if (!checkoutStatuses.has(node.status)) return "unavailable";
+      if (node.flow_id && personStageWords(this.store, flowRow(this.store.db, node.id))) return "unavailable";
+      if (opts.pickup && opts.pickup.otherMember(node.assignee) !== null) return "assigned_to_other_member";
+      if (deferrals?.has(node.id)) return "blocked";
+      if (overlapPolicy === "hold" && evidence.has(node.id)) {
+        if (holdPredictions !== null) {
+          if (holdPredictions.get(node.id)?.held) return "blocked";
+        } else {
+          const issue = this.store.getIssue(node.id);
+          if (issue && predictOverlap(this.store, issue, { policy: "hold" }).held) return "blocked";
+        }
+      }
+      return "eligible";
+    };
+
+    const planEmitted = new Set<string>();
+    const planRows: EffectiveQueueRow[] = [];
+    if (planEntries.length > 0) {
+      const visibleI = visibleSql(this.db, "i");
+      const subtreeRows = this.store
+        .stmt(
+          `WITH RECURSIVE tree(id, depth) AS (
+             SELECT issue_id, 0 FROM queue_entries
+             UNION ALL
+             SELECT i.id, t.depth + 1
+               FROM issues i JOIN tree t ON i.parent_id = t.id
+              WHERE t.depth < ${MAX_TREE_DEPTH}
+                AND i.status NOT IN ${resolvedSql}
+                AND ${visibleI}
+           )
+           SELECT i.id, i.identifier, i.title, i.kind, i.status, i.parent_id,
+                  i.checkout_agent, i.pickup_hold, i.assignee, ${voidedExpr}, i.flow_id,
+                  i.priority, i.created_at, i.rowid
+             FROM (SELECT DISTINCT id FROM tree) t
+             CROSS JOIN issues i ON i.id = t.id
+            WHERE ${visibleI}`,
+        )
+        .all() as unknown as Array<IssueNode & { rowid: number }>;
+
+      const statusRank = new Map<string, number>();
+      const statuses = this.store.getStatuses();
+      // Match WorkspaceStore.statusRankSql(): listOrder index, fallback to listOrder.length.
+      const listOrder = this.store.statusOrder();
+      for (let i = 0; i < listOrder.length; i += 1) statusRank.set(listOrder[i]!, i);
+      const fallbackStatusRank = listOrder.length;
+      const priorityRank = (p: string): number => (p === "critical" ? 0 : p === "high" ? 1 : p === "medium" ? 2 : 3);
+      const resolvedSet = new Set(statuses.filter((s) => s.category === "done" || s.category === "cancelled").map((s) => s.id));
+
+      const planNodes = new Map<string, IssueNode & { rowid: number }>();
+      const openChildren = new Map<string, Array<IssueNode & { rowid: number }>>();
+      for (const row of subtreeRows) {
+        if (isPlanKind(row.kind)) continue;
+        planNodes.set(row.id, row);
+        if (row.parent_id !== null && !resolvedSet.has(row.status)) {
+          const siblings = openChildren.get(row.parent_id);
+          if (siblings) siblings.push(row);
+          else openChildren.set(row.parent_id, [row]);
+        }
+      }
+      for (const siblings of openChildren.values()) {
+        if (siblings.length > 1) {
+          siblings.sort(
+            (a, b) =>
+              (statusRank.get(a.status) ?? fallbackStatusRank) - (statusRank.get(b.status) ?? fallbackStatusRank) ||
+              priorityRank(a.priority) - priorityRank(b.priority) ||
+              (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0) ||
+              a.rowid - b.rowid,
+          );
+        }
+      }
+      // If any descendant inside a queued epic is a milestone, fall back to full resolver.
+      for (const row of planNodes.values()) {
+        if (row.kind === MILESTONE_KIND) return null;
+      }
+
+      const planRaw: Array<{ node: IssueNode; planPosition: number; via: string | null }> = [];
+      const expandPlan = (node: IssueNode, planPosition: number, via: string | null, depth: number): void => {
+        if (planEmitted.has(node.id) || depth > MAX_TREE_DEPTH) return;
+        const children = openChildren.get(node.id);
+        if (children && children.length > 0) {
+          planEmitted.add(node.id);
+          for (const child of children) expandPlan(child, planPosition, via ?? node.identifier, depth + 1);
+          return;
+        }
+        planEmitted.add(node.id);
+        planRaw.push({ node, planPosition, via });
+      };
+      for (const entry of planEntries) {
+        const node = planNodes.get(entry.issueId);
+        if (node) expandPlan(node, entry.planPosition, null, 0);
+      }
+
+      const planIds = planRaw.map((row) => row.node.id);
+      const blockers = this.store.unresolvedBlockersFor(planIds);
+      const gates = this.store.queuedByFor(planIds);
+      const deps = resolveGates(this.store, { ids: planIds, holdsOnly: true });
+      const holdIssues =
+        overlapPolicy === "hold" && evidence.size > 0
+          ? this.store.issuesById(
+              planRaw
+                .filter(({ node }) => evidence.has(node.id) && !node.checkout_agent && this.store.categoryOf(node.status) !== "active")
+                .map(({ node }) => node.id),
+            )
+          : new Map<string, Issue>();
+
+      const holdPredictions =
+        holdIssues.size > 0
+          ? predictOverlaps(this.store, [...holdIssues.values()], { policy: "hold" })
+          : new Map<string, { held: boolean }>();
+
+      let firstEligibleIndex = -1;
+      for (let i = 0; i < planRaw.length; i += 1) {
+        const { node, planPosition, via } = planRaw[i]!;
+        const local = blockers.get(node.id);
+        const cross = holdingCrossBlockers(deps.crossBlockers.get(node.identifier) ?? []);
+        const eligibility = classifyNode(
+          node,
+          Boolean(local && local.length > 0),
+          cross,
+          gates.has(node.id),
+          deps.contracts.has(node.id),
+          holdPredictions,
+        );
+        planRows.push(toRow(node, false, i + 1, planPosition, via, eligibility));
+        if (firstEligibleIndex < 0 && eligibility === "eligible") firstEligibleIndex = i;
+      }
+
+      if (firstEligibleIndex >= 0) {
+        const picked = planRows[firstEligibleIndex]!;
+        return {
+          hasCrossBlockers: deps.crossBlockers.size > 0,
+          result: {
+            revision: this.revision(),
+            overlapPolicy,
+            rows: planRows,
+            next: picked,
+            ...(planNodes.get(picked.issueId)?.flow_id ? { nextOnFlow: true as const } : {}),
+            skipped: planRows.slice(0, firstEligibleIndex),
+          },
+        };
+      }
+    }
+
+    // No eligible row in the plan (or plan is empty): stream open issues in presentation order
+    // and stop at the very first eligible unqueued leaf.
+    const parentIdsWithOpenChildren = new Set(
+      (
+        this.store
+          .stmt(`SELECT DISTINCT parent_id FROM issues WHERE parent_id IS NOT NULL AND status NOT IN ${resolvedSql} AND ${visible}`)
+          .all() as Array<{ parent_id: string }>
+      ).map((row) => row.parent_id),
+    );
+    const locallyBlocked = new Set(
+      (
+        this.store
+          .stmt(
+            `SELECT DISTINCT r.blocked_id FROM relations r JOIN issues b ON b.id = r.blocker_id
+              WHERE r.type = 'blocks' AND b.status NOT IN ${resolvedSql}`,
+          )
+          .all() as Array<{ blocked_id: string }>
+      ).map((row) => row.blocked_id),
+    );
+    const deps = resolveGates(this.store, { holdsOnly: true });
+    const cols = `id, identifier, title, kind, status, checkout_agent, pickup_hold, assignee, ${hasVoidedCol ? "voided_at" : "NULL AS voided_at"}, flow_id`;
+    const { sql, params } = this.store.presentationQuery(cols);
+    let pos = planRows.length;
+    let next: EffectiveQueueRow | null = null;
+    let nextFlowId: string | null = null;
+    for (const row of this.db.prepare(sql).iterate(...(params as never[])) as Iterable<
+      Pick<IssueNode, "id" | "identifier" | "title" | "kind" | "status" | "checkout_agent" | "pickup_hold" | "assignee" | "voided_at" | "flow_id">
+    >) {
+      if (planEmitted.has(row.id)) continue;
+      if (parentIdsWithOpenChildren.has(row.id)) continue;
+      if (row.kind === MILESTONE_KIND || isPlanKind(row.kind)) continue;
+      pos += 1;
+      const hasGate = this.store.queuedByFor([row.id]).has(row.id);
+      const cross = holdingCrossBlockers(deps.crossBlockers.get(row.identifier) ?? []);
+      const eligibility = classifyNode(row, locallyBlocked.has(row.id), cross, hasGate, deps.contracts.has(row.id), null);
+      if (eligibility === "eligible") {
+        next = toRow(row, true, pos, null, null, eligibility);
+        nextFlowId = row.flow_id;
+        break;
+      }
+    }
+
+    return {
+      hasCrossBlockers: deps.crossBlockers.size > 0,
+      result: {
+        revision: this.revision(),
+        overlapPolicy,
+        rows: next ? [...planRows, next] : planRows,
+        next,
+        ...(next && nextFlowId ? { nextOnFlow: true as const } : {}),
+        skipped: planRows,
+      },
+    };
+  }
+
   private pickupScope(scope: IssueNode, nodes: ReadonlyMap<string, IssueNode>, members: ReadonlyMap<string, readonly string[]>) {
     const inside = insideScope(scope.id, nodes, members);
     if (scope.kind !== MILESTONE_KIND) return inside;
@@ -1583,12 +2009,47 @@ export class QueueStore {
     return this.store.inScope(`queue.scopeProgress.${scopeId}`, () => {
       const nodes = this.nodes();
       if (!nodes.has(scopeId)) return null;
-      const inside = insideScope(scopeId, nodes, this.store.milestones().queueSeam().membersOf);
-      const members = [...nodes.values()].filter((node) => inside(node.id));
-      const { countable, counts } = milestoneProgress(
-        members.map((node) => ({ id: node.id, parentId: node.parent_id, category: this.store.categoryOf(node.status) ?? "unstarted" })),
-        new Map(),
-      );
+      const allChildren = this.store.inScope("queue.allChildren", () => {
+        const map = new Map<string, string[]>();
+        for (const node of nodes.values()) {
+          if (node.parent_id === null) continue;
+          const siblings = map.get(node.parent_id);
+          if (siblings) siblings.push(node.id);
+          else map.set(node.parent_id, [node.id]);
+        }
+        return map;
+      });
+      const membersOf = this.store.milestones().queueSeam().membersOf;
+      const reached = new Set<string>([scopeId]);
+      const pending = [scopeId];
+      const members: Array<{ id: string; parentId: string | null; category: StatusCategory }> = [];
+      while (pending.length > 0) {
+        const id = pending.pop()!;
+        const current = nodes.get(id);
+        const childIds = allChildren.get(id);
+        if (childIds) {
+          for (const next of childIds) {
+            if (reached.has(next)) continue;
+            reached.add(next);
+            pending.push(next);
+            const node = nodes.get(next);
+            if (node) members.push({ id: node.id, parentId: node.parent_id, category: this.store.categoryOf(node.status) ?? "unstarted" });
+          }
+        }
+        if (current?.kind === MILESTONE_KIND) {
+          const msMembers = membersOf.get(id);
+          if (msMembers) {
+            for (const next of msMembers) {
+              if (reached.has(next)) continue;
+              reached.add(next);
+              pending.push(next);
+              const node = nodes.get(next);
+              if (node) members.push({ id: node.id, parentId: node.parent_id, category: this.store.categoryOf(node.status) ?? "unstarted" });
+            }
+          }
+        }
+      }
+      const { countable, counts } = milestoneProgress(members, new Map());
       return { total: countable, done: counts.done, active: counts.active, review: counts.review };
     });
   }
@@ -1943,6 +2404,10 @@ export interface EffectiveQueueOptions {
   pickup?: MemberLens | null;
   /** Also answer `memberOrder`: each milestone's own order over its leaves. */
   memberOrder?: boolean;
+  /** Internal fast path for `GET /api/queues?summary=1`: only planned counts and `next` are needed. */
+  summaryOnly?: boolean;
+  /** Internal fast path for `RunStore.readFacts`: skip display-only overlap/feedback/claim decoration and share base evaluation across live runs in one read scope. */
+  forRunFacts?: boolean;
 }
 
 interface IssueNode {

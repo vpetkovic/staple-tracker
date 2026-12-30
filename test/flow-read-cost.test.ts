@@ -77,7 +77,7 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-const BEFORE_FLOWS = { ls: 51, show: 109, inbox: 52, next: 94, get_task: 71, list_tasks: 8 };
+const BEFORE_FLOWS = { ls: 51, show: 109, inbox: 52, next: 93, get_task: 71, list_tasks: 8 };
 /** A ticket's own detail also reads the reviews, checks and findings recorded on it, in one statement. No list does. */
 const NOW = { ...BEFORE_FLOWS, show: BEFORE_FLOWS.show + 1, get_task: BEFORE_FLOWS.get_task + 1 };
 

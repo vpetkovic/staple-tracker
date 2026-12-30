@@ -247,4 +247,34 @@ describe("the baseline before the first bootstrap", () => {
     await expect(takeBaseline(fingerprint, () => Promise.reject(new Error("busy")))).resolves.toBeUndefined();
     expect(fingerprint.current).toBeNull();
   });
+
+  it("ticks onClock without triggering onChange when only the poll clock advances", async () => {
+    let clockBucket = 100;
+    const fingerprint = { current: "stable" as string | null };
+    const clock = { current: 100 as number | null };
+    const onChange = vi.fn();
+    const onClock = vi.fn();
+    const stop = startPolling({
+      poll: async () => ({ fingerprint: "stable", clock: clockBucket }),
+      fingerprint,
+      clock,
+      onChange,
+      onClock,
+      onAuthError: () => {},
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(onChange).not.toHaveBeenCalled();
+      expect(onClock).not.toHaveBeenCalled();
+
+      clockBucket = 101;
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(onChange).not.toHaveBeenCalled();
+      expect(onClock).toHaveBeenCalledTimes(1);
+      expect(onClock).toHaveBeenCalledWith(101);
+      expect(clock.current).toBe(101);
+    } finally {
+      stop();
+    }
+  });
 });

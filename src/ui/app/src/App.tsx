@@ -399,7 +399,7 @@ export function App() {
     setVisibleOrder((prev) => (sameOrder(prev, next) ? prev : next));
   }, []);
 
-  const { version, bump, baseline, track } = useDataVersion(onAuthError);
+  const { version, clock, bump, baseline, track } = useDataVersion(onAuthError);
   // The poll's baseline first, so a Labs flag (or anything else) changed after this read is seen by the next poll.
   const bootstrap = useResource(
     async (signal) => {
@@ -464,10 +464,38 @@ export function App() {
    * `/api/issues` returns resolved work too (`includeResolved: true`), which is what makes
    * "hide done by default, show it on opt-in" a client-side decision rather than a refetch.
    */
-  const loadIssues = useCallback((signal?: AbortSignal) => getIssues({ ws }, signal), [ws]);
-  const issues = useResource(loadIssues, [ws, version], onAuthError, ws, !startupResolved, {
+  const loadIssues = useCallback((signal?: AbortSignal) => getIssues({ ws, view: "list" }, signal), [ws]);
+  const issuesRaw = useResource(loadIssues, [ws, version], onAuthError, ws, !startupResolved, {
     reconcile: reconcileIssueRows,
   });
+  const issuesFetchedAt = useRef<{ data: typeof issuesRaw.data; at: number }>({ data: undefined, at: 0 });
+  if (issuesFetchedAt.current.data !== issuesRaw.data) {
+    issuesFetchedAt.current = { data: issuesRaw.data, at: Date.now() };
+  }
+  const tickedIssuesData = useMemo(() => {
+    const rows = issuesRaw.data;
+    if (!rows || clock === null) return rows;
+    const elapsed = Math.max(0, Math.floor((Date.now() - issuesFetchedAt.current.at) / 1000));
+    if (elapsed === 0) return rows;
+    let changed = false;
+    const next = rows.map((row) => {
+      if (!row.claim) return row;
+      changed = true;
+      return {
+        ...row,
+        claim: {
+          ...row.claim,
+          heldSeconds: row.claim.heldSeconds + elapsed,
+          idleSeconds: row.claim.idleSeconds + elapsed,
+        },
+      };
+    });
+    return changed ? next : rows;
+  }, [issuesRaw.data, clock]);
+  const issues = useMemo(
+    () => (tickedIssuesData === issuesRaw.data ? issuesRaw : { ...issuesRaw, data: tickedIssuesData }),
+    [issuesRaw, tickedIssuesData],
+  );
 
   /**
    * The toolbar text, asked of the store too (`/api/search`, the match `staple ls -q`
@@ -649,7 +677,7 @@ export function App() {
    * `RunsContext` (lib/runs.ts). Every run write emits an event and a driver attaching or
    * dying is in the fingerprint, so a run shows here within one refresh.
    */
-  const loadRuns = useCallback((signal?: AbortSignal) => getRuns({ ws }, signal), [ws]);
+  const loadRuns = useCallback((signal?: AbortSignal) => getRuns({ ws, summary: "1" }, signal), [ws]);
   const runs = useResource(loadRuns, [ws, version], onAuthError, ws, !startupResolved);
   const runEntries = runs.data?.runs;
   const runsNow = runs.data?.now ?? null;

@@ -992,6 +992,12 @@ export interface WorkspaceVerdictLite {
 /** GET /api/poll — the whole auto-refresh contract, one string. */
 export interface Poll {
   fingerprint: string;
+  /**
+   * 30-second clock bucket read from the `x-staple-clock` response header on `GET /api/poll`
+   * while any workspace has active, review or gated work, else null. Decoupled from `fingerprint`
+   * so elapsed/idle clocks tick locally without triggering a full refetch.
+   */
+  clock?: number | null;
   /** The list's digest on an all-workspaces server; the fingerprint already carries it. */
   registryVersion?: string | null;
   /** The build that answered and where its update is (lib/update.ts). Absent from an older server. */
@@ -4326,6 +4332,10 @@ export interface RunFacts {
   now: string;
   workable: Array<{ issueId: string; identifier: string; held: boolean }>;
   waiting: Array<{ issueId: string; identifier: string; eligibility: string; reason: string | null }>;
+  /** Exact totals when `/api/runs?summary=1` trims `workable`/`waiting` arrays for list views. */
+  counts?: { left: number; ready: number; waiting: number };
+  /** True when `/api/runs?summary=1` truncated `workable`/`waiting` arrays. */
+  truncated?: boolean;
   /** `state` is `pending` or a person's `changes_requested`. */
   pendingGates: Array<{ issueId: string; identifier: string; owner: string | null; state?: string }>;
   personBlocks: Array<{ issueId: string; identifier: string; owner: string; action: string | null }>;

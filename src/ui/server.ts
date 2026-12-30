@@ -1719,7 +1719,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
 
   /** The same workspace as `summary=1` answers it. */
   function queueNumbers(handle: StoreHandle, params: URLSearchParams) {
-    return workspaceQueueSummary(handle, handle.store.queue().effectiveQueue(queueReader(handle, params)));
+    return workspaceQueueSummary(handle, handle.store.queue().effectiveQueue({ ...queueReader(handle, params), summaryOnly: true }));
   }
 
   /**
@@ -2358,7 +2358,6 @@ export function startUiServer(options: UiServerOptions): UiHandle {
                   });
                   return parts.length === 0 ? "" : `:${parts.join(",")}`;
                 })();
-          const clockPart = entry.hasStarted ? `:t${Math.floor(Date.now() / STARTED_REFRESH_MS)}` : "";
           let membersPart = "";
           if (entry.repositoryId !== null) {
             try {
@@ -2368,13 +2367,25 @@ export function startUiServer(options: UiServerOptions): UiHandle {
               /* ignore */
             }
           }
-          return `${h.slug}:${entry.dbPart}${driverPart}${clockPart}${membersPart}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
+          return `${h.slug}:${entry.dbPart}${driverPart}${membersPart}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
         })
         .join("|") +
       configFingerprint() + incoming.preferences().position + hubFingerprint(handles[0]) + `|sources${sourceRefs.revision}` +
       // The list itself: a workspace gone missing or moved changes no served database.
       (options.hub ? `|r${registryVersion ?? ""}` : "")
     );
+  }
+
+  /**
+   * 30-second clock bucket sent via the `x-staple-clock` response header on `/api/poll` while any
+   * workspace has active, review or gated work, and omitted (`null`) otherwise. Decoupled from
+   * `fingerprint` and kept out of the JSON body so idle tabs tick elapsed/idle clocks client-side
+   * without refetching the full page payload every 30s and without altering `/api/poll`'s JSON shape.
+   */
+  function pollClock(handles: StoreHandle[] = allHandles()): number | null {
+    return handles.some((h) => workspaceFpEntry(h).hasStarted)
+      ? Math.floor(Date.now() / STARTED_REFRESH_MS)
+      : null;
   }
 
   /**
@@ -6216,8 +6227,17 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         if (options.discoverPullRequests !== false) for (const h of handles) schedulePullRequestDiscovery(h);
         const runtime = pollRuntime(stapleHome(), restartAnnounced);
         const version = createHash("sha256").update(JSON.stringify(runtime)).digest("base64url");
-        json(res, 200, { fingerprint: fingerprint(handles) + "|runtime" + version, runtime,
-          ...(options.hub ? { registryVersion } : {}) });
+        const clock = pollClock(handles);
+        json(
+          res,
+          200,
+          {
+            fingerprint: fingerprint(handles) + "|runtime" + version,
+            runtime,
+            ...(options.hub ? { registryVersion } : {}),
+          },
+          clock === null ? {} : { "x-staple-clock": String(clock) },
+        );
         return;
       }
 
@@ -6234,6 +6254,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       if (url.pathname === "/api/issues") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const assignee = url.searchParams.get("assignee") ?? undefined;
+        const slimList = url.searchParams.get("view") === "list";
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
         const cacheKey = cacheKeyFor(url);
         const version = readCacheVersion(targets, { includeHub: true, includeUnified: true, includeClockWhenStarted: true });
@@ -6258,11 +6279,14 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             const planningOn = h.store.planningOn();
             const horizonIds = planningOn ? h.store.plan().horizonIds() : new Set<string>();
             const issues = h.store
-              .listIssues({
-                includeResolved: true,
-                assignee: assignee || undefined,
-                voided: voidedOnes(url),
-              })
+              .listIssues(
+                {
+                  includeResolved: true,
+                  assignee: assignee || undefined,
+                  voided: voidedOnes(url),
+                },
+                slimList ? { omitBody: true } : undefined,
+              )
               // Nor a voided idea: the plan lists those (`/api/plan?voided=1`).
               .filter((issue) => !horizonIds.has(issue.id) && !(planningOn && issue.kind === "idea"));
             const ids = issues.map((i) => i.id);
@@ -6279,6 +6303,76 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             const horizons = planningOn ? h.store.plan().horizonsOf(ids, { decoupled: unified }) : new Map<string, null>();
             const milestones = unified ? h.store.milestones().milestonesOf(ids, horizonIds) : null;
             const flows = rowFlows(h.store);
+            if (slimList) {
+              return issues.map((issue) => {
+                const compactIssue: Record<string, unknown> = {
+                  id: issue.id,
+                  identifier: issue.identifier,
+                  title: issue.title,
+                  status: issue.status,
+                  kind: issue.kind,
+                  priority: issue.priority,
+                  createdAt: issue.createdAt,
+                  updatedAt: issue.updatedAt,
+                };
+                if (issue.statusVersion !== 1) compactIssue.statusVersion = issue.statusVersion;
+                if (issue.parentId !== null) compactIssue.parentId = issue.parentId;
+                if (issue.depth !== 0) compactIssue.depth = issue.depth;
+                if (issue.assignee !== null) compactIssue.assignee = issue.assignee;
+                if (issue.createdBy !== null) compactIssue.createdBy = issue.createdBy;
+                if (issue.labels.length > 0) compactIssue.labels = issue.labels;
+                if (issue.blockParentUntilDone) compactIssue.blockParentUntilDone = true;
+                if (issue.paths) compactIssue.paths = issue.paths;
+                if (issue.pickupHold) compactIssue.pickupHold = issue.pickupHold;
+                if (issue.unblockOwner !== null) compactIssue.unblockOwner = issue.unblockOwner;
+                if (issue.unblockAction !== null) compactIssue.unblockAction = issue.unblockAction;
+                if (issue.originKind !== "manual") compactIssue.originKind = issue.originKind;
+                if (issue.originId !== null) compactIssue.originId = issue.originId;
+                if (issue.idempotencyKey !== null) compactIssue.idempotencyKey = issue.idempotencyKey;
+                if (issue.checkoutAgent !== null) compactIssue.checkoutAgent = issue.checkoutAgent;
+                if (issue.checkoutAt !== null) compactIssue.checkoutAt = issue.checkoutAt;
+                if (issue.blockedTransitionAt !== null) compactIssue.blockedTransitionAt = issue.blockedTransitionAt;
+                if (issue.estimatedSeconds !== null) compactIssue.estimatedSeconds = issue.estimatedSeconds;
+                if (issue.projectId !== null) compactIssue.projectId = issue.projectId;
+                if (issue.startedAt !== null) compactIssue.startedAt = issue.startedAt;
+                if (issue.completedAt !== null) compactIssue.completedAt = issue.completedAt;
+                if (issue.cancelledAt !== null) compactIssue.cancelledAt = issue.cancelledAt;
+                if (issue.ideaNumber !== undefined) compactIssue.ideaNumber = issue.ideaNumber;
+                if (issue.ticketNumber !== undefined) compactIssue.ticketNumber = issue.ticketNumber;
+                if (issue.voided !== undefined) compactIssue.voided = issue.voided;
+
+                const claim = claims.get(issue.id);
+                const gate = gates.get(issue.id);
+                const qb = queuedBy.get(issue.id);
+                const worklog = worklogs.get(issue.id);
+                const bb = blockedBy.get(issue.id);
+                const bl = blocks.get(issue.id);
+                const mId = milestoneOf.get(issue.id);
+                const hz = planningOn ? horizons.get(issue.id) : undefined;
+                const ms = milestones ? milestones.get(issue.id) : undefined;
+                const fl = flows.get(issue.id);
+                const row: Record<string, unknown> = {
+                  workspace: h.slug,
+                  issue: compactIssue,
+                };
+                if (claim) row.claim = claim;
+                if (gate) row.gate = gate;
+                if (qb) row.queuedBy = qb;
+                if (worklog) row.worklog = worklog;
+                if (externalSummaries[issue.id]) row.externalLinks = externalSummaries[issue.id];
+                const prs = rowPullRequests(subtreePullRequests.get(issue.id) ?? pullRequests.get(issue.id));
+                if (prs.pullRequests) row.pullRequests = prs.pullRequests;
+                if ((bb && bb.length > 0) || (bl && bl.length > 0)) {
+                  row.deps = { blockedBy: bb ?? [], blocks: bl ?? [] };
+                }
+                if (mId) row.milestoneId = mId;
+                if (hz) row.horizon = hz;
+                // Presence of `milestones` (even `[]`) is the wire signal that unified workflow is active.
+                if (milestones) row.milestones = ms ?? [];
+                if (fl) row.flow = fl;
+                return row;
+              });
+            }
             return issues.map((issue) => ({
               workspace: h.slug,
               issue,
@@ -7656,6 +7750,28 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         if (await yieldIfBusy(req, res)) return;
         // Explicit history expansion reads every attempt for this initiative, including older runs.
         const scopeId = url.searchParams.get("scopeId");
+        const summary = url.searchParams.get("summary") === "1";
+        const RUN_UP_NEXT_PREVIEW = 5;
+        const slimStatus = (status: RunStatus): RunStatus => {
+          if (!summary || status.facts === null) return status;
+          const readyAll = status.facts.workable.filter((row) => !row.held);
+          const heldOnly = status.facts.workable.filter((row) => row.held);
+          const leftIds = new Set<string>();
+          for (const row of status.facts.workable) leftIds.add(row.issueId);
+          for (const row of status.facts.waiting) leftIds.add(row.issueId);
+          const slimFacts = {
+            ...status.facts,
+            workable: [...heldOnly, ...readyAll.slice(0, RUN_UP_NEXT_PREVIEW)],
+            waiting: [],
+            counts: {
+              left: leftIds.size,
+              ready: readyAll.length,
+              waiting: status.facts.waiting.length,
+            },
+            truncated: readyAll.length > RUN_UP_NEXT_PREVIEW || status.facts.waiting.length > 0,
+          };
+          return { ...status, facts: slimFacts };
+        };
         const out: Array<Record<string, unknown>> = [];
         for (let idx = 0; idx < targets.length; idx++) {
           if (idx > 0) {
@@ -7664,13 +7780,18 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           }
           const h = targets[idx]!;
           let ended = 0;
-          const rows = h.store.readScope(() => h.store
-            .runs()
-            .statuses({ all: true })
-            .filter(({ run }) => scopeId === null
-              ? LIVE_RUN_STATES.includes(run.state) || ended++ < limit
-              : "issueId" in run.scope && run.scope.issueId === scopeId)
-            .map((status) => runEntry(h, status)));
+          const rows = h.store.readScope(() =>
+            h.store
+              .runs()
+              .statuses({
+                all: true,
+                filter: (run) =>
+                  scopeId === null
+                    ? LIVE_RUN_STATES.includes(run.state) || ended++ < limit
+                    : "issueId" in run.scope && run.scope.issueId === scopeId,
+              })
+              .map((status) => runEntry(h, slimStatus(status))),
+          );
           for (const row of rows) out.push(row);
           markHeavyRead();
         }

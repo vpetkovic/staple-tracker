@@ -1503,6 +1503,13 @@ export class PlanStore {
     const horizons = new Map(this.horizonRows().map((row) => [row.id, { id: row.id, identifier: row.identifier, name: row.title, date: row.target_date, rank: row.plan_rank ?? 0 }]));
     if (horizons.size === 0) return out;
     const memberOf = options.decoupled === true ? this.horizonMembership(horizons) : new Map((this.db.prepare(`SELECT issue_id, milestone_id FROM ${MILESTONE_MEMBERSHIP}`).all() as Array<{ issue_id: string; milestone_id: string }>).map((row) => [row.issue_id, row.milestone_id]));
+    if (memberOf.size === 0) {
+      for (const id of ids) {
+        const own = horizons.get(id);
+        if (own) out.set(id, own);
+      }
+      return out;
+    }
     const above = new Map((this.store.stmt(`SELECT id, parent_id, ${voidedSql(this.db)} AS hidden FROM issues`).all() as Array<{ id: string; parent_id: string | null; hidden: number }>).map((row) => [row.id, row]));
     for (const id of ids) {
       // A horizon is its own: it never falls under "No horizon".
