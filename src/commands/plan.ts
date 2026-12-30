@@ -131,7 +131,7 @@ function horizonLine(horizon: HorizonView): string {
   const parents = parentCount ? ` (+${parentCount} ${parentCount === 1 ? "parent" : "parents"})` : "";
   const { done, total, planned } = horizon.units;
   const progress = `  ${done}/${total} ${percentText(horizon.percent, horizon.complete)}${planned ? ` · ${planned} planned` : ""}${horizon.unsizedCount ? ` · ${horizon.unsizedCount} unsized` : ""}`;
-  return `${horizon.identifier.padEnd(9)} ${horizon.name.padEnd(24)} ${(horizon.date ?? "no date").padEnd(10)} ${horizon.state.padEnd(8)} ${String(leaves).padStart(3)} ${leaves === 1 ? "idea" : "ideas"}${parents}${progress}${risk ? `  ${risk}` : ""}${run}${horizon.awaitingApproval ? "  waiting for your approval" : ""}`;
+  return `${horizon.identifier.padEnd(9)} ${horizon.name.padEnd(24)} ${(horizon.date ?? "no date").padEnd(10)} ${horizon.state.padEnd(8)} ${String(leaves).padStart(3)} ${leaves === 1 ? "idea" : "ideas"}${parents}${progress}${risk ? `  ${risk}` : ""}${run}${horizon.awaitingApproval ? "  waiting for your approval" : ""}${horizon.reopened ? "  archived, reopened" : horizon.archived ? "  archived" : ""}`;
 }
 
 function printDetail(store: WorkspaceStore, detail: IdeaDetail): void {
@@ -503,7 +503,7 @@ export function runHorizonCommand(rest: string[]): void {
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
-    options: { ...COMMON, name: { type: "string" }, date: { type: "string" }, before: { type: "string" }, end: { type: "boolean" }, run: { type: "string" }, goal: { type: "string", multiple: true }, "no-goal": { type: "boolean" } },
+    options: { ...COMMON, name: { type: "string" }, date: { type: "string" }, before: { type: "string" }, end: { type: "boolean" }, run: { type: "string" }, goal: { type: "string", multiple: true }, "no-goal": { type: "boolean" }, archived: { type: "boolean" } },
   });
   const [sub = "ls", first, ...others] = positionals;
   const need = (value: string | undefined, what: string): string => {
@@ -512,10 +512,11 @@ export function runHorizonCommand(rest: string[]): void {
   };
   const plan = planFor(values);
   const { actor, options } = writer(values.person);
+  // The Roadmap's horizons, a reopened archived one among them; --archived, the archived ones the page draws in History.
   const list = () => {
-    const view = plan.view();
-    if (values.json) return console.log(JSON.stringify(view.horizons));
-    for (const horizon of view.horizons) console.log(horizonLine(horizon));
+    const horizons = plan.view().horizons.filter((horizon) => (values.archived === true ? horizon.archived : !horizon.effectivelyArchived));
+    if (values.json) return console.log(JSON.stringify(horizons));
+    for (const horizon of horizons) console.log(horizonLine(horizon));
   };
   switch (sub) {
     case "ls":
@@ -546,10 +547,16 @@ export function runHorizonCommand(rest: string[]): void {
       if (values.before === undefined && values.end !== true) throw new StapleError("validation", "staple horizon mv needs --before <horizon> or --end");
       plan.updateHorizon(need(first, "a horizon reference"), { before: values.end ? null : values.before! }, actor, options);
       return list();
+    case "archive":
+      plan.archiveHorizon(need(first, "a horizon reference"), actor, options);
+      return list();
+    case "unarchive":
+      plan.unarchiveHorizon(need(first, "a horizon reference"), actor, options);
+      return list();
     case "rm":
       plan.removeHorizon(need(first, "a horizon reference"), actor, options);
       return list();
     default:
-      throw new StapleError("validation", `Unknown horizon verb "${sub}". Use: ls, new, set, mv, rm`);
+      throw new StapleError("validation", `Unknown horizon verb "${sub}". Use: ls, new, set, mv, archive, unarchive, rm`);
   }
 }

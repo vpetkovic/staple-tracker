@@ -228,7 +228,7 @@ export function refusalText(reason: ComputersRefusal["reason"]): { title: string
     case "disconnected":
       return { title: "Sync is not connected", text: "This page lists the computers on your sync service. Connect the list of workspaces to it first, under Workspace list backup. This computer keeps updating on its own." };
     case "worker_lacks_fleet":
-      return { title: "Your sync service runs an older Worker", text: "It cannot carry an update policy yet, so each computer updates on its own. Deploy the current Worker to set a policy. Sync itself keeps working." };
+      return { title: "Your sync service needs an update", text: "It cannot carry an update policy yet, so each computer updates on its own. Ask the operator to upgrade the service to set a policy. Sync itself keeps working." };
     case "revoked":
       return { title: "This computer was signed out", text: "Your sync service no longer accepts it. Connect it again to see your computers." };
     case "offline":

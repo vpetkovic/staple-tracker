@@ -298,7 +298,8 @@ function Fields({ record, plan, write }: { record: IdeaDetailData; plan: PlanDat
           <QuietSelect
             aria-label="Horizon"
             value={idea.horizonId ?? ""}
-            options={[{ value: "", label: "Not scheduled" }, ...plan.horizons.map((option) => ({ value: option.id, label: horizonWords(option) }))]}
+            // An archived horizon takes no work (History's), unless it is the one this record is on.
+            options={[{ value: "", label: "Not scheduled" }, ...plan.horizons.filter((option) => !option.archived || option.id === idea.horizonId).map((option) => ({ value: option.id, label: horizonWords(option) }))]}
             onChange={(event) => save({ horizon: event.target.value || null })}
             className="-ml-1.5"
             data-plan-detail-horizon

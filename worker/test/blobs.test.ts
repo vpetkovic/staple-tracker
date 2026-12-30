@@ -6,8 +6,7 @@
  * them with the repository. What every test here pins in the end is the same fact: the `ops`
  * and `fold_versions` rows hold metadata only.
  */
-import { SELF, env } from "cloudflare:test";
-import worker from "../src/index.js";
+import { blobKeys, blobs, env, fetchService, worker } from "./harness.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { blobKey } from "../src/blob-key.js";
 import { BLOB_MAX_BYTES } from "../src/limits.js";
@@ -41,7 +40,7 @@ async function attachmentCreate(bytes: Uint8Array, options: { inline: boolean; c
 
 /** A PUT of raw bytes, with the Content-Length the Worker sizes it from. */
 function putBlob(token: string, sha256: string, bytes: Uint8Array, headers: Record<string, string> = {}, repoId = REPO) {
-  return SELF.fetch(`${ORIGIN}/v1/repos/${repoId}/blobs/${sha256}`, {
+  return fetchService(`${ORIGIN}/v1/repos/${repoId}/blobs/${sha256}`, {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -76,9 +75,9 @@ describe("PUT and GET /v1/repos/{repoId}/blobs/{sha256}", () => {
     expect(put.status).toBe(200);
     expect(await jsonOf(put)).toEqual({ sha256: sha, size: FILE.byteLength });
 
-    const object = await env.BLOBS.get(blobKey(REPO, sha));
+    const object = await blobs.get(blobKey(REPO, sha));
     expect(object).not.toBeNull();
-    expect(new Uint8Array(await object!.arrayBuffer())).toEqual(FILE);
+    expect(new Uint8Array(await new Response(object!.body).arrayBuffer())).toEqual(FILE);
 
     const got = await call(`/v1/repos/${REPO}/blobs/${sha}`, { token, protocol: 5 });
     expect(got.status).toBe(200);
@@ -91,14 +90,14 @@ describe("PUT and GET /v1/repos/{repoId}/blobs/{sha256}", () => {
     const sha = await hex(FILE);
     expect((await putBlob(token, sha, FILE)).status).toBe(200);
     expect((await putBlob(token, sha, FILE)).status).toBe(200);
-    const listed = await env.BLOBS.list({ prefix: `repos/${REPO}/` });
-    expect(listed.objects.map((o) => o.key)).toEqual([blobKey(REPO, sha)]);
+    const listed = await blobKeys(`repos/${REPO}/`);
+    expect(listed).toEqual([blobKey(REPO, sha)]);
   });
 
   it("refuses bytes that are not what the hash names, and stores nothing", async () => {
     const wrong = await hex(new TextEncoder().encode("something else"));
     await expectError(await putBlob(token, wrong, FILE), "validation", 400);
-    expect(await env.BLOBS.head(blobKey(REPO, wrong))).toBeNull();
+    expect(await blobs.get(blobKey(REPO, wrong))).toBeNull();
   });
 
   it("refuses a name that is not a SHA-256", async () => {
@@ -145,8 +144,8 @@ describe("push takes an older client's inline bytes out of the operation", () =>
     expect((await jsonOf(pushed)).results[0].status).toBe("applied");
 
     const sha = await hex(FILE);
-    const object = await env.BLOBS.get(blobKey(REPO, sha));
-    expect(new Uint8Array(await object!.arrayBuffer())).toEqual(FILE);
+    const object = await blobs.get(blobKey(REPO, sha));
+    expect(new Uint8Array(await new Response(object!.body).arrayBuffer())).toEqual(FILE);
 
     const stored = await env.DB.prepare(`SELECT payload FROM ops WHERE repo_id = ?1 AND entity = 'attachment'`)
       .bind(REPO)
@@ -173,7 +172,7 @@ describe("push takes an older client's inline bytes out of the operation", () =>
   it("leaves a create that already carries no bytes alone", async () => {
     const op = await attachmentCreate(FILE, { inline: false });
     expect((await pushOps([op], { token, protocol: 4 })).status).toBe(200);
-    expect((await env.BLOBS.list({ prefix: `repos/${REPO}/` })).objects).toEqual([]);
+    expect(await blobKeys(`repos/${REPO}/`)).toEqual([]);
   });
 
   it.each([
@@ -192,7 +191,7 @@ describe("push takes an older client's inline bytes out of the operation", () =>
     const payload = JSON.parse(stored!.payload);
     expect(payload).not.toHaveProperty("bytes");
     expect(payload).toMatchObject({ byteSync: "local", sha256: await hex(FILE) });
-    expect((await env.BLOBS.list({ prefix: `repos/${REPO}/` })).objects).toEqual([]);
+    expect(await blobKeys(`repos/${REPO}/`)).toEqual([]);
   });
 });
 
@@ -201,7 +200,7 @@ describe("a Worker deployed without its bucket", () => {
   const fetchBare = (path: string) =>
     worker.fetch(
       new Request(`${ORIGIN}${path}`, { headers: { Authorization: `Bearer ${token}`, "Staple-Protocol": "5", "Staple-Device": DEVICE } }),
-      bare as typeof env,
+      bare,
     );
 
   it("advertises no blob store and answers blob requests as unavailable, never as missing", async () => {
@@ -215,11 +214,13 @@ describe("purge", () => {
   it("deletes the repository's bytes and no other repository's", async () => {
     const sha = await hex(FILE);
     expect((await putBlob(token, sha, FILE)).status).toBe(200);
-    await env.BLOBS.put(blobKey(OTHER_REPO, sha), FILE);
+    await blobs.put(blobKey(OTHER_REPO, sha), FILE, { sha256: sha, size: FILE.byteLength });
 
     const purged = await call(`/v1/repos/${REPO}`, { method: "DELETE", token, body: { confirm: REPO } });
     expect(purged.status).toBe(200);
-    expect((await env.BLOBS.list({ prefix: `repos/${REPO}/` })).objects).toEqual([]);
-    expect(await env.BLOBS.head(blobKey(OTHER_REPO, sha))).not.toBeNull();
+    expect(await blobKeys(`repos/${REPO}/`)).toEqual([]);
+    const kept = await blobs.get(blobKey(OTHER_REPO, sha));
+    expect(kept).not.toBeNull();
+    expect(new Uint8Array(await new Response(kept!.body).arrayBuffer())).toEqual(FILE);
   });
 });

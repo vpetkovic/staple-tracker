@@ -11,6 +11,7 @@
 import { ArrowRight, ChevronDown, ChevronRight } from "lucide-react";
 import { useState, type DragEvent, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { IdeaData, PlanData } from "@/lib/plan-types";
 import { cn } from "@/lib/utils";
 import { VoidedBadge } from "@/components/voided/VoidedBadge";
@@ -19,6 +20,7 @@ import { ShippedMark } from "@/detail/ShippedMark";
 import { MoveMenu, openOnKey, type BoardProps, type Write } from "./plan-board";
 import { Amber, Flag, HorizonChip, IdeaNumber, StateGlyph } from "./plan-parts";
 import { capturedAge, exploreItem, sectionMarks, sectionsTitle, shaping, type SectionMark } from "./ideas-words";
+import { moveTargetHorizons } from "./roadmap-model";
 import { columnEntries, dayLabel, dropBody, dropChanges, droppedIdeas, horizonOf, ideasColumns, isShipped, isStarted, riskOf, riskWords, type BoardColumn, type BoardEntry } from "./plan-model";
 
 const HINTS: Record<string, string> = {
@@ -42,7 +44,25 @@ interface LensItem {
   onDrag: (idea: IdeaData | null) => void;
 }
 
-export function IdeasBoard({ plan, write, onOpen, selected, filtering = false, capture }: BoardProps) {
+export function IdeasBoard({ plan, write: plainWrite, onOpen, selected, filtering = false, capture, kit }: BoardProps) {
+  // Features (unified workflow): once an idea is marked shaped, a notice offers its horizon.
+  const [choosing, setChoosing] = useState<IdeaData | null>(null);
+  const write: Write = kit
+    ? async (verb, body) => {
+        const ok = await plainWrite(verb, body);
+        if (ok && verb === "update" && body.maturity === "shaped") {
+          const idea = plan.ideas.find((candidate) => candidate.id === body.ref);
+          if (idea && idea.horizonId === null) {
+            kit.notify({
+              key: `shaped:${idea.id}:${Date.now()}`,
+              text: `${idea.title} is shaped. Put it on a horizon?`,
+              actions: moveTargetHorizons(kit.plan).length > 0 ? [{ id: "choose-horizon", label: "Choose horizon", run: () => { kit.notify(null); setChoosing(idea); } }] : [],
+            });
+          }
+        }
+        return ok;
+      }
+    : plainWrite;
   const columns = ideasColumns(plan);
   const dropped = droppedIdeas(plan);
   // The idea being dragged, so a pane shows itself as a target only for a move its state offers.
@@ -78,6 +98,7 @@ export function IdeasBoard({ plan, write, onOpen, selected, filtering = false, c
               </div>,
             ),
       )}
+      {choosing && kit ? <ChooseHorizonDialog kit={kit} idea={choosing} onClose={() => setChoosing(null)} /> : null}
     </div>
   );
 }
@@ -514,5 +535,36 @@ function DroppedShelf({ ideas, write }: { ideas: IdeaData[]; write: Write }) {
         </ul>
       ) : null}
     </div>
+  );
+}
+
+/** Choose horizon, from the shaped notice: the horizons work may be moved onto, one click each. */
+function ChooseHorizonDialog({ kit, idea, onClose }: { kit: NonNullable<BoardProps["kit"]>; idea: IdeaData; onClose: () => void }) {
+  const targets = moveTargetHorizons(kit.plan);
+  return (
+    <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
+      <DialogContent className="max-w-sm" data-plan-choose-horizon={idea.id}>
+        <DialogTitle>Put {idea.title} on a horizon</DialogTitle>
+        <DialogDescription>It moves to the Roadmap, under the horizon you choose.</DialogDescription>
+        <div className="flex flex-col gap-1">
+          {targets.map((horizon) => (
+            <button
+              key={horizon.id}
+              type="button"
+              className="focus-ring-inset flex min-h-9 items-center gap-2 rounded-md px-2 text-left text-body hover:bg-surface-hover pointer-coarse:min-h-11"
+              onClick={() => {
+                onClose();
+                void kit.write("update", { ref: idea.id, horizon: horizon.id });
+              }}
+              data-plan-choose-target={horizon.identifier}
+            >
+              <span aria-hidden className="text-text-tertiary">◇</span>
+              <span className="min-w-0 flex-1 truncate">{horizon.name}</span>
+              {horizon.date ? <span className="shrink-0 text-label text-text-tertiary">{dayLabel(horizon.date, false)}</span> : null}
+            </button>
+          ))}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }

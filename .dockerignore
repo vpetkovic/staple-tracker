@@ -1,0 +1,24 @@
+# Root context for the sync server. Only bundle inputs cross the Docker boundary.
+**
+!package.json
+!package-lock.json
+!src/quiet-sqlite-warning.ts
+!src/core/cloud/attempt-ends.ts
+!src/core/cloud/coordination-fields.ts
+!src/core/cloud/flow-fold.ts
+!src/core/cloud/narration.ts
+!src/core/cloud/protocol.ts
+!src/core/cloud/revision-placement.ts
+!worker/package.json
+!worker/package-lock.json
+!worker/scripts/build-server.mjs
+!worker/migrations/*.sql
+!worker/src/**/*.ts
+!worker/src/blob-key.js
+**/node_modules
+**/.git
+**/.staple
+**/.env*
+**/wrangler.local.toml
+**/*.db*
+**/*.sqlite*

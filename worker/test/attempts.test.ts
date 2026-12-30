@@ -4,7 +4,7 @@
  * other reader of the log — a stored orphan end never overwrites a real end, and a dropped
  * one leaves no `fieldWrites` for a hydrating device to inherit.
  */
-import { env } from "cloudflare:test";
+import { coreEnv as env } from "./helpers.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { restorePage } from "../src/fold-store.js";
 import { REPO, call, envelope, expectError, jsonOf, pushOps, seedRepo } from "./helpers.js";

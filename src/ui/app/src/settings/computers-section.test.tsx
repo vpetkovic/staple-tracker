@@ -165,10 +165,10 @@ describe("the list", () => {
 });
 
 describe("a sync service that gives no list", () => {
-  it("says calmly that an older Worker carries no policy, or that sync is not connected", () => {
+  it("says calmly that an older sync service carries no policy, or that sync is not connected", () => {
     const old = view({ refusal: "worker_lacks_fleet", snapshot: null });
-    expect(words(old)).toContain("Your sync service runs an older Worker");
-    expect(words(old)).toContain("Deploy the current Worker to set a policy.");
+    expect(words(old)).toContain("Your sync service needs an update");
+    expect(words(old)).toContain("Ask the operator to upgrade the service to set a policy.");
     expect(old).not.toContain("data-policy-bar");
     expect(words(view({ refusal: "disconnected", snapshot: null }))).toContain("Sync is not connected");
     expect(words(view({ snapshot: null }))).toContain("Not asked yet");

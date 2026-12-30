@@ -6,7 +6,7 @@
  * could not be taken, and a restore could not begin — because a restore takes a backup first.
  * These drive the real routes over a log written straight into D1.
  */
-import { env } from "cloudflare:test";
+import { env } from "./harness.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { foldBudgetOps } from "../src/limits.js";
 import { REPO, call as send, jsonOf, seedRepo } from "./helpers.js";

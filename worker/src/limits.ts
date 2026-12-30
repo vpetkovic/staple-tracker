@@ -8,7 +8,7 @@
 
 import { WORKER_FOLD_VERSION } from "../../src/core/cloud/protocol.js";
 import { ORPHAN_END_REASONS } from "../../src/core/cloud/attempt-ends.js";
-import type { Env, Plan } from "./env.js";
+import { type Env, type Plan, isReadOnly } from "./env.js";
 
 /**
  * The supported wire protocol range.
@@ -120,13 +120,14 @@ export function maxBatchSize(plan: Plan): number {
 }
 
 export function planOf(env: Env): Plan {
-  return env.PLAN === "paid" ? "paid" : "free";
+  return env.PLAN === "paid" || env.PLAN === "selfhost" ? "paid" : "free";
 }
 
 export interface Capabilities {
   protocol: { min: number; max: number };
   foldVersion: number;
   commit?: string;
+  readOnly?: true;
   maxBatchSize: number;
   maxOpBytes: number;
   maxPullLimit: number;
@@ -164,6 +165,7 @@ export function capabilities(env: Env): Capabilities {
   return {
     protocol: { min: PROTOCOL_MIN, max: PROTOCOL_MAX },
     foldVersion: WORKER_FOLD_VERSION,
+    ...(isReadOnly(env) ? { readOnly: true } : {}),
     ...(env.WORKER_COMMIT && /^[0-9a-f]{40}$/i.test(env.WORKER_COMMIT) ? { commit: env.WORKER_COMMIT.toLowerCase() } : {}),
     maxBatchSize: maxBatchSize(planOf(env)),
     maxOpBytes: MAX_OP_BYTES,

@@ -139,7 +139,7 @@ describe("the button's three states", () => {
 describe("a failing sync in a person's words", () => {
   const NOW = Date.parse("2026-11-28T15:33:16.519Z");
 
-  it.each(["Deploy a newer Worker on your sync service first.", "Upgrade Staple on this computer to sync."])(
+  it.each(["Ask the operator to upgrade your sync service first.", "Upgrade Staple on this computer to sync."])(
     "keeps the protocol remedy visible: %s", message => {
       const at = new Date(NOW).toISOString();
       const text = syncFailingSentence({ attempts: 1, since: at, at, code: "protocol_unsupported", message }, NOW);

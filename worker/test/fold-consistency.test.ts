@@ -10,7 +10,7 @@
  *     interleaved at every point a step has; a push landing between a step's read and its
  *     write; a step that dies before its batch.
  */
-import { env } from "cloudflare:test";
+import { coreEnv as env } from "./helpers.js";
 import { describe, expect, it } from "vitest";
 import { entityKey } from "../src/cursor.js";
 import { restoreOrder } from "../src/backups.js";

@@ -4,7 +4,7 @@
  * leaves behind, and that a database written by the Worker before the checkpoint needs no
  * step before this one can serve it.
  */
-import { env } from "cloudflare:test";
+import { coreEnv as env } from "./helpers.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { encodeCursor, entityKey } from "../src/cursor.js";
 import { foldLog, materializedVerb } from "../src/fold.js";

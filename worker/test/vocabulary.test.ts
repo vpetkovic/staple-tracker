@@ -12,9 +12,8 @@
  * authenticated, both have passed every check that runs before the batch, and only then
  * are their batches let go.
  */
-import { env } from "cloudflare:test";
+import { env, worker } from "./harness.js";
 import { beforeEach, describe, expect, it } from "vitest";
-import worker from "../src/index.js";
 import {
   DEVICE,
   ORIGIN,

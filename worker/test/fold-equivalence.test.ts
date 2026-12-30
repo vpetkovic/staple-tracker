@@ -16,7 +16,7 @@
  * number (the later renumbered, the same revision again dropped), and a status or kind
  * created again losing its place in an order written before.
  */
-import { env } from "cloudflare:test";
+import { coreEnv as env } from "./helpers.js";
 import { describe, expect, it } from "vitest";
 import { encodeCursor, entityKey } from "../src/cursor.js";
 import { type FoldedEntity, foldLog, forBackup, materializedVerb } from "../src/fold.js";

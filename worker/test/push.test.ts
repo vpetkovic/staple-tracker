@@ -1,4 +1,4 @@
-import { SELF, env } from "cloudflare:test";
+import { env, fetchService } from "./harness.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   DEVICE,
@@ -274,7 +274,7 @@ describe("POST /v1/repos/{repoId}/ops — the epoch fence is an integer or absen
 
   /** A push whose body is raw bytes rather than an object the `call` helper stringifies. */
   async function pushRawBody(raw: string): Promise<Response> {
-    return SELF.fetch(`${ORIGIN}/v1/repos/${REPO}/ops`, {
+    return fetchService(`${ORIGIN}/v1/repos/${REPO}/ops`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,

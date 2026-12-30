@@ -133,9 +133,9 @@ describe("the idea table", () => {
 describe("the horizon table", () => {
   it("offers exactly the agreed actions in each state, all but queueing the person's", () => {
     expect(HORIZON_LIFECYCLE).toEqual({
-      planned: ["rename", "date", "reorder", "run", "remove"],
+      planned: ["rename", "date", "reorder", "run", "remove", "archive"],
       active: ["rename", "date", "reorder", "queue", "run"],
-      shipped: ["remove"],
+      shipped: ["remove", "archive"],
     });
     // Queueing is the queue's own, as a task's is; how agents run a horizon is a setting, the person's.
     expect(Object.entries(HORIZON_ACTIONS).filter(([, rule]) => rule.who === "anyone").map(([id]) => id)).toEqual(["queue"]);

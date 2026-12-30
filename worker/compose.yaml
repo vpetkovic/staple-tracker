@@ -1,0 +1,40 @@
+# Set SYNC_DOMAIN to the host name pointing here, then run docker compose up -d.
+name: staple-sync
+services:
+  sync:
+    image: ${SYNC_IMAGE:-ghcr.io/vpetkovic/staple-sync-server:latest}
+    read_only: true
+    restart: unless-stopped
+    # Allow the server's 30 second request drain to finish before Docker sends SIGKILL.
+    stop_grace_period: 35s
+    volumes:
+      - sync-data:/data
+    environment:
+      TRUST_PROXY: "1"
+      # BLOB_STORE: s3
+      # S3_ENDPOINT: https://s3.us-east-1.amazonaws.com
+      # S3_REGION: us-east-1
+      # S3_BUCKET: my-sync-bucket
+      # S3_FORCE_PATH_STYLE: "0"
+      # S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      # S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    depends_on:
+      sync:
+        condition: service_healthy
+    environment:
+      SYNC_DOMAIN: ${SYNC_DOMAIN:?Set SYNC_DOMAIN to your host name}
+    ports:
+      - "${SYNC_HTTP_BIND:-80}:80"
+      - "${SYNC_HTTPS_BIND:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  sync-data:
+  caddy-data:
+  caddy-config:

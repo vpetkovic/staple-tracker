@@ -280,6 +280,7 @@ export function renderHubConnectPreview(preview: HubConnectPreview): string {
   lines.push("    machine knows about; the service never learns that they sit together.");
   lines.push("  - issue titles, descriptions, comments and documents are stored in PLAINTEXT on");
   lines.push("    that service. There is no end-to-end encryption.");
+  lines.push("    Whoever runs the sync service at that address can read everything you sync.");
   lines.push("");
   lines.push(
     "Nothing has been sent yet. Declining leaves no credential, no setting and no remote record.",
