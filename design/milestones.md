@@ -354,7 +354,17 @@ Turning either experiment off preserves stored data and sync.
 With the `unifiedWorkflow` Labs experiment on, the web UI reads membership on two axes without
 changing what is stored: a row's horizon (`PlanStore.horizonsOf(…, { decoupled: true })`) and its
 plain milestones (`MilestoneStore.milestonesOf`), so a member put in a plain milestone still shows
-the horizon above it. `/api/milestones` lists milestones only (`list({ horizons: false })`).
+the horizon above it. `/api/milestones` uses `list({ horizons: "unified" })`. A plain milestone
+has `roadmap: null`. A roadmap milestone carries its rank, archive and reopen state and feature
+counts. Open includes dated roadmap milestones and undated ones with a feature, a visible member,
+a queue position or goal criteria. Empty undated placeholders stay on Roadmap. Unused archives
+stay in History. Shipped includes finished roadmap milestones even after archival, and a reopened
+one returns to Open.
+
+The Work list labels derived members **From plan**. Remove and reorder apply only to manual
+members, with the same revision check as before. Setting or clearing a roadmap target uses
+`horizon-update` in the list, drawer and record page.
+
 Membership itself, progress, the queue's expansion, status derivation and gate holders read
 `MILESTONE_MEMBERSHIP` exactly as below. The milestone page and its progressive disclosure
 (streams, sources, Readiness) are described in [web-ui.md](web-ui.md#the-unified-workflow).

@@ -146,8 +146,8 @@ workspaces seed Now and Next. Named horizons may be undated: Now, Next or a pers
 Research horizon describes an intentional grouping, while Unscheduled means no grouping has been
 chosen. Requiring dates would invent deadlines for those groups without changing delivery. The
 same lifecycle, Tasks chip, grouping and filter, CLI and MCP operations apply with or without a
-date. Only **dated horizons** appear in the Milestones list, alongside plain milestones; clearing a
-horizon's date removes it from that list, and it stays in Plan and the Tasks grouping.
+date. By default only **dated horizons** appear alongside plain milestones in the list. The
+[unified workflow](#the-unified-workflow-features) also lists undated horizons with work or a commitment.
 
 ### Upgrade from the Later column
 
@@ -1499,7 +1499,7 @@ is on, and pinned flag-off by `test/unified-workflow-flag.test.ts`:
   each naming its workspace across workspaces. Rows show the whole title, cut by CSS.
 
 **Scheduling a plain epic** is the person's: `staple idea set <epic> --horizon H|none --person`
-or the epic's Horizon property. The epic becomes a member of the horizon (its tasks carry the
+or the epic's Roadmap property. The epic becomes a member of the horizon (its tasks carry the
 `◇`, its work counts toward the horizon's progress); agents are refused on every surface,
 `update_idea` included, and a horizon still holding the epic's open work cannot be removed. An
 epic an idea later adopts follows the idea's horizon.
@@ -1509,8 +1509,9 @@ epic an idea later adopts follows the idea's horizon.
 on, passing over a plain milestone it was also put in, so a task under an epic on H put in M
 reports H. `milestonesOf` lists the plain milestones on their own axis. Nothing stored changes:
 membership, progress and status derivation read `MILESTONE_MEMBERSHIP` as before.
-`/api/milestones` leaves horizons out, so a horizon is on Features › Roadmap only; an old
-`?view=milestones&focus=<horizon>` address is corrected to Roadmap on that horizon.
+A horizon is a **roadmap milestone**. Features › Roadmap groups its features and
+[Milestones](milestones.md#in-the-unified-workflow) shows the same record with its delivery work.
+A `?view=milestones&focus=<horizon>` address lands on its Milestones section.
 
 #### Features › Roadmap, Not scheduled and History
 
@@ -1532,15 +1533,19 @@ switch; without it the outline is exactly Plan's, the drawer's and Milestones', 
 - **Shipped work** never stands among live rows. A section's shipped features sit behind one
   36 px line that does not move and opens them below it, newest first; a live parent's shipped
   parts behind their own line. Open parts of a shipped parent are lifted out as `Part of` rows.
-- **A horizon's section**: line 1 is the name (opens it), the date (opens its editor), the bar and
-  percent, *Reopened*, the run setting when set, Queue and ⋯ (Open, Rename, Date, Agents, Add
-  features…, Finish horizon…, Move up, Move down, Archive, Remove…, each only as its offered
+- **A roadmap milestone's section**: line 1 is the name (opens it), the date (opens its editor), the bar and
+  percent, *Reopened*, the run setting when set, Queue and ⋯ (Open milestone, Rename, Date, Agents, Add
+  features…, Finish milestone…, Move up, Move down, Archive, Remove…, each only as its offered
   actions allow, a held-back one with its reason). Line 2 scrolls away: counts by phase from
   `horizonCounts` (several phases; `2 open · 6 shipped`; one phase with its tasks), which open the
-  breakdown, then its risks and *Finish horizon…* once more has shipped than is open.
-- **Finished and archived horizons** leave the Roadmap for `FinishedLine`. **History**
-  (`plan-sub=history`) is `PlanSection`s with `PlanTree` rows: Finished horizons, Archived
-  horizons by quarter, Unused horizons and Shipped without a horizon, folds kept under
+  breakdown, then its risks and *Finish milestone…* once more has shipped than is open.
+  *Other work* opens the milestone's Work tab when `otherWorkCount` is positive. This counts
+  visible direct members once, excluding work linked to or promoted from records carried here
+  and plain epics shown here. The finish strip warns only for `openOtherWorkCount`. Moving
+  features leaves manually placed work in place and the notice names any such tickets.
+- **Finished and archived milestones** leave the Roadmap for `FinishedLine`. **History**
+  (`plan-sub=history`) uses `PlanSection`s with `PlanTree` rows for Finished milestones, Archived
+  milestones by quarter, Unused milestones and Shipped without a milestone, folds kept under
   `historyFoldKey`. **Not scheduled** (`plan-sub=not-scheduled`) counts `totalOpen` on both
   pages and never lists shipped work. Opening either pushes an entry, so Back returns to the
   Roadmap at the same scroll position.
