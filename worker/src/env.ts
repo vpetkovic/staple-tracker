@@ -3,6 +3,9 @@
  * binding resolved at runtime and `PLAN` is a plain string.
  */
 
+import { SyncError } from "./errors.js";
+import type { BlobStore, RequestContext, SqlDatabase } from "./ports.js";
+
 export type Plan = "free" | "paid";
 
 /**
@@ -19,7 +22,7 @@ export interface RateLimiter {
 }
 
 export interface Env {
-  DB: D1Database;
+  DB: SqlDatabase;
 
   /**
    * Selects the advertised batch ceiling. `free` (the default) advertises 25
@@ -28,20 +31,43 @@ export interface Env {
    * correctness, because the server enforces whatever it advertises.
    */
   PLAN?: string;
+  /** Freeze writes while the operator exports the service. */
+  READ_ONLY?: string | boolean | number;
   WORKER_COMMIT?: string;
 
   SYNC_LIMITER?: RateLimiter;
+  /** Supplied by the entry for this request only. */
+  CONTEXT?: RequestContext;
 
   /**
    * Attachment bytes, one object per file (`blobs.ts`). Optional so a Worker deployed before
    * its bucket exists still serves sync: without it the Worker advertises no blob store and
    * stores an older client's inline bytes as it always did.
    */
-  BLOBS?: R2Bucket;
+  BLOBS?: BlobStore;
 
   /**
    * Test-only escape for the TLS requirement. Absent in every committed
-   * configuration; see `assertTls` in http.ts for why loopback does not need it.
+   * configuration. The entry already trusts direct loopback requests.
    */
   ALLOW_INSECURE?: string;
+}
+
+export function switchValue(value?: string | boolean | number): boolean | undefined {
+  switch (typeof value === "string" ? value.trim().toLowerCase() : value) {
+    case undefined: case false: case 0: case "": case "0": case "false": case "no": case "off": return false;
+    case true: case 1: case "1": case "true": case "yes": case "on": return true;
+    default: return undefined;
+  }
+}
+
+// A Worker has no startup check. Keep a mistyped freeze safe until corrected.
+export function isReadOnly(env: Pick<Env, "READ_ONLY">): boolean {
+  return switchValue(env.READ_ONLY) !== false;
+}
+
+export function assertWritable(env: Env): void {
+  if (isReadOnly(env)) {
+    throw new SyncError("unavailable", "This sync service is read-only while its operator moves it. Try again later.");
+  }
 }

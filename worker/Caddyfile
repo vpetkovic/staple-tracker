@@ -1,0 +1,4 @@
+{$SYNC_DOMAIN} {
+	# With no trusted proxies Caddy replaces client-supplied forwarded headers.
+	reverse_proxy sync:8787
+}

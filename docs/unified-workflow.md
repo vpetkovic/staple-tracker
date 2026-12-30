@@ -57,7 +57,7 @@ the commands you script and the tools an agent calls keep working as they did.
 | In the app | What it is | At the terminal and over MCP |
 | --- | --- | --- |
 | **Task** | A ticket: a task, a bug or a chore | `staple new`, `create_task` |
-| **Feature** | An idea (`I-APP-3`), or an epic: one an idea was promoted to, or one created directly, which reads *No plan* | `staple idea …`, `staple new --kind epic` |
+| **Feature** | An idea (`I-APP-3`), or an epic: one an idea was promoted to, or one created directly (its Stage reads *no plan* to a screen reader and in its tooltip) | `staple idea …`, `staple new --kind epic` |
 | **Milestone** | A milestone: a date, work from any epic and a goal | `staple milestone …` |
 | **Horizon** | When work is planned (Now, Next or your own); shown on Features › Roadmap, never on Milestones | `staple plan show`, `staple idea set <ref> --horizon H --person` |
 
@@ -117,11 +117,27 @@ edges as rows.
 Features is the Plan page under its new name, with the same three lenses beside the
 page name: **Ideas**, **Roadmap** (Plan's Horizons) and **Timeline**.
 
-- **Roadmap** lists ideas, epics promoted from ideas and epics created directly, which
-  are tagged *No plan*. Every row leads with a five-step track glyph for its state:
-  Raw, Exploring, Shaped, Started, Shipped. An epic with no plan reads *Not started*
-  until work under it begins (a task done, underway or ever started), then *Started*. Shipped features wait on a *shipped · show*
-  line in each horizon, and *Not scheduled* comes last and starts folded.
+- **Roadmap** is Features' default lens. It lists ideas, epics promoted from ideas and
+  epics created directly, all as one kind of row: a ring for where the feature stands,
+  its title and number, then **Stage** (a five-step track, Raw to Shipped, and the
+  word), **Progress**, **Next** (one signal: who is on it, what waits on you, what is
+  overdue, then its activity) and **Dates**. An epic with no plan draws its first three
+  steps as one dashed span and reads *Not started* until work under it begins, then
+  *Started*. Each open horizon is a section with its features by phase (In progress,
+  Up next, Exploring) and its shipped ones behind one *N shipped features* line that
+  opens them below it. **Not scheduled** follows the horizons with its first rows and
+  *View all*.
+- **Finished horizons leave the Roadmap.** One line says how many there are, with
+  **Archive all** and **View in History**. A horizon's ⋯ offers **Finish horizon…**
+  once something on it has shipped: move what is left to another horizon in one go.
+  **History** (`← Roadmap / History`) lists finished, archived and unused horizons and
+  features shipped without a horizon. **All not scheduled** (`← Roadmap / Not
+  scheduled`) adds filters, a sort, checkboxes (or `x`) and **Move to horizon…**. Both
+  are addresses of their own (`plan-sub=history`, `plan-sub=not-scheduled`), so Back
+  returns to the Roadmap where you were.
+- **Moves say what they did.** Moving a feature from its ⋯ (or `m`), by dragging it, or
+  in bulk leaves a one-line notice with **Undo**, which puts each feature back on the
+  horizon it was on. A refusal is listed by name.
 - **On All workspaces** it shows every workspace's features on one page, a section per
   workspace, on all three lenses. You no longer have to pick a workspace first.
 - **An epic with no plan** can be put on a horizon by a person: its *Horizon* property

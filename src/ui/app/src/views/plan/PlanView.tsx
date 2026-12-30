@@ -12,7 +12,7 @@
  * The page is the person: the server records every write here as the person's, which is what
  * lets it set maturity, horizons, dates and the baseline that an agent may not.
  */
-import { ChevronRight, FileUp, MoreHorizontal, Plus } from "lucide-react";
+import { ChevronRight, ChevronsDownUp, ChevronsUpDown, FileUp, History as HistoryIcon, Inbox, Lightbulb, MoreHorizontal, Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { GuardRefusal } from "@/components/GuardRefusal";
@@ -30,6 +30,7 @@ import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
 import { afterHistorySettles, replaceUrl, traversalKind } from "@/lib/back-to-close";
 import { personActor } from "@/detail/parts/person";
 import { getPlan, planWrite, type AuthError } from "@/lib/api";
+import { openRecordPage } from "@/lib/record-page";
 import { namesIdeaNumber, type PlainEpicFeatureData, type PlanData } from "@/lib/plan-types";
 import { useRecordPage } from "@/lib/record-page";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
@@ -41,17 +42,22 @@ import type { WorkspaceRef } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ErrorState } from "@/views/ViewChrome";
 import { workspaceScope } from "@/views/workspace-scope";
-import { AddHorizon, FoldAll, HorizonsBoard, NONE } from "./HorizonsLens";
+import { AddHorizon, foldAll, FoldAll, HorizonsBoard, NONE } from "./HorizonsLens";
 import { IdeasBoard, IdeasNothing } from "./IdeasLens";
 import { ImportForm, ImportIdea } from "./ImportIdea";
 import { PlanFilesDialog } from "./PlanFiles";
 import { PlanTimeline } from "./PlanTimeline";
-import type { BoardProps, Write } from "./plan-board";
+import { roadmapFinds, usePlanSub, type BoardProps, type FeaturesKit, type PlanSub, type Send, type Write } from "./plan-board";
 import { focusCounts, focusing, focusPlan, type PlanFocus } from "./plan-focus";
 import { inIdeasLens, LENSES, lensHolds, type Lens } from "./plan-model";
 import { PlanSearch } from "./plan-search";
 import { CaptureForm, PLAN_WIDTH, useElementWidth } from "./plan-parts";
-import { keepFolds, loadPlanMemory, readPlanLens, savePlanMemory, withPlanLens } from "./plan-memory";
+import { hasRememberedLens, historyFoldKey, keepFolds, loadPlanMemory, readPlanLens, roadmapFoldKeys, savePlanMemory, withPlanLens } from "./plan-memory";
+import { HistoryView, LegacyHistory } from "./HistoryView";
+import { NotScheduledView } from "./NotScheduledView";
+import { NewHorizonDialog } from "./NewHorizonDialog";
+import { PlanNotice, type Notice } from "./PlanNotice";
+import { roadmapHorizons, type UnifiedRow } from "./roadmap-model";
 import { AllWorkspacesPlan } from "./AllWorkspacesPlan";
 import { FeaturesLensControl } from "./FeaturesLensControl";
 import { VoidedIdeas, VoidedMenuRow, VoidedPlanButton } from "@/components/voided/VoidedSection";
@@ -121,8 +127,17 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
   const [lens, setLens] = useState<Lens>(() => {
     const params = new URLSearchParams(window.location.search);
     const sameWorkspace = !params.get("ws") || params.get("ws") === workspace;
-    return (params.get("view") === "plan" && sameWorkspace ? readPlanLens(window.location.search) : null) ?? memory.current.lens;
+    // Features opens on the Roadmap until a lens is remembered here.
+    return (params.get("view") === "plan" && sameWorkspace ? readPlanLens(window.location.search) : null) ?? (unified && !hasRememberedLens(workspace) ? "horizons" : memory.current.lens);
   });
+  // History or all of Not scheduled, over the Roadmap (or Plan's History with the flag off): in the address, so Back returns.
+  const subNav = usePlanSub();
+  // Lens requests from a menu, counted: the same lens asked for again still lands in the address.
+  const [asked, setAsked] = useState(0);
+  const sub = subNav.sub;
+  const openSub = (next: PlanSub | null) => subNav.open(next);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [newHorizon, setNewHorizon] = useState(false);
   const frame = useRef<HTMLDivElement>(null);
   const scrollReady = useRef(false);
   const deferScroll = useDeferredWrite(200);
@@ -138,12 +153,47 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
       if (unified && traversalKind() === "close") return;
       const next = readPlanLens(window.location.search);
       if (next) chooseLens(next);
+      subNav.fromAddress();
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, [unified]);
   // A lens asked for from a menu (the palette's "Features › Roadmap"): lib/features-lens.ts.
-  useEffect(() => onPlanLensRequest(chooseLens), []);
+  // A lens asked for while History or Not scheduled is open is the Roadmap's (or the lens's) own page.
+  useEffect(
+    () =>
+      onPlanLensRequest((next) => {
+        chooseLens(next);
+        subNav.open(null, { replace: true });
+        // The same lens asked for again changes no lens: the count re-runs the effect that writes it into the address.
+        setAsked((count) => count + 1);
+      }),
+    // Once: the request's handler reads only refs and setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  // A link to a horizon that is History's (finished, archived or unused) lands there: History opens
+  // with its section and the horizon unfolded, and the horizon is scrolled to and marked.
+  const landingPlan = written ?? resource.data;
+  const landedOn = useRef<string | null>(null);
+  useEffect(() => {
+    const target = session.milestoneFocus;
+    if (!unified || !landingPlan?.enabled || !target || landedOn.current === target) return;
+    const horizon = landingPlan.horizons.find((candidate) => candidate.identifier === target || candidate.id === target);
+    if (!horizon) return;
+    const groups = roadmapHorizons(landingPlan);
+    const section = groups.finished.includes(horizon) ? "finished" : groups.archived.includes(horizon) ? "archived" : groups.unused.includes(horizon) ? "unused" : null;
+    if (section === null) return;
+    landedOn.current = target;
+    const ids = landingPlan.horizons.map((candidate) => candidate.id);
+    memory.current.folded = keepFolds(memory.current.folded, { [historyFoldKey(section)]: false, [historyFoldKey(horizon.id)]: false }, [NONE, ...ids, ...roadmapFoldKeys(ids)]);
+    savePlanMemory(workspace, memory.current);
+    setFolded(memory.current.folded);
+    chooseLens("horizons");
+    subNav.open("history");
+    // Once per landing, when the plan is there to say where the horizon is.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.milestoneFocus, landingPlan, unified]);
   useEffect(() => {
     memory.current.lens = lens;
     savePlanMemory(workspace, memory.current);
@@ -151,7 +201,7 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
       const url = new URL(window.location.href);
       if (url.searchParams.get("view") === "plan") replaceUrl(withPlanLens(url.href, lens));
     });
-  }, [lens, workspace]);
+  }, [lens, workspace, asked]);
   // The open ticket is shown as its page, straight from the rail or turned from a drawer (Open page).
   const asPage = useRecordPage() !== null;
   // Navigation closes the old drawer first. Restore only after that history operation settles.
@@ -193,14 +243,38 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
       scrollReady.current = true;
     });
     return () => cancelAnimationFrame(id);
-  }, [lens, resource.data !== undefined]);
+  }, [lens, sub, resource.data !== undefined]);
 
   const showVoided = useShowVoided();
   const [filesOpen, setFilesOpen] = useState(false);
+  // `/` puts the cursor in the page's filter (the sub-view's own search there), unless typing already.
+  useEffect(() => {
+    if (!unified) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable=true], [role=dialog], [role=menu]")) return;
+      // The field that is drawn: a narrower page's is hidden behind its button until opened.
+      const field = [...(frame.current?.querySelectorAll<HTMLInputElement>("[data-plan-filter]") ?? [])].find((input) => input.offsetParent !== null);
+      if (field) {
+        event.preventDefault();
+        field.focus();
+        return;
+      }
+      const toggle = frame.current?.querySelector<HTMLButtonElement>("[data-plan-search-toggle]");
+      if (toggle && toggle.offsetParent !== null) {
+        event.preventDefault();
+        toggle.click();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [unified]);
   // A fresh read replaces what the last write answered.
   useEffect(() => setWritten(null), [resource.data]);
 
-  const write: Write = useCallback(
+  // Every write, with what it answered whole (the batch verbs' lists); null when it was refused.
+  const send: Send = useCallback(
     async (verb, body) => {
       setRefusal(null);
       try {
@@ -208,14 +282,16 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
         setWritten(result.plan);
         // The drawer and every other view read the same records: tell them it changed.
         session.refresh();
-        return true;
+        return result;
       } catch (error) {
         setRefusal(describeRefusal(error));
-        return false;
+        return null;
       }
     },
     [ws, session],
   );
+  const write: Write = useCallback(async (verb, body) => (await send(verb, body)) !== null, [send]);
+  const [dragging, setDragging] = useState<UnifiedRow | null>(null);
 
   const plan = written ?? resource.data;
   if (!plan) return resource.error ? <ErrorState error={resource.error} /> : <PlanSkeleton lens={lens} unified={unified} />;
@@ -235,16 +311,44 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
   // A fold is remembered with the rest; a horizon that is gone takes its fold with it. It ends the
   // visit's unfold of each section it names: one section's own fold, or all of them.
   const fold = (changes: Record<string, boolean>) => {
-    setVisit((current) => new Set([...current].filter((id) => !(id in changes))));
-    memory.current.folded = keepFolds(memory.current.folded, changes, [NONE, ...plan.horizons.map((horizon) => horizon.id)]);
+    setVisit((current) => new Set([...current].filter((id) => !(id in changes) && !(`roadmap:${id}` in changes))));
+    const ids = plan.horizons.map((horizon) => horizon.id);
+    memory.current.folded = keepFolds(memory.current.folded, changes, unified ? [NONE, ...ids, ...roadmapFoldKeys(ids)] : [NONE, ...ids]);
     savePlanMemory(workspace, memory.current);
     setFolded(memory.current.folded);
   };
   // Capture never moves the page: the idea lands in Raw, and the toolbar offers a way there.
   const capture = (title: string) => write("capture", { title });
+  const filtering = focusing(focus, text);
+  // Features (unified workflow): what the Roadmap, its sub-views and Ideas' notice draw from.
+  const kit: FeaturesKit | undefined = unified
+    ? {
+        plan,
+        shown: focusPlan(plan, focus, text),
+        send,
+        write,
+        notify: setNotice,
+        onOpen: open,
+        onOpenFeature: openFeature,
+        onOpenPage: (row) => openRecordPage(session, workspace, row.item.kind === "idea" ? (row.item.idea.identifier ?? row.item.idea.number ?? row.item.idea.id) : row.item.feature.identifier),
+        filtering,
+        text,
+        selected,
+        folded,
+        onFold: fold,
+        onSub: openSub,
+        stick: "columns",
+        dragging,
+        onDrag: setDragging,
+      }
+    : undefined;
+  // A sub-view is the Roadmap's (the Horizons lens's); on any other lens the address's is ignored.
+  const subView = lens === "horizons" ? sub : null;
+  const roadmapFold = unified && lens === "horizons" ? foldAll(plan, folded, visit, true) : null;
   return (
     <div ref={frame} className="@container/plan relative flex h-full min-h-0 flex-col" data-plan-view={workspace} data-touch-reach={unified ? "" : undefined} onScrollCapture={event => rememberScroll(event.target as HTMLElement)}>
       <Tabs value={lens} onValueChange={value => chooseLens(value as Lens)} className="min-h-0 flex-1 gap-0">
+      {subView && unified ? null : (
       <PlanBar
         lens={lens}
         plan={plan}
@@ -265,9 +369,11 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
             </>
           ) : null
         }
-        fold={lens === "horizons" && unified ? (icon) => <FoldAll plan={plan} folded={folded} visit={visit} onFold={fold} filtering={focusing(focus, text)} roadmap shrink={icon ? "icon" : true} /> : undefined}
-        horizonWrite={lens === "horizons" && unified ? write : undefined}
+        roadmapFold={roadmapFold && !filtering ? { collapse: roadmapFold.collapse, run: () => fold(roadmapFold.changes) } : null}
+        onSub={unified ? (next) => { if (lens !== "horizons") chooseLens("horizons"); openSub(next); } : undefined}
+        onNewHorizon={unified ? () => setNewHorizon(true) : undefined}
       />
+      )}
       <PlanFilesDialog
         ws={ws}
         actor={personActor() ?? "ui"}
@@ -286,6 +392,11 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
       ) : null}
       {showVoided ? <VoidedIdeas workspace={workspace} onAuthError={onAuthError} /> : null}
       <TabsContent value={lens} className="min-h-0 flex-1 overflow-hidden">
+        {subView === "history" ? (
+          kit ? <HistoryView kit={kit} onBack={() => openSub(null)} landing={session.milestoneFocus} /> : <LegacyHistory plan={plan} write={write} onOpen={open} onBack={() => openSub(null)} />
+        ) : subView === "not-scheduled" && kit ? (
+          <NotScheduledView kit={kit} onBack={() => openSub(null)} />
+        ) : (
         <PlanLens
           lens={lens}
           plan={plan}
@@ -303,9 +414,14 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
           onLand={(id) => setVisit((current) => (current.has(id) ? current : new Set(current).add(id)))}
           roadmap={unified}
           onOpenFeature={openFeature}
+          kit={kit}
+          onHistory={unified ? undefined : () => openSub("history")}
         />
+        )}
       </TabsContent>
       </Tabs>
+      {unified ? <NewHorizonDialog plan={plan} write={write} open={newHorizon} onOpenChange={setNewHorizon} /> : null}
+      {unified ? <PlanNotice notice={notice} onDismiss={() => setNotice(null)} /> : null}
     </div>
   );
 }
@@ -319,7 +435,9 @@ function plainEpicSelected(plan: PlanData, selection: { ref: string; id?: string
 export function PlanLens({ lens, plan, focus, text, onClear, ...board }: Omit<BoardProps, "filtering"> & { lens: Lens; focus: PlanFocus; text: string; onClear: () => void }) {
   const shown = useMemo(() => focusPlan(plan, focus, text), [plan, focus, text]);
   const filtering = focusing(focus, text);
-  if (filtering && !lensHolds(lens, shown)) {
+  // The Roadmap's search finds horizons by name and what History holds, too.
+  const finds = board.kit !== undefined && lens === "horizons" && roadmapFinds(plan, text);
+  if (filtering && !lensHolds(lens, shown) && !finds) {
     const nothing = (
       <EmptyState
         kind="filtered"
@@ -342,7 +460,7 @@ export function PlanLens({ lens, plan, focus, text, onClear, ...board }: Omit<Bo
     );
   }
   // A horizon's header counts the whole plan's plain epics, as the server counts its ideas: a filter narrows rows, not totals.
-  const props = { ...board, plan: shown, filtering, countedFeatures: plan.features };
+  const props = { ...board, plan: shown, filtering, countedFeatures: plan.features, kit: board.kit ? { ...board.kit, shown } : undefined };
   return lens === "ideas" ? <IdeasBoard {...props} /> : lens === "horizons" ? <HorizonsBoard {...props} /> : <PlanTimeline {...props} />;
 }
 
@@ -403,10 +521,12 @@ type PlanBarProps = {
   /** Features (unified workflow): the lenses are the line's segmented control (`FeaturesLensControl`), switching with this; left out, the bar draws its own tabs. */
   onLens?: (lens: Lens) => void;
   tools: ReactNode;
-  /** Features' Roadmap (unified workflow): Collapse all / Expand all, kept on the line at every width; `icon` beside a phone's page name. */
-  fold?: (icon: boolean) => ReactNode;
-  /** Features' Roadmap (unified workflow): + Horizon writes with this, on the line from 900px and in More on a phone. */
-  horizonWrite?: Write;
+  /** Features' Roadmap (unified workflow): Collapse all / Expand all, in ⋯; null while nothing folds or a filter is on. */
+  roadmapFold?: { collapse: boolean; run: () => void } | null;
+  /** Features (unified workflow): History and all of Not scheduled, from ⋯. */
+  onSub?: (sub: PlanSub) => void;
+  /** Features (unified workflow): + New › Horizon. */
+  onNewHorizon?: () => void;
 };
 
 function PlainPlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, onImport, onPlanFiles, onViewIdeas, tools }: PlanBarProps) {
@@ -467,27 +587,30 @@ function PlainPlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, onI
   );
 }
 
+/** Features' "Show only" pills: what waits on the person, what is past its date, what should have started. */
+const FEATURE_PILLS: ReadonlyArray<{ id: Exclude<PlanFocus, "all">; label: string; dot: string }> = [
+  { id: "you", label: "Needs you", dot: "bg-[color:var(--status-task-in_progress)]" },
+  { id: "late", label: "Overdue", dot: "bg-destructive" },
+  { id: "notStarted", label: "Start overdue", dot: "bg-[color:var(--status-task-todo)]" },
+];
+
 /**
- * FEATURES' CONTROLS (unified workflow). Nothing sits alone beside empty space:
- *
- *   ON A DESK — one line under the page name: the lens with Ideas' count, the "Show only" pills,
- *     then on the right the lens's own controls (Roadmap: Collapse all, + Horizon), the filter,
- *     Import and + Idea. Under 900px of the page Collapse all keeps its place as an icon and
- *     + Horizon is the row at the end of the outline; under 1100px the filter is a button that
- *     opens it; under 620px Import and + Horizon move into More (`FeaturesMore`).
- *   ON A PHONE — the page's icon controls beside its name, as Tasks' are (`FeaturesHeaderControls`:
- *     Collapse all on the Roadmap, the filter, + Idea, and More for Import and + Horizon), and one
- *     sideways-scrolling line under it: the lens, then the "Show only" pills.
+ * FEATURES' CONTROLS (unified workflow): one line under the page name. On the left the lens with
+ * Ideas' count and the "Show only" pills (Needs you, Overdue, Start overdue, counting plain epics
+ * where they apply); on the right the filter, ⋯ (Collapse all, History, All not scheduled, Import,
+ * Show voided) and + New (an idea, a horizon). Under 1100px of the page the filter is a button
+ * that opens it. On a phone the filter, + New and ⋯ sit beside the page name, as Tasks' controls
+ * do, and the line under it is the lens and the pills, scrolling sideways.
  *
  * Every control is drawn at desk size and reaches 44px under a finger (styles/touch-reach.css).
  */
 function FeaturesBar(props: PlanBarProps & { onLens: (lens: Lens) => void }) {
-  const { lens, plan, focus, onFocus, text, onText, onCapture, onImport, onPlanFiles, onViewIdeas, onLens, fold, horizonWrite } = props;
+  const { lens, plan, focus, onFocus, text, onText, onLens } = props;
   const slot = usePhoneHeaderSlot();
   const counts = useMemo(() => focusCounts(plan), [plan]);
   const ideas = useMemo(() => plan.ideas.filter((idea) => inIdeasLens(plan, idea)).length, [plan]);
   // A pill with nothing to show is left out, unless it is the one on: it stays so it can be turned off.
-  const pills = PILLS.filter((pill) => counts[pill.id] > 0 || focus === pill.id);
+  const pills = FEATURE_PILLS.filter((pill) => counts[pill.id] > 0 || focus === pill.id);
   if (slot) return <FeaturesPhoneBar {...props} slot={slot} pills={pills} counts={counts} ideas={ideas} />;
   return (
     // Under 620px an open filter lies over the line; what it covers is hidden, so Tab and a screen reader skip it too.
@@ -501,23 +624,9 @@ function FeaturesBar(props: PlanBarProps & { onLens: (lens: Lens) => void }) {
         </div>
       ) : null}
       <span aria-hidden className="ms-auto" />
-      {fold?.(false)}
-      {horizonWrite ? (
-        <span className="contents @max-[900px]/plan:hidden">
-          <AddHorizon write={horizonWrite} />
-        </span>
-      ) : null}
       <PlanSearch text={text} onText={onText} label="Filter features" overlay />
-      <VoidedPlanButton className="@max-[620px]/plan:hidden" />
-      {onImport ? (
-        <span className="contents @max-[620px]/plan:hidden">
-          <ImportIdea onImport={onImport} onViewIdeas={onViewIdeas} onPlanFiles={onPlanFiles} compact={lens !== "ideas"} />
-        </span>
-      ) : null}
-      {lens === "ideas" ? null : <CapturePopover onCapture={onCapture} onImport={onImport} onPlanFiles={onPlanFiles} onViewIdeas={onViewIdeas} />}
-      <span className="contents @min-[620px]/plan:hidden">
-        <FeaturesMore onImport={onImport} onPlanFiles={onPlanFiles} onViewIdeas={onViewIdeas} horizonWrite={horizonWrite} />
-      </span>
+      <FeaturesMore {...props} />
+      <NewMenu {...props} />
     </div>
   );
 }
@@ -528,13 +637,14 @@ function FeaturesBar(props: PlanBarProps & { onLens: (lens: Lens) => void }) {
  * filters do. With no pill to show the lens takes the line's width, so it is never one control
  * beside empty space. A pill that is on is scrolled into view.
  */
-function FeaturesPhoneBar({ lens, focus, onFocus, text, onText, onCapture, onImport, onPlanFiles, onViewIdeas, onLens, fold, horizonWrite, slot, pills, counts, ideas }: PlanBarProps & {
+function FeaturesPhoneBar(props: PlanBarProps & {
   onLens: (lens: Lens) => void;
   slot: HTMLElement;
-  pills: typeof PILLS;
+  pills: typeof FEATURE_PILLS;
   counts: Record<Exclude<PlanFocus, "all">, number>;
   ideas: number;
 }) {
+  const { lens, focus, onFocus, onLens, slot, pills, counts, ideas } = props;
   const line = useRef<HTMLDivElement>(null);
   // The pill that is on comes first, right after the lens (as Tasks' lit filters lead its strip), and the line shows it.
   const ordered = [...pills.filter((pill) => pill.id === focus), ...pills.filter((pill) => pill.id !== focus)];
@@ -550,10 +660,7 @@ function FeaturesPhoneBar({ lens, focus, onFocus, text, onText, onCapture, onImp
   }, [focus, lens]);
   return (
     <>
-      {createPortal(
-        <FeaturesHeaderControls lens={lens} text={text} onText={onText} onCapture={onCapture} onImport={onImport} onPlanFiles={onPlanFiles} onViewIdeas={onViewIdeas} fold={fold} horizonWrite={horizonWrite} />,
-        slot,
-      )}
+      {createPortal(<FeaturesHeaderControls {...props} />, slot)}
       {/* 8px above and below the 28px lens: the 44px reach of a segment and a pill fits inside the scroller. */}
       <div ref={line} className="staple-no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto border-b px-gutter py-2" data-plan-bar data-plan-bar-line="" data-plan-phone-line="">
         <FeaturesLensControl lens={lens} onLens={onLens} ideas={ideas} fill={pills.length === 0} />
@@ -570,18 +677,16 @@ function FeaturesPhoneBar({ lens, focus, onFocus, text, onText, onCapture, onImp
 }
 
 /**
- * Features' icon controls beside the page name on a phone, each 32px with a 44px reach: Collapse
- * all on the Roadmap, the filter, + Idea (not on Ideas, whose capture field is on the page), and
- * More. An open filter takes the name's row over, as Tasks' search does; what it covers is hidden,
- * so Tab and a screen reader skip it.
+ * Features' icon controls beside the page name on a phone, each 32px with a 44px reach: the
+ * filter, + New and ⋯. An open filter takes the name's row over, as Tasks' search does; what it
+ * covers is hidden, so Tab and a screen reader skip it.
  */
-function FeaturesHeaderControls({ lens, text, onText, onCapture, onImport, onPlanFiles, onViewIdeas, fold, horizonWrite }: Pick<PlanBarProps, "lens" | "text" | "onText" | "onCapture" | "onImport" | "onPlanFiles" | "onViewIdeas" | "fold" | "horizonWrite">) {
+function FeaturesHeaderControls(props: PlanBarProps) {
   return (
     <div className="flex items-center gap-2.5 [&:has(>[data-plan-search-field][data-open])>:not([data-plan-search-field])]:invisible" data-touch-reach="" data-plan-header-controls="">
-      {fold?.(true)}
-      <PlanSearch text={text} onText={onText} label="Filter features" overlay="header" />
-      {lens === "ideas" ? null : <CapturePopover onCapture={onCapture} onImport={onImport} onPlanFiles={onPlanFiles} onViewIdeas={onViewIdeas} icon />}
-      <FeaturesMore onImport={onImport} onPlanFiles={onPlanFiles} onViewIdeas={onViewIdeas} horizonWrite={horizonWrite} />
+      <PlanSearch text={props.text} onText={props.onText} label="Filter features" overlay="header" />
+      <NewMenu {...props} icon />
+      <FeaturesMore {...props} />
     </div>
   );
 }
@@ -608,18 +713,18 @@ function FocusPill({ pill, count, on, onFocus }: { pill: (typeof PILLS)[number];
 }
 
 /**
- * More (⋯): what a phone reaches for least, Import an idea from a file, + Horizon on the Roadmap,
- * and Show voided. Beside the name on a phone; on a desk's line only under 620px of the page.
+ * Features' ⋯: Collapse all (the Roadmap), History, All not scheduled, Import an idea from a file,
+ * and Show voided. The same menu on a desk's line and beside a phone's page name.
  */
-function FeaturesMore({ onImport, onPlanFiles, onViewIdeas, horizonWrite }: {
-  onImport?: (body: Record<string, unknown>) => Promise<boolean>;
-  onPlanFiles?: () => void;
-  onViewIdeas: () => void;
-  horizonWrite?: Write;
-}) {
+function FeaturesMore({ lens, onImport, onPlanFiles, onViewIdeas, roadmapFold, onSub }: PlanBarProps) {
   const [open, setOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const row = "focus-ring-inset flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-body hover:bg-surface-hover pointer-coarse:min-h-11";
+  const Fold = roadmapFold?.collapse ? ChevronsDownUp : ChevronsUpDown;
+  const choose = (run: () => void) => () => {
+    setOpen(false);
+    run();
+  };
   return (
     <Popover
       open={open}
@@ -640,18 +745,94 @@ function FeaturesMore({ onImport, onPlanFiles, onViewIdeas, horizonWrite }: {
           </div>
         ) : (
           <>
+            {lens === "horizons" && roadmapFold ? (
+              <button type="button" className={row} onClick={choose(roadmapFold.run)} data-plan-more-fold="">
+                <Fold aria-hidden className="size-4 shrink-0 text-text-secondary" />
+                {roadmapFold.collapse ? "Collapse all" : "Expand all"}
+              </button>
+            ) : null}
+            {onSub ? (
+              <>
+                <button type="button" className={row} onClick={choose(() => onSub("history"))} data-plan-more-history="">
+                  <HistoryIcon aria-hidden className="size-4 shrink-0 text-text-secondary" />
+                  History
+                </button>
+                <button type="button" className={row} onClick={choose(() => onSub("not-scheduled"))} data-plan-more-not-scheduled="">
+                  <Inbox aria-hidden className="size-4 shrink-0 text-text-secondary" />
+                  All not scheduled
+                </button>
+              </>
+            ) : null}
             {onImport ? (
               <button type="button" className={row} onClick={() => setImporting(true)} data-plan-more-import="">
                 <FileUp aria-hidden className="size-4 shrink-0 text-text-secondary" />
                 Import an idea from a file
               </button>
             ) : null}
-            {horizonWrite ? (
-              <div className="p-1">
-                <AddHorizon write={horizonWrite} row />
-              </div>
-            ) : null}
             <VoidedMenuRow className={row} onDone={() => setOpen(false)} />
+          </>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** + New: an idea (the capture field, landing in Raw) or a horizon (`NewHorizonDialog`). */
+function NewMenu({ onCapture, onViewIdeas, onNewHorizon, icon = false }: PlanBarProps & { icon?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [idea, setIdea] = useState(false);
+  const [captured, setCaptured] = useState(false);
+  const row = "focus-ring-inset flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-body hover:bg-surface-hover pointer-coarse:min-h-11";
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) {
+          setIdea(false);
+          setCaptured(false);
+        }
+      }}
+    >
+      <PopoverTrigger asChild>
+        {/* Outlined: the app header's solid + New task sits just above it. */}
+        <Button variant="outline" size="sm" className={icon ? "relative size-8 min-h-0 px-0" : "relative h-8 @max-[900px]/plan:w-8 @max-[900px]/plan:px-0"} aria-label="New" data-plan-new="">
+          <Plus aria-hidden />
+          {icon ? null : <span className="@max-[900px]/plan:hidden">New</span>}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" collisionPadding={8} className={idea ? "w-80 max-w-[calc(100vw-2rem)] p-3" : "w-56 p-1.5"} data-touch-reach="" data-plan-new-menu="">
+        {idea ? (
+          <>
+            <CaptureForm
+              autoFocus
+              onCapture={async (title) => {
+                const ok = await onCapture(title);
+                if (ok) setCaptured(true);
+                return ok;
+              }}
+            />
+            {captured ? (
+              <p role="status" className="m-0 mt-2 text-label text-text-secondary" data-plan-captured>
+                Captured to Raw.{" "}
+                <button type="button" className="focus-ring rounded-sm font-medium text-foreground underline underline-offset-2" onClick={() => { setOpen(false); onViewIdeas(); }} data-plan-captured-view>
+                  View
+                </button>
+              </p>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <button type="button" className={row} onClick={() => setIdea(true)} data-plan-new-idea="" data-plan-capture-open="">
+              <Lightbulb aria-hidden className="size-4 shrink-0 text-text-secondary" />
+              Idea
+            </button>
+            {onNewHorizon ? (
+              <button type="button" className={row} onClick={() => { setOpen(false); onNewHorizon(); }} data-plan-new-horizon-open="">
+                <span aria-hidden className="mx-1 size-[8px] shrink-0 rotate-45 border border-text-secondary" />
+                Horizon
+              </button>
+            ) : null}
           </>
         )}
       </PopoverContent>
@@ -748,7 +929,8 @@ function PlanSkeleton({ lens, unified = false }: { lens: Lens; unified?: boolean
       {phoneLine
         ? createPortal(
             <div className="flex items-center gap-2.5" aria-hidden data-plan-header-controls-loading="">
-              {Array.from({ length: lens === "horizons" ? 4 : lens === "timeline" ? 3 : 2 }, (_, index) => (
+              {/* The filter, + New and More, on every lens. */}
+              {Array.from({ length: 3 }, (_, index) => (
                 <Skeleton key={index} className="size-8 shrink-0" />
               ))}
             </div>,

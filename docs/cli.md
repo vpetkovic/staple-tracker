@@ -666,7 +666,8 @@ import and title or brief edits do not.
 | `staple idea block <ref> <idea>` / `unblock` | The idea waits on another plan record, or no longer does. Until that one has shipped (or is dropped) its Scaffold and Promote are refused and its plan step waits; `idea show` lists it under `blocked by`. Refused for itself, an idea above or beneath it, or a loop. Text in `--dependency` keeps naming records it waits on; only these edges hold Scaffold back. |
 | `staple idea ask` / `resolve <ref> <n>` / `decide` | Add a question, resolve question `n`, record a decision. |
 | `staple idea reset-baseline <ref> --person` | The current planned window becomes the baseline. |
-| `staple horizon new <name> --person` | Add a horizon; `--date D` makes it a release line. `set`, `mv --before H\|--end` and `rm` likewise need `--person`. |
+| `staple horizon new <name> --person` | Add a horizon; `--date D` makes it a release line. `set`, `mv --before H\|--end` and `rm` likewise need `--person`. Removing one unschedules what it had not delivered; what shipped keeps its horizon. |
+| `staple horizon archive <ref> --person` | Archive a horizon you are done with: it moves to History and out of every move target, and what it carries stays on it. Offered on a planned or shipped horizon with no idea left to ship, no approval waiting and no queue entry. `unarchive` restores it to the Roadmap; `staple horizon ls --archived` lists the archived ones. |
 | `staple horizon set <ref> --run work\|goal\|epic\|none --goal TEXT --person` | The horizon's run setting: how far agents take it (until its work is done, until its goal is met, stop for review after each epic) and its goal, one `--goal` per criterion (`--no-goal` clears them). Agents read it with every ticket of the horizon; nothing runs from it. |
 
 ### Agent flows
@@ -940,6 +941,7 @@ Guide: [Cloud sync](cloud-sync.md). Off until you connect.
 |---|---|
 | `staple cloud` | This machine's connection, read from local files. `--refresh` asks the service. |
 | `staple cloud connect --endpoint U --token S` | Connect after showing what will be sent. Automatic sync stays off. |
+| `staple cloud move --to URL [--hub] [--yes]` | Preview a new sync address for this workspace or, with `--hub`, just the hub registry. Freeze the old service before copying. The preview checks public capabilities only. With `--yes`, Staple sends the existing credential to the new address, verifies the copy and switches all local checkouts. A published address in the current checkout changes in Git. |
 | `staple cloud sync` | Send this machine's changes and fetch the others'. `--all` does every connected workspace. |
 | `staple cloud auto on\|off` | Let this machine sync without being asked. |
 | `staple cloud conflicts` | Fields two machines set differently. `cloud resolve <id> --take local\|remote` settles one. |

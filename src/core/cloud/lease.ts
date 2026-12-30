@@ -47,6 +47,7 @@
  * anybody else needs, and journalling one every few seconds would turn the
  * operation log into a heartbeat log for no reader's benefit.
  */
+import { connectionGuard } from "./connection-guard.js";
 import { withCachedProtocol } from "./worker-status.js";
 import type { DatabaseSync } from "node:sqlite";
 import { StapleError, type Issue } from "../types.js";
@@ -175,6 +176,7 @@ export async function acquireLease(
   holder: string,
   options: LeaseOptions,
 ): Promise<LocalLease> {
+  using _guard = connectionGuard(options.home, repositoryId);
   const session = requireSession(options.home, repositoryId);
   const { lease } = await acquireRemoteLease(
     session.endpoint,
@@ -208,6 +210,7 @@ export async function acquireClaim(
   holder: string,
   options: LeaseOptions,
 ): Promise<ClaimOutcome> {
+  using _guard = connectionGuard(options.home, repositoryId);
   // Before anything is asked of the service: a lease taken on the wrong issue is a lease somebody else waits on.
   const issue = store.writeTarget(ref);
   const entityId = issue.id;
@@ -345,6 +348,7 @@ export async function renewLease(
   options: LeaseOptions,
   label?: string,
 ): Promise<RenewOutcome> {
+  using _guard = connectionGuard(options.home, repositoryId);
   const named = label ?? entityId;
   if (connectionOrNull(options.home, repositoryId) === null) {
     throw new StapleError(
@@ -414,6 +418,7 @@ export async function releaseClaim(
   ref: string,
   options: LeaseOptions,
 ): Promise<ReleaseOutcome> {
+  using _guard = connectionGuard(options.home, repositoryId);
   /**
    * An issue a restore removed: its checkout went with its row, and the rewind forgot this
    * device's lease and owes the service its release (`forgetRemovedIssueLease`). Given back now

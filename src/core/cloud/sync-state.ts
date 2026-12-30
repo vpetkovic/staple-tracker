@@ -280,9 +280,12 @@ export function beginBootstrap(db: DatabaseSync, epoch: number): void {
   tx(db, () => {
     db.prepare("DELETE FROM sync_applied").run();
     db.prepare("DELETE FROM sync_field_writes").run();
+    // The watermark is monotone within one epoch. A restore onto a new
+    // disk can start the next epoch below the previous server's head.
     db.prepare(
-      "UPDATE sync_state SET cursor = NULL, bootstrap_cursor = NULL, epoch = ? WHERE id = 1",
-    ).run(epoch);
+      `UPDATE sync_state SET cursor = NULL, bootstrap_cursor = NULL,
+         head_seq = CASE WHEN epoch = ? THEN head_seq ELSE 0 END, epoch = ? WHERE id = 1`,
+    ).run(epoch, epoch);
     // A tail read part-way belongs to the epoch being left.
     clearTailSurvey(db);
     // And the epoch moved because a restore rewound the repository: the bootstrap rewinds

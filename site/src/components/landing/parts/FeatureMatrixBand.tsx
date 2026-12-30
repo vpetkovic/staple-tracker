@@ -84,7 +84,8 @@ export default function FeatureMatrixBand(): ReactNode {
             <Link to="/docs/milestones#review-watched-paths">review changes to watched paths</Link>,{' '}
             <Link to="/docs/queue#source-review-tasks">route reviews through Queue</Link> and file follow-ups.
             Re-verify checkpoints before running <Link to="/docs/milestones#coordination-flow-gates">flow gates</Link>.{' '}
-            <strong>{comingNext.length} additions</strong> are in progress.
+            <strong>{comingNext.length} {comingNext.length === 1 ? 'addition' : 'additions'}</strong>{' '}
+            {comingNext.length === 1 ? 'is' : 'are'} in progress.
           </p>
           <Link to="/features" className={styles.ctaBtn}>
             Explore the full feature matrix →

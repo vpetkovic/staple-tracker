@@ -19,13 +19,35 @@ const FOCUS: Record<Exclude<PlanFocus, "all">, (idea: IdeaData) => boolean> = {
 
 const live = (idea: IdeaData) => idea.state !== "dropped";
 
-/** How many live ideas each pill would keep. */
-export function focusCounts(plan: Pick<PlanData, "ideas">): Record<Exclude<PlanFocus, "all">, number> {
-  const ideas = plan.ideas.filter(live);
+type Feature = NonNullable<PlanData["features"]>[number];
+
+/**
+ * What each focus keeps of the plain epics, truthfully: a plain epic has no plan steps, so nothing
+ * of it waits on the person, and no planned start, so its start is never overdue; it is late once
+ * the horizon it is on has a date that has passed while it is still open.
+ */
+function featureFocus(plan: Pick<PlanData, "horizons" | "today">): Record<Exclude<PlanFocus, "all">, (feature: Feature) => boolean> {
+  const dateOf = new Map(plan.horizons.map((horizon) => [horizon.id, horizon.date]));
   return {
-    you: ideas.filter(FOCUS.you).length,
-    late: ideas.filter(FOCUS.late).length,
-    notStarted: ideas.filter(FOCUS.notStarted).length,
+    you: () => false,
+    late: (feature) => {
+      if (feature.state === "shipped" || feature.state === "dropped" || feature.horizonId === null) return false;
+      const date = dateOf.get(feature.horizonId) ?? null;
+      return date !== null && date < plan.today;
+    },
+    notStarted: () => false,
+  };
+}
+
+/** How many live ideas and plain epics each pill would keep. */
+export function focusCounts(plan: Pick<PlanData, "ideas"> & Partial<Pick<PlanData, "features" | "horizons" | "today">>): Record<Exclude<PlanFocus, "all">, number> {
+  const ideas = plan.ideas.filter(live);
+  const features = (plan.features ?? []).filter((feature) => feature.state !== "dropped");
+  const epic = featureFocus({ horizons: plan.horizons ?? [], today: plan.today ?? "" });
+  return {
+    you: ideas.filter(FOCUS.you).length + features.filter(epic.you).length,
+    late: ideas.filter(FOCUS.late).length + features.filter(epic.late).length,
+    notStarted: ideas.filter(FOCUS.notStarted).length + features.filter(epic.notStarted).length,
   };
 }
 
@@ -47,20 +69,22 @@ export function focusPlan(plan: PlanData, focus: PlanFocus, text: string): PlanD
   const keep = new Set(matches.map((idea) => idea.id));
   for (const idea of matches) for (const ancestor of ancestorsOf(plan, idea)) keep.add(ancestor.id);
   const narrowed = { ...plan, ideas: plan.ideas.filter((idea) => keep.has(idea.id)) };
-  return plan.features === undefined ? narrowed : { ...narrowed, features: focusFeatures(plan.features, focus, query) };
+  return plan.features === undefined ? narrowed : { ...narrowed, features: focusFeatures(plan, plan.features, focus, query) };
 }
 
 /**
- * The plain epics (Features › Roadmap) a focus and text keep: a "Show only" focus is about plan
- * steps and dates a plain epic has none of, so it keeps none; the text keeps a title holding it or
- * the ticket number spelled whole, with every plain epic above a match.
+ * The plain epics (Features › Roadmap) a focus and text keep: those the focus keeps
+ * (`featureFocus`: a late one, never one waiting on the person or with an overdue start, which a
+ * plain epic cannot be), whose title holds the text or whose ticket number it is spelled whole,
+ * with every plain epic above a match.
  */
-function focusFeatures(features: NonNullable<PlanData["features"]>, focus: PlanFocus, query: string): NonNullable<PlanData["features"]> {
-  if (focus !== "all") return [];
+function focusFeatures(plan: PlanData, features: NonNullable<PlanData["features"]>, focus: PlanFocus, query: string): NonNullable<PlanData["features"]> {
+  const kept = focus === "all" ? () => true : featureFocus(plan)[focus];
   const byId = new Map(features.map((feature) => [feature.id, feature]));
   const keep = new Set<string>();
   for (const feature of features) {
-    if (!(feature.title.toLowerCase().includes(query) || feature.identifier.toLowerCase() === query)) continue;
+    if (feature.state === "dropped" || !kept(feature)) continue;
+    if (!(query === "" || feature.title.toLowerCase().includes(query) || feature.identifier.toLowerCase() === query)) continue;
     for (let cursor: string | null = feature.id; cursor !== null && !keep.has(cursor); cursor = byId.get(cursor)?.parentId ?? null) keep.add(cursor);
   }
   return features.filter((feature) => keep.has(feature.id));

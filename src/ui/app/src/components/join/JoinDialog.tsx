@@ -190,7 +190,7 @@ export function JoinDialogView({
             </Fact>
           </dl>
           <p data-join-warning className="rounded-md border border-dashed px-3 py-2 text-[13px]">
-            Not end-to-end encrypted. Whoever runs the service, and every member, can read synced tasks.
+            Not end-to-end encrypted. Whoever runs the sync service at that address and every workspace member can read everything you sync.
           </p>
           <p className="text-[12px] text-muted-foreground">
             Nothing is sent until you continue. Then a member approves this device by comparing a short code with you.

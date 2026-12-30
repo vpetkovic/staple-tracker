@@ -40,6 +40,12 @@ describe("feature catalog drift checks", () => {
     }
   });
 
+  it("offers both device setup and server setup in the shipped Sync guides", () => {
+    const guides = FEATURES.filter((feature) => feature.status === "shipped" && feature.surfaces.includes("Sync"))
+      .map((feature) => feature.doc);
+    expect(guides).toEqual(expect.arrayContaining(["/docs/cloud-sync", "/docs/self-hosting"]));
+  });
+
   it("gives every shipped feature a guide of its own", () => {
     const guides = new Map<string, string>();
     for (const feature of FEATURES.filter((f) => f.status === "shipped")) {

@@ -62,7 +62,7 @@ export function isLoopbackHost(hostname: string): boolean {
 export function parseEndpoint(raw: string): CloudEndpoint {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
-    throw new StapleError("validation", "An endpoint is required, e.g. https://sync.example.workers.dev");
+    throw new StapleError("validation", "An endpoint is required, e.g. https://sync.example.com");
   }
 
   let url: URL;
@@ -71,7 +71,7 @@ export function parseEndpoint(raw: string): CloudEndpoint {
   } catch {
     throw new StapleError(
       "validation",
-      `"${trimmed}" is not a URL. Pass the full origin, e.g. https://sync.example.workers.dev`,
+      `"${trimmed}" is not a URL. Pass the full origin, e.g. https://sync.example.com`,
     );
   }
 
@@ -80,10 +80,8 @@ export function parseEndpoint(raw: string): CloudEndpoint {
   if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
     throw new StapleError(
       "validation",
-      `The endpoint must be https. "${url.protocol}//" is refused at connect time rather than ` +
-        `accepted and discovered later, because a credential sent over plaintext is a credential ` +
-        `that has already leaked. (http:// is allowed for 127.0.0.1, ::1 and localhost only, ` +
-        `which is how \`wrangler dev --local\` is reached.)`,
+      `The endpoint must be https. "${url.protocol}//" is refused at connect time because a credential ` +
+        "sent over plaintext has already leaked. HTTP is allowed only for 127.0.0.1, ::1 and localhost.",
     );
   }
 

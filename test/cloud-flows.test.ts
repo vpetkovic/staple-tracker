@@ -1087,7 +1087,7 @@ describe("an older protocol", () => {
     return { server, a: fleet.machine("a"), update: () => void (protocol.max = 7) };
   }
   const HELD = {
-    message: "Queued flow changes require protocol 7, but your sync service supports up to 6. Deploy a newer Worker on your sync service first.",
+    message: "Queued flow changes require protocol 7, but your sync service supports up to 6. Ask the operator to upgrade your sync service first.",
     detail: { cloudCode: "protocol_unsupported", min: 1, max: 6, requiredProtocol: 7, entity: "flow", clientProtocol: 7 },
   };
 

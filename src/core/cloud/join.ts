@@ -44,6 +44,7 @@ import {
   type JoinRequestState,
   type RequestOptions,
 } from "./client.js";
+import { connectionGuard } from "./connection-guard.js";
 import { CONNECTION_SCHEMA_VERSION, writeConnection, type CloudConnection } from "./connection.js";
 import { selectCredentialStore, type SelectOptions } from "./credential-store.js";
 import { ensureDeviceId } from "./device.js";
@@ -94,7 +95,7 @@ export async function startJoin(preview: JoinPreview, args: StartJoinArgs): Prom
     throw cloudError(
       "forbidden",
       `${preview.endpoint.origin} does not support joining by approval yet. Whoever runs that ` +
-        "service has to deploy the newer Worker first. Nothing was sent apart from the capabilities check.",
+        "service needs to upgrade it first. Nothing was sent apart from the capabilities check.",
       { members: "unsupported" },
     );
   }
@@ -182,6 +183,7 @@ export async function completeJoin(
     throw new StapleError("validation", "completeJoin needs the approved read that carried the credential.");
   }
   // Re-selected, as in `performConnect`: a keychain can lock while a person was approving.
+  using _guard = connectionGuard(args.home, ticket.repositoryId);
   const selection = selectCredentialStore(args.home, args.credential ?? {});
   selection.store.write(ticket.repositoryId, state.token);
 

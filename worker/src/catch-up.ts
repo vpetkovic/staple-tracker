@@ -13,7 +13,7 @@
  * as many runs as it would have needed requests, one every {@link CATCH_UP_MINUTES} minutes.
  */
 
-import type { Env } from "./env.js";
+import { type Env, isReadOnly } from "./env.js";
 import { type FoldBudget, advanceFold } from "./fold-store.js";
 import { planOf, requestFoldBudget } from "./limits.js";
 import { errorKind, log } from "./log.js";
@@ -29,6 +29,7 @@ const CATCH_UP_REPOS = 4;
  * spent. Answers what it folded, for the log line and for tests.
  */
 export async function catchUpFolds(env: Env): Promise<Array<{ repoId: string; epoch: number; from: number; to: number }>> {
+  if (isReadOnly(env)) return [];
   const behind = await env.DB.prepare(
     `SELECT r.repo_id, r.epoch, r.last_seq,
             COALESCE((SELECT MAX(m.seq) FROM fold_marks m WHERE m.repo_id = r.repo_id AND m.epoch = r.epoch), 0) AS folded

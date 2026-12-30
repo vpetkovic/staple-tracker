@@ -179,7 +179,7 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
   writes: [
     ...["create", "new", "checkout", "start", "done", "cancel", "update", "status", "estimate", "release", "checkpoint", "gate", "approve", "request-changes", "block", "blocked-by", "move", "verify", "link", "comment", "void restore", "migrate"],
     ...verbs("attempt pause|resume|milestone|heartbeat|interrupt|open|end|reconstruct", "verdict withdraw", "source set|bump|reconcile", "contract agree|revoke", "relate set|scope", "overlap defer|proceed", "attention dismiss", "comment retract|restore"),
-    ...verbs("milestone new|set|criterion|add|rm|mv|reorder", "milestone checkpoint add|rm|relink", "milestone stream add|mv|rm", "queue add|rm|mv|reorder|prune", "horizon new|set|mv|rm"),
+    ...verbs("milestone new|set|criterion|add|rm|mv|reorder", "milestone checkpoint add|rm|relink", "milestone stream add|mv|rm", "queue add|rm|mv|reorder|prune", "horizon new|set|mv|archive|unarchive|rm"),
     ...verbs("idea new|task|import|propose|promote|convert|adopt|unlink|block|unblock|ask|resolve|defer|decide|reset-baseline", "idea files import|ignore|unignore", "idea task add|set|rm"),
     ...verbs("run start|stop|pause|resume|continue|drive", "file attach|rm|adopt", "flow duplicate|draft|discard|propose|publish|restore|adopt|dismiss|scope|remove|move|review|evidence|finding|record|allow-round"),
   ],
@@ -198,7 +198,7 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
   ],
   "the programs a person installed and what each may ask for: what one reads is held in plugin-host-methods.test.ts": verbs("plugins add|list|info|enable|disable|configure|grants|remove"),
   "sharing: who and what is connected, by device and member": verbs(
-    "cloud status|connect|sync|disconnect|join|requests|approve|deny|share|share-endpoint|restore|purge|fork-id",
+    "cloud status|connect|move|sync|disconnect|join|requests|approve|deny|share|share-endpoint|restore|purge|fork-id",
     "cloud auto on|off", "cloud devices ls|revoke", "cloud members ls|rename|remove", "cloud backup enable|disable|create|ls|rm", "cloud lease status|acquire|renew|release",
   ),
   "what two devices disagree on, a void among it, which a person must see to settle": verbs("cloud conflicts|resolve"),

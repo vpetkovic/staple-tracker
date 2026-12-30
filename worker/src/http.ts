@@ -7,27 +7,10 @@ import type { Env, Plan } from "./env.js";
 import { SyncError } from "./errors.js";
 import { PROTOCOL_MAX, PROTOCOL_MIN, maxBodyBytes } from "./limits.js";
 
-/**
- * TLS is required. No plaintext transport, no escape hatch.
- *
- * Loopback is exempt, and that is not a hole: `wrangler dev --local` serves
- * `http://127.0.0.1`, and the contract's own network rule already draws the same line
- * — a connection whose destination is `127.0.0.1`, `::1` or `localhost` is not egress.
- * A deployed Worker is only ever reachable over HTTPS, so on the real service this
- * check never fires; it exists so that a misconfigured proxy in front of one cannot
- * quietly downgrade it.
- */
-export function assertTls(request: Request, env: Env): void {
-  const url = new URL(request.url);
-  if (url.protocol === "https:") return;
-  if (isLoopback(url.hostname)) return;
-  if (env.ALLOW_INSECURE === "1") return;
+/** Only the platform can tell whether the caller used TLS or connected over loopback. */
+export function assertTls(env: Env): void {
+  if (env.CONTEXT?.secureTransport || env.ALLOW_INSECURE === "1") return;
   throw new SyncError("forbidden", "TLS is required");
-}
-
-function isLoopback(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, "");
-  return host === "127.0.0.1" || host === "::1" || host === "localhost";
 }
 
 /**
@@ -156,9 +139,9 @@ export async function assertRateLimit(
  * binding is absent, exactly as `assertRateLimit` does. The pending cap per repository
  * (`members.ts`) is the bound that does not depend on where a request comes from.
  */
-export async function assertJoinRateLimit(request: Request, env: Env): Promise<void> {
+export async function assertJoinRateLimit(env: Env): Promise<void> {
   if (!env.SYNC_LIMITER) return;
-  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const ip = env.CONTEXT?.clientIp ?? "unknown";
   const { success } = await env.SYNC_LIMITER.limit({ key: `join:${ip}` });
   if (!success) {
     throw new SyncError(

@@ -177,8 +177,52 @@ jobs:
       - name: Install Worker dependencies
         run: npm ci --prefix worker
 
-      - name: Worker tests
-        run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm run test:worker
+      - name: Check Worker logging
+        run: npm run lint:logs --prefix worker
+
+      - name: Test sync on workerd and Node
+        run: |
+          unset STAPLE_DB STAPLE_AGENT STAPLE_RUN STAPLE_RUN_TICKET
+          HOME=$(mktemp -d)
+          export HOME
+          time npm run test:workerd --prefix worker
+          time bash worker/scripts/with-minio.sh npm run test:node --prefix worker
+
+      - name: Sync isolated CLI homes through the bundled server
+        run: |
+          npm run build:server --prefix worker
+          node --import tsx --test scripts/sync-client-proof.ts
+
+      - name: Move a frozen local Worker to the bundled server
+        run: |
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          env -i PATH="$PATH" HOME="$scratch" TMPDIR="$scratch" CI=1 node worker/scripts/smoke-cutover.mjs
+
+      # The server also runs without the container, on whatever Node a person has. One release
+      # line changed how it splits lines, which the oldest supported Node cannot show.
+      - name: Setup the newest Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+
+      - name: Test sync on the newest Node
+        run: |
+          unset STAPLE_DB STAPLE_AGENT STAPLE_RUN STAPLE_RUN_TICKET
+          export HOME=$(mktemp -d)
+          npm run test:node --prefix worker
+
+  server-image:
+    needs: tested
+    if: needs.tested.outputs.already != 'true'
+    name: Sync server image and TLS smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash worker/scripts/smoke-image.sh
 
   build:
     name: Build, typecheck, MCP smoke + npx drill
@@ -224,7 +268,7 @@ jobs:
   gates:
     name: Gates + clean-machine drill
     runs-on: ubuntu-latest
-    needs: [tested, unit, browser, worker, build, windows]
+    needs: [tested, unit, browser, worker, server-image, build, windows]
     if: always()
     steps:
       - name: Every job passed
@@ -235,7 +279,7 @@ jobs:
           echo "$RESULTS" | jq -e '
             (.tested.outputs.already == "true") as $reused
             | .tested.result == "success" and .build.result == "success"
-              and all(.unit, .browser, .worker, .windows; .result == "success" or ($reused and .result == "skipped"))
+              and all(.unit, .browser, .worker, ."server-image", .windows; .result == "success" or ($reused and .result == "skipped"))
           ' > /dev/null
 
       # The files this run tested: for a pull request, its merge into the base branch.

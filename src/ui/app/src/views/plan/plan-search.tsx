@@ -68,11 +68,14 @@ export function PlanSearch({ text, onText, label = "Filter the plan", overlay = 
               value={text}
               onChange={(event) => onText(event.target.value)}
               onKeyDown={(event) => {
-                // Escape clears the text, and with none left closes the field.
+                // Escape clears the text, and with none left closes the field; it never leaves the page.
                 if (event.key !== "Escape") return;
+                event.stopPropagation();
                 if (text !== "") onText("");
                 else if (opened) close();
+                else event.currentTarget.blur();
               }}
+              data-plan-filter=""
             />
           </div>
           {/* Over the line, the field carries its own way back; above 620px the line's button does. */}

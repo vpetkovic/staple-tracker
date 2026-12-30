@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env } from "./harness.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   DEVICE,

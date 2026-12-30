@@ -116,7 +116,7 @@ describe("a sibling workspace an older build last opened", () => {
       expect(rows.issues.map((issue) => issue.title)).toContain("Theirs");
       expect(rows.record?.comments).toHaveLength(1);
       expect(rows.record?.documents.map((document) => document.key)).toEqual(["plan"]);
-      expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 38, pending: [39, 40] });
+      expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 38, pending: [39, 40, 41] });
     } finally {
       db.close();
     }
@@ -157,7 +157,7 @@ describe("a sibling workspace an older build last opened", () => {
     expect(() => mine.store.setBlockedBy(last, [blocked], "agent")).toThrow(/cycle/i);
     const db = openReadOnlyDb(sibling);
     try {
-      expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 38, pending: [39, 40] });
+      expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 38, pending: [39, 40, 41] });
     } finally {
       db.close();
     }

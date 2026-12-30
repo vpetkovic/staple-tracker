@@ -184,6 +184,7 @@ describe("connect shows before it asks, and nothing precedes consent", () => {
     expect(rendered).toContain("0600 file");
     // The disclosure the trust-boundaries section requires: plaintext on the server.
     expect(rendered).toContain("PLAINTEXT");
+    expect(rendered).toContain("Whoever runs the sync service at that address can read everything you sync.");
     expect(rendered).toContain("Nothing has been sent yet");
   });
 
@@ -207,7 +208,7 @@ describe("connect shows before it asks, and nothing precedes consent", () => {
   });
 
   it.each([
-    { min: 1, max: CLIENT_PROTOCOL - 1, remedy: "Deploy a newer Worker" },
+    { min: 1, max: CLIENT_PROTOCOL - 1, remedy: "upgrade your sync service" },
     { min: CLIENT_PROTOCOL + 1, max: CLIENT_PROTOCOL + 2, remedy: "Upgrade Staple" },
   ])("explains a changed service range of $min–$max after discovery", async ({ min, max, remedy }) => {
     const server = fakeServer({
@@ -734,7 +735,7 @@ describe("purge is a different decision from disconnect", () => {
     expect(disclosure).toContain("How long");
     expect(disclosure).toContain("indefinitely");
     expect(disclosure).toContain("Who can read it");
-    expect(disclosure).toContain("Cloudflare account");
+    expect(disclosure).toContain("Whoever runs the sync service at that address can read everything you sync.");
     expect(disclosure).toContain("does NOT touch your local database");
     expect(disclosure).toContain("not reversible");
   });

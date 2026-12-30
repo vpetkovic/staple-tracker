@@ -6,6 +6,7 @@ import { openReadOnly } from "./hub-read.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
+import { openSqlitePeek } from "./sqlite.js";
 import { StatementCache, openDb, openReadOnlyDb, tx } from "./db.js";
 import { migrateHub } from "./schema.js";
 import { derivePrefixBase, parseIdentifier, prefixSuffixForAttempt, ticketPrefix } from "./ids.js";
@@ -457,13 +458,13 @@ export class Hub {
    * are all `SELECT *`, and `doctor` wraps each check so an old hub degrades to
    * one failed check instead of a failed run.
    */
-  static openReadOnly(home = stapleHome()): Hub {
+  static openReadOnly(home = stapleHome(), options: { peek?: boolean } = {}): Hub {
     const path = join(home, "hub.db");
     assertInTestSandbox(path, "hub database");
     if (!existsSync(path)) {
       throw new StapleError("not_found", `No hub database at ${path}.`);
     }
-    return new Hub(openReadOnlyDb(path), path);
+    return new Hub(options.peek ? openSqlitePeek(path) : openReadOnlyDb(path), path);
   }
 
   close(): void {

@@ -281,7 +281,8 @@ export const FAQ: {question: string; answer: ReactNode; link: {to: string; label
       <>
         Each repository keeps its tickets in one SQLite file, <code>.staple/staple.db</code>. There is no account, no
         server and no network call between an agent and its next ticket, and it works offline.{' '}
-        <Link to="/docs/cloud-sync">Cloud sync</Link> between machines is optional and off until you turn it on.
+        <Link to="/docs/cloud-sync">Sync between computers</Link> is off by default. You can{' '}
+        <Link to="/docs/self-hosting">run the sync service on your own server</Link> with Docker or Node.
       </>
     ),
     link: {to: '/docs/why-staple', label: 'Why staple'},

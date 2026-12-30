@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { coreEnv as env } from "./helpers.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { foldLog } from "../src/fold.js";
 import { DEVICE, REPO, bumpEpoch, call, envelope, expectError, jsonOf, pushOps, seedRepo } from "./helpers.js";

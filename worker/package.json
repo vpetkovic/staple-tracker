@@ -6,6 +6,9 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
+    "test:workerd": "vitest run --project workerd",
+    "test:node": "vitest run --project node",
+    "build:server": "node scripts/build-server.mjs",
     "typecheck": "node ./scripts/typecheck.mjs",
     "dev": "wrangler dev --local --persist-to ./.wrangler/state",
     "migrate:local": "wrangler d1 migrations apply staple-sync-dev --local",
@@ -17,5 +20,8 @@
     "typescript": "^5.7.0",
     "vitest": "^4.1.0",
     "wrangler": "^4.129.0"
+  },
+  "dependencies": {
+    "aws4fetch": "1.0.20"
   }
 }

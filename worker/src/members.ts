@@ -23,11 +23,12 @@
  */
 
 import { type Session, bearerToken, bytes, mintToken, sha256 } from "./auth.js";
-import type { Env } from "./env.js";
+import { assertWritable, type Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
 import { assertJoinRateLimit, readJson } from "./http.js";
 import { capabilities } from "./limits.js";
 import { log, tokenFingerprint } from "./log.js";
+import type { SqlStatement } from "./ports.js";
 
 /** How long a join request lives, and how long an approved one stays collectable. */
 export const JOIN_REQUEST_TTL_MS = 10 * 60 * 1000;
@@ -202,7 +203,7 @@ export async function createJoinRequest(
   protocol: number,
   startedAt: number,
 ): Promise<Response> {
-  await assertJoinRateLimit(request, env);
+  await assertJoinRateLimit(env);
 
   const body = await readJson(request);
   const deviceId = requireBoundedString(body.deviceId, "deviceId", MAX_DEVICE_ID_LENGTH);
@@ -287,7 +288,7 @@ export async function collectJoinRequest(
   protocol: number,
   startedAt: number,
 ): Promise<Response> {
-  await assertJoinRateLimit(request, env);
+  await assertJoinRateLimit(env);
 
   const raw = bearerToken(request);
   if (!raw) {
@@ -332,6 +333,8 @@ export async function collectJoinRequest(
     return json({ status: "pending", expiresAt });
   }
 
+  // Polls can still read a pending or closed request. Collecting an approval writes a device.
+  assertWritable(env);
   // The plaintext exists in exactly this scope and is returned exactly once.
   const token = mintToken();
   const tokenDigest = await sha256(token);
@@ -540,7 +543,7 @@ export async function approveJoinRequest(
   }
 
   const now = Date.now();
-  const statements: D1PreparedStatement[] = [];
+  const statements: SqlStatement[] = [];
   if (isNew) {
     statements.push(
       env.DB.prepare(
