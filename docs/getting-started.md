@@ -7,7 +7,7 @@ description: Install staple, set up a repository, open the web UI and file the f
 
 Use this page to go from nothing to a repository your agents can work in: install
 staple, set the repository up, open the web UI and file your first tickets. It takes
-about five minutes and needs Node 22.5 or later, nothing else.
+about five minutes and needs Node 22.16+ on 22.x or Node 24+, nothing else.
 
 ## 1. Set up the repository
 

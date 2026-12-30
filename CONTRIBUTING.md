@@ -11,8 +11,7 @@ protocol, timing and telemetry, architecture, migration and packaging — live i
 
 ## Prerequisites
 
-- Node.js >= 22.5 (`node:sqlite` is built in from there; it prints an
-  experimental warning on 22.x and is stable in 24)
+- Node.js 22.16+ on 22.x or Node.js 24+ for the CLI. Use the latest Node 22 or 24 for build tools.
 - git
 
 ## Setup

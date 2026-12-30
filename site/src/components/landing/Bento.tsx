@@ -341,7 +341,7 @@ export default function Bento(): ReactNode {
                 Get started
               </Button>
             </ButtonRow>
-            <p className={styles.fineprint}>Node 22.5 or later. One SQLite file per repository.</p>
+            <p className={styles.fineprint}>Node 22.16+ on 22.x or Node 24+. One SQLite file per repository.</p>
           </section>
         </div>
       </main>

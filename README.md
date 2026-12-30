@@ -10,7 +10,7 @@ ClickUp, Azure DevOps, monday.com or Jira (read-only links to all six today; wri
 
 ## Quick start
 
-Requirements: Node >= 22.5.
+Requirements: Node 22.16+ on 22.x or Node 24+.
 
 ```bash
 npx staple-cli                      # set this repository up, then open the web UI

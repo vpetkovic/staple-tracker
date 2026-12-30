@@ -17,6 +17,7 @@
 
 // First, so node:sqlite's ExperimentalWarning never reaches stderr (see the module).
 import "../quiet-sqlite-warning.js";
+import "../require-node.js";
 
 import { isVersionRequest, printVersion } from "./version.js";
 

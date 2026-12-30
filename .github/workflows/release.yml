@@ -49,7 +49,7 @@ jobs:
           # Full history + tags so nightly planning finds the latest stable tag reachable on master.
           fetch-depth: 0
 
-      - name: Setup Node 22 (engines require >= 22.5)
+      - name: Setup Node 22
         uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -170,7 +170,7 @@ jobs:
           fetch-depth: 0
           ref: ${{ needs.plan.outputs.commit }}
 
-      - name: Setup Node 22 (engines require >= 22.5)
+      - name: Setup Node 22
         uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -230,7 +230,7 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.commit }}
 
-      - name: Setup Node 22 (engines require >= 22.5)
+      - name: Setup Node 22
         uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -276,7 +276,7 @@ jobs:
           fetch-depth: 0
           ref: ${{ needs.plan.outputs.commit }}
 
-      - name: Setup Node 22 (engines require >= 22.5)
+      - name: Setup Node 22
         uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -338,7 +338,7 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.commit }}
 
-      - name: Setup Node 22 (engines require >= 22.5)
+      - name: Setup Node 22
         uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -379,6 +379,31 @@ jobs:
           trap 'rm -rf "$scratch"' EXIT
           env -i PATH="$PATH" HOME="$scratch" TMPDIR="$scratch" CI=1 node worker/scripts/smoke-cutover.mjs
 
+  oldest-node:
+    name: Packaged CLI on Node 22.16.0
+    needs: [plan]
+    if: ${{ needs.plan.outputs.should_publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      # Build tools use current Node 22. Run the shipped artifacts on the exact floor.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm ci --prefix worker
+      - run: npm run build:package
+      - run: npm run build:server --prefix worker
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22.16.0"
+      - run: node --test scripts/smoke-oldest-node.mjs
+
   server-image:
     name: Sync server image and TLS smoke test
     needs: [plan]
@@ -410,7 +435,7 @@ jobs:
           fetch-depth: 0
           ref: ${{ needs.plan.outputs.commit }}
 
-      - name: Setup Node 22 (engines require >= 22.5)
+      - name: Setup Node 22
         uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -461,7 +486,7 @@ jobs:
 
   deploy-worker:
     name: Deploy and verify Sync Worker
-    needs: [plan, unit, browser, worker, server-image, build]
+    needs: [plan, unit, browser, worker, server-image, oldest-node, build]
     if: >-
       ${{
         !cancelled() &&
@@ -471,6 +496,7 @@ jobs:
         needs.browser.result == 'success' &&
         needs.worker.result == 'success' &&
         needs.server-image.result == 'success' &&
+        needs.oldest-node.result == 'success' &&
         needs.build.result == 'success'
       }}
     runs-on: ubuntu-latest
@@ -572,7 +598,7 @@ jobs:
 
   publish:
     name: Publish to npm with provenance (${{ needs.plan.outputs.dist_tag }})
-    needs: [plan, nightly-notes, unit, browser, worker, server-image, build, deploy-worker, publish-image]
+    needs: [plan, nightly-notes, unit, browser, worker, server-image, oldest-node, build, deploy-worker, publish-image]
     if: >-
       ${{
         !cancelled() &&
@@ -584,6 +610,7 @@ jobs:
         needs.worker.result == 'success' &&
         needs.server-image.result == 'success' &&
         needs.publish-image.result == 'success' &&
+        needs.oldest-node.result == 'success' &&
         needs.build.result == 'success' &&
         needs.deploy-worker.result == 'success'
       }}
@@ -603,7 +630,7 @@ jobs:
       # _authToken=${NODE_AUTH_TOKEN} makes npm think a token is configured, so
       # it never attempts the OIDC exchange and the publish fails with ENEEDAUTH.
       # npmjs.org is npm's default registry anyway.
-      - name: Setup Node 22 (engines require >= 22.5)
+      - name: Setup Node 22
         uses: actions/setup-node@v6
         with:
           node-version: "22"

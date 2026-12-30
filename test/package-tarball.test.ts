@@ -122,7 +122,7 @@ describe("the packed artifact", () => {
 
     expect(pkg.name).toBe("staple-cli");
     expect(pkg.bin).toEqual({ staple: "staple.mjs" });
-    expect(pkg.engines.node).toBe(">=22.5.0");
+    expect(pkg.engines.node).toBe(">=22.16.0 <23 || >=24");
   });
 
   it("names the GitHub repository, which npm provenance requires to match the publishing repo", () => {

@@ -22,6 +22,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { spawnSync } from "node:child_process";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { satisfies } from "semver";
 import { StapleError } from "../core/types.js";
 import { buildManifest, verifyRuntimeTree, writeManifest } from "./manifest.js";
 import {
@@ -63,7 +64,12 @@ function payloadPackageJson(root: string): Record<string, unknown> {
 /** Read `version` out of the payload's own package.json. */
 function payloadVersion(root: string): string {
   const path = join(root, "package.json");
-  const version = payloadPackageJson(root).version;
+  const { version, engines } = payloadPackageJson(root);
+  // Shared by direct installs and updates, before a runtime can be promoted.
+  if (engines && typeof engines === "object" && "node" in engines && typeof engines.node === "string" &&
+      !satisfies(process.version, engines.node)) {
+    throw new StapleError("conflict", "Staged runtime requires Node " + engines.node);
+  }
   if (typeof version !== "string" || version.length === 0) {
     throw new StapleError("validation", `${path}: "version" must be a non-empty string.`);
   }

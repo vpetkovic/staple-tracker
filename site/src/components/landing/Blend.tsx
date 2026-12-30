@@ -77,7 +77,7 @@ function Hero(): ReactNode {
             Get started
           </Button>
         </ButtonRow>
-        <p className={styles.fineprint}>Node 22.5 or later. One SQLite file per repository.</p>
+        <p className={styles.fineprint}>Node 22.16+ on 22.x or Node 24+. One SQLite file per repository.</p>
       </div>
       {allowed && <PauseButton paused={paused} onToggle={togglePaused} className={styles.pause} />}
     </section>
@@ -737,8 +737,7 @@ export default function Blend(): ReactNode {
             </h2>
             <Install />
             <p className={styles.closingLead}>
-              One command sets up the repository and opens the web UI. Your agents connect over MCP. Node 22.5 or
-              later, one SQLite file per repository.
+              One command sets up the repository and opens the web UI. Your agents connect over MCP. Node 22.16+ on 22.x or Node 24+, one SQLite file per repository.
             </p>
             <div className={styles.closingActions}>
               <TryDemo />

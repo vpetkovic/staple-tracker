@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { satisfies } from "semver";
 import { readCurrent } from "../../install/current.js";
 import { stagePayload, type StagedPayload } from "../../install/payload.js";
 import { installStagedRuntime } from "../../install/runtime.js";
@@ -64,9 +63,6 @@ function checkPayload(staged: StagedPayload, plan: UpdatePlan) {
       staged.workspaceSchema !== release.workspaceSchema || pkg.staple?.channel !== release.channel ||
       (release.commit && pkg.staple?.commit !== release.commit)) {
     throw new StapleError("conflict", "Staged build identity or schema differs from the selected release.");
-  }
-  if (pkg.engines?.node && !satisfies(process.version, pkg.engines.node)) {
-    throw new StapleError("conflict", "Staged runtime requires Node " + pkg.engines.node);
   }
   return pkg.staple.release?.derived?.releasedSkillHashes as string[] | undefined;
 }

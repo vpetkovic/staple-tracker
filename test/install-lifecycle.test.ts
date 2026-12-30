@@ -540,3 +540,10 @@ describe("current.json is validated, not trusted", () => {
     expect(readCurrent(home)).toBeNull();
   });
 });
+
+it("refuses a payload requiring a newer Node before selecting it", () => {
+  const from = payload("2.0.0");
+  const file = join(from, "package.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), engines: { node: ">=999" } }));
+  expect(() => stagePayload({ home, from })).toThrow(/requires Node >=999/);
+});

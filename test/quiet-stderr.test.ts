@@ -155,3 +155,12 @@ describe("node:sqlite loads in one place", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+it("keeps numbered SQLite placeholders out of the client on older Node 22", () => {
+  // Include SQL fragments, even when the surrounding statement is assembled elsewhere.
+  const offenders = sourceFiles(join(REPO_ROOT, "src"))
+    .filter((file) => !/\.test\.tsx?$/.test(file))
+    .filter((file) => /(?:^|[\s(,=<>+'"`])\?\d+\b/m.test(readCode(file)))
+    .map((file) => relative(REPO_ROOT, file));
+  expect(offenders).toEqual([]);
+});
