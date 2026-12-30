@@ -32,10 +32,10 @@ export interface SearchScope { mode: ScopeMode; workspaces: string[]; targets: M
 export interface WorkspaceHandle { slug: string; store: WorkspaceStore }
 
 /** Every available workspace this machine's hub knows, opened through the caller's own cache. */
-export function hubWorkspaces(open: (slug: string) => WorkspaceStore): WorkspaceHandle[] {
-  const hub = Hub.open();
+export function hubWorkspaces(open: (slug: string) => WorkspaceStore, borrowedHub?: Hub): WorkspaceHandle[] {
+  const hub = borrowedHub ?? Hub.open();
   try { return hub.list().filter(entry => entry.available).map(entry => ({ slug: entry.slug, store: open(entry.slug) })); }
-  finally { hub.close(); }
+  finally { if (!borrowedHub) hub.close(); }
 }
 
 const cachedName = z.object({ name: z.string().min(1).max(512), url: z.string().url().max(2048).nullable() }).strict();

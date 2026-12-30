@@ -1408,6 +1408,17 @@ export class WorkspaceStore {
     return this.readScopeDepth > 0;
   }
 
+  private hasValidMemo(key: string): boolean {
+    if (this.readScopeDepth === 0) return false;
+    const changes = (this.stmt("SELECT total_changes() AS n").get() as { n: number }).n;
+    if (changes !== this.scopeMemoChanges) {
+      this.scopeMemo.clear();
+      this.scopeMemoChanges = changes;
+      return false;
+    }
+    return this.scopeMemo.has(key);
+  }
+
   inScope<T>(key: string, compute: () => T): T {
     if (this.readScopeDepth === 0) return compute();
     const changes = (this.stmt("SELECT total_changes() AS n").get() as { n: number }).n;
@@ -5110,6 +5121,7 @@ export class WorkspaceStore {
   }
 
   private readGateWalkIndex(): GateWalkIndex {
+    return this.readScope(() => {
     const rows = this.stmt(`SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released, gate_recalled_by, started_at, checkout_agent, flow_id, ${voidedSql(this.db)} AS hidden FROM issues`)
       .all() as Array<{
       id: string;
@@ -5183,6 +5195,7 @@ export class WorkspaceStore {
     }
 
     return { nodes, children };
+    });
   }
 
   /**
@@ -5253,15 +5266,164 @@ export class WorkspaceStore {
     });
   }
 
+  /**
+   * Direct recursive SQL ancestor walk for small batches (`issueIds.length <= 64`) when
+   * `gateWalkIndex` has not already been materialized in the current `readScope`.
+   * Preserves exact `isQueueEligible` + `gate_released` + `gate_recalled_by` + `runGate`
+   * + resolved-flow-gate semantics without scanning the entire `issues` table.
+   */
+  private queuedByForSmallBatch(issueIds: readonly string[]): Map<string, QueuedBy> {
+    const queued = new Map<string, QueuedBy>();
+    const uniqueIds = [...new Set(issueIds)];
+    const rows = this.stmt(
+      `WITH RECURSIVE anc(id, depth) AS (
+         SELECT id, 0 FROM issues WHERE id IN (SELECT value FROM json_each(?))
+         UNION
+         SELECT i.parent_id, a.depth + 1
+           FROM anc a
+           JOIN issues i ON i.id = a.id
+          WHERE i.parent_id IS NOT NULL AND a.depth < ?
+       )
+       SELECT DISTINCT i.id, i.parent_id, i.identifier, i.kind, i.status,
+              i.gate_state, i.gate_owner, i.gate_requested_by,
+              i.gate_released, i.gate_recalled_by, i.flow_id,
+              ${voidedSql(this.db, "i")} AS hidden
+         FROM anc
+         JOIN issues i ON i.id = anc.id`,
+    ).all(JSON.stringify(uniqueIds), MAX_TREE_DEPTH) as Array<{
+      id: string;
+      parent_id: string | null;
+      identifier: string;
+      kind: string;
+      status: string;
+      gate_state: string | null;
+      gate_owner: string | null;
+      gate_requested_by: string | null;
+      gate_released: number;
+      gate_recalled_by: string | null;
+      flow_id: string | null;
+      hidden: number;
+    }>;
+
+    const nodes = new Map(
+      rows.map((row) => [
+        row.id,
+        {
+          id: row.id,
+          parentId: row.parent_id,
+          identifier: row.identifier,
+          status: row.status as IssueStatus,
+          gateState:
+            isActiveGate(row.gate_state) && row.flow_id && this.isResolvedStatus(row.status)
+              ? null
+              : row.gate_state,
+          gateOwner: row.gate_owner ?? "?",
+          runGate: row.kind === MILESTONE_KIND && isGoalRunGate(row.gate_requested_by),
+          released: row.gate_released === 1,
+          recalledBy: row.gate_recalled_by ? (JSON.parse(row.gate_recalled_by) as string[]) : null,
+          hidden: row.hidden === 1,
+        },
+      ]),
+    );
+
+    const candidates = new Map<string, QueuedBy>();
+    for (const id of uniqueIds) {
+      const self = nodes.get(id);
+      if (!self || self.hidden || this.isResolvedStatus(self.status)) continue;
+      let releaseDepth = self.released ? 0 : Infinity;
+      let recalls: Map<string, number> | undefined;
+      for (const gate of self.recalledBy ?? []) (recalls ??= new Map()).set(gate, 0);
+      let cursor = self.parentId;
+      const seen = new Set<string>([id]);
+      let hops = 0;
+      while (cursor && hops < MAX_TREE_DEPTH && !seen.has(cursor)) {
+        seen.add(cursor);
+        const node = nodes.get(cursor);
+        if (!node) break;
+        if (isActiveGate(node.gateState) && !node.runGate) {
+          if (releaseDepth >= (recalls?.get(node.id) ?? Infinity)) {
+            candidates.set(id, { identifier: node.identifier, owner: node.gateOwner });
+            break;
+          }
+          releaseDepth = Infinity;
+        } else if (node.released && releaseDepth === Infinity) {
+          releaseDepth = hops + 1;
+        }
+        for (const gate of node.recalledBy ?? []) {
+          if (!recalls?.has(gate)) (recalls ??= new Map()).set(gate, hops + 1);
+        }
+        cursor = node.parentId;
+        hops += 1;
+      }
+    }
+
+    if (candidates.size === 0) return queued;
+
+    // Enforce rule 2 of isQueueEligible: a parent that has non-hidden children but no open
+    // non-hidden descendant within MAX_TREE_DEPTH is not queued. Leaves skip recursion.
+    const candidateIds = [...candidates.keys()];
+    const parentsWithChildren = new Set(
+      (
+        this.stmt(
+          `SELECT DISTINCT parent_id
+             FROM issues
+            WHERE parent_id IN (SELECT value FROM json_each(?))
+              AND ${visibleSql(this.db)}`,
+        ).all(JSON.stringify(candidateIds)) as Array<{ parent_id: string }>
+      ).map((row) => row.parent_id),
+    );
+
+    let resolvedJson: string | null = null;
+    for (const [id, gate] of candidates) {
+      if (!parentsWithChildren.has(id)) {
+        queued.set(id, gate);
+        continue;
+      }
+      if (resolvedJson === null) resolvedJson = JSON.stringify(this.settings().resolved);
+      const hasOpen = this.stmt(
+        `WITH RECURSIVE sub(id, depth) AS (
+           SELECT id, 1 FROM issues WHERE parent_id = ?
+           UNION
+           SELECT i.id, s.depth + 1
+             FROM issues i
+             JOIN sub s ON i.parent_id = s.id
+            WHERE s.depth < ?
+         )
+         SELECT 1
+           FROM sub
+           JOIN issues i ON i.id = sub.id
+          WHERE ${visibleSql(this.db, "i")}
+            AND i.id != ?
+            AND i.status NOT IN (SELECT value FROM json_each(?))
+          LIMIT 1`,
+      ).get(id, MAX_TREE_DEPTH, id, resolvedJson);
+      if (hasOpen !== undefined) queued.set(id, gate);
+    }
+
+    return queued;
+  }
+
   queuedByFor(issueIds: readonly string[]): Map<string, QueuedBy> {
     const queued = new Map<string, QueuedBy>();
-    if (issueIds.length === 0 || !this.hasGatedParent()) return queued;
-    const index = this.gateWalkIndex();
-    for (const id of issueIds) {
-      const answer = this.queuedByIn(index, id);
-      if (answer) queued.set(id, answer);
-    }
-    return queued;
+    if (issueIds.length === 0) return queued;
+    return this.readScope(() => {
+      if (this.hasValidMemo("gateWalkIndex")) {
+        const index = this.gateWalkIndex();
+        for (const id of issueIds) {
+          const answer = this.queuedByIn(index, id);
+          if (answer) queued.set(id, answer);
+        }
+        return queued;
+      }
+      if (!this.hasGatedParent()) return queued;
+      if (issueIds.length <= 64) return this.queuedByForSmallBatch(issueIds);
+      const index = this.gateWalkIndex();
+      for (const id of issueIds) {
+        const answer = this.queuedByIn(index, id);
+        if (answer) queued.set(id, answer);
+      }
+      return queued;
+    });
   }
 
   /** The walk itself, against an index the caller already built. */
@@ -5442,8 +5604,10 @@ export class WorkspaceStore {
 
   /** Single-issue `queuedByFor`. Accepts any ref the rest of the store accepts. */
   queuedBy(ref: string): QueuedBy | null {
-    const row = this.requireRow(ref);
-    return this.queuedByFor([row.id]).get(row.id) ?? null;
+    return this.readScope(() => {
+      const row = this.requireRow(ref);
+      return this.queuedByFor([row.id]).get(row.id) ?? null;
+    });
   }
 
   /** Every descendant id of `rootId`, bounded like every other walk here. */

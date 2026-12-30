@@ -883,13 +883,34 @@ export class QueueStore {
     return this.store.readScope(() => this.effectiveQueueInScope(options));
   }
 
+  /**
+   * Like {@link effectiveQueue}, plus the whole-plan first eligible planned row (for `strict`
+   * policy callers such as `queueLanes` that otherwise had to evaluate the queue twice when scoped).
+   */
+  effectiveQueueWithPlanHead(options: EffectiveQueueOptions | string | null = {}): {
+    queue: EffectiveQueue;
+    planHead: EffectiveQueueRow | null;
+  } {
+    let planHead: EffectiveQueueRow | null = null;
+    const queue = this.store.readScope(() =>
+      this.effectiveQueueInScope(options, undefined, undefined, (head) => {
+        planHead = head;
+      }),
+    );
+    return { queue, planHead };
+  }
+
   /** Use the pickup ladder and ordering, without computing display-only feedback for every row. */
   milestoneNext(readers: PeerReaders = {}, milestoneId?: string) {
     return this.store.readScope(() => this.effectiveQueueInScope({ memberOrder: true }, undefined, { readers, milestoneId }).memberNext!);
   }
 
-  private effectiveQueueInScope(options: EffectiveQueueOptions | string | null, capture?: (work: ScopeWork) => void,
-    milestones?: { readers: PeerReaders; milestoneId?: string }): EffectiveQueue {
+  private effectiveQueueInScope(
+    options: EffectiveQueueOptions | string | null,
+    capture?: (work: ScopeWork) => void,
+    milestones?: { readers: PeerReaders; milestoneId?: string },
+    capturePlanHead?: (head: EffectiveQueueRow | null) => void,
+  ): EffectiveQueue {
     const opts: EffectiveQueueOptions =
       typeof options === "string" || options === null ? { actor: options } : options;
     const { nodes, voided } = this.tree();
@@ -1385,9 +1406,11 @@ export class QueueStore {
       const detached = whole.filter(row => row.followUp !== null).sort(compareRows);
       return { whole, detached, byId, reverse, origins, openChildren, seam, overlapPolicy, expand, closure };
     };
-
     const { whole, detached, byId, reverse, origins, openChildren, seam, overlapPolicy, expand, closure } =
       canShare ? this.store.inScope("queue.whole", computeWhole) : computeWhole();
+    if (capturePlanHead) {
+      capturePlanHead(whole.find((row) => !row.unqueued && row.eligibility === "eligible") ?? null);
+    }
 
     /**
      * The order queueing `container` would give its leaves, as leaf id → index: a
