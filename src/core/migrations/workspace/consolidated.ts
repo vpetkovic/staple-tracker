@@ -783,5 +783,5 @@ CREATE INDEX page_links_issue_idx ON page_links(issue_id);
 
 CREATE INDEX page_links_pin_idx ON page_links(pinned_revision_id);
 
-CREATE VIRTUAL TABLE pages_fts USING fts5(page_id UNINDEXED, name, title, tags, change_summary, body, tokenize = 'porter unicode61');
+CREATE VIRTUAL TABLE pages_fts USING fts5(page_id UNINDEXED, name, title, tags, change_summary, body, tokenize = 'porter unicode61 remove_diacritics 2');
 `;

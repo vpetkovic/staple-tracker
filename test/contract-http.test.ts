@@ -344,8 +344,8 @@ describe("read shapes", () => {
     expect(await (await get("/api/bootstrap")).json()).toEqual({
       mode: "workspace",
       features: { [WS]: { planning: true } },
-      // Every experiment's effective value: the unified workflow, off on a fresh computer (fixtures in labs-surfaces.test.ts).
-      labs: { computer: { unifiedWorkflow: false }, workspaces: { [WS]: { coordination: false, retraction: false } } },
+      // Every experiment's effective value, off on a fresh computer (fixtures in labs-surfaces.test.ts).
+      labs: { computer: { unifiedWorkflow: false, pages: false }, workspaces: { [WS]: { coordination: false, retraction: false } } },
       startupWorkspace: "last",
       navigation: "",
       workspaces: [{ slug: WS, prefix: "CON" }],

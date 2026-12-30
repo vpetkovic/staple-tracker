@@ -7,7 +7,7 @@ import {
 } from "./pages.js";
 import type { WorkspaceStore } from "./store.js";
 import { nowIso, StapleError } from "./types.js";
-import { standingSql, visibleSql } from "./visibility.js";
+import { standingSql, visibleSql, voidedSql } from "./visibility.js";
 
 interface PageRow {
   id: string;
@@ -86,7 +86,7 @@ export class PageStore {
 
   getPage(ref: string, revision?: RevisionRef) {
     const target = revision === undefined ? "r.id = p.head_revision_id" : typeof revision === "number" ? "r.revision = ?" : "r.id = ?";
-    const row = stmt(this.db, `SELECT ${PAGE}, ${REVISION}, r.body FROM ${HEADS}
+    const row = stmt(this.db, `SELECT ${PAGE}, ${REVISION}, CASE WHEN r.retracted THEN '' ELSE r.body END AS body FROM ${HEADS}
       JOIN page_revisions r ON r.page_id = p.id AND ${target}
       WHERE p.name = ? OR p.id = ?`).get(...(revision === undefined ? [] : [revision]), ref, ref) as
       | (PageRow & RevisionRow & { body: string }) | undefined;
@@ -99,10 +99,10 @@ export class PageStore {
 
   private checkedHead(ref: string, base: RevisionRef) {
     const page = this.getPage(ref);
-    const { currentRevision, headRevisionId, author, changeSummary, updatedAt, body } = page;
+    const { currentRevision, headRevisionId, author, changeSummary, revisionAt, body } = page;
     if (base !== currentRevision && base !== headRevisionId) {
       throw new StapleError("revision_conflict", `Page "${page.name}" is at revision ${currentRevision}. Re-read it before writing.`,
-        { currentRevision, headRevisionId, author, changeSummary, updatedAt, body });
+        { currentRevision, headRevisionId, author, changeSummary, updatedAt: revisionAt, body });
     }
     return page;
   }
@@ -112,6 +112,9 @@ export class PageStore {
       if (options.baseRevision == null || options.baseRevision === 0) return this.create(name, body, options);
       const head = this.checkedHead(name, options.baseRevision);
       assertEditable(head);
+      if (options.title !== undefined || options.tags !== undefined || options.projectId !== undefined) {
+        this.writeDetails(head, options);
+      }
       return this.append(head, { body, author: options.author, changeSummary: options.changeSummary });
     });
   }
@@ -150,14 +153,18 @@ export class PageStore {
     return this.refresh(page.id);
   }
 
-  updateDetails(ref: string, patch: PageDetails, _actor: string | null) {
+  private writeDetails(page: { id: string } & Required<PageDetails>, patch: PageDetails) {
+    const projectId = patch.projectId === undefined ? page.projectId : this.projectId(patch.projectId);
+    stmt(this.db, "UPDATE pages SET title = ?, tags = ?, project_id = ?, updated_at = ? WHERE id = ?")
+      .run(pageTitle(patch.title ?? page.title), JSON.stringify(pageTags(patch.tags ?? page.tags)), projectId, nowIso(), page.id);
+  }
+
+  updateDetails(ref: string, patch: PageDetails) {
     return tx(this.db, () => {
       if ("name" in patch) throw new StapleError("validation", "A page name is fixed once created.");
       const page = this.getPage(ref);
       assertEditable(page);
-      const projectId = patch.projectId === undefined ? page.projectId : this.projectId(patch.projectId);
-      stmt(this.db, "UPDATE pages SET title = ?, tags = ?, project_id = ?, updated_at = ? WHERE id = ?")
-        .run(pageTitle(patch.title ?? page.title), JSON.stringify(pageTags(patch.tags ?? page.tags)), projectId, nowIso(), page.id);
+      this.writeDetails(page, patch);
       return this.refresh(page.id);
     });
   }
@@ -174,6 +181,7 @@ export class PageStore {
     requirePerson(options);
     return tx(this.db, () => {
       const page = this.getPage(ref);
+      assertEditable(page);
       if ((page.archivedAt !== null) === archived) return page;
       const now = nowIso();
       stmt(this.db, "UPDATE pages SET archived_at = ?, archived_by = ?, updated_at = ? WHERE id = ?")
@@ -202,7 +210,7 @@ export class PageStore {
     return tx(this.db, () => {
       const head = this.checkedHead(ref, options.baseRevision);
       assertEditable(head);
-      return this.append(head, { body: head.body, author: options.author, changeSummary: reason, retractedReason: reason });
+      return this.append(head, { body: "", author: options.author, changeSummary: reason, retractedReason: reason });
     });
   }
 
@@ -229,9 +237,18 @@ export class PageStore {
   }
 
   private indexHeads(pageId: string | null) {
-    stmt(this.db, `INSERT INTO pages_fts (page_id, name, title, tags, change_summary, body)
-      SELECT p.id, p.name, p.title, p.tags, h.change_summary, h.body FROM ${HEADS}
-      WHERE ${ACTIVE} AND (? IS NULL OR p.id = ?)`).run(pageId, pageId);
+    // Normalize only the index copy. Revision text must round-trip byte for byte.
+    const rows = stmt(this.db, `SELECT p.id, p.name, p.title, h.change_summary, h.body,
+      (SELECT COALESCE(group_concat(value, ' '), '') FROM json_each(p.tags)) AS tags
+      FROM ${HEADS} WHERE ${ACTIVE} AND (? IS NULL OR p.id = ?)`).iterate(pageId, pageId);
+    const insert = stmt(this.db, `INSERT INTO pages_fts (page_id, name, title, tags, change_summary, body)
+      VALUES (?, ?, ?, ?, ?, ?)`);
+    for (const row of rows) {
+      const { id, name, title, tags, change_summary, body } = row as {
+        id: string; name: string; title: string; tags: string; change_summary: string | null; body: string;
+      };
+      insert.run(id, name, title.normalize("NFC"), tags.normalize("NFC"), change_summary?.normalize("NFC") ?? null, body.normalize("NFC"));
+    }
   }
 
   rebuildSearchIndex(): void {
@@ -294,8 +311,8 @@ export class PageStore {
       p.head_revision_id AS headRevisionId, h.retracted_reason AS retractedReason,
       ${STATE} AS state,
       r.id AS revisionId, r.revision, r.change_summary AS changeSummary,
-      CASE WHEN h.retracted = 0 THEN r.body END AS body,
-      CASE WHEN l.pinned_revision_id IS NULL OR i.voided_at IS NOT NULL OR i.status IN ${this.store.resolvedSql()}
+      CASE WHEN h.retracted = 0 AND r.retracted = 0 THEN r.body END AS body,
+      CASE WHEN l.pinned_revision_id IS NULL OR ${voidedSql(this.db, "i")} OR i.status IN ${this.store.resolvedSql()}
         THEN 0 ELSE max(0, p.current_revision - r.revision) END AS behind
       FROM page_links l JOIN issues i ON i.id = l.issue_id
       JOIN pages p ON p.id = l.page_id JOIN page_revisions h ON h.id = p.head_revision_id
@@ -327,11 +344,15 @@ export class PageStore {
       const pinned = options.mode === "pinned";
       if (!pinned && options.revision !== undefined) throw new StapleError("validation", "Choose a pinned link to name a revision.");
       const page = this.getPage(ref, options.revision);
+      if (pinned && (page.retracted || page.state === "retracted")) {
+        throw new StapleError("validation", "A pin needs a standing revision of a page that has not been retracted.");
+      }
       const now = nowIso();
       stmt(this.db, `INSERT INTO page_links (id, page_id, issue_id, pinned_revision_id, created_by, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(page_id, issue_id) DO UPDATE SET pinned_revision_id = excluded.pinned_revision_id, updated_at = excluded.updated_at`)
-        .run(newId(), page.id, issue.id, pinned ? page.revisionId : null, options.author ?? null, now, now);
+        ON CONFLICT(page_id, issue_id) DO UPDATE SET pinned_revision_id = excluded.pinned_revision_id, updated_at = excluded.updated_at
+        WHERE ? IS NOT NULL`)
+        .run(newId(), page.id, issue.id, pinned ? page.revisionId : null, options.author ?? null, now, now, options.mode ?? null);
       return this.links("page_id", page.id, issue.id)[0]!;
     });
   }
@@ -388,14 +409,14 @@ export class PageStore {
   private documents(options: { issueId?: string; terms?: string[]; project?: string; limit?: number }) {
     const project = this.projectId(options.project);
     const rows = stmt(this.db, `SELECT d.issue_id AS issueId, i.identifier, i.title AS issueTitle, d.key,
-      d.title, d.current_revision AS revision, r.body, p.name, p.title AS pageTitle
+      NULLIF(d.title, '') AS title, d.current_revision AS revision, r.body, p.name, p.title AS pageTitle
       FROM documents d JOIN issues i ON i.id = d.issue_id
       JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
       LEFT JOIN pages p ON p.id = (
         SELECT id FROM pages WHERE source_issue_id = d.issue_id AND source_document_key = d.key
         ORDER BY created_at DESC, id LIMIT 1
       )
-      WHERE ${visibleSql(this.db, "i")} AND i.voided_at IS NULL AND ${standingSql(this.db)}
+      WHERE ${visibleSql(this.db, "i")} AND ${standingSql(this.db)}
         AND (? IS NULL OR d.issue_id = ?) AND (? IS NULL OR i.project_id = ?)
       ORDER BY d.updated_at DESC, i.identifier, d.key`).iterate(options.issueId ?? null, options.issueId ?? null, project, project);
     const results = [];
@@ -406,7 +427,7 @@ export class PageStore {
         body: string; name: string | null; pageTitle: string | null;
       };
       if (options.terms) {
-        const text = `${doc.title ?? ""}\n${body}`.toLowerCase();
+        const text = `${doc.title ?? ""}\n${body}`.toLowerCase().normalize("NFC");
         if (!options.terms.every(term => text.includes(term))) continue;
       } else if (doc.key === "brief" || doc.key === "worklog" || parseEvidenceDocument(body)) continue;
       results.push({ ...doc, promotedToPage: name ? { name, title: pageTitle } : null });

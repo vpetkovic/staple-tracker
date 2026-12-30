@@ -220,6 +220,18 @@ export const FEATURES: FeatureEntry[] = [
     ref: 'I-STA-10',
     scores: {fundamentals: 2, cohesion: 3, importance: 2},
   },
+  {
+    id: 'pages',
+    pillar: 'control',
+    name: 'Pages',
+    summary: 'Keep workspace documents current on this computer. Link work to the latest text or pin the revision it relied on.',
+    status: 'labs',
+    labFlag: 'pages',
+    surfaces: ['CLI', 'MCP', 'UI'],
+    doc: '/docs/configuration#labs-experiments',
+    docLabel: 'Labs experiments',
+    scores: {fundamentals: 2, cohesion: 3, importance: 2},
+  },
 
   // 03 Planning and coordination
   {

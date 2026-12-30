@@ -25,14 +25,17 @@ export interface PageTakeBack extends PageDecision {
   baseRevision: RevisionRef;
 }
 
-const reserved = new Set(["ls", "search", "link", "unlink", "promote"]);
+const reserved = new Set([
+  "ls", "list", "search", "show", "get", "put", "new", "edit", "link", "unlink", "promote",
+  "history", "revisions", "archive", "unarchive", "revert", "retract", "restore", "rm", "delete", "help",
+]);
 
 export function assertPageName(name: string, prefix: string): void {
   if (typeof name !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/.test(name)) {
     throw new StapleError("validation", "Use 1–80 lowercase letters or digits, with hyphens only between them.", { name });
   }
   const ref = /^(?:i-)?([a-z]+)-[0-9]+$/.exec(name);
-  if (reserved.has(name) || ref?.[1]?.toUpperCase() === prefix.toUpperCase()) {
+  if (reserved.has(name) || /^(?:i-)?[0-9]+$/.test(name) || ref?.[1]?.toUpperCase() === prefix.toUpperCase()) {
     throw new StapleError("validation", `"${name}" is reserved for a command or workspace reference.`, { name });
   }
 }
@@ -66,7 +69,7 @@ export function pageReason(reason?: string): string {
 
 /** Treat user input as words, never as FTS operators, column selectors or prefix expressions. */
 export function searchTerms(query: string): string[] {
-  return [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu))];
+  return [...new Set(query.toLowerCase().normalize("NFC").match(/[\p{L}\p{N}]+/gu))];
 }
 
 /** SQLite marks matched text with a per-query delimiter. Surfaces render these spans as text. */

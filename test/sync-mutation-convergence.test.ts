@@ -81,7 +81,7 @@ const READS: Record<StoreName, readonly string[]> = {
     "blockingChildrenOf", "gate", "gateFor", "gateDecision", "queuedByFor", "gateQueueOf", "gateReleasesOf", "queuedBy", "claimActivity",
     "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage", "retractedOutput", "retractedCommentNotes", "listIssueEvents",
     "getDocument", "listDocuments", "listDocumentRevisions", "retractedDocuments", "instructions", "listIssues", "listIssuesPage", "openSibling", "inbox", "context", "tree",
-    "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget", "liveTarget", "voids", "unscaffolds", "actorRetractions", "scaffoldUndone",
+    "edges", "milestones", "queue", "projects", "pages", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget", "liveTarget", "voids", "unscaffolds", "actorRetractions", "scaffoldUndone",
     // What a comment and a document say to being taken back, asked for a preview.
     "gateStanding", "takeBackRefusal",
     // The attempt ledger the mutators write through; its own writes are the store's methods below.
