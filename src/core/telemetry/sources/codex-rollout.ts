@@ -67,6 +67,12 @@ interface TokenCountLine {
   readonly rateLimits: Record<string, unknown> | null;
 }
 
+interface AncestorContentEntry {
+  readonly at: number;
+  readonly limitKey: string | null;
+  readonly tokenKey: string | null;
+}
+
 interface RolloutLines {
   readonly meta: SessionMeta | null;
   readonly tokenCounts: TokenCountLine[];
@@ -75,6 +81,23 @@ interface RolloutLines {
   readonly unparseable: number;
   /** Bytes up to and including the last newline read: where a later tail read resumes. */
   readonly completeBytes: number;
+  /** Pre-computed content keys for ancestor deduplication, populated lazily on first use. */
+  ancestorEntries?: readonly AncestorContentEntry[];
+}
+
+/**
+ * Per-run cache shared across rollouts in a single collection pass.
+ *
+ * Keeps directory indices and parsed ancestor rollouts so a tree of forked sessions
+ * walks each `sessions/` root once and parses each shared ancestor rollout once.
+ */
+export interface CodexRolloutCache {
+  readonly rolloutIndices: Map<string, Map<string, string>>;
+  readonly parsedRollouts: Map<string, RolloutLines>;
+}
+
+export function createCodexRolloutCache(): CodexRolloutCache {
+  return { rolloutIndices: new Map(), parsedRollouts: new Map() };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -108,14 +131,25 @@ function delta(current: TokenCounts, previous: TokenCounts | null): TokenCounts 
     reasoningTokens: difference("reasoningTokens") };
 }
 
-function readRollout(path: string, from: CodexTailOptions["from"] = null): RolloutLines {
-  const { text, completeBytes } = readJsonl(path, from?.offset ?? 0, !from);
+function readRollout(
+  path: string,
+  from: CodexTailOptions["from"] = null,
+  readOptions: { readonly fd?: number; readonly size?: number } = {},
+): RolloutLines {
+  const { text, completeBytes } = readJsonl(path, from?.offset ?? 0, !from, readOptions);
   let meta: SessionMeta | null = null;
   let model = from?.state.model ?? null;
   const tokenCounts: TokenCountLine[] = [];
   let unparseable = 0;
-  for (const line of text.split("\n")) {
-    if (line.trim() === "") continue;
+  // Jump directly to lines containing a marker inspected below, skipping megabytes of
+  // prompt and tool-output JSON without slicing or parsing them.
+  const marker = /"(?:token_count|turn_context|token_usage_record|session_meta)"/g;
+  let match: RegExpExecArray | null;
+  while ((match = marker.exec(text)) !== null) {
+    const lineStart = text.lastIndexOf("\n", match.index) + 1;
+    const nl = text.indexOf("\n", match.index);
+    marker.lastIndex = nl === -1 ? text.length : nl + 1;
+    const line = text.slice(lineStart, nl === -1 ? text.length : nl);
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
@@ -208,12 +242,37 @@ function indexRollouts(root: string): Map<string, string> {
   return index;
 }
 
+function ancestorEntriesOf(rollout: RolloutLines): readonly AncestorContentEntry[] {
+  if (rollout.ancestorEntries !== undefined) return rollout.ancestorEntries;
+  const entries: AncestorContentEntry[] = [];
+  for (const line of rollout.tokenCounts) {
+    if (line.timestamp === null) continue;
+    const at = Date.parse(line.timestamp);
+    if (!Number.isFinite(at)) continue;
+    const limitKey = line.rateLimits ? contentKey(line, false) : null;
+    const tokenKey = line.counts ? contentKey(line, true) : null;
+    if (limitKey !== null || tokenKey !== null) entries.push({ at, limitKey, tokenKey });
+  }
+  rollout.ancestorEntries = entries;
+  return entries;
+}
+
 /**
  * The readings stamped before `forkInstant` in every ancestor of a fork that can be
  * found, as content keys. A missing ancestor ends the chain; the burst rule still runs.
  */
-function preForkAncestorContent(forkedFromId: string, forkInstant: string, root: string): Set<string> {
-  const index = indexRollouts(root);
+function preForkAncestorContent(
+  forkedFromId: string,
+  forkInstant: string,
+  root: string,
+  cache?: CodexRolloutCache,
+): Set<string> {
+  const indexKey = dirname(root);
+  let index = cache?.rolloutIndices.get(indexKey);
+  if (index === undefined) {
+    index = indexRollouts(root);
+    cache?.rolloutIndices.set(indexKey, index);
+  }
   const seen = new Set<string>();
   const content = new Set<string>();
   const cutoff = Date.parse(forkInstant);
@@ -222,11 +281,15 @@ function preForkAncestorContent(forkedFromId: string, forkInstant: string, root:
     seen.add(next);
     const path = index.get(next);
     if (path === undefined) break;
-    const ancestor = readRollout(path);
-    for (const line of ancestor.tokenCounts) {
-      if (line.timestamp === null || Date.parse(line.timestamp) >= cutoff) continue;
-      if (line.rateLimits) content.add(contentKey(line, false));
-      if (line.counts) content.add(contentKey(line, true));
+    let ancestor = cache?.parsedRollouts.get(path);
+    if (ancestor === undefined) {
+      ancestor = readRollout(path);
+      cache?.parsedRollouts.set(path, ancestor);
+    }
+    for (const entry of ancestorEntriesOf(ancestor)) {
+      if (entry.at >= cutoff) continue;
+      if (entry.limitKey !== null) content.add(entry.limitKey);
+      if (entry.tokenKey !== null) content.add(entry.tokenKey);
     }
     next = ancestor.meta?.forkedFromId ?? null;
   }
@@ -235,11 +298,11 @@ function preForkAncestorContent(forkedFromId: string, forkInstant: string, root:
 
 /** Limit readings use the opening-burst heuristic. A changed token counter
  * ends the copied token history even when the percentage still matches. */
-function leadingCopies(rollout: RolloutLines, sessionsRoot: string | null) {
+function leadingCopies(rollout: RolloutLines, sessionsRoot: string | null, cache?: CodexRolloutCache) {
   const meta = rollout.meta;
   const copies = { limits: 0, tokens: 0 };
   if (!meta?.forkedFromId || !meta.timestamp) return copies;
-  const ancestors = sessionsRoot === null ? new Set<string>() : preForkAncestorContent(meta.forkedFromId, meta.timestamp, sessionsRoot);
+  const ancestors = sessionsRoot === null ? new Set<string>() : preForkAncestorContent(meta.forkedFromId, meta.timestamp, sessionsRoot, cache);
   let previous = Date.parse(meta.timestamp);
   for (const line of rollout.tokenCounts) {
     const at = line.timestamp === null ? Number.NaN : Date.parse(line.timestamp);
@@ -326,6 +389,8 @@ export interface CodexRolloutOptions {
    * tree is indexed once per ingestion, and only for a fork.
    */
   readonly sessionsRoot?: string | null;
+  /** Optional per-run cache shared across rollouts during a collection pass. */
+  readonly cache?: CodexRolloutCache;
 }
 
 /** What a scan found beyond its readings, for a caller that will read the file again later. */
@@ -351,6 +416,9 @@ export interface CodexTailOptions extends CodexRolloutOptions {
    * session's own, so no copy test applies.
    */
   readonly from?: { readonly offset: number; readonly state: RolloutState } | null;
+  /** Optional pre-opened fd and known byte size when the caller already opened the file. */
+  readonly fd?: number;
+  readonly size?: number;
 }
 
 export function parseCodexRollout(file: string, options: CodexRolloutOptions = {}): ParsedItem[] {
@@ -359,9 +427,16 @@ export function parseCodexRollout(file: string, options: CodexRolloutOptions = {
 
 export function scanCodexRollout(file: string, options: CodexTailOptions = {}): RolloutScan {
   const from = options.from ?? null;
+  const cache = options.cache;
   let rollout: RolloutLines;
   try {
-    rollout = readRollout(file, from);
+    const cached = from === null ? cache?.parsedRollouts.get(file) : undefined;
+    if (cached !== undefined) {
+      rollout = cached;
+    } else {
+      rollout = readRollout(file, from, { fd: options.fd, size: options.size });
+      if (from === null) cache?.parsedRollouts.set(file, rollout);
+    }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") throw new StapleError("not_found", `No rollout file at ${file}.`);
@@ -371,7 +446,7 @@ export function scanCodexRollout(file: string, options: CodexTailOptions = {}): 
   const meta = rollout.meta;
   const sessionRef = from?.state.sessionRef ?? (meta?.id ? sessionRefOf("codex", meta.id) : null);
   const harnessVersion = from?.state.cliVersion ?? meta?.cliVersion ?? null;
-  const copies = from !== null ? { limits: 0, tokens: 0 } : leadingCopies(rollout, options.sessionsRoot !== undefined ? options.sessionsRoot : sessionsRootOf(file));
+  const copies = from !== null ? { limits: 0, tokens: 0 } : leadingCopies(rollout, options.sessionsRoot !== undefined ? options.sessionsRoot : sessionsRootOf(file), cache);
   const isFork = meta !== null && meta.forkedFromId !== null;
   const leadingRunEnded = from !== null || !isFork || copies.limits < rollout.tokenCounts.length;
 

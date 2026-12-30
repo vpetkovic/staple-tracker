@@ -397,3 +397,105 @@ describe("the fan-out leaves nothing open behind it", () => {
     expect(bravo.server.ops.filter((op) => op.entity === "issue")).toHaveLength(ISSUE_OPS_AFTER_ONE_WRITE);
   });
 });
+
+// --------------------------------------------------- bounded concurrency & dedup
+
+describe("bounded concurrent fan-out preserves order, deduplicates capabilities, and avoids HOL blocking", () => {
+  it("deduplicates /v1/capabilities per origin and preserves input order when later workspaces finish first", async () => {
+    const names = ["ws-0", "ws-1", "ws-2", "ws-3", "ws-4", "ws-5"];
+    const created = names.map((slug) => makeWorkspace(slug));
+    for (const ws of created) write(ws, `work on ${ws.slug}`);
+
+    const delayByRepo = new Map(created.map((ws, i) => [ws.repositoryId, (created.length - i) * 15]));
+    let capabilityCalls = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const timedRouter: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      if (url.pathname === "/v1/capabilities") {
+        capabilityCalls += 1;
+        await new Promise((r) => setTimeout(r, 10));
+        return router(input, init);
+      }
+      const match = /^\/v1\/repos\/([^/]+)\//.exec(`${url.pathname}/`);
+      const delay = match ? (delayByRepo.get(match[1]!) ?? 0) : 0;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+        return await router(input, init);
+      } finally {
+        inFlight -= 1;
+      }
+    }) as unknown as typeof fetch;
+
+    const outcome = await syncAllWorkspaces({
+      home,
+      fetchImpl: timedRouter,
+      sleep: async () => undefined,
+      attempts: 1,
+      concurrency: 4,
+    });
+
+    expect(outcome.synced).toBe(6);
+    expect(outcome.failed).toBe(0);
+    expect(outcome.workspaces.map((row) => row.slug)).toEqual(names);
+    expect(capabilityCalls).toBe(1);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+  });
+
+  it("does not head-of-line block healthy workspaces behind a slow 503 workspace", async () => {
+    const slow = makeWorkspace("ws-0-slow");
+    const healthy = ["ws-1", "ws-2", "ws-3", "ws-4"].map((slug) => makeWorkspace(slug));
+    for (const ws of [slow, ...healthy]) write(ws, `item on ${ws.slug}`);
+
+    const finished: string[] = [];
+    let releaseSlow: (() => void) | null = null;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    let healthyCompleted = 0;
+
+    const gatedRouter: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      const match = /^\/v1\/repos\/([^/]+)\//.exec(`${url.pathname}/`);
+      const repoId = match?.[1];
+      if (repoId === slow.repositoryId) {
+        await slowGate;
+        finished.push(slow.slug);
+        return new Response(JSON.stringify({ code: "unavailable", message: "overloaded", retryable: true }), {
+          status: 503,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      const res = await router(input, init);
+      if (repoId && url.pathname.endsWith("/ops") && (init?.method ?? "GET") === "GET") {
+        const ws = healthy.find((h) => h.repositoryId === repoId);
+        if (ws && !finished.includes(ws.slug)) {
+          finished.push(ws.slug);
+          healthyCompleted += 1;
+          // Only release the blocked 503 workspace AFTER all 4 healthy workspaces finish!
+          if (healthyCompleted === healthy.length) releaseSlow?.();
+        }
+      }
+      return res;
+    }) as unknown as typeof fetch;
+
+    const outcome = await syncAllWorkspaces({
+      home,
+      fetchImpl: gatedRouter,
+      sleep: async () => undefined,
+      attempts: 1,
+      concurrency: 4,
+    });
+
+    expect(outcome.synced).toBe(4);
+    expect(outcome.failed).toBe(1);
+    expect(outcome.workspaces.map((row) => row.slug)).toEqual(["ws-0-slow", "ws-1", "ws-2", "ws-3", "ws-4"]);
+    expect(outcome.workspaces[0]).toMatchObject({ status: "failed", cloudCode: "unavailable" });
+    // Proves all healthy workspaces finished before the gated 503 workspace was even released.
+    expect(finished.at(-1)).toBe("ws-0-slow");
+  });
+});

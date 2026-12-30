@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "../db.js";
 
 export interface UsageAttribution {
   providerId?: string | null;
@@ -16,7 +17,7 @@ interface Binding extends Required<UsageAttribution> {
  * Index it once per batch. Never reinterpret past usage using today's harness settings. */
 export function usageBindings(db: DatabaseSync, refs?: readonly string[]) {
   const index = new Map<string, Binding[]>();
-  const rows = db.prepare(`SELECT s.value AS sessionRef, p.workspace AS workspaceSlug,
+  const rows = stmt(db, `SELECT s.value AS sessionRef, p.workspace AS workspaceSlug,
     p.provider AS providerId, p.account_ref AS accountId, p.started_at AS startedAt, p.ended_at AS endedAt
     FROM attempt_presence p, json_each(p.session_refs) s
     ${refs ? "WHERE s.value IN (SELECT value FROM json_each(?))" : ""}`);
