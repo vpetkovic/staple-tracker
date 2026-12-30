@@ -10,23 +10,34 @@ const text = { type: "string" } as const;
 const flag = { type: "boolean" } as const;
 const common = { db: text, ws: text, json: flag, "ack-renumber": flag };
 
+const options = {
+  ...common, person: flag, name: text, title: text, project: text, tag: { ...text, multiple: true },
+  archived: flag, retracted: flag, all: flag, limit: text, "include-ticket-docs": flag,
+  revision: text, revisions: flag, put: text, base: text, summary: text, details: flag,
+  revert: text, archive: flag, unarchive: flag, retract: flag, restore: flag, reason: text, pin: text,
+} as const;
+const takesText = new Set(Object.entries(options).filter(([, option]) => option.type === "string").map(([key]) => `--${key}`));
+
 export function parsePageArgs(rest: string[]) {
-  // parseArgs requires a value. Only consume a revision after --pin, leaving other operands alone.
-  const end = rest.indexOf("--");
-  const args = rest.map((word, i) => {
-    if (word !== "--pin" || (end >= 0 && i > end)) return word;
+  const args: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
+    const word = rest[i]!;
+    if (word === "--") {
+      args.push(...rest.slice(i));
+      break;
+    }
     const next = rest[i + 1];
-    return next && (/^\d+$/.test(next) || uuid.test(next)) ? word : "--pin=head";
-  });
-  return parseArgs({
-    args, allowPositionals: true,
-    options: {
-      ...common, person: flag, name: text, title: text, project: text, tag: { ...text, multiple: true },
-      archived: flag, retracted: flag, all: flag, limit: text, "include-ticket-docs": flag,
-      revision: text, revisions: flag, put: text, base: text, summary: text, details: flag,
-      revert: text, archive: flag, unarchive: flag, retract: flag, restore: flag, reason: text, pin: text,
-    },
-  });
+    // parseArgs needs the equals form for literal values starting with a dash.
+    if (next === "--pin" && takesText.has(word)) {
+      args.push(`${word}=--pin`);
+      i++;
+    } else if (word === "--pin" && !(next && (/^\d+$/.test(next) || uuid.test(next)))) {
+      args.push("--pin=head");
+    } else {
+      args.push(word);
+    }
+  }
+  return parseArgs({ args, allowPositionals: true, options });
 }
 
 function invalid(message: string): never {
@@ -83,31 +94,35 @@ export function runPageCommand(
     return;
   }
 
-  const author = v.person ? configuredHumanName() : agent;
-  if (author === null) return invalid('--person needs your name. Run `staple config set humanName "Your Name"` first.');
-  if (first === "link" || first === "unlink") {
-    check(3, "person", ...(first === "link" ? ["pin"] : []));
-    if (first === "unlink") {
-      const unlinked = pages.unlinkPage(second!, third!);
-      return print({ unlinked }, `${second} ${unlinked ? "unlinked from" : "already unlinked from"} ${third}`);
-    }
+  const writeAuthor = () => {
+    if (!v.person) return agent;
+    return configuredHumanName() ?? invalid('--person needs your name. Run `staple config set humanName "Your Name"` first.');
+  };
+  if (first === "unlink") {
+    check(3);
+    const unlinked = pages.unlinkPage(second!, third!);
+    return print({ unlinked }, `${second} ${unlinked ? "unlinked from" : "already unlinked from"} ${third}`);
+  }
+  if (first === "link") {
+    check(3, "person", "pin");
     const link = pages.linkPage(second!, third!, {
-      author, mode: v.pin === undefined ? undefined : "pinned",
+      author: writeAuthor(), mode: v.pin === undefined ? undefined : "pinned",
       revision: v.pin === undefined || v.pin === "head" ? undefined : revision(v.pin),
     });
     return print(pageLinkMetadata(link), `${link.name} → ${link.identifier}  ${link.mode} r${link.revision}`);
   }
 
   const details = { title: v.title, tags: v.tag, projectId: v.project };
-  const detailFlags = ["title", "project", "tag", "person"];
+  const detailFlags = ["title", "project", "tag"];
   const saved = (p: ReturnType<PageStore["getPage"]>) => print(p, `${p.name} @ revision ${p.revision} (${p.state})`);
   if (first === "promote") {
-    check(3, "name", ...detailFlags);
+    check(3, "name", "person", ...detailFlags);
     if (!v.name) return invalid("Supply --name <name> for the new page.");
-    return saved(pages.promoteDocumentToPage(second!, third!, { ...details, name: v.name, author }));
+    return saved(pages.promoteDocumentToPage(second!, third!, { ...details, name: v.name, author: writeAuthor() }));
   }
   if (v.put !== undefined) {
-    check(1, "put", "base", "summary", ...detailFlags);
+    check(1, "put", "base", "summary", "person", ...detailFlags);
+    const author = writeAuthor();
     const body = v.put === "-" ? readStdinToEnd() : readInputFile(v.put, "--put", "utf8");
     return saved(pages.putPage(first, body, {
       ...details, author, changeSummary: v.summary, baseRevision: v.base === undefined ? 0 : revision(v.base),
@@ -121,12 +136,13 @@ export function runPageCommand(
   const decision = (["archive", "unarchive", "revert", "retract", "restore"] as const).find(key => v[key] !== undefined);
   if (decision) {
     if (!v.person) return invalid(`Only a person can do this. Pass --${decision} with --person.`);
+    const archive = decision === "archive" || decision === "unarchive";
+    check(1, decision, "person", ...(archive ? [] : ["base", "reason"]));
+    const author = writeAuthor();
     const person = { via: "cli" };
-    if (decision === "archive" || decision === "unarchive") {
-      check(1, decision, "person");
+    if (archive) {
       return saved(decision === "archive" ? pages.archivePage(first, { author, person }) : pages.unarchivePage(first, { author, person }));
     }
-    check(1, decision, "person", "base", "reason");
     const baseRevision = v.base === undefined ? pages.getPage(first).headRevisionId : revision(v.base);
     const options = { person, author, baseRevision, reason: v.reason };
     if (decision === "revert") return saved(pages.revertPage(first, revision(v.revert!), options));

@@ -155,7 +155,11 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
   overlaps: { kind: "silent", why: "live shared files: nothing here shares one", ask: () => ["overlaps", "--json"] },
   instructions: { kind: "silent", why: "the instructions that reach a ticket: a mistake is above none here", ask: () => ["instructions", right.ticket, "--json"] },
   "run status": { kind: "silent", why: "no run is live", ask: () => ["run", "status", "--json"] },
-  page: { kind: "silent", why: "a standalone page", ask: () => ["page", "guide", "--json"] },
+  page: [
+    { kind: "silent", why: "only the page text and details", ask: () => ["page", "guide", "--json"] },
+    { kind: "reads", ask: () => ["page", "guide", "--revisions"] },
+    { kind: "reads", ask: () => ["page", "guide", "--revisions", "--json"] },
+  ],
   "page ls": { kind: "silent", why: "workspace pages alone", ask: () => ["page", "ls", "--json"] },
   "page search": { kind: "reads", ask: () => ["page", "search", MARK, "--include-ticket-docs", "--json"] },
   doc: [
@@ -286,7 +290,7 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
   overlaps: { kind: "silent", why: "live shared files: nothing here shares one", ask: () => ({}) },
   check_flow_gate: { kind: "silent", why: "the coordination checks of one ticket", ask: () => ({ ref: right.ticket }) },
   list_comments: { kind: "silent", why: OWN, ask: () => ({ ref: right.ticket }) },
-  get_page: { kind: "silent", why: "a standalone page", ask: () => ({ name: "guide", include_links: true }) },
+  get_page: { kind: "reads", ask: () => ({ name: "guide", include_links: true, include_revisions: true }) },
   search_pages: { kind: "reads", ask: () => ({ query: MARK, include_ticket_docs: true }) },
   get_document: { kind: "silent", why: OWN, ask: () => ({ ref: right.ticket, key: "notes" }) },
   list_document_revisions: { kind: "silent", why: OWN, ask: () => ({ ref: right.ticket, key: "notes" }) },
@@ -642,6 +646,7 @@ function makeMistakes(): void {
   const sparked = wrongIdea("sparked idea", { sparkedBy: right.ticket, parent: right.idea });
   mistakes = { ticket, epic, child, idea, subIdea, planned, finding, sparked };
 
+  store.pages().linkPage("guide", ticket.id, { mode: "pinned", author: CONTRACT_AGENT });
   store.addComment(ticket.id, `${MARK} comment`, CONTRACT_AGENT);
   store.putDocument(ticket.id, "notes", `${MARK} notes`, { author: CONTRACT_AGENT });
   store.attachFile(ticket.id, { filename: "wrong.txt", bytes: Buffer.from(MARK), author: CONTRACT_AGENT });

@@ -9,10 +9,10 @@ const PAGE_HELP = `  page ls [--project P] [--tag T] [--archived | --retracted |
               Create or revise. Supply --base with the current revision for every update.
   page <name> --details [--title T] [--project P|none] [--tag T]...
               Edit details without a revision. The name is fixed.
-  page <name> --revert R --reason R [--base R] --person
+  page <name> --revert R --reason <text> [--base R] --person
   page <name> --archive|--unarchive --person
-  page <name> --retract --reason R [--base R] --person
-  page <name> --restore [--reason R] [--base R] --person
+  page <name> --retract --reason <text> [--base R] --person
+  page <name> --restore [--reason <text>] [--base R] --person
               These decisions require your configured humanName.
   page link <name> <ref> [--pin [R]]
               New links follow the latest. --pin pins the current head or revision R.

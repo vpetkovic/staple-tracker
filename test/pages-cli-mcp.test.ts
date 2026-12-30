@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -8,7 +8,7 @@ import type { WorkspaceStore } from "../src/core/store.js";
 import { resolveWorkspace } from "../src/core/workspace.js";
 import { cleanEnv, cliEnvelope, mcpEnvelope, runCli, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { ERROR_CONTRACT } from "./fixtures/error-contract.js";
-import { cliNodeArgs } from "./fixtures/test-bundles.js";
+import { cliNodeArgs, preloadRelatePostWriteNodeOptions } from "./fixtures/test-bundles.js";
 
 const home = mkdtempSync(join(tmpdir(), "pages-surfaces-"));
 const ws = "orchard";
@@ -157,21 +157,33 @@ it("uses attributed MCP writes, explicit reads, ranked or latest search and body
   expect(mcpEnvelope(await call("link_page", { name, ref })).message).toContain("actor");
   const first = await tool("put_page", { name, body, actor, title: "Ship", tags: ["ops"], summary: "Draft" });
   expect(first).toMatchObject({ revision: 1, author: actor });
-  expect(await tool("link_page", link)).toMatchObject({ mode: "live" });
-  expect(await tool("link_page", { ...link, mode: "pinned", revision: first.revisionId })).toMatchObject({ mode: "pinned" });
+  const upperId = String(first.revisionId).toUpperCase();
+  const live = await tool("link_page", link);
+  expect(live).toMatchObject({ mode: "live" });
+  expect(live).not.toHaveProperty("body");
+  const pinned = await tool("link_page", { ...link, mode: "pinned", revision: upperId });
+  expect(pinned).toMatchObject({ mode: "pinned", revisionId: first.revisionId });
+  expect(pinned).not.toHaveProperty("body");
+  for (const extra of [{ mode: "live" }, { revision: 1 }]) {
+    expect(mcpEnvelope(await call("link_page", { ...link, action: "unlink", ...extra })).code).toBe("validation");
+  }
   expect(await tool("link_page", link)).toMatchObject({ mode: "pinned" });
   expect(mcpEnvelope(await call("link_page", { ...link, mode: "live", revision: 1 })).code).toBe("validation");
   const edit = { actor, name, body: "New checklist text" };
   expect(mcpEnvelope(await call("put_page", edit)).code).toBe("revision_conflict");
-  await tool("put_page", { ...edit, base_revision: first.revisionId });
+  await tool("put_page", { ...edit, base_revision: upperId });
   expect(mcpEnvelope(await call("put_page", { ...edit, base_revision: 1 })).code).toBe("revision_conflict");
-  for (const query of [undefined, " "]) expect(await tool("search_pages", { query, limit: 1 })).toMatchObject({ pages: [{ name }] });
+  for (const query of [undefined, "", " "]) {
+    expect(await tool("search_pages", { query, limit: 1, include_ticket_docs: true })).toMatchObject({ pages: [{ name }], ticketDocuments: [] });
+  }
   expect(await tool("search_pages", { query: "checklist", tag: "ops" })).toMatchObject({ pages: [{ name, matchedTerms: ["checklist"] }] });
-  expect(await tool("get_page", { name, revision: 1, include_links: true, include_revisions: true })).toMatchObject({
+  const read = await tool("get_page", { name, revision: 1, include_links: true, include_revisions: true });
+  expect(read).not.toHaveProperty("links.0.body");
+  expect(read).toMatchObject({
     body, links: [{ identifier: ref, behind: 1 }], revisions: [{ revision: 2 }, { revision: 1 }],
   });
   expect(await tool("get_page", { name })).toMatchObject({ body: edit.body });
-  expect(await tool("get_page", { name, revision: first.revisionId })).toMatchObject({ body });
+  expect(await tool("get_page", { name, revision: upperId })).toMatchObject({ body });
   expect(await tool("search_pages", { query: "ticket", include_ticket_docs: true })).toMatchObject({
     ticketDocuments: [{ identifier: ref, key: "memo" }],
   });
@@ -203,8 +215,10 @@ it("targets a database by path and renders active pages as a table", () => {
   expect(refused("search", "margin", "--limit", "1.5").code).toBe("validation");
 });
 
-it("uses the server identity and exposes live metadata without page bodies", async () => {
-  const server = await startMcpClient({ home, cwd: home, agent: "server-editor" });
+it("uses the server identity and keeps page writes local and live metadata body-free", async () => {
+  const server = await startMcpClient({
+    home, cwd: home, agent: "server-editor", env: { NODE_OPTIONS: preloadRelatePostWriteNodeOptions() },
+  });
   try {
     const ref = store.createIssue({ title: "Track the latest" }).identifier;
     const name = "latest";
@@ -218,7 +232,45 @@ it("uses the server identity and exposes live metadata without page bodies", asy
       name, title: name, state: "active", linkKind: "live", revision: 2, revisionId: latest.structuredContent?.revisionId,
       latestRevision: 2, behind: 0, changeSummary: null, tokens: 5,
     }]);
+    const writes = join(home, "post-writes");
+    expect(existsSync(writes)).toBe(false);
+    // Positive control: the same server does trigger a sync for a ticket document.
+    expect((await server.call("put_document", { ws, ref, key: "notes", body: "Shared" })).isError).toBeFalsy();
+    expect(readFileSync(writes, "utf8")).toBe(ws + "\n");
   } finally {
     await server.close();
+  }
+}, 30_000);
+
+it("rejects conflicting filters and an empty details patch", () => {
+  expect(refused("ls", "--archived", "--retracted").code).toBe("validation");
+  expect(refused("ls", "--all", "--archived").code).toBe("validation");
+  for (const args of [["ls"], ["search", "margin"]]) {
+    expect(refused(...args, "--tag", "a", "--tag", "b").code).toBe("validation");
+  }
+  page("unchanged", "--put", file);
+  expect(refused("unchanged", "--details").code).toBe("validation");
+}, 30_000);
+
+it("treats --pin as literal option text outside a link", () => {
+  expect(page("literal", "--put", file, "--summary", "--pin", "--title", "--pin", "--tag", "--pin"))
+    .toMatchObject({ changeSummary: "--pin", title: "--pin", tags: ["--pin"] });
+  expect(page("literal", "--retract", "--reason", "--pin", "--person")).toMatchObject({ retractedReason: "--pin" });
+});
+
+it("rejects unused --person before asking for a configured name", () => {
+  const ref = store.createIssue({ title: "Check identity" }).identifier;
+  page("identity", "--put", file);
+  page("link", "identity", ref);
+  updateConfig(home, { humanName: "" });
+  try {
+    for (const args of [["identity"], ["identity", "--revisions"], ["identity", "--details", "--title", "Edited"], ["unlink", "identity", ref]]) {
+      expect(refused(...args, "--person")).toMatchObject({ code: "validation", message: expect.stringContaining("--person does not apply") });
+    }
+    expect(refused("identity", "--archive", "--person")).toMatchObject({ code: "validation", message: expect.stringContaining("humanName") });
+    expect(page("identity")).toMatchObject({ state: "active", title: "identity" });
+    expect(cli("show", ref).pages).toMatchObject([{ name: "identity" }]);
+  } finally {
+    updateConfig(home, { humanName: "Sam" });
   }
 }, 30_000);

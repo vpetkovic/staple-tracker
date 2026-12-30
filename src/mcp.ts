@@ -3698,13 +3698,13 @@ server.registerTool(
     run(() => storeFor(ws).setBlockedBy(ref, blockers, requireActor(actor))),
 );
 
-const pageRevision = z.union([z.number().int().positive().safe(), z.string().uuid()]).describe("Revision number or immutable revision UUID");
+const pageRevision = z.union([z.number().int().positive().safe(), z.string().uuid().toLowerCase()]).describe("Revision number or immutable revision UUID");
 const pageName = z.string().min(1).describe("Stable workspace page name");
 
 server.registerTool(
   "search_pages",
   {
-    description: "Search active workspace pages with ranked snippets. Omit query to list the latest. Ticket document matches are separate. Use get_page for text.",
+    description: "Search active workspace pages with ranked snippets. An omitted or blank query lists the latest pages. Ticket document matches are separate and require a nonblank query. Use get_page for text.",
     inputSchema: {
       ws: wsSchema, query: z.string().optional(), project: z.string().optional(), tag: z.string().optional(),
       limit: z.number().int().nonnegative().safe().optional(), include_ticket_docs: z.boolean().optional(),
@@ -3715,7 +3715,7 @@ server.registerTool(
     const pages = storeFor(ws).pages();
     if (query?.trim()) return pages.searchPages(query, { project, tag, limit, includeTicketDocs: include_ticket_docs });
     const latest = pages.listPages({ project, tag });
-    return { ...latest, pages: latest.pages.slice(0, limit) };
+    return { ...latest, pages: latest.pages.slice(0, limit), ticketDocuments: [] };
   }),
 );
 
