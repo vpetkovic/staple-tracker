@@ -188,6 +188,55 @@ export function rebuildPresence(home: string = stapleHome()): number {
   return read;
 }
 
+interface LivePresenceRow {
+  id: string;
+  account: string | null;
+  provider: string | null;
+  role: string;
+}
+
+function readLivePresence(path: string): LivePresenceRow[] | null {
+  const hub = openSqlite(path, { readOnly: true });
+  try {
+    const table = hub.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempt_presence'").get();
+    if (!table) return null;
+    // A hub from before migration 007 has no lane column: every row there is a worker.
+    const hasRole = (hub.prepare("SELECT 1 FROM pragma_table_info('attempt_presence') WHERE name = 'role'").get() ?? null) !== null;
+    const rows = hub
+      .prepare(
+        `SELECT p.attempt_id AS id, p.account_ref AS account, p.provider, w.path AS path, ${hasRole ? "p.role" : "'worker'"} AS role
+           FROM attempt_presence p JOIN workspaces w ON w.slug = p.workspace
+          WHERE p.ended_at IS NULL`,
+      )
+      .all() as unknown as Array<LivePresenceRow & { path: string }>;
+    const reachable = new Map<string, boolean>();
+    return rows.filter((row) => {
+      if (!reachable.has(row.path)) reachable.set(row.path, row.path !== "" && existsSync(row.path));
+      return reachable.get(row.path) === true;
+    });
+  } finally {
+    hub.close();
+  }
+}
+
+function countFromLive(live: readonly LivePresenceRow[], exclude: string, accountRef: string | null, provider: string | null) {
+  let all = 0;
+  let orchestrator = 0;
+  let account = 0;
+  for (const row of live) {
+    if (row.id === exclude) continue;
+    all += 1;
+    if (row.role === "orchestrator") orchestrator += 1;
+    if (accountRef !== null && row.account === accountRef && (!provider || !row.provider || row.provider === provider)) account += 1;
+  }
+  return {
+    all,
+    account: accountRef === null ? null : account,
+    worker: all - orchestrator,
+    orchestrator,
+  };
+}
+
 /**
  * The machine-wide counts for a transition: open rows of registered workspaces whose database
  * is still where it was registered, excluding the attempt the transition belongs to. Read
@@ -199,34 +248,24 @@ export function presenceCounts(home: string = stapleHome()): PresenceCounts | nu
   if (!existsSync(path)) return null;
   return {
     count(exclude, accountRef, provider) {
-      const hub = openSqlite(path, { readOnly: true });
-      try {
-        const table = hub.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempt_presence'").get();
-        if (!table) return null;
-        // A hub from before migration 007 has no lane column: every row there is a worker.
-        const hasRole = (hub.prepare("SELECT 1 FROM pragma_table_info('attempt_presence') WHERE name = 'role'").get() ?? null) !== null;
-        const rows = hub
-          .prepare(
-            `SELECT p.account_ref AS account, p.provider, w.path AS path, ${hasRole ? "p.role" : "'worker'"} AS role
-               FROM attempt_presence p JOIN workspaces w ON w.slug = p.workspace
-              WHERE p.ended_at IS NULL AND p.attempt_id <> ?`,
-          )
-          .all(exclude) as Array<{ account: string | null; provider: string | null; path: string; role: string }>;
-        const reachable = new Map<string, boolean>();
-        const live = rows.filter((row) => {
-          if (!reachable.has(row.path)) reachable.set(row.path, row.path !== "" && existsSync(row.path));
-          return reachable.get(row.path) === true;
-        });
-        const orchestrator = live.filter((row) => row.role === "orchestrator").length;
-        return {
-          all: live.length,
-          account: accountRef === null ? null : live.filter((row) => row.account === accountRef && (!provider || !row.provider || row.provider === provider)).length,
-          worker: live.length - orchestrator,
-          orchestrator,
-        };
-      } finally {
-        hub.close();
-      }
+      const live = readLivePresence(path);
+      return live === null ? null : countFromLive(live, exclude, accountRef, provider);
+    },
+  };
+}
+
+/**
+ * One read-only snapshot of the presence index for a batch of transitions inside a single
+ * workspace transaction (where the hub index is not refreshed until after commit).
+ */
+export function presenceSnapshot(home: string = stapleHome()): PresenceCounts | null {
+  const path = hubPath(home);
+  if (!existsSync(path)) return null;
+  const live = readLivePresence(path);
+  if (live === null) return null;
+  return {
+    count(exclude, accountRef, provider) {
+      return countFromLive(live, exclude, accountRef, provider);
     },
   };
 }

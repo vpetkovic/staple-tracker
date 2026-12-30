@@ -196,20 +196,55 @@ export function effectivelyOpenOrchestrators(db: DatabaseSync, issueId: string, 
     .sort(newestFirst);
 }
 
+const COUNT_OPEN_WORKERS_SQL = `SELECT
+  (SELECT COUNT(*) FROM (
+    SELECT a.issue_id
+      FROM attempts a
+      JOIN issues i ON i.id = a.issue_id
+      JOIN workspace_statuses s ON s.id = i.status AND s.category = 'active'
+     WHERE a.state <> 'ended'
+       AND COALESCE(a.role, 'worker') <> 'orchestrator'
+     GROUP BY a.issue_id
+    HAVING MAX(
+             CASE
+               WHEN (i.checkout_agent IS NOT NULL AND a.agent = i.checkout_agent)
+                 OR (i.checkout_agent IS NULL AND a.claim_scope = 'none')
+               THEN 1 ELSE 0
+             END
+           ) = 1
+        OR COUNT(DISTINCT CASE WHEN a.claim_scope <> 'none' THEN a.agent END) >= 2
+  )) AS worker,
+  EXISTS (
+    SELECT 1 FROM attempts WHERE state <> 'ended' AND role = 'orchestrator'
+  ) AS has_orch`;
+
+const COUNT_OPEN_ORCHESTRATORS_SQL = `WITH open_agents AS (
+  SELECT DISTINCT agent FROM attempts WHERE state <> 'ended' AND role = 'orchestrator'
+),
+ranked AS (
+  SELECT a.state, a.issue_id,
+         ROW_NUMBER() OVER (PARTITION BY a.agent ORDER BY a.started_at DESC, a.id DESC) AS rn
+    FROM attempts a
+   WHERE a.role = 'orchestrator'
+     AND a.agent IN (SELECT agent FROM open_agents)
+)
+SELECT COUNT(*) AS n
+  FROM ranked r
+  JOIN issues i ON i.id = r.issue_id
+  LEFT JOIN workspace_statuses s ON s.id = i.status
+ WHERE r.rn = 1
+   AND r.state <> 'ended'
+   AND COALESCE(s.category, '') NOT IN ('done', 'cancelled')`;
+
 /**
  * Effectively open attempts in this workspace database, pulled ones included: the
  * concurrency context's `openAttemptsInWorkspace`, both lanes (both spend provider budget),
  * with the split by `role` beside it. Read-mode, as every surface reads.
  */
 export function countEffectivelyOpenByRole(db: DatabaseSync): { all: number; worker: number; orchestrator: number } {
-  const issues = (stmt(db, "SELECT DISTINCT issue_id AS id FROM attempts WHERE state <> 'ended'").all() as Array<{ id: string }>).map((row) => row.id);
-  let worker = 0;
-  let orchestrator = 0;
-  for (const issueId of issues) {
-    const facts = issueFacts(db, issueId);
-    worker += effectivelyOpen(db, issueId, "read", facts).length;
-    orchestrator += effectivelyOpenOrchestrators(db, issueId, facts).length;
-  }
+  const row = stmt(db, COUNT_OPEN_WORKERS_SQL).get() as { worker: number; has_orch: number };
+  const worker = row.worker;
+  const orchestrator = row.has_orch ? (stmt(db, COUNT_OPEN_ORCHESTRATORS_SQL).get() as { n: number }).n : 0;
   return { all: worker + orchestrator, worker, orchestrator };
 }
 

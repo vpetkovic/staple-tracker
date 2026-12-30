@@ -138,7 +138,7 @@ export interface AttemptTransition {
 
 // ------------------------------------------------------------------ rows
 
-interface AttemptRow {
+export interface AttemptRow {
   id: string;
   issue_id: string;
   agent: string;
@@ -185,7 +185,7 @@ function parsed<T>(raw: string | null, fallback: T): T {
   }
 }
 
-function toRecord(row: AttemptRow): AttemptRecord {
+export function toRecord(row: AttemptRow): AttemptRecord {
   return {
     id: row.id,
     issueId: row.issue_id,

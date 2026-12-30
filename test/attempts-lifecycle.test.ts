@@ -500,7 +500,8 @@ describe("orphaned attempts on one device", () => {
 });
 
 describe("the cost of the stored orphan end", () => {
-  it("a command in a workspace with no stored-open attempt opens one transaction, not two", () => {
+  it("opens a second transaction only when a stored orphan end is actually owed, not for healthy open attempts", () => {
+    store.addStatus({ id: "doing", category: "active", label: "Doing" }, "vp");
     const issue = store.createIssue({ title: "Quiet" });
     const journal = store.journal;
     const run = journal.run.bind(journal);
@@ -513,10 +514,22 @@ describe("the cost of the stored orphan end", () => {
       store.addComment(issue.id, "no attempt anywhere", "someone");
       expect(runs).toBe(1);
       store.checkoutIssue(issue.id, "agent-a");
+      store.updateIssue(issue.id, { status: "doing" }, "agent-a");
       runs = 0;
-      // With one stored open, the command's start looks for orphan ends in a scope of its own.
+      // A healthy open attempt owes no orphan end, so the command opens one transaction.
       store.addComment(issue.id, "an attempt is open", "agent-a");
+      expect(runs).toBe(1);
+      // Recategorizing the status out of active makes the attempt orphaned: the next command
+      // writes the stored orphan end in a scope of its own before running.
+      store.recategorizeStatus("doing", "review", "vp");
+      runs = 0;
+      store.addComment(issue.id, "after orphan", "someone");
       expect(runs).toBe(2);
+      expect(attempts(issue.id)[0]).toMatchObject({ state: "ended", endReason: "left_active", endDetection: "inferred" });
+      // Once settled, subsequent commands are back to one transaction.
+      runs = 0;
+      store.addComment(issue.id, "settled again", "someone");
+      expect(runs).toBe(1);
     } finally {
       journal.run = run as typeof journal.run;
     }
