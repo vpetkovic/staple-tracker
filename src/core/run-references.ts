@@ -148,6 +148,9 @@ export function runSubject(store: WorkspaceStore, run: Pick<Run, "scope" | "tick
 
 /** The voided records anything in `values` names, by id and by every number they are named with here. */
 function voidedNamedIn(store: WorkspaceStore, values: readonly unknown[], tickets: ReadonlyArray<{ issueId: string; identifier: string }>): { ids: ReadonlySet<string>; refs: ReadonlySet<string> } {
+  const hasAnyVoided =
+    (store.stmt(`SELECT EXISTS(SELECT 1 FROM issues WHERE ${voidedSql(store.db)}) AS any`).get() as { any: number }).any === 1;
+  if (!hasAnyVoided) return { ids: new Set(), refs: new Set() };
   const ids = new Set<string>();
   const identifiers = new Set<string>();
   collect(values, ids, identifiers);

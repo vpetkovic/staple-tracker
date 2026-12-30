@@ -1,11 +1,12 @@
 /**
- * The change fingerprint also moves on a clock while work is started.
+ * `/api/poll` carries a 30-second clock bucket separately from `fingerprint` while work is started.
  *
- * The page refetches only when `/api/poll` answers a different fingerprint, and writes are
- * what move it. The claim's idle reading and time in status are computed at response time,
- * so a ticket an agent works for hours without a write would show hours-old times. While a
- * workspace has an active, review or gated ticket, its fingerprint carries a 30-second time
- * bucket. With nothing started it carries none, so an idle tracker is not refetched.
+ * The page refetches data only when `fingerprint` moves (on real writes, driver/member/config
+ * changes), never on a timer: refetching megabytes of issues/runs/queues every 30 seconds on an
+ * idle tab just to tick elapsed/idle clocks wastes bandwidth and CPU. Instead, `fingerprint`
+ * stays still across time while `clock` carries a 30-second bucket whenever a workspace has an
+ * active, review or gated ticket (and `null` when nothing is started), so the browser advances
+ * elapsed/idle displays locally.
  */
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -28,10 +29,10 @@ let epic: string;
 /** A bucket boundary, so +29s stays in it and +30s crosses it. */
 const T0 = 1_800_000_000_000 - (1_800_000_000_000 % 30_000);
 
-async function fingerprintAt(ms: number): Promise<string> {
+async function pollAt(ms: number): Promise<{ fingerprint: string; clock: number | null }> {
   vi.spyOn(Date, "now").mockReturnValue(ms);
   const res = await fetch(`${origin}/api/poll`, { headers: { "x-staple-token": token } });
-  return ((await res.json()) as { fingerprint: string }).fingerprint;
+  return (await res.json()) as { fingerprint: string; clock: number | null };
 }
 
 function withStore(write: (store: WorkspaceStore) => void): void {
@@ -68,9 +69,13 @@ afterAll(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-describe("the change fingerprint's clock", () => {
-  it("stays still with nothing started, however much time passes", async () => {
-    expect(await fingerprintAt(T0 + 3_600_000)).toBe(await fingerprintAt(T0));
+describe("the poll clock decoupled from the data fingerprint", () => {
+  it("keeps fingerprint still and clock null with nothing started, however much time passes", async () => {
+    const first = await pollAt(T0);
+    const later = await pollAt(T0 + 3_600_000);
+    expect(later.fingerprint).toBe(first.fingerprint);
+    expect(first.clock).toBeNull();
+    expect(later.clock).toBeNull();
   });
 
   const started: Array<[string, (store: WorkspaceStore) => void]> = [
@@ -85,11 +90,17 @@ describe("the change fingerprint's clock", () => {
     ],
   ];
   for (const [label, move] of started) {
-    it(`moves every 30 seconds while a ticket is ${label}, and not sooner`, async () => {
+    it(`moves clock every 30 seconds while a ticket is ${label}, without moving fingerprint`, async () => {
       withStore(move);
-      const now = await fingerprintAt(T0);
-      expect(await fingerprintAt(T0 + 29_000)).toBe(now);
-      expect(await fingerprintAt(T0 + 30_000)).not.toBe(now);
+      const now = await pollAt(T0);
+      const soon = await pollAt(T0 + 29_000);
+      const next = await pollAt(T0 + 30_000);
+      expect(now.clock).not.toBeNull();
+      expect(soon.clock).toBe(now.clock);
+      expect(next.clock).not.toBe(now.clock);
+      // Fingerprint must NEVER move on an idle clock tick (prevents 30s refetch storms).
+      expect(soon.fingerprint).toBe(now.fingerprint);
+      expect(next.fingerprint).toBe(now.fingerprint);
     });
   }
 
@@ -99,11 +110,19 @@ describe("the change fingerprint's clock", () => {
       store.addStatus({ id: "deploying", category: "active" });
       store.updateIssue(ref, { status: "deploying" });
     });
-    expect(await fingerprintAt(T0 + 30_000)).not.toBe(await fingerprintAt(T0));
+    const now = await pollAt(T0);
+    const next = await pollAt(T0 + 30_000);
+    expect(now.clock).not.toBeNull();
+    expect(next.clock).not.toBe(now.clock);
+    expect(next.fingerprint).toBe(now.fingerprint);
   });
 
-  it("stops again once the work is done", async () => {
+  it("returns clock to null once the work is done", async () => {
     withStore((store) => store.updateIssue(ref, { status: "done" }));
-    expect(await fingerprintAt(T0 + 3_600_000)).toBe(await fingerprintAt(T0));
+    const first = await pollAt(T0);
+    const later = await pollAt(T0 + 3_600_000);
+    expect(first.clock).toBeNull();
+    expect(later.clock).toBeNull();
+    expect(later.fingerprint).toBe(first.fingerprint);
   });
 });

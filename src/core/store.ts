@@ -561,6 +561,10 @@ function parseCriteria(stored: string | null): string[] {
 const NO_MARK_MOVES: CriterionMarkMoves = { kept: [], reworded: [], cleared: [] };
 
 function rowToIssue(row: IssueRow): Issue {
+  return rowToIssueWithLabels(row, row.labels === "[]" ? [] : (JSON.parse(row.labels) as string[]));
+}
+
+function rowToIssueWithLabels(row: IssueRow, labels: string[]): Issue {
   return {
     id: row.id,
     identifier: row.identifier,
@@ -574,7 +578,7 @@ function rowToIssue(row: IssueRow): Issue {
     depth: row.depth,
     assignee: row.assignee,
     createdBy: row.created_by,
-    labels: JSON.parse(row.labels) as string[],
+    labels,
     acceptanceCriteria: row.acceptance_criteria
       ? (JSON.parse(row.acceptance_criteria) as string[])
       : null,
@@ -2051,7 +2055,7 @@ export class WorkspaceStore {
   }
 
   /** `('done','cancelled')` for the seeded seven — configured ids otherwise. */
-  private resolvedSql(): string {
+  resolvedSql(): string {
     return sqlIdList(this.settings().resolved);
   }
 
@@ -4141,6 +4145,18 @@ export class WorkspaceStore {
   openDependentsFor(issueIds: readonly string[]): Map<string, string[]> {
     const byIssue = new Map<string, string[]>(issueIds.map((id) => [id, []]));
     if (issueIds.length === 0) return byIssue;
+    if (this.readScopeDepth > 0) {
+      const all = this.inScope("openDependents", () =>
+        this.stmt(
+          `SELECT r.blocker_id AS blocker_id, d.identifier AS identifier
+             FROM relations r JOIN issues d ON d.id = r.blocked_id
+            WHERE r.type = 'blocks' AND d.status NOT IN ${this.resolvedSql()}
+            ORDER BY d.identifier`,
+        ).all() as Array<{ blocker_id: string; identifier: string }>,
+      );
+      for (const row of all) byIssue.get(row.blocker_id)?.push(row.identifier);
+      return byIssue;
+    }
     const rows = this.db
       .prepare(
         `SELECT r.blocker_id AS blocker_id, d.identifier AS identifier
@@ -10410,10 +10426,53 @@ export class WorkspaceStore {
     });
   }
 
-  listIssues(filters: IssueFilters = {}): Issue[] {
+  /** Status id order used by `listIssues` / `presentationOrder` (matches `statusRankSql`). */
+  listOrder(): readonly string[] {
+    return this.settings().listOrder;
+  }
+
+  /** Exact `ORDER BY` expression `listIssues` / `presentationOrder` uses, so fast queue paths sort identically. */
+  presentationOrderBySql(alias?: string): string {
+    const col = (name: string) => (alias ? `${alias}.${name}` : name);
+    return `${this.statusRankSql(col("status"))}, CASE ${col("priority")} WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, ${col("created_at")}, ${col("rowid")}`;
+  }
+
+  /** SQL + params for iterating open issues in presentation order with a custom column list. */
+  presentationQuery(columns: string): { sql: string; params: unknown[] } {
+    return this.issuesQuery({}, columns);
+  }
+
+  private bodylessIssueColumnsCache: string | null = null;
+
+  private bodylessIssueColumns(): string {
+    if (this.bodylessIssueColumnsCache === null) {
+      const cols = (this.db.prepare("PRAGMA table_info(issues)").all() as Array<{ name: string }>).map((row) =>
+        row.name === "description" || row.name === "acceptance_criteria" ? `NULL AS ${row.name}` : row.name,
+      );
+      this.bodylessIssueColumnsCache = cols.join(", ");
+    }
+    return this.bodylessIssueColumnsCache;
+  }
+
+  listIssues(filters: IssueFilters = {}, options?: { omitBody?: boolean }): Issue[] {
     return this.readScope(() => {
-      const { sql, params } = this.issuesQuery(filters);
-      return (this.db.prepare(sql).all(...(params as never[])) as unknown as IssueRow[]).map(this.toIssue);
+      const { sql, params } = this.issuesQuery(filters, options?.omitBody ? this.bodylessIssueColumns() : "*");
+      const rows = this.stmt(sql).all(...(params as never[])) as unknown as IssueRow[];
+      if (rows.length <= 16) return rows.map(this.toIssue);
+      // Labels repeat heavily across large workspaces; memoize parsed label arrays per call
+      // (copying on read isn't needed for read-only list projections, but slice to keep distinct arrays).
+      const labelCache = new Map<string, string[]>();
+      const out = new Array<Issue>(rows.length);
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i]!;
+        let labels = labelCache.get(row.labels);
+        if (labels === undefined) {
+          labels = row.labels === "[]" ? [] : (JSON.parse(row.labels) as string[]);
+          labelCache.set(row.labels, labels);
+        }
+        out[i] = rowToIssueWithLabels(row, labels.length === 0 ? [] : labels.slice());
+      }
+      return out;
     });
   }
 

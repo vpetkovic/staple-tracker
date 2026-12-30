@@ -173,16 +173,22 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
   const speculative = new Map<string, SpeculativeContract[]>();
   let crossBlockers = new Map<string, CrossRow[]>();
   const home = options.home ?? stapleHome();
-  const selected = options.ids ? JSON.stringify(options.ids) : null;
+  const foreignGateSql = options.contractsOnly ? "('contract')" : startGateSql;
+  const hasAnyEdges =
+    (stmt(store.db, "SELECT EXISTS(SELECT 1 FROM relations WHERE type='contract') AS any").get() as { any: number }).any === 1 ||
+    (stmt(store.db, `SELECT EXISTS(SELECT 1 FROM foreign_relations WHERE type IN ${foreignGateSql}) AS any`).get() as { any: number }).any === 1;
+  const selected = hasAnyEdges && options.ids ? JSON.stringify(options.ids) : null;
   const filter = (column: string) => selected ? " AND " + column + " IN (SELECT value FROM json_each(?))" : "";
   // Local hard blockers already have a batched index and an atomic checkout guard.
   // Only start gates (blocks, contract) are read: verified-with and may-affect never hold start.
-  const edges = stmt(store.db, `SELECT NULL AS relationId, r.blocked_id AS consumer, '' AS target, NULL AS repository,
+  const edges = hasAnyEdges
+    ? (stmt(store.db, `SELECT NULL AS relationId, r.blocked_id AS consumer, '' AS target, NULL AS repository,
       r.blocker_id AS producer, i.identifier AS identifier, r.type
     FROM relations r JOIN issues i ON r.blocker_id=i.id WHERE r.type='contract'${filter("r.blocked_id")}
     UNION ALL SELECT r.id, r.local_issue_id, i.identifier, r.other_repository_id, r.other_issue_id, r.other_identifier, r.type
     FROM foreign_relations r JOIN issues i ON i.id=r.local_issue_id
-    WHERE r.type IN ${options.contractsOnly ? "('contract')" : startGateSql}${filter("r.local_issue_id")} ORDER BY identifier`).all(...(selected ? [selected, selected] : [])) as Edge[];
+    WHERE r.type IN ${foreignGateSql}${filter("r.local_issue_id")} ORDER BY identifier`).all(...(selected ? [selected, selected] : [])) as Edge[])
+    : [];
 
   /** The producer facts a contract needs, all from one read of the producer's database. */
   type Agreement = { fact: Producer | null; status: HardFact | undefined; revision: { label: string; commit: string | null } | null };

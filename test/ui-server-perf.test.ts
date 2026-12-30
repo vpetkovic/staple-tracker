@@ -420,4 +420,108 @@ describe("UI server transport & caching", () => {
     expect(inbox.jobs()).toEqual([]);
     expect(workspaces).not.toHaveBeenCalled();
   });
+
+  it("serves compact list projection on GET /api/issues?view=list while keeping default /api/issues full", async () => {
+    const full = JSON.parse((await rawGet("/api/issues?ws=alpha", { "accept-encoding": "identity" })).body.toString("utf8")) as Array<{
+      workspace: string;
+      issue: Record<string, unknown>;
+    }>;
+    const slimRes = await rawGet("/api/issues?ws=alpha&view=list", { "accept-encoding": "identity" });
+    expect(slimRes.status).toBe(200);
+    const slim = JSON.parse(slimRes.body.toString("utf8")) as Array<{
+      workspace: string;
+      issue: Record<string, unknown>;
+    }>;
+    expect(slim.length).toBe(full.length);
+    expect(full.some((r) => typeof r.issue.description === "string" && r.issue.description.length > 0)).toBe(true);
+    for (const row of slim) {
+      expect(row.issue).not.toHaveProperty("description");
+      expect(row.issue).not.toHaveProperty("acceptanceCriteria");
+    }
+    expect(slim.map((r) => r.issue.identifier)).toEqual(full.map((r) => r.issue.identifier));
+  });
+
+  it("serves slim GET /api/runs?summary=1 with exact counts and preview while keeping default /api/runs full", async () => {
+    const ws = openWorkspace(alphaDbPath);
+    let runId: string;
+    try {
+      const runs = ws.store.runs();
+      const started = runs.start({ actor: "perf-bot", scope: "queue", maxTickets: 10 });
+      runs.continue({ actor: "perf-bot" });
+      runId = started.id;
+    } finally {
+      ws.store.db.close();
+    }
+    const fullBody = JSON.parse((await rawGet("/api/runs?ws=alpha", { "accept-encoding": "identity" })).body.toString("utf8")) as {
+      runs: Array<{
+        run: { id: string };
+        facts: { workable: Array<{ issueId: string; held: boolean }>; waiting: Array<{ issueId: string }> } | null;
+        issues: Array<{ issueId: string }>;
+      }>;
+    };
+    const slimBody = JSON.parse((await rawGet("/api/runs?ws=alpha&summary=1", { "accept-encoding": "identity" })).body.toString("utf8")) as {
+      runs: Array<{
+        run: { id: string };
+        facts: {
+          workable: Array<{ issueId: string; held: boolean }>;
+          waiting: Array<{ issueId: string }>;
+          counts?: { left: number; ready: number; waiting: number };
+          truncated?: boolean;
+        } | null;
+        issues: Array<{ issueId: string }>;
+      }>;
+    };
+    const fullEntry = fullBody.runs.find((e) => e.run.id === runId)!;
+    const slimEntry = slimBody.runs.find((e) => e.run.id === runId)!;
+    expect(fullEntry.facts).not.toBeNull();
+    expect(slimEntry.facts).not.toBeNull();
+    const expectedReady = fullEntry.facts!.workable.filter((r) => !r.held).length;
+    const expectedLeft = new Set([...fullEntry.facts!.workable, ...fullEntry.facts!.waiting].map((r) => r.issueId)).size;
+    expect(slimEntry.facts!.counts).toEqual({
+      left: expectedLeft,
+      ready: expectedReady,
+      waiting: fullEntry.facts!.waiting.length,
+    });
+    expect(slimEntry.facts!.waiting).toEqual([]);
+    expect(slimEntry.facts!.workable.filter((r) => !r.held).length).toBeLessThanOrEqual(5);
+    expect(slimEntry.facts!.truncated).toBe(expectedReady > 5 || fullEntry.facts!.waiting.length > 0);
+    expect(slimEntry.issues.length).toBeLessThan(fullEntry.issues.length);
+  });
+
+  it("preserves exact GET /api/queues?summary=1 parity under both warn and hold overlap policies", async () => {
+    const ws = openWorkspace(alphaDbPath);
+    try {
+      const a = ws.store.createIssue({ title: "Overlap A", status: "todo", paths: ["src/shared.ts"] });
+      ws.store.checkoutIssue(a.id, "agent-1");
+      const b = ws.store.createIssue({ title: "Overlap B", status: "todo", paths: ["src/shared.ts"] });
+      const c = ws.store.createIssue({ title: "Independent C", status: "todo", paths: ["src/other.ts"] });
+      ws.store.queue().enqueue(a.identifier, {}, "vp");
+      ws.store.queue().enqueue(b.identifier, {}, "vp");
+      ws.store.queue().enqueue(c.identifier, {}, "vp");
+    } finally {
+      ws.store.db.close();
+    }
+    for (const policy of ["warn", "hold"] as const) {
+      const w = openWorkspace(alphaDbPath);
+      try {
+        w.store.setSetting("queue.overlapPolicy", policy, "vp");
+      } finally {
+        w.store.db.close();
+      }
+      const full = JSON.parse((await rawGet("/api/queue?ws=alpha&all=1&pickup=1", { "accept-encoding": "identity" })).body.toString("utf8")) as {
+        effective: Array<{ unqueued: boolean; foreign?: boolean; eligibility: string; identifier: string; position: number }>;
+      };
+      const sum = JSON.parse((await rawGet("/api/queues?summary=1&ws=alpha&pickup=1", { "accept-encoding": "identity" })).body.toString("utf8")) as {
+        workspaces: Array<{ planned: number; ready: number; active: number; waiting: number; next: { ref: string; position: number | null } | null }>;
+      };
+      const planned = full.effective.filter((r) => !r.unqueued && !r.foreign);
+      const firstEligible = full.effective.find((r) => r.eligibility === "eligible") ?? null;
+      const row = sum.workspaces[0]!;
+      expect(row.planned).toBe(planned.length);
+      expect(row.ready).toBe(planned.filter((r) => r.eligibility === "eligible").length);
+      expect(row.active).toBe(planned.filter((r) => r.eligibility === "claimed").length);
+      expect(row.waiting).toBe(planned.filter((r) => ["blocked", "gated", "unavailable", "assigned_to_other_member"].includes(r.eligibility)).length);
+      expect(row.next?.ref ?? null).toBe(firstEligible?.identifier ?? null);
+    }
+  });
 });
