@@ -185,3 +185,17 @@ describe("what the next pick stepped over", () => {
     expect(skippedBefore([first, blocked], first)).toEqual([]);
   });
 });
+
+describe("retryOrder at scale", () => {
+  it("drops removed entries, appends newly added entries, and returns null when already matching", () => {
+    const current = Array.from({ length: 500 }, (_, i) => entry({ identifier: `STA-${i + 1}` }));
+    const intended = [...current.slice(1).map((e) => e.identifier).reverse(), "STA-REMOVED"];
+    const retried = retryOrder(intended, current);
+    expect(retried).not.toBeNull();
+    expect(retried).toHaveLength(500);
+    expect(retried![0]).toBe("STA-500");
+    expect(retried![498]).toBe("STA-2");
+    expect(retried![499]).toBe("STA-1");
+    expect(retryOrder(current.map((e) => e.identifier), current)).toBeNull();
+  });
+});
