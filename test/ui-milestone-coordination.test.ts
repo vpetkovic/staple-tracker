@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import type { Browser } from "playwright-core";
 import { updateConfig } from "../src/config/file.js";
 import { Hub } from "../src/core/hub.js";
 import { moveIdentifier } from "../src/core/identifier-moves.js";
@@ -11,6 +12,18 @@ import { editSource } from "../src/core/sources.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
+
+const skipBrowser = Boolean(browserSkipReason("ui-milestone-coordination"));
+const browserTest = it.skipIf(skipBrowser);
+let sharedBrowser: Browser | undefined;
+
+beforeAll(async () => {
+  if (!skipBrowser) sharedBrowser = await chromium.launch();
+}, 60_000);
+
+afterAll(async () => {
+  await sharedBrowser?.close();
+});
 
 async function setup(hub = true) {
   const home = process.env.STAPLE_HOME = mkdtempSync(join(tmpdir(), "milestone-lenses-"));
@@ -133,11 +146,11 @@ it("follows producer identity on number reuse, drops changed checkpoint edges an
   } finally { close(); }
 });
 
-it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("opens live streams, Used by, reference work and a map checkpoint", async () => {
+browserTest("opens live streams, Used by, reference work and a map checkpoint", async () => {
   const { url, close, producer, other } = await setup();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 1440, height: 920 } });
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url);
     const tab = (name: string) => page.locator('[data-record-tabs] [role="tab"]', { hasText: name }).click();
@@ -177,7 +190,7 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("opens live s
     await checkpoint.waitFor();
     await page.locator("[data-graph-fit]").click();
     await expect.poll(fits, { timeout: 5000 }).toBe(true);
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 }, 30_000);
 
 it("checks the batch revision and every picked identity before committing references and streams", async () => {
@@ -220,11 +233,11 @@ it("refreshes standalone references even when no start gate points at their work
   } finally { close(); }
 });
 
-it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("adds and removes an epic reference without changing home progress", async () => {
+browserTest("adds and removes an epic reference without changing home progress", async () => {
   const { url, close, app, simple, producer, goal } = await setup();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 1280, height: 840 } });
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 840 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url.replace(goal.identifier, simple.identifier));
     await page.getByRole("button", { name: "Add work", exact: true }).click();
@@ -252,7 +265,7 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("adds and rem
     await page.locator('[data-milestone-work-tab="order"]').waitFor();
     expect(app.milestones().get(simple.id).members).toHaveLength(1);
     expect(app.milestones().get(simple.id).references).toBeUndefined();
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 }, 30_000);
 
 it("keeps the same agreement and blocker verdicts as ticket detail for claimed and missing producers", async () => {
@@ -344,16 +357,16 @@ it("refreshes standalone usage when only a third workspace changes and flags unr
   }
 });
 
-it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("picks a foreign number from a standalone milestone and excludes local references from progress", async () => {
+browserTest("picks a foreign number from a standalone milestone and excludes local references from progress", async () => {
   const { app, sdk, other, simple, producer, goal, url, close } = await setup(false);
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext();
   try {
     const replacement = sdk.createIssue({ title: "Build SDK again", kind: "epic" });
     moveIdentifier(sdk.db, producer.id, "SDK-91");
     moveIdentifier(sdk.db, replacement.id, producer.identifier);
     app.updateIssue(other.id, { status: "done" });
     app.milestones().addMember(simple.id, other.id, { reference: true }, "sam");
-    const page = await browser.newPage();
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url.replace(goal.identifier, simple.identifier));
     const overview = page.locator("[data-milestone-work-in-order]");
@@ -368,7 +381,7 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("picks a fore
     const updated = app.milestones().get(simple.id);
     expect(updated.members).toHaveLength(1);
     expect(updated.references?.map(row => row.issueId)).toEqual([other.id, replacement.id]);
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 }, 30_000);
 
 it("keeps standalone lists local and limits the candidate read to a single numbered task or epic", async () => {
@@ -428,11 +441,11 @@ it.each(["done", "cancelled"])("clears agreement holds for %s work in both ticke
   } finally { close(); }
 });
 
-it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("keeps foreign map tickets visible without leaving the standalone workspace", async () => {
+browserTest("keeps foreign map tickets visible without leaving the standalone workspace", async () => {
   const { url, child, consumer, producer, close } = await setup(false);
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 1440, height: 920 } });
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     const foreign: string[] = [];
     page.on("request", request => {
@@ -458,15 +471,15 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("keeps foreig
     await box(consumer.identifier).dblclick();
     await page.waitForURL(target => target.searchParams.get("issue") === consumer.identifier);
     expect(foreign).toEqual([]);
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 }, 30_000);
 
-it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("shows usage for a contract producer beneath a referenced epic", async () => {
+browserTest("shows usage for a contract producer beneath a referenced epic", async () => {
   const { app, url, other, child, close } = await setup();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 1440, height: 920 } });
   try {
     app.relation("set", { type: "contract", producer: child.identifier, consumer: other.id });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url);
     await page.locator('[data-record-tabs] [role="tab"]', { hasText: "Map" }).click();
@@ -481,18 +494,18 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("shows usage 
     await page.keyboard.press("Escape");
     await page.locator("[data-detail-overlay]").waitFor({ state: "detached" });
     await page.waitForURL(target => target.searchParams.get("tab") === "map");
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 }, 30_000);
 
-it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("reports unknown verification for offline references in both readiness summaries", async () => {
+browserTest("reports unknown verification for offline references in both readiness summaries", async () => {
   const { url, get, goal, close } = await setup(false);
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext();
   try {
     const hub = Hub.open();
     try { hub.unregister("sdk"); } finally { hub.close(); }
     const { coordination } = await get("milestone?ws=app&ref=" + goal.id);
     const stream = coordination.streams.find((row: { workspace: string }) => !row.workspace);
-    const page = await browser.newPage();
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url);
     await page.locator('[data-record-tabs] [role="tab"]', { hasText: "Readiness" }).click();
@@ -501,16 +514,14 @@ it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")))("reports unkn
     expect(await offline.locator("td").last().innerText()).toBe("Unknown");
     expect(await matrix.locator('[data-readiness-row="all"] td').last().innerText()).toBe("Unknown");
     expect(await matrix.innerText()).not.toContain("Not verified");
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 }, 30_000);
-
-const browserTest = it.skipIf(Boolean(browserSkipReason("ui-milestone-coordination")));
 
 browserTest("goes back inside a nested drawer and closes to the milestone Work tab", async () => {
   const { url, goal, consumer, child, close } = await setup();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 1280, height: 900 } });
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url.replace("tab=overview", "tab=work"));
     await page.locator(`[data-milestone-member="${consumer.identifier}"]`).click();
@@ -525,14 +536,14 @@ browserTest("goes back inside a nested drawer and closes to the milestone Work t
     await drawer.waitFor({ state: "detached" });
     await page.waitForURL(target => target.searchParams.get("issue") === goal.identifier && target.searchParams.get("tab") === "work");
     expect(await page.locator("[data-milestone-work-tab]").isVisible()).toBe(true);
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 });
 
 browserTest("starts a fresh drawer visit after promoting a linked feature to its page", async () => {
   const { url, goal, consumer, producer, close } = await setup();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext();
   try {
-    const page = await browser.newPage();
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url.replace(goal.identifier + "&page=full&tab=overview", consumer.identifier));
     const drawer = page.locator("[data-detail-overlay]");
@@ -545,14 +556,14 @@ browserTest("starts a fresh drawer visit after promoting a linked feature to its
     await page.locator("[data-record-back-to-drawer]").click();
     await drawer.locator("[data-detail-identifier]").filter({ hasText: producer.identifier }).waitFor();
     expect(await drawer.locator("[data-detail-history-back]").count()).toBe(0);
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 });
 
 browserTest("returns to milestone Work on phone Back and can promote a foreign reference to its page", async () => {
   const { url, goal, consumer, producer, close } = await setup();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   try {
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url.replace("tab=overview", "tab=work"));
     const work = page.locator("[data-milestone-work-tab]");
@@ -569,14 +580,14 @@ browserTest("returns to milestone Work on phone Back and can promote a foreign r
     await page.locator("[data-detail-overlay]").waitFor({ state: "detached" });
     expect(new URL(page.url()).searchParams.get("issue-ws")).toBe("sdk");
     expect(new URL(page.url()).searchParams.get("tab")).toBe("overview");
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 });
 
 browserTest("aligns Add work across the full Work tab and keeps errors below the fields", async () => {
   const { url, other, close } = await setup();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 1440, height: 920 } });
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url.replace("tab=overview", "tab=work"));
     const work = page.locator("[data-milestone-work-tab]");
@@ -598,15 +609,15 @@ browserTest("aligns Add work across the full Work tab and keeps errors below the
     await add.click();
     await work.locator(`[data-milestone-member="${other.identifier}"]`).waitFor();
     expect(await id.inputValue()).toBe("");
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 });
 
 browserTest("keeps Relate beside List on desktop and phone and available on an empty Map", async () => {
   const { url, app, goal, close } = await setup();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 1440, height: 920 } });
   try {
     const empty = app.createIssue({ title: "Future", kind: "milestone" });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 920 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     const map = url.replace("tab=overview", "tab=map");
     await page.goto(map);
@@ -639,15 +650,15 @@ browserTest("keeps Relate beside List on desktop and phone and available on an e
     await scope.locator("[data-graph-more]").click();
     await page.locator('[data-graph-menu="more"]').getByRole("button", { name: "Relate", exact: true }).click();
     await page.locator("[data-relate]").waitFor();
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 });
 
 browserTest("sizes a short Map list to its three sections and opens the verified epic", async () => {
   const { url, app, goal, producer, close } = await setup();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 1440, height: 900 } });
   try {
     app.milestones().addMember(goal.id, app.createIssue({ title: "Release notes" }).id, {}, "sam");
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url.replace("tab=overview", "tab=map"));
     const map = page.locator(".staple-map-canvas");
@@ -674,16 +685,16 @@ browserTest("sizes a short Map list to its three sections and opens the verified
     await toggle.click();
     await map.getByTestId("graph-canvas").waitFor();
     expect((await map.boundingBox())!.height).toBeCloseTo(mapHeight, 0);
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 });
 
 browserTest("scrolls a long Map list with the record but keeps Tasks Graph scrolling internally", async () => {
   const { url, app, consumer, close } = await setup();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 1440, height: 900 } });
   try {
     const blockers = Array.from({ length: 41 }, (_, i) => app.createIssue({ title: "Check " + i }).id);
     app.setBlockedBy(consumer.id, blockers, "sam");
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url.replace("tab=overview", "tab=map"));
     const list = page.getByTestId("graph-list");
@@ -700,16 +711,16 @@ browserTest("scrolls a long Map list with the record but keeps Tasks Graph scrol
     await page.goto(graph.href);
     await toggle.click();
     expect(await list.evaluate(el => el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === "auto")).toBe(true);
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 });
 
 browserTest("fits streams and Sources to the available Overview width with or without Details", async () => {
   const { url, app, sdk, goal, producer, consumer, close } = await setup();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
   try {
     sdk.updateIssue(producer.id, { title: "Build SDK and publish typed clients with a second line of release instructions for mobile developers" });
     // Measure settled columns, without the navigation rail's width transition.
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     const overview = page.locator("[data-milestone-overview]");
     const streams = overview.locator("[data-milestone-streams]");
@@ -771,14 +782,14 @@ browserTest("fits streams and Sources to the available Overview width with or wi
     expect((await checks.boundingBox())!.y).toBeGreaterThan(stack.y + stack.height);
     expect(await overview.evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true);
     expect(await page.locator("[data-record-scroll]").evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true);
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 }, 30_000);
 
 browserTest("keeps compact controls reachable and opens full-height coordination sheets on touch", async () => {
   const { url, close } = await setup();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   try {
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(url);
     const used = page.locator("[data-milestone-streams]").getByRole("button", { name: "Used by 2" });
@@ -835,5 +846,5 @@ browserTest("keeps compact controls reachable and opens full-height coordination
     await page.locator("[data-graph-more]").tap();
     await page.locator('[data-graph-menu="more"]').getByRole("button", { name: "Relate" }).tap();
     await checkSheet();
-  } finally { await browser.close(); close(); }
+  } finally { await context.close(); close(); }
 });

@@ -145,10 +145,10 @@ function launcherSource(): string {
 // runs it as a supervised child when it is a server.
 // Contains no absolute path into the home, so \`staple config home --move\`
 // needs no change here.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import module from "node:module";
 import { constants, homedir as osHomeDir } from "node:os";
-import { isAbsolute, join, posix, win32 } from "node:path";
+import { dirname, isAbsolute, join, posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 try { module.enableCompileCache?.(); } catch {}
@@ -302,6 +302,15 @@ async function runSupervised(entry) {
 
   // Where the pointer leads now, or null while it cannot be read.
   const selected = () => { try { return selectRuntime(); } catch { return null; } };
+  const failMarker = () => join(resolveHome(), ${JSON.stringify(RUNTIME_DIRNAME)}, "servers", process.pid + ".failed");
+  const clearFailMarker = () => { try { rmSync(failMarker(), { force: true }); } catch {} };
+  const writeFailMarker = (failedEntry, code, signal) => {
+    try {
+      const file = failMarker();
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeFileSync(file, JSON.stringify({ entry: failedEntry, code, signal, at: Date.now() }) + "\\n", { mode: 0o600 });
+    } catch {}
+  };
 
   function finish(code, signal) {
     const death = received ?? signal;
@@ -319,6 +328,7 @@ async function runSupervised(entry) {
   // answering the restart request is stopped here.
   function run(entry, updated, replaced, until) {
     return new Promise((resolve) => {
+      clearFailMarker();
       const env = { ...process.env, STAPLE_LAUNCHER: "2", ...(updated ? { STAPLE_UPDATE_RESTART: "1" } : {}) };
       child = spawn(process.execPath, [...process.execArgv, entry, ...args], { stdio: "inherit", env });
       let rolledBackAt = 0;
@@ -349,7 +359,10 @@ async function runSupervised(entry) {
   let restarts = [];
   for (;;) {
     const { code, signal, rolledBack } = await run(entry, updated, replaced, until);
-    if (received) return finish(code, signal);
+    if (received) {
+      clearFailMarker();
+      return finish(code, signal);
+    }
 
     if (code === ${RESTART_EXIT_CODE}) {
       const now = Date.now();
@@ -365,18 +378,26 @@ async function runSupervised(entry) {
       continue;
     }
 
+    if (updated && (code !== 0 || signal !== null || rolledBack)) {
+      writeFailMarker(entry, code, signal);
+    }
+
     // An updated runtime that dies early is about to be rolled back. Wait for the pointer to move,
-    // so the runtime it goes back to runs under this same pid.
+    // so the runtime it goes back to runs under this same pid. Once a rollback already ran
+    // (\`replaced === null\`), there is no second rollback to wait for.
     let next = null;
-    if (updated && (code !== 0 || rolledBack)) {
+    if (updated && replaced !== null && (code !== 0 || rolledBack)) {
       while (!received) {
         const now = selected();
         if (now !== null && now !== entry) { next = now; break; }
         if (Date.now() >= until) break;
-        await sleep(100);
+        await sleep(50);
       }
     }
-    if (next === null || received) return finish(code, signal);
+    if (next === null || received) {
+      if (code === 0 && !signal) clearFailMarker();
+      return finish(code, signal);
+    }
     entry = next;
     replaced = null;
   }

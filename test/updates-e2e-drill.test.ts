@@ -3,7 +3,7 @@
  * run's package get test identities and a test Fulcio pin. The detached CLI sees
  * an ordinary HTTPS registry, with no verification flags or test-only API.
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -13,6 +13,7 @@ import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { updateConfig } from "../src/config/index.js";
 import { openDb } from "../src/core/db.js";
@@ -45,9 +46,14 @@ const packages = tempDir("drill-packages");
 const tls = join(packages, "registry.pem");
 const key = join(packages, "registry.key");
 
-function pack(build: typeof original, crash = false) {
+const execFileAsync = promisify(execFile);
+
+async function pack(build: typeof original, crash = false) {
   const { version, commit, channel } = build;
-  const dir = join(packages, crash ? "broken" : version);
+  const label = crash ? "broken" : version;
+  const dir = join(packages, label);
+  const npmHome = join(packages, "npm-home-" + label);
+  mkdirSync(npmHome, { recursive: true });
   cpSync(testPackageDir(), dir, { recursive: true });
   const manifest = join(dir, "package.json");
   const pkg = JSON.parse(readFileSync(manifest, "utf8"));
@@ -90,21 +96,24 @@ if (["open", "migrate-check"].includes(process.argv[2])) {
 }
 `;
   writeFileSync(entry, readFileSync(entry, "utf8").replace("\n", "\n" + probe));
-  const filename = execFileSync("npm", ["pack", "--offline", "--ignore-scripts", "--silent"], {
-    cwd: dir, encoding: "utf8", env: bareEnv({ HOME: packages }),
-  }).trim();
-  return { path: join(dir, filename), pkg, skillSha256 };
+  const { stdout } = await execFileAsync("npm", ["pack", "--offline", "--ignore-scripts", "--silent"], {
+    cwd: dir, encoding: "utf8", env: bareEnv({ HOME: npmHome }),
+  });
+  return { path: join(dir, stdout.trim()), pkg, skillSha256 };
 }
 
-let base: ReturnType<typeof pack>, nightlyPkg: ReturnType<typeof pack>, good: ReturnType<typeof pack>, broken: ReturnType<typeof pack>;
-beforeAll(() => {
-  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-    "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
-    "-keyout", key, "-out", tls], { stdio: "pipe" });
-  base = pack(original);
-  nightlyPkg = pack(nightlyTarget);
-  good = pack(target);
-  broken = pack(target, true);
+type PackedBuild = Awaited<ReturnType<typeof pack>>;
+let base: PackedBuild, nightlyPkg: PackedBuild, good: PackedBuild, broken: PackedBuild;
+beforeAll(async () => {
+  [, base, nightlyPkg, good, broken] = await Promise.all([
+    execFileAsync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+      "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+      "-keyout", key, "-out", tls]),
+    pack(original),
+    pack(nightlyTarget),
+    pack(target),
+    pack(target, true),
+  ]);
 }, 60_000);
 
 afterAll(() => { authority.close(); removeDir(packages); });

@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import type { Browser } from "playwright-core";
 import { updateConfig } from "../src/config/file.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer } from "../src/ui/server.js";
@@ -12,6 +13,15 @@ import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 import { selectDetailTab } from "./fixtures/detail-tabs.js";
 
 const skip = browserSkipReason("ui-sources");
+let sharedBrowser: Browser | undefined;
+
+beforeAll(async () => {
+  if (!skip) sharedBrowser = await chromium.launch();
+}, 60_000);
+
+afterAll(async () => {
+  await sharedBrowser?.close();
+});
 it.skipIf(Boolean(skip))("agrees, edits and revokes a source on a narrow ticket, preserving the claimant", async () => {
   const home = mkdtempSync(join(tmpdir(), "source-card-"));
   process.env.STAPLE_HOME = home;
@@ -24,9 +34,9 @@ it.skipIf(Boolean(skip))("agrees, edits and revokes a source on a narrow ticket,
   for (const ticket of [consumer, other]) store.relation("set", { type: "contract", producer: producer.id, consumer: ticket.id });
   const ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   try {
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     const open = (ref: string) => page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port +
       "/?ws=sdk&issue=" + ref + "&token=" + ui.token);
@@ -88,7 +98,7 @@ it.skipIf(Boolean(skip))("agrees, edits and revokes a source on a narrow ticket,
     await page.locator("[data-detail-layout]").waitFor();
     expect(await card.count()).toBe(0);
   } finally {
-    await browser.close();
+    await context.close();
     ui.close();
     store.db.close();
     rmSync(home, { recursive: true, force: true });
@@ -108,9 +118,9 @@ it.skipIf(Boolean(skip))("agrees from empty Connections and shows foreign usage 
   client.relation("set", { type: "contract", producer: epic.identifier, consumer: consumer.id });
   const ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext();
   try {
-    const page = await browser.newPage();
+    const page = await context.newPage();
     page.setDefaultTimeout(5000);
     const open = (tail: string) => page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port +
       "/?ws=sdk&issue=" + tail + "&token=" + ui.token);
@@ -133,7 +143,7 @@ it.skipIf(Boolean(skip))("agrees from empty Connections and shows foreign usage 
     await card.getByText(/Tracks Manual/).waitFor();
     expect(client.checkoutIssue(consumer.id, "sam").checkoutAgent).toBe("sam");
   } finally {
-    await browser.close();
+    await context.close();
     ui.close();
     client.db.close();
     store.db.close();

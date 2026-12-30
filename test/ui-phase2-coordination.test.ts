@@ -12,7 +12,8 @@
  */
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import type { Browser } from "playwright-core";
 import { updateConfig } from "../src/config/file.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { readGitRevision } from "../src/core/source-revisions.js";
@@ -22,6 +23,15 @@ import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 import { at, contract, sourceOf, standingHome, verify } from "./fixtures/standing-support.js";
 
 const skip = browserSkipReason("ui-phase2-coordination");
+let sharedBrowser: Browser | undefined;
+
+beforeAll(async () => {
+  if (!skip) sharedBrowser = await chromium.launch();
+}, 60_000);
+
+afterAll(async () => {
+  await sharedBrowser?.close();
+});
 
 let env: ReturnType<typeof standingHome>;
 let ui: ReturnType<typeof startUiServer> | null = null;
@@ -99,9 +109,9 @@ async function seed() {
 
 it.skipIf(Boolean(skip))("shows a milestone that knows its sources, then a draft becoming a release, the drawer and the Inbox", async () => {
   const s = await seed();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 1440, height: 960 } });
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+    const page = await context.newPage();
     page.setDefaultTimeout(10_000);
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -258,15 +268,15 @@ it.skipIf(Boolean(skip))("shows a milestone that knows its sources, then a draft
 
     expect(errors).toEqual([]);
   } finally {
-    await browser.close();
+    await context.close();
   }
 }, 120_000);
 
 it.skipIf(Boolean(skip))("draws the readiness strip on a phone as one line that opens to five rows", async () => {
   const s = await seed();
-  const browser = await chromium.launch();
+  const context = await sharedBrowser!.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   try {
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
     page.setDefaultTimeout(10_000);
     await page.goto(s.url(`ws=exercises&issue=${s.conformance.identifier}`));
     const phone = page.locator("[data-readiness-strip-phone]");
@@ -284,6 +294,6 @@ it.skipIf(Boolean(skip))("draws the readiness strip on a phone as one line that 
     // No page-wide horizontal scroll at phone width.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   } finally {
-    await browser.close();
+    await context.close();
   }
 }, 60_000);

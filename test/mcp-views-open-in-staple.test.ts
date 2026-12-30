@@ -43,6 +43,7 @@ const LOCAL = `http://127.0.0.1:${PORT}/`;
 let home: string;
 let dbPath: string;
 let browser: Browser | undefined;
+const clientPool = new Map<string, Promise<Client>>();
 const clients: Client[] = [];
 
 const refs = { ticket: "", idea: "", reviewed: "", pr: "https://github.com/team/relay/pull/84" };
@@ -61,19 +62,27 @@ function pr(id: number): ExternalItem {
 }
 
 /** A server whose STAPLE_UI_URL is `uiUrl`; empty leaves it unset, so config.json decides. */
-async function connect(options: { apps: boolean; uiUrl?: string }): Promise<Client> {
-  const { STAPLE_DB: _db, STAPLE_WS: _ws, STAPLE_UI_URL: _ui, ...inherited } = process.env as Record<string, string>;
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [join(testPackageDir(), "staple.mjs"), "mcp"],
-    cwd: home,
-    env: { ...inherited, STAPLE_DB: dbPath, STAPLE_AGENT: AGENT, STAPLE_UI_URL: options.uiUrl ?? "", NODE_NO_WARNINGS: "1" },
-    stderr: "pipe",
-  });
-  const client = new Client({ name: "open-test-host", version: "0.0.0" }, { capabilities: options.apps ? { extensions: MCP_APPS_EXTENSION } : {} });
-  await client.connect(transport);
-  clients.push(client);
-  return client;
+function connect(options: { apps: boolean; uiUrl?: string }): Promise<Client> {
+  const uiUrl = options.uiUrl ?? "";
+  const key = `${options.apps}:${uiUrl}`;
+  const existing = clientPool.get(key);
+  if (existing) return existing;
+  const created = (async () => {
+    const { STAPLE_DB: _db, STAPLE_WS: _ws, STAPLE_UI_URL: _ui, ...inherited } = process.env as Record<string, string>;
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [join(testPackageDir(), "staple.mjs"), "mcp"],
+      cwd: home,
+      env: { ...inherited, STAPLE_DB: dbPath, STAPLE_AGENT: AGENT, STAPLE_UI_URL: uiUrl, NODE_NO_WARNINGS: "1" },
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "open-test-host", version: "0.0.0" }, { capabilities: options.apps ? { extensions: MCP_APPS_EXTENSION } : {} });
+    await client.connect(transport);
+    clients.push(client);
+    return client;
+  })();
+  clientPool.set(key, created);
+  return created;
 }
 
 function text(result: CallToolResult): string {
@@ -192,8 +201,8 @@ describe("Open in Staple over MCP", () => {
 
 describe.skipIf(Boolean(reason))("Open in Staple in an MCP Apps host", () => {
   const rendered: RenderedView[] = [];
-  afterAll(async () => {
-    await Promise.all(rendered.map((view) => view.context.close()));
+  afterEach(async () => {
+    await Promise.all(rendered.splice(0).map((view) => view.context.close()));
   });
 
   async function show(

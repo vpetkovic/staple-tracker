@@ -50,18 +50,48 @@ export interface ViewSource {
   html: string;
 }
 
+const toolsCache = new WeakMap<Client, Promise<Tool[]>>();
+const resourceCache = new WeakMap<Client, Map<string, Promise<string>>>();
+
+function cachedTools(client: Client): Promise<Tool[]> {
+  let cached = toolsCache.get(client);
+  if (!cached) {
+    cached = client.listTools().then(({ tools }) => tools);
+    toolsCache.set(client, cached);
+  }
+  return cached;
+}
+
+function cachedResourceHtml(client: Client, uri: string): Promise<string> {
+  let byUri = resourceCache.get(client);
+  if (!byUri) {
+    byUri = new Map();
+    resourceCache.set(client, byUri);
+  }
+  let cached = byUri.get(uri);
+  if (!cached) {
+    cached = client.readResource({ uri }).then((resource) => {
+      const content = resource.contents.find((item) => item.mimeType === "text/html;profile=mcp-app");
+      if (!content || !("text" in content)) throw new Error(`resource ${uri} has no text/html;profile=mcp-app text`);
+      return content.text;
+    });
+    byUri.set(uri, cached);
+  }
+  return cached;
+}
+
 /** Call a view tool and read the view it declares, as a host does before rendering. */
 export async function loadView(client: Client, toolName: string, toolInput: Record<string, unknown> = {}): Promise<ViewSource> {
-  const { tools } = await client.listTools();
+  const tools = await cachedTools(client);
   const tool = tools.find((candidate) => candidate.name === toolName);
   if (!tool) throw new Error(`no tool ${toolName}`);
   const uri = (tool._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri;
   if (!uri?.startsWith("ui://")) throw new Error(`tool ${toolName} declares no ui:// resource`);
-  const toolResult = (await client.callTool({ name: toolName, arguments: toolInput })) as CallToolResult;
-  const resource = await client.readResource({ uri });
-  const content = resource.contents.find((item) => item.mimeType === "text/html;profile=mcp-app");
-  if (!content || !("text" in content)) throw new Error(`resource ${uri} has no text/html;profile=mcp-app text`);
-  return { tool, toolInput, toolResult, html: content.text };
+  const [toolResult, html] = await Promise.all([
+    client.callTool({ name: toolName, arguments: toolInput }) as Promise<CallToolResult>,
+    cachedResourceHtml(client, uri),
+  ]);
+  return { tool, toolInput, toolResult, html };
 }
 
 export interface RenderedView {
@@ -143,22 +173,54 @@ export async function measurePaint(view: RenderedView, timeoutMs = 10_000): Prom
     .catch(() => false);
   // The host resizes the frame when the view reports its size; wait for it to settle.
   let height = -1;
-  for (let i = 0; i < 20; i++) {
+  let zeros = 0;
+  for (let i = 0; i < 40; i++) {
     const next = await view.page.$eval("#app-frame", (element) => element.getBoundingClientRect().height);
-    if (next === height) break;
+    if (next === height && (next > 0 || ++zeros >= 4)) break;
+    if (next > 0) zeros = 0;
     height = next;
-    await view.page.waitForTimeout(100);
+    await view.page.waitForTimeout(25);
   }
-  const shot = height > 0 ? decodePng(await (await view.page.$("#app-frame"))!.screenshot()) : null;
-  const background = decodePng(await view.page.screenshot({ clip: { x: 0, y: 0, width: 4, height: 4 } }));
-  const [br, bg, bb] = [background.pixels[0]!, background.pixels[1]!, background.pixels[2]!];
+  const rect = await view.page.$eval("#app-frame", (element) => {
+    const box = element.getBoundingClientRect();
+    return { x: box.x, y: box.y, width: box.width, height: box.height, vh: window.innerHeight };
+  });
   let inkedPixels = 0;
+  let totalPixels = 0;
   const colors = new Set<number>();
-  if (shot) {
-    for (let i = 0; i < shot.pixels.length; i += 4) {
-      const [r, g, b] = [shot.pixels[i]!, shot.pixels[i + 1]!, shot.pixels[i + 2]!];
-      colors.add((r << 16) | (g << 8) | b);
-      if (Math.abs(r - br) + Math.abs(g - bg) + Math.abs(b - bb) > 6) inkedPixels += 1;
+  if (height > 0 && rect.x >= 1 && rect.y >= 1 && rect.y + rect.height <= rect.vh) {
+    const combined = decodePng(
+      await view.page.screenshot({
+        clip: { x: 0, y: 0, width: Math.ceil(rect.x + rect.width), height: Math.ceil(rect.y + rect.height) },
+      }),
+    );
+    const [br, bg, bb] = [combined.pixels[0]!, combined.pixels[1]!, combined.pixels[2]!];
+    const x0 = Math.max(0, Math.round(rect.x));
+    const y0 = Math.max(0, Math.round(rect.y));
+    const x1 = Math.min(combined.width, Math.round(rect.x + rect.width));
+    const y1 = Math.min(combined.height, Math.round(rect.y + rect.height));
+    totalPixels = Math.max(0, x1 - x0) * Math.max(0, y1 - y0);
+    for (let y = y0; y < y1; y++) {
+      let idx = (y * combined.width + x0) * 4;
+      for (let x = x0; x < x1; x++, idx += 4) {
+        const r = combined.pixels[idx]!;
+        const g = combined.pixels[idx + 1]!;
+        const b = combined.pixels[idx + 2]!;
+        colors.add((r << 16) | (g << 8) | b);
+        if (Math.abs(r - br) + Math.abs(g - bg) + Math.abs(b - bb) > 6) inkedPixels += 1;
+      }
+    }
+  } else {
+    const shot = height > 0 ? decodePng(await (await view.page.$("#app-frame"))!.screenshot()) : null;
+    const background = decodePng(await view.page.screenshot({ clip: { x: 0, y: 0, width: 4, height: 4 } }));
+    const [br, bg, bb] = [background.pixels[0]!, background.pixels[1]!, background.pixels[2]!];
+    if (shot) {
+      totalPixels = shot.width * shot.height;
+      for (let i = 0; i < shot.pixels.length; i += 4) {
+        const [r, g, b] = [shot.pixels[i]!, shot.pixels[i + 1]!, shot.pixels[i + 2]!];
+        colors.add((r << 16) | (g << 8) | b);
+        if (Math.abs(r - br) + Math.abs(g - bg) + Math.abs(b - bb) > 6) inkedPixels += 1;
+      }
     }
   }
   const { overflowPx, colorScheme } = await view.frame.evaluate(() => ({
@@ -169,7 +231,7 @@ export async function measurePaint(view: RenderedView, timeoutMs = 10_000): Prom
     ready,
     height: Math.max(0, height),
     colors: colors.size,
-    inked: shot ? inkedPixels / (shot.width * shot.height) : 0,
+    inked: totalPixels > 0 ? inkedPixels / totalPixels : 0,
     overflowPx,
     colorScheme,
   };
