@@ -19,6 +19,12 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
   let hub: UiHandle;
   let ref: string;
   let epic: string;
+  let pin: string;
+  let done: string;
+  let source: string;
+  let empty: string;
+  let milestone: string;
+  let idea: string;
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "ui-pages-"));
     vi.stubEnv("STAPLE_HOME", home);
@@ -29,6 +35,32 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
       store.putDocument(ref, "notes", "Check margin");
       store.putDocument(epic, "notes", "Plans");
       const pages = store.pages();
+      pin = store.createIssue({ title: "Update checkout" }).identifier;
+      done = store.createIssue({ title: "Last quarter" }).identifier;
+      source = store.createIssue({ title: "Billing policy" }).identifier;
+      empty = store.createIssue({ title: "Review rates" }).identifier;
+      store.putDocument(source, "plan", "Plan for next quarter");
+      store.putDocument(source, "billing-notes", "Old invoices");
+      store.putDocument(source, "billing-notes", "Keep existing invoices");
+      store.putDocument(source, "worklog", "Notes");
+      store.putDocument(source, "brief", "Summary");
+      store.putDocument(source, "evidence", `Media type: image/png\nSHA-256: ${"0".repeat(64)}\n\n${"Z".repeat(100)}`);
+      pages.putPage("rates", "Initial", { title: "Pricing model" });
+      pages.putPage("rates", "Business costs $14", { baseRevision: 1, author: "Sam" });
+      for (const target of [pin, done]) pages.linkPage("rates", target, { mode: "pinned" });
+      pages.putPage("rates", "Annual discount", { baseRevision: 2, changeSummary: "Adjust annual discount" });
+      pages.putPage("rates", "Business costs $18", { baseRevision: 3, changeSummary: "Raise monthly rate" });
+      pages.putPage("obsolete", "Withdrawn instructions");
+      pages.linkPage("obsolete", done);
+      pages.retractPage("obsolete", { baseRevision: 1, reason: "No longer approved", author: "Sam", person: { via: "test" } });
+      store.updateIssue(done, { status: "done" }, "Sam");
+      const launch = store.milestones().create({ title: "Launch" }, "Sam");
+      if (!("id" in launch.milestone)) throw new Error("Expected a saved milestone");
+      milestone = store.getIssue(launch.milestone.id).identifier;
+      store.putDocument(milestone, "plan", "Rollout criteria");
+      pages.linkPage("rates", milestone);
+      idea = store.plan().capture({ title: "New regions" }, "Sam", { person: { via: "plan_view" } }).id;
+      store.putDocument(idea, "locations", "Regional pricing");
       const project = store.projects().create({ name: "Sales" }, "Sam");
       const body = "# Guide\n\n## Team\n\n| Plan | Cost | Margin | Revenue |\n| --- | --- | --- | --- |\n| Business | $14 | example | example |";
       pages.putPage("guide", body, { title: "Guide", author: "Sam", tags: ["sales"], projectId: project.id });
@@ -291,6 +323,210 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
   });
 
   const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+  async function drawerTab(page: Page, id: string) {
+    const drawer = page.locator("[data-detail-overlay]");
+    await drawer.locator("[data-tab-trigger]").first().waitFor();
+    const tab = drawer.locator(`[data-tab-trigger="${id}"]`);
+    if (await tab.isVisible()) await tab.click();
+    else {
+      await drawer.locator("[data-tab-more]").click();
+      await page.locator(`[data-tab-more-item="${id}"]`).click();
+    }
+    await drawer.locator(`[data-tab-trigger="${id}"][aria-selected=true]`).waitFor();
+  }
+
+  it("reads the held revision, compares exactly the missed changes and moves the pin", async () => {
+    await visit(`view=tasks&issue=${pin}`, async page => {
+      await drawerTab(page, "documents");
+      const chip = page.locator("[data-page-chip=rates]");
+      expect(await chip.innerText()).toMatch(/pinned r2.*2 behind/s);
+      await chip.click();
+      const reader = page.locator("[data-ticket-page=rates]");
+      expect(await reader.innerText()).toContain("Business costs $14");
+      expect(await reader.innerText()).not.toContain("Business costs $18");
+      expect(await reader.innerText()).toMatch(/r3.*Adjust annual discount.*r4.*Raise monthly rate/s);
+      await button(page, "See what changed").click();
+      await page.locator("[data-page-history] [data-diff-word]").first().waitFor();
+      const params = new URL(page.url()).searchParams;
+      expect([params.get("from"), params.get("to")]).toEqual(["2", "4"]);
+      await page.reload();
+      await page.locator("[data-page-return]").click();
+      await reader.waitFor();
+      await button(page, "Move the pin to r4").click();
+      await reader.getByText(/Business costs \$18/).waitFor();
+      expect(await chip.innerText()).toContain("pinned r4");
+      expect(await page.locator("[data-page-behind]").count()).toBe(0);
+    });
+  });
+
+  it("keeps finished pins quiet and replaces withdrawn text with the reason", async () => {
+    await visit(`view=tasks&issue=${done}`, async page => {
+      await drawerTab(page, "documents");
+      const chip = page.locator("[data-page-chip=rates]");
+      await chip.click();
+      expect(await chip.innerText()).toContain("pinned r2");
+      const docs = page.locator("[data-documents-tab]");
+      expect(await docs.innerText()).not.toContain("behind");
+      expect(await docs.locator("[data-page-behind]").count()).toBe(0);
+      await docs.locator("[data-page-chip=obsolete] .line-through").click();
+      const reader = docs.locator("[data-ticket-page=obsolete]");
+      expect(await reader.innerText()).toContain("No longer approved");
+      expect(await reader.innerText()).not.toContain("Withdrawn instructions");
+      expect(await reader.locator(".staple-document-prose").count()).toBe(0);
+    });
+  });
+
+  it.each(["drawer", "full", "nested"])("opens Pages from the %s and restores the chosen link after reload", async kind => {
+    const full = kind === "full";
+    const nested = kind === "nested";
+    await visit(`view=tasks&issue=${full || nested ? epic : ref}${full || nested ? "&page=full&tab=" + (full ? "documents" : "work") : ""}`, async page => {
+      if (nested) await page.locator(`[data-feature-work] [data-identifier="${ref}"]`).click();
+      if (!full) await drawerTab(page, "documents");
+      const scope = page.locator(full ? "[data-record-page]" : "[data-detail-overlay]");
+      await scope.locator("[data-page-chip=guide]").click();
+      const prose = scope.locator("[data-ticket-page=guide] .staple-document-prose");
+      const width = (await prose.boundingBox())!.width;
+      if (full) {
+        expect(width).toBeGreaterThan(720);
+        expect(width).toBe((await scope.locator("[data-documents-tab]").boundingBox())!.width);
+      } else expect(width).toBeLessThanOrEqual(720);
+      await button(page, "Open in Pages").click();
+      const back = page.locator("[data-page-return]");
+      await back.waitFor();
+      expect(await back.innerText()).toContain(full ? epic : ref);
+      expect(await back.innerText()).toContain(full ? "Pricing" : "Paid plans");
+      const origin = new URL(page.url()).searchParams;
+      expect(origin.get("back-issue")).toBe(full ? epic : ref);
+      expect(origin.get("back-tab")).toBe(nested ? "work" : "documents");
+      expect(origin.get("back-selected")).toMatch(/^page:/);
+      if (nested || full) expect(origin.get("back-page")).toBe(epic);
+      if (!full) expect(await page.locator(".staple-page-prose").innerText()).toContain("$14");
+      await page.reload();
+      await back.click();
+      await prose.waitFor();
+      expect(await scope.locator("[data-page-chip=guide]").getAttribute("aria-pressed")).toBe("true");
+      const restored = new URL(page.url()).searchParams;
+      expect(restored.get("view")).toBe("tasks");
+      expect([...restored.keys()].some(key => key.startsWith("back"))).toBe(false);
+      if (nested) await page.locator("[data-record-page] [role=tab][aria-selected=true]", { hasText: "Work" }).waitFor();
+    }, "pages,unifiedWorkflow");
+  });
+
+  it.each([true, false])("fills the milestone tab with its own and linked text (Pages enabled %s)", async on => {
+    await visit(`view=tasks&issue=${milestone}&page=full&tab=documents`, async page => {
+      const docs = page.locator("[data-record-page] [data-documents-tab]");
+      for (const width of [900, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 900 });
+        if (on) await docs.locator("[data-document-chip] button").click();
+        await docs.locator("[data-document-body]").waitFor();
+        // Compare in one layout frame, including during the rail's resize transition.
+        const gap = () => docs.locator(".staple-document-prose").evaluate(el =>
+          el.closest("[data-documents-tab]")!.getBoundingClientRect().width - el.getBoundingClientRect().width);
+        expect(await gap()).toBe(0);
+        if (on) {
+          await docs.locator("[data-page-chip=rates]").click();
+          await docs.locator("[data-ticket-page=rates]").waitFor();
+          expect(await gap()).toBe(0);
+        } else expect(await docs.locator("[data-ticket-pages]").count()).toBe(0);
+      }
+    }, on ? "pages,unifiedWorkflow" : "pages=off,unifiedWorkflow");
+  });
+
+  it("can promote an idea document and return from its page", async () => {
+    await visit(`view=plan&issue=${idea}&page=full&tab=documents`, async page => {
+      await button(page, "Promote to page").click();
+      await button(page, "Promote").click();
+      const became = button(page, "Became Locations");
+      await became.click();
+      await page.locator("[data-page-return]").click();
+      await became.waitFor();
+      expect(await page.locator("[data-document-body]").innerText()).toContain("Regional pricing");
+    }, "pages,unifiedWorkflow");
+  });
+
+  it("promotes a document without changing it and returns to that document", async () => {
+    await visit(`view=tasks&issue=${source}`, async page => {
+      await drawerTab(page, "documents");
+      const promote = button(page, "Promote to page");
+      for (const key of ["Worklog", "Brief", "Evidence"]) {
+        await button(page, key).click();
+        await page.locator("[data-document-body]").waitFor();
+        expect(await promote.count(), key).toBe(0);
+      }
+      await button(page, "Billing notes").click();
+      await promote.click();
+      expect(await page.locator("#page-title").inputValue()).toBe("Billing notes");
+      expect(await page.locator("#page-name").inputValue()).toBe("billing-notes");
+      await page.locator("[role=dialog]").getByRole("button", { name: "Promote" }).click();
+      const became = button(page, "Became Billing notes");
+      await became.waitFor();
+      await page.locator("[data-page-chip=billing-notes]").waitFor();
+      expect(await page.locator("[data-document-head]").innerText()).toContain("revision 2");
+      await became.click();
+      await page.locator(`[data-linked="${source}"]`).waitFor();
+      expect(await page.locator(".staple-page-prose").innerText()).toContain("Keep existing invoices");
+      await page.reload();
+      await page.locator("[data-page-return]").click();
+      await became.waitFor();
+      expect(await page.locator("[data-document-body]").innerText()).toContain("Keep existing invoices");
+      await button(page, "History 2").click();
+      const rows = page.locator("[data-document-revisions]");
+      expect(await rows.locator("li").count()).toBe(2);
+      expect(await rows.evaluate(el => parseFloat(getComputedStyle(el).marginBottom))).toBeGreaterThan(0);
+    });
+  });
+
+  it("links a specific revision, unlinks it and follows the latest", async () => {
+    await visit(`view=tasks&issue=${empty}`, async page => {
+      await drawerTab(page, "documents");
+      const chip = page.locator("[data-page-chip=rates]");
+      for (const pinned of [true, false]) {
+        await button(page, "Link a page").click();
+        await page.getByRole("combobox", { name: "Page", exact: true }).selectOption("rates");
+        if (pinned) {
+          await page.getByLabel("Link kind").selectOption("pinned");
+          await page.getByRole("combobox", { name: "Revision", exact: true }).selectOption({ label: "r2" });
+        }
+        await button(page, "Link").click();
+        await chip.click();
+        expect(await chip.innerText()).toContain(pinned ? "pinned r2" : "live");
+        expect(await page.locator("[data-ticket-page=rates]").innerText()).toContain(pinned ? "$14" : "$18");
+        await button(page, "More for this link").click();
+        await page.getByRole("menuitem", { name: "Unlink" }).click();
+        await chip.waitFor({ state: "detached" });
+      }
+    });
+  });
+
+  it.each([true, false])("shows page costs without adding page text only with Pages enabled (%s)", async on => {
+    await visit(`view=tasks&issue=${ref}`, async page => {
+      await drawerTab(page, "documents");
+      await page.locator("[data-document-body]").waitFor();
+      const docs = page.locator("[data-documents-tab]");
+      expect(await docs.innerText()).toContain("Check margin");
+      expect(await docs.locator("[data-ticket-pages]").count()).toBe(on ? 1 : 0);
+      expect(await button(page, "Promote to page").count()).toBe(on ? 1 : 0);
+      await drawerTab(page, "agent");
+      const pane = page.getByRole("group", { name: "Agent context" });
+      await pane.waitFor();
+      if (on) {
+        expect(await pane.innerText()).toContain("1 page");
+        expect(await pane.innerText()).toContain("1 pin is behind");
+        expect(await page.getByLabel("Where the size goes").innerText()).toMatch(/Pages <?\d+%/);
+        await page.getByText(/The linked page is named here, not included.*get_page/).waitFor();
+      } else {
+        expect(await pane.innerText()).not.toContain("Pages");
+        expect(await page.getByText(/get_page/).count()).toBe(0);
+      }
+      await page.getByRole("switch", { name: "Include document bodies" }).click();
+      await page.getByRole("button", { name: /Show all .* lines/ }).click();
+      const payload = page.getByRole("region", { name: "Agent payload" }).locator("pre");
+      await payload.getByText(/Check margin/).waitFor();
+      expect(await payload.innerText()).not.toContain("$14");
+      expect((await payload.innerText()).includes('"pages"')).toBe(on);
+    }, on ? "pages" : "pages=off");
+  });
+
   async function write(page: Page, path: string, data: object) {
     const response = await page.request.post(new URL("/api/pages" + path, page.url()).href, {
       headers: { "x-staple-token": ui.token },

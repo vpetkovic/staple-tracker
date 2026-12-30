@@ -6,6 +6,10 @@
 
 /* ── Documents: the body, in the drawer's own reading column ─────────────────────────── */
 
+[data-record-page] [data-documents-tab] .max-w-readable {
+  max-width: none;
+}
+
 .staple-document-prose > :first-child {
   margin-top: 0;
 }

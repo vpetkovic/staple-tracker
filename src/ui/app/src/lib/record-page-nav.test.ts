@@ -122,7 +122,7 @@ describe("Back to drawer after a reload", () => {
     });
   }
 
-  it("is offered again when the address is the entry Open page pushed in this tab", async () => {
+  it("is offered again when the address is the entry Open full view pushed in this tab", async () => {
     stubTab(["ab12cd:4"], ["ab12cd:3", "ab12cd:4"]);
     const fresh = await import("./record-page");
     fresh.syncRecordPageFromUrl("?issue=APP-9&page=full&tab=overview");

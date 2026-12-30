@@ -202,7 +202,7 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
       if (url.searchParams.get("view") === "plan") replaceUrl(withPlanLens(url.href, lens));
     });
   }, [lens, workspace, asked]);
-  // The open ticket is shown as its page, straight from the rail or turned from a drawer (Open page).
+  // The open ticket is shown as its page, straight from the rail or turned from a drawer (Open full view).
   const asPage = useRecordPage() !== null;
   // Navigation closes the old drawer first. Restore only after that history operation settles.
   useEffect(() => {

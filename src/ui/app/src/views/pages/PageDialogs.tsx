@@ -10,7 +10,7 @@ import { ApiError } from "@/lib/api";
 import { useBackToClose } from "@/lib/back-to-close";
 import { goPage, visitPages } from "@/lib/pages-place";
 import { currentWorkspace, useSession } from "@/lib/session";
-import { postPage, usePageIndex, type PageDetail } from "./data";
+import { postPage, usePageIndex, usePagesRead, type AuthHandler, type PageDetail, type PageIndex } from "./data";
 import type { PageDialog } from "./dialog";
 
 type Existing = Exclude<PageDialog, { kind: "new" }>;
@@ -81,14 +81,17 @@ function Form({ title, says, close, children, action, disabled, submit }: Close 
 
 const SELECT = "h-9 min-h-0 w-full rounded-md border border-input bg-field px-2.5 text-base focus-ring md:text-body";
 
-function PageForm({ close, existing }: Close & { existing?: Existing }) {
+export function PageForm({ close, existing, source }: Close & {
+  existing?: Existing;
+  source?: { ws: string; ref: string; key: string; title: string; projectId?: string | null };
+}) {
   const session = useSession();
   const page = existing?.page;
-  const initial = existing?.ws ?? currentWorkspace(session)?.slug ?? (session.workspaces.length === 1 ? session.workspaces[0]?.slug : "");
+  const initial = source?.ws ?? existing?.ws ?? currentWorkspace(session)?.slug ?? (session.workspaces.length === 1 ? session.workspaces[0]?.slug : "");
   const [ws, setWs] = useState(initial ?? "");
-  const [title, setTitle] = useState(page?.title ?? "");
+  const [title, setTitle] = useState(source?.title ?? page?.title ?? "");
   const [name, setName] = useState<string>();
-  const [project, setProject] = useState(page?.projectId ?? "");
+  const [project, setProject] = useState(source?.projectId ?? page?.projectId ?? "");
   const initialTags = page?.tags.join(", ") ?? "";
   const [tags, setTags] = useState(initialTags);
   const [file, setFile] = useState<{ name: string; body: string }>();
@@ -134,6 +137,10 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
   };
   async function submit() {
     const target = { name: slug, ws };
+    if (source) {
+      await postPage("promote", { ...target, ...details, ref: source.ref, key: source.key });
+      return;
+    }
     if (page) {
       await postPage("details", { ...target, ...details });
       return;
@@ -143,9 +150,9 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
   }
 
   return (
-    <Form title={page ? "Page details" : "New page"} close={close} submit={submit}
-      says={page ? "The name stays the same so references keep working." : "For what stays true after the ticket is done. Findings and plans of one ticket belong on that ticket."}
-      action={page ? "Save" : file ? "Create page" : "Create and write"} disabled={!ws || !title.trim() || !!error || reading || !Object.keys(details).length}>
+    <Form title={source ? "Promote to page" : page ? "Page details" : "New page"} close={close} submit={submit}
+      says={source ? "Copy this document into a linked page. The original and its history stay here." : page ? "The name stays the same so references keep working." : "For what stays true after the ticket is done. Findings and plans of one ticket belong on that ticket."}
+      action={source ? "Promote" : page ? "Save" : file ? "Create page" : "Create and write"} disabled={!ws || !title.trim() || !!error || reading || !Object.keys(details).length}>
       {!initial ? (
         <div className="grid gap-1.5">
           <Label htmlFor="page-workspace">Workspace</Label>
@@ -180,7 +187,7 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
           <Input id="page-tags" value={tags} onChange={e => { setFileError(""); setTags(e.target.value); }} placeholder="decision, pricing" />
         </div>
       </div>
-      {!page ? (
+      {!page && !source ? (
         <div>
           <input ref={picker} type="file" accept=".md,.markdown,text/markdown" hidden onChange={e => void pick(e.target.files?.[0])} />
           <button type="button" onClick={() => picker.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void pick(e.dataTransfer.files[0]); }}
@@ -192,6 +199,47 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
           {fileError ? <p role="alert" className="text-label text-destructive">{fileError}</p> : null}
         </div>
       ) : null}
+    </Form>
+  );
+}
+
+export function LinkPageForm({ ws, issue, linked, onAuthError, close }: Close & {
+  ws: string; issue: string; linked: string[]; onAuthError: AuthHandler;
+}) {
+  const [name, setName] = useState("");
+  const [mode, setMode] = useState("live");
+  const [revision, setRevision] = useState("");
+  const index = usePagesRead<PageIndex>("", { ws }, onAuthError);
+  const available = index.data?.pages.filter(p => !linked.includes(p.name));
+  const pinned = mode === "pinned";
+  const history = usePagesRead<PageDetail>("get", { ws, name }, onAuthError, !name || !pinned);
+  const revisions = history.data?.revisions.filter(r => !r.retracted);
+  const pin = revision || revisions?.[0]?.revisionId;
+  const error = index.error ?? (pinned ? history.error : undefined);
+  return (
+    <Form title="Link a page" says="Live links follow the latest revision. A pin keeps the revision you choose."
+      action="Link" close={close} disabled={!available?.some(p => p.name === name) || (pinned && !revisions?.some(r => r.revisionId === pin))}
+      submit={async () => {
+        await postPage("link", { ws, ref: issue, name, mode, revision: pinned ? pin : undefined });
+      }}>
+      <label className="grid gap-1.5 text-label">Page
+        <select className={SELECT} value={name} onChange={e => { setName(e.target.value); setRevision(""); }}>
+          <option value="" disabled>{available?.length === 0 ? "No more pages to link" : "Choose a page"}</option>
+          {available?.map(page => <option key={page.name} value={page.name}>{page.title} · {page.name}</option>)}
+        </select>
+      </label>
+      <label className="grid gap-1.5 text-label">Link kind
+        <select className={SELECT} value={mode} onChange={e => setMode(e.target.value)}>
+          <option value="live">Live</option>
+          <option value="pinned">Pinned</option>
+        </select>
+      </label>
+      {pinned && name ? <label className="grid gap-1.5 text-label">Revision
+        <select className={SELECT} value={pin ?? ""} onChange={e => setRevision(e.target.value)}>
+          {revisions?.map(r => <option key={r.revisionId} value={r.revisionId}>r{r.revision}</option>)}
+        </select>
+      </label> : null}
+      {error && <p role="alert" className="text-label text-destructive">{error.message}</p>}
     </Form>
   );
 }

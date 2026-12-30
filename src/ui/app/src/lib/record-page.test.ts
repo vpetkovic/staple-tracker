@@ -48,7 +48,7 @@ describe("the record page's state", () => {
     expect(withRecordPageState("http://127.0.0.1/?issue=APP-12&page=full&tab=files")).toBe("http://127.0.0.1/?issue=APP-12");
   });
 
-  it("retains the pinned host through drawer navigation and replaces it on Open page", () => {
+  it("retains the pinned host through drawer navigation and replaces it on Open full view", () => {
     const host = { workspace: "acme", ref: "APP-12", id: "original" };
     const other = { workspace: "other", ref: "APP-12" };
     syncRecordPageFromUrl("?issue=APP-12&page=full&tab=work");

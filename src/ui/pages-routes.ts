@@ -1,6 +1,23 @@
 import { z } from "zod";
+import { taskPageMetadata } from "../core/page-context.js";
+import { pagesOn } from "../core/pages-flag.js";
 import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
+
+/** Only the human detail reader receives linked text. Retractions omit the body entirely. */
+export function issuePages(store: WorkspaceStore, issueId: string) {
+  if (!pagesOn()) return {};
+  const pages = store.pages();
+  return {
+    pages: pages.listIssuePages(issueId).map(link => ({
+      ...taskPageMetadata(link),
+      pageId: link.pageId, headRevisionId: link.headRevisionId, missedRevisions: link.missedRevisions,
+      author: link.author, revisionAt: link.revisionAt, retractedReason: link.retractedReason,
+      ...(link.body === null ? {} : { body: link.body }),
+    })),
+    promotions: pages.documentPromotions(issueId),
+  };
+}
 
 function revision(params: URLSearchParams, key: string): number {
   const raw = params.get(key);

@@ -92,3 +92,18 @@ it("uses the local calendar day for both the delivery default and its maximum", 
   expect(html).toContain('value="2026-06-02"');
   expect(html).toContain('max="2026-06-02"');
 });
+
+it("counts only stale standing pins and totals page costs separately from the task", () => {
+  const pages = [
+    { behind: 3, state: "active", tokens: 12 },
+    { behind: 1, state: "archived", tokens: 28 },
+    { behind: 2, state: "retracted", tokens: 0 },
+    { behind: 0, state: "active", tokens: 1 },
+  ];
+  vi.mocked(useResource).mockReturnValue({ data: { ...detail, pages }, loading: false, error: undefined, reload: vi.fn() });
+  const html = renderToStaticMarkup(<SessionContext value={session}><AgentViewTab {...props} /></SessionContext>);
+  expect(html).toContain("4 pages");
+  expect(html).toContain("2 pins are behind");
+  expect(html).toContain("The 4 linked pages are named here, not included. Reading them adds about 41 tokens, and only when the agent calls get_page.");
+  expect(html).toMatch(/Pages \d+%/);
+});

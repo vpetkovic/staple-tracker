@@ -256,7 +256,7 @@ export function kitMenu(kit: FeaturesKit, targets: readonly HorizonData[]) {
 }
 
 /**
- * A Features row's ⋯, the same for an idea and a plain epic: Open, Open page, then the moves the
+ * A Features row's ⋯, the same for an idea and a plain epic: Open, Open full view, then the moves the
  * row's offered actions allow (each horizon work may be moved onto, and Not scheduled), then an
  * idea's other one-click actions. Controlled, so the row's `m` key opens it.
  */
@@ -313,7 +313,7 @@ export function FeatureMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()} data-touch-reach={reach ? "" : undefined} data-plan-row-menu-content={row.key}>
         <DropdownMenuItem onSelect={onOpen} data-plan-row-open="">Open</DropdownMenuItem>
-        {onOpenPage ? <DropdownMenuItem onSelect={onOpenPage} data-plan-row-open-page="">Open page</DropdownMenuItem> : null}
+        {onOpenPage ? <DropdownMenuItem onSelect={onOpenPage} data-plan-row-open-page="">Open full view</DropdownMenuItem> : null}
         {moves.length > 0 ? (
           <>
             <DropdownMenuSeparator />

@@ -50,7 +50,7 @@ export type AuthHandler = (error: AuthError) => void;
 
 export function usePagesRead<T>(route: string, params: Record<string, string | number | undefined>, auth: AuthHandler, wait = false) {
   const { version } = useSession();
-  const path = `/api/pages/${route}${queryString(params)}`;
+  const path = `/api/pages${route ? "/" + route : ""}${queryString(params)}`;
   return useResource(signal => apiRequest<T>(path, { signal }), [path, version], auth, path, wait, { stable: true });
 }
 
@@ -64,7 +64,7 @@ export function usePageIndex(auth: AuthHandler, wait = false) {
   }))), [scope, session.version], auth, scope, wait, { stable: true });
 }
 
-export function postPage<T = unknown>(action: "" | "details" | "archive" | "unarchive" | "link" | "unlink" | "retract" | "restore" | "revert", data: { ws: string; name: string } & Record<string, unknown>) {
+export function postPage<T = unknown>(action: "" | "details" | "archive" | "unarchive" | "link" | "unlink" | "promote" | "retract" | "restore" | "revert", data: { ws: string; name: string } & Record<string, unknown>) {
   return apiRequest<T>(action ? `/api/pages/${action}` : "/api/pages", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...data, actor: personActor() }),
   });

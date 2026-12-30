@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 import { issue } from "@/components/task-list/fixtures";
 import { prLink, subtreePr, prTicket } from "@/integrations/pull-request-fixture";
 import { SessionContext, type StapleSession } from "@/lib/session";
-import type { IssueAttachment, IssueComment, IssueDetail, IssueTiming } from "@/lib/types";
+import type { IssueAttachment, IssueComment, IssueDetail, IssueTiming, LinkedPage } from "@/lib/types";
 import { NoticeSlot, useIssueActions } from "../IssueActions";
 import { AgentPayload } from "./AgentViewTab";
 import { Stat } from "../parts";
@@ -522,4 +522,30 @@ describe("For agents", () => {
       expect(html).toContain(">Copy<");
     });
   }
+});
+
+describe("Documents with workspace links", () => {
+  const page: LinkedPage = {
+    pageId: "one", name: "pricing", title: "Pricing", state: "active", linkKind: "pinned",
+    revision: 2, revisionId: "second", latestRevision: 3, headRevisionId: "third", behind: 1, changeSummary: null,
+    missedRevisions: [{ revision: 3, changeSummary: "Adjusted the monthly price" }],
+    revisionAt: "2026-05-01", author: "Sam", tokens: 8, body: "# Pricing\n\nUse the original rates.",
+  };
+  it("opens the held text by default on a page-only record", () => {
+    const html = render(DocumentsTab, detail({ pages: [page] }));
+    expect(html).toContain("Use the original rates.");
+    expect(html).toContain("Adjusted the monthly price");
+    expect(html).toContain("Move the pin to r3");
+    expect(html).not.toContain("No documents yet");
+  });
+  it("never renders a withdrawn body or stale summaries, even on an inconsistent response", () => {
+    const html = render(DocumentsTab, detail({ pages: [{ ...page, state: "retracted", retractedReason: "Do not quote" }] }));
+    expect(html).toContain("Do not quote");
+    expect(html).not.toMatch(/Use the original rates|Adjusted the monthly price|behind|Move the pin/);
+  });
+  it("keeps the old empty state when Pages is disabled", () => {
+    const html = render(DocumentsTab, detail());
+    expect(html).toContain("No documents yet");
+    expect(html).not.toMatch(/Link a page|Promote to page|This ticket|Pages/);
+  });
 });

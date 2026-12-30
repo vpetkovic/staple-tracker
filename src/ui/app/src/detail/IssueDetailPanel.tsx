@@ -109,7 +109,7 @@ export function IssueDetailPanel({
   mode: DetailMode;
   /**
    * The unified workflow only: told whether the loaded ticket is a feature or a milestone, which
-   * then open as the drawer and offer Open page. Absent while the experiment is off.
+   * then open as the drawer and offer Open full view. Absent while the experiment is off.
    */
   onRecord?: (key: string, record: boolean) => void;
   /**
@@ -180,7 +180,7 @@ export function IssueDetailPanel({
             sheetLinks={sheet && (openPage || back) ? (
               <>
                 {openPage ? (
-                  <Button variant="ghost" size="icon" className="size-9 pointer-coarse:size-11" aria-label="Open page" data-detail-open-page="" onClick={openPage}>
+                  <Button variant="ghost" size="icon" className="size-9 pointer-coarse:size-11" aria-label="Open full view" data-detail-open-page="" onClick={openPage}>
                     <Maximize2 aria-hidden className="size-4" />
                   </Button>
                 ) : null}
@@ -312,7 +312,7 @@ function DetailBar({
   nav: NavState;
   onNavigate: (target: NavTarget | null) => void;
   onToggleMode: () => void;
-  /** A feature or a milestone with the unified workflow on: Open page takes the expand toggle's place. */
+  /** A feature or a milestone with the unified workflow on: Open full view takes the expand toggle's place. */
   onOpenPage?: (() => void) | null;
   onClose: () => void;
   back?: DrawerBack;
@@ -378,7 +378,7 @@ function DetailBar({
         <NavButton direction="prev" target={nav.prev} nav={nav} onNavigate={onNavigate} icon={<ChevronUp className="size-4" />} />
         <NavButton direction="next" target={nav.next} nav={nav} onNavigate={onNavigate} icon={<ChevronDown className="size-4" />} />
         <span aria-hidden className="mx-1 h-4 w-px bg-border" />
-        {/* A feature's or a milestone's drawer (unified workflow): its track, compact, beside Open page. */}
+        {/* A feature's or a milestone's drawer (unified workflow): its track, compact, beside Open full view. */}
         {onOpenPage && detail && !condensed ? <CompactTrack detail={detail} /> : null}
         {onOpenPage ? (
           <Button
@@ -386,12 +386,12 @@ function DetailBar({
             size="sm"
             data-detail-open-page=""
             aria-keyshortcuts="Meta+Enter Control+Enter"
-            title="Open page (Ctrl or Cmd+Enter)"
+            title="Open full view (Ctrl or Cmd+Enter)"
             onClick={onOpenPage}
             className="focus-ring mr-1 h-7 gap-1.5 px-2 text-label"
           >
             <Maximize2 aria-hidden className="size-3.5" />
-            Open page
+            Open full view
           </Button>
         ) : (
           <Button

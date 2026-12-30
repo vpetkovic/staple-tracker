@@ -8,7 +8,7 @@
  *
  * ── HISTORY ───────────────────────────────────────────────────────────────────────────────
  *
- *   Open page, from the drawer — pushes one overlay entry (lib/back-to-close.ts) that adds
+ *   Open full view, from the drawer — pushes one overlay entry (lib/back-to-close.ts) that adds
  *     `page=full&tab=overview`: every page opens on Overview. Back, Back to drawer and Escape step back past it, so
  *     the drawer is on screen again over the list it was opened from.
  *   A link that names the page — opens it; there is no drawer behind it to go back to.
@@ -39,7 +39,7 @@ export interface RecordPageState {
   record?: Selection;
   /** Opened from the drawer: Escape and Back return to it. */
   fromDrawer: boolean;
-  /** The overlay entry Open page pushed, or null (a link, a reload). */
+  /** The overlay entry Open full view pushed, or null (a link, a reload). */
   entry: string | null;
   /** What the top bar's crumb says once the record has loaded: its title, and the page it belongs to. */
   crumb: { title: string; noun: RecordNoun; workspace?: string; refs?: readonly string[] } | null;
@@ -72,7 +72,7 @@ export function withRecordPage(href: string, page: { tab: string } | null): stri
 
 let state: RecordPageState | null = null;
 /**
- * The overlay entries Open page pushed in this tab: Forward onto one, or a reload of one, is the
+ * The overlay entries Open full view pushed in this tab: Forward onto one, or a reload of one, is the
  * page opened from the drawer again, with Back to drawer. Kept for the tab (sessionStorage), since
  * a reload keeps the history and its entries but not this module.
  */
@@ -161,7 +161,7 @@ export function rememberNestedDrawerHost(entryId: string, host: NestedDrawerHost
   }
 }
 
-/** Forget a nested drawer overlay entry (e.g. when Open page promoted the nested ticket to the page itself). */
+/** Forget a nested drawer overlay entry (e.g. when Open full view promoted the nested ticket to the page itself). */
 export function forgetNestedDrawerHost(entryId: string): void {
   if (!nestedHosts.delete(entryId)) return;
   try {
@@ -245,12 +245,12 @@ export function syncRecordPageFromUrl(search: string): void {
     set({ ...state, tab: asked.tab });
     return;
   }
-  // Forward onto the entry Open page pushed, or a reload of it: the drawer is still behind it.
+  // Forward onto the entry Open full view pushed, or a reload of it: the drawer is still behind it.
   const entry = [...openIds(typeof window === "undefined" ? null : window.history.state)].reverse().find((id) => pageEntries.has(id)) ?? null;
   set({ tab: asked.tab, fromDrawer: entry !== null, entry, crumb: null });
 }
 
-/** Open page, from the drawer: the page, on Overview, and one Back step that returns to the drawer. */
+/** Open full view, from the drawer: the page, on Overview, and one Back step that returns to the drawer. */
 export function openPageFromDrawer(tab: string = FIRST_TAB): void {
   // A drawer over a record replaces that record, just like a page chip. Its own
   // overlay entry closes with the drawer, leaving the page's history intact.

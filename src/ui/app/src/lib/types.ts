@@ -1544,7 +1544,32 @@ export type TicketCoordinationView = Partial<import("../../../../core/coordinati
 export type SpeculativeContract = import("../../../../core/coordination/resolver.js").SpeculativeContract;
 export type AgreementRevoked = import("../../../../core/coordination/resolver.js").AgreementRevoked;
 
+interface PageMetadata {
+  name: string;
+  title: string;
+  state: "active" | "archived" | "retracted";
+  linkKind: "live" | "pinned";
+  changeSummary: string | null;
+  revision: number;
+  revisionId: string;
+  latestRevision: number;
+  behind: number;
+  tokens: number;
+  retractedReason?: string | null;
+}
+
+export interface LinkedPage extends PageMetadata {
+  pageId: string;
+  headRevisionId: string;
+  author: string | null;
+  revisionAt: string;
+  missedRevisions: { revision: number; changeSummary: string | null }[];
+  body?: string;
+}
+
 export interface IssueDetail {
+  pages?: LinkedPage[];
+  promotions?: { key: string; name: string; title: string }[];
   producer?: ProducerStandingView;
   /** The files another live ticket is also changing (Files touched cue). Absent when none. */
   overlapFiles?: string[];
@@ -1737,6 +1762,7 @@ export interface GateQueueEntry {
  * `include_documents`.
  */
 export interface AgentContext {
+  pages?: PageMetadata[];
   predictionsAtStart?: IssueDetail["predictionsAtStart"];
   issue: Issue;
   ancestors: Issue[];

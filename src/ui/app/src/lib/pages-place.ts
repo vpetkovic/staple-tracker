@@ -11,7 +11,10 @@ export interface PageOrigin {
   ref: string;
   view: ViewName;
   full: boolean;
-  under?: string;
+  issue?: string;
+  host?: string;
+  tab?: string;
+  selected?: string;
   title?: string;
 }
 export interface PageRef { ws: string; name: string }
@@ -37,13 +40,15 @@ export function readPagesPlace(search: string): PagesPlace {
     return Number.isSafeInteger(n) && n > 0 ? n : undefined;
   };
   const [originWs, ref] = p.get("back")?.split(":") ?? [];
+  const [under, tab] = p.get("back-under")?.split("/") ?? [];
   const history = p.get("mode") === "history";
   return {
     open: { ws, name }, query, mode: history ? "history" : "read",
     rev: history ? undefined : number("rev"), from: history ? number("from") : undefined, to: history ? number("to") : undefined,
     back: ref && originWs ? {
       ws: originWs, ref, view: viewFromSlug(p.get("back-view")) ?? "tree", full: p.get("back-full") === "1",
-      under: p.get("back-under") || undefined, title: p.get("back-title") || undefined,
+      issue: p.get("back-issue") || undefined, title: p.get("back-title") || undefined,
+      host: p.get("back-page") || under, tab: p.get("back-tab") || tab, selected: p.get("back-selected") || undefined,
     } : undefined,
   };
 }
@@ -57,7 +62,8 @@ export function withPagesPlace(href: string, place: PagesPlace): string {
     open: open?.name, "open-ws": open?.ws, mode: open ? savedMode : undefined, rev,
     from: mode === "history" ? from : undefined, to: mode === "history" ? to : undefined, "pages-q": query,
     back: back && `${back.ws}:${back.ref}`, "back-view": back ? VIEW_SLUGS[back.view] : undefined, "back-full": back?.full ? "1" : undefined,
-    "back-under": back?.under, "back-title": back?.title,
+    "back-under": undefined, "back-title": back?.title, "back-issue": back?.issue,
+    "back-page": back?.host, "back-tab": back?.tab, "back-selected": back?.selected,
   };
   for (const [key, value] of Object.entries(words)) {
     if (value) url.searchParams.set(key, String(value));
@@ -114,16 +120,14 @@ let returning: (() => void) | undefined;
 export function returnToRecord(session: Pick<StapleSession, "open" | "setView">, origin: PageOrigin, pageId: string) {
   leaving(() => {
     const land = () => {
-      openTabOnArrival(origin.ref, "documents", `page:${pageId}`);
+      const issue = origin.issue ?? origin.ref;
+      openTabOnArrival(issue, "documents", origin.selected ?? `page:${pageId}`);
       if (origin.full) askRecordPage("documents");
-      else if (origin.under) {
-        const [ref, tab] = origin.under.split("/");
-        if (ref) {
-          askRecordPage(tab);
-          bindRecordPage({ workspace: origin.ws, ref });
-        }
+      else if (origin.host) {
+        askRecordPage(origin.tab);
+        bindRecordPage({ workspace: origin.ws, ref: origin.host });
       }
-      session.open(origin.ws, origin.ref);
+      session.open(origin.ws, issue);
     };
     if (origin.view === "pages") {
       goPage({ back: undefined, mode: "read", rev: undefined, from: undefined, to: undefined });

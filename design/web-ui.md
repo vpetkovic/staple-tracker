@@ -1701,7 +1701,7 @@ to its internal id so a renumbering cannot change what the reader sees.
   line. **Collapse to drawer** reverses the change. The mode is remembered in
   `staple:detail-mode`.
 - The 48px desktop bar holds the breadcrumb, position, previous and next,
-  expand or **Open page**, and close. As the title scrolls out, status, number,
+  expand or **Open full view**, and close. As the title scrolls out, status, number,
   title and the primary action replace the breadcrumb. The sticky tab strip
   stays below the bar. A failed refresh keeps the last result on screen and
   offers **Try now** below the bar.
@@ -3091,7 +3091,7 @@ bar, and draws its track, band and tabs from `detail/record/record-model.ts`. Th
 tabs come from `PAGE_TABS` in `detail/tabs/registry.ts` and load lazily like the
 drawer's. A milestone's Streams, Sources, Readiness and lanes appear only when the data
 the API exposes calls for them (progressive disclosure, `detail/record/milestone/`).
-Open page, Cmd/Ctrl+Enter, Back to drawer, Escape and Back go through the overlay
+Open full view, Cmd/Ctrl+Enter, Back to drawer, Escape and Back go through the overlay
 entries of `lib/back-to-close.ts`. `D` toggles the 296px Details panel, open by default
 from 1680px (`detail/record/details-pref.ts`). With the experiment off, `page=full` is
 ignored and the drawer's own expanded mode is unchanged.

@@ -16,6 +16,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { overrideLabsEnvForTests } from "../src/core/labs-registry.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { startMcpClient, type McpHarness } from "./fixtures/contract-support.js";
@@ -43,8 +44,8 @@ async function http(documents: boolean): Promise<Record<string, unknown>> {
   return (await res.json()) as Record<string, unknown>;
 }
 
-async function viaMcp(documents: boolean): Promise<Record<string, unknown>> {
-  const result = await mcp.call("get_task", {
+async function viaMcp(documents: boolean, client = mcp): Promise<Record<string, unknown>> {
+  const result = await client.call("get_task", {
     ref,
     ws: WS,
     ...(documents ? { include_documents: true } : {}),
@@ -74,6 +75,10 @@ beforeAll(async () => {
   ws.store.addComment(ref, "One comment, so the payload has a thread.", AGENT, "agent");
   ws.store.putDocument(ref, "plan", PLAN_BODY, { author: AGENT, changeSummary: "first" });
 
+  const pages = ws.store.pages();
+  pages.putPage("rates", "Sensitive rate sheet");
+  pages.linkPage("rates", ref, { mode: "pinned" });
+  pages.putPage("rates", "New rate sheet", { baseRevision: 1 });
   const dbPath = ws.dbPath;
   ws.store.db.close();
 
@@ -212,3 +217,19 @@ describe("the gate", () => {
     expect(envelope.error).toBe(envelope.message);
   });
 });
+
+it("matches get_task with STAPLE_LABS=pages, without ever including linked bodies", async () => {
+  const client = await startMcpClient({ home, cwd: emptyDir, agent: AGENT, env: { STAPLE_LABS: "pages" } });
+  const previous = overrideLabsEnvForTests("pages");
+  try {
+    for (const documents of [false, true]) {
+      const payload = await http(documents);
+      expect(payload).toEqual(await viaMcp(documents, client));
+      expect(payload.pages).toMatchObject([{ name: "rates", linkKind: "pinned", revision: 1, latestRevision: 2, behind: 1, tokens: 5 }]);
+      expect(JSON.stringify(payload)).not.toContain("rate sheet");
+    }
+  } finally {
+    overrideLabsEnvForTests(previous);
+    await client.close();
+  }
+}, 60_000);

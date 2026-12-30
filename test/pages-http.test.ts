@@ -28,13 +28,15 @@ beforeAll(async () => {
     const done = store.createIssue({ title: "Finished" }).identifier;
     store.putDocument(ticket, "notes", "Margin");
     store.putDocument(ticket, "worklog", "Progress");
-    pages.putPage("guide", "Draft", { projectId: project.id, tags: ["cost"] });
+    pages.putPage("guide", "Draft", { author: "Sam", projectId: project.id, tags: ["cost"] });
     for (const ref of [ticket, done]) pages.linkPage("guide", ref, { mode: "pinned" });
     store.updateIssue(done, { status: "done" }, "Sam");
     pages.putPage("guide", "<b>Margin</b>", { baseRevision: 1 });
     pages.putPage("old", "Margin");
+    pages.linkPage("old", ticket);
     pages.archivePage("old", { person });
     pages.putPage("wrong", "Margin");
+    pages.linkPage("wrong", ticket, { mode: "pinned" });
     pages.retractPage("wrong", { person, author: "Pat", reason: "Wrong", baseRevision: 1 });
   } finally {
     store.db.close();
@@ -210,4 +212,29 @@ it.each([
 ] as const)("names the invalid field for %s", async (path, input, field) => {
   const result = await post(path, { name: "guide", ...input });
   expect(result).toMatchObject({ status: 409, body: { code: "validation", message: expect.stringContaining(field) } });
+});
+
+it("adds resolved links and promotions only to the enabled issue reader", async () => {
+  const issue = async () => {
+    const response = await fetch(new URL("/api/issue?ws=test&ref=" + ticket, origin), { headers: { "x-staple-token": server.token } });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  overrideLabsEnvForTests("pages=off");
+  const off = await issue();
+  expect(off.issue.identifier).toBe(ticket);
+  expect(off).not.toHaveProperty("pages");
+  expect(off).not.toHaveProperty("promotions");
+  overrideLabsEnvForTests("pages");
+  expect((await post("/promote", { name: "margin-reference", title: "Margin reference", ref: ticket, key: "notes" })).status).toBe(200);
+  const detail = await issue();
+  expect(detail.pages).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "guide", revision: 1, revisionId: expect.any(String), body: "Draft", author: "Sam",
+      revisionAt: expect.any(String), latestRevision: 2, tokens: 2, behind: 1, missedRevisions: [{ revision: 2, changeSummary: null }] }),
+    expect.objectContaining({ name: "old", state: "archived", linkKind: "live", body: "Margin" }),
+  ]));
+  const withdrawn = detail.pages.find((p: { name: string }) => p.name === "wrong");
+  expect(withdrawn).toMatchObject({ state: "retracted", retractedReason: "Wrong", tokens: 0 });
+  expect(withdrawn).not.toHaveProperty("body");
+  expect(detail.promotions).toContainEqual({ key: "notes", name: "margin-reference", title: "Margin reference" });
 });
