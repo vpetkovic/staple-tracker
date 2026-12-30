@@ -1,7 +1,7 @@
 import { NotebookText } from "lucide-react";
 import { CommandGroup, CommandItem, CommandShortcut } from "@/components/ui/command";
 import { visitPages, type PagesPlace } from "@/lib/pages-place";
-import { isAllWorkspaces, useSession } from "@/lib/session";
+import { canCreateTask, isAllWorkspaces, useSession } from "@/lib/session";
 import { newPage } from "./dialog";
 import { usePageIndex } from "./data";
 
@@ -25,7 +25,7 @@ export function PagesInPalette({ query, onDone }: { query: string; onDone: () =>
           <CommandShortcut className="max-w-1/2 truncate text-caption tracking-normal text-text-tertiary normal-case">{isAllWorkspaces(session) ? `${p.ws} · ` : ""}{p.name}</CommandShortcut>
         </CommandItem>
       ))}
-      {terms.every(word => "new page".includes(word)) ? (
+      {canCreateTask(session) && terms.every(word => "new page".includes(word)) ? (
         <CommandItem value="pages:new" onSelect={() => { onDone(); newPage(); }} className="max-md:min-h-11">New page</CommandItem>
       ) : null}
       {query ? <CommandItem value="pages:search" onSelect={() => go({ query })} className="max-md:min-h-11">

@@ -946,11 +946,20 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       // Phase 3: files two live tickets both change (a read) and a person's Defer or Proceed on them.
       "/api/overlaps",
       "/api/overlaps/decide",
-      // Workspace Pages reads, gated on this computer. See pages-http.test.ts.
+      // Workspace Pages reads and writes, gated on this computer. See pages-http.test.ts.
       "/api/pages",
+      "/api/pages/archive",
+      "/api/pages/details",
       "/api/pages/diff",
       "/api/pages/get",
+      "/api/pages/link",
+      "/api/pages/promote",
+      "/api/pages/restore",
+      "/api/pages/retract",
+      "/api/pages/revert",
       "/api/pages/search",
+      "/api/pages/unarchive",
+      "/api/pages/unlink",
       /**
        * The plan layer (design/plan.md): two reads that do not share the write family's prefix,
        * and the POST family `/api/plan/*`, the page writing as the person. Pinned in

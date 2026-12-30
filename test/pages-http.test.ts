@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { SurfaceAutoSync } from "../src/core/cloud/auto-triggers.js";
 import { overrideLabsEnvForTests } from "../src/core/labs-registry.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
@@ -188,4 +189,25 @@ it("rejects malformed and ineligible writes without changing the page", async ()
     expect(await post(path, input)).toMatchObject({ status: 409, body: { code: "validation" } });
   }
   expect((await get("/get?ws=test&name=guide")).body).toMatchObject({ revision: 2, state: "active", body: "<b>Margin</b>" });
+});
+
+it("does not trigger cloud sync after local writes to either the collection or an action", async () => {
+  const sync = vi.spyOn(SurfaceAutoSync.prototype, "postWrite");
+  try {
+    const name = "private";
+    expect((await post("", { name, body: "Local" })).status).toBe(200);
+    expect((await post("/archive", { name })).status).toBe(200);
+    expect(sync).not.toHaveBeenCalled();
+  } finally {
+    sync.mockRestore();
+  }
+});
+
+it.each([
+  ["/revert", { baseRevision: 2, reason: "Invalid" }, "revision"],
+  ["/unlink", {}, "ref"],
+  ["/promote", { ref: "ticket" }, "key"],
+] as const)("names the invalid field for %s", async (path, input, field) => {
+  const result = await post(path, { name: "guide", ...input });
+  expect(result).toMatchObject({ status: 409, body: { code: "validation", message: expect.stringContaining(field) } });
 });

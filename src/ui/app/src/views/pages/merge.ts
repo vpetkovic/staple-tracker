@@ -40,7 +40,10 @@ export function combineLines(original: string, mine: string, theirs: string): st
   let cursor = 0;
   let insertion: number | undefined;
   for (const { start, end, lines } of changes) {
-    if (start < cursor || (start === end && start === insertion)) return null;
+    // Splitting a final newline produces an empty last element. Appending before it
+    // conflicts with removing or replacing it just like two insertions in one gap.
+    const atFinalNewline = start === base.length - 1 && original.endsWith("\n");
+    if (start < cursor || (insertion === start && (start === end || atFinalNewline))) return null;
     result.push(base.slice(cursor, start), lines);
     cursor = end;
     insertion = start === end ? start : undefined;

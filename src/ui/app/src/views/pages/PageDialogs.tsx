@@ -89,7 +89,8 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
   const [title, setTitle] = useState(page?.title ?? "");
   const [name, setName] = useState<string>();
   const [project, setProject] = useState(page?.projectId ?? "");
-  const [tags, setTags] = useState(page?.tags.join(", ") ?? "");
+  const initialTags = page?.tags.join(", ") ?? "";
+  const [tags, setTags] = useState(initialTags);
   const [file, setFile] = useState<{ name: string; body: string }>();
   const [reading, setReading] = useState(false);
   const [fileError, setFileError] = useState("");
@@ -101,11 +102,15 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
   const error = taken ? `${ws} already has a page called ${slug} (${taken.state}).`
     : page || (!title && name === undefined) ? null : pageNameError(slug, session.workspaces.find(w => w.slug === ws)?.prefix ?? "");
 
+  function removeFile() {
+    setFile(undefined);
+    setFileError("");
+  }
   async function pick(chosen?: File) {
     if (!chosen || reading) return;
     if (picker.current) picker.current.value = "";
+    removeFile();
     setReading(true);
-    setFileError("");
     try {
       if (!/\.(md|markdown)$/i.test(chosen.name)) throw new Error("Choose a Markdown file (.md or .markdown).");
       const body = await chosen.text();
@@ -118,21 +123,29 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
       setReading(false);
     }
   }
+  // Compare against the dialog's snapshot, not the latest poll. Other writers
+  // may have updated fields the person never touched.
+  const tagList = tags.split(",").map(tag => tag.trim()).filter(Boolean);
+  const tagsChanged = tags !== initialTags && tagList.join(", ") !== initialTags;
+  const details = {
+    ...(!page || title.trim() !== page.title ? { title: title.trim() } : {}),
+    ...(!page || (project || null) !== page.projectId ? { projectId: project || null } : {}),
+    ...(!page || tagsChanged ? { tags: tagList } : {}),
+  };
   async function submit() {
     const target = { name: slug, ws };
-    const details = { ...target, title: title.trim(), projectId: project || null, tags: tags.split(",").map(tag => tag.trim()).filter(Boolean) };
     if (page) {
-      await postPage("details", details);
+      await postPage("details", { ...target, ...details });
       return;
     }
-    await postPage("", { ...details, body: file?.body ?? `# ${details.title}\n\n` });
+    await postPage("", { ...target, ...details, body: file?.body ?? `# ${title.trim()}\n\n` });
     visitPages(session, { open: target, mode: file ? "read" : "edit" });
   }
 
   return (
     <Form title={page ? "Page details" : "New page"} close={close} submit={submit}
       says={page ? "The name stays the same so references keep working." : "For what stays true after the ticket is done. Findings and plans of one ticket belong on that ticket."}
-      action={page ? "Save" : file ? "Create page" : "Create and write"} disabled={!ws || !title.trim() || !!error || reading || !!fileError}>
+      action={page ? "Save" : file ? "Create page" : "Create and write"} disabled={!ws || !title.trim() || !!error || reading || !Object.keys(details).length}>
       {!initial ? (
         <div className="grid gap-1.5">
           <Label htmlFor="page-workspace">Workspace</Label>
@@ -144,11 +157,11 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
       ) : null}
       <div className="grid gap-1.5">
         <Label htmlFor="page-title">Title</Label>
-        <Input id="page-title" autoFocus value={title} onChange={e => setTitle(e.target.value)} placeholder="Pricing model" />
+        <Input id="page-title" autoFocus value={title} onChange={e => { setFileError(""); setTitle(e.target.value); }} placeholder="Pricing model" />
       </div>
       <div className="grid gap-1.5">
         <Label htmlFor="page-name">Name</Label>
-        <Input id="page-name" readOnly={!!page} value={slug} onChange={e => setName(e.target.value)} placeholder="pricing-model"
+        <Input id="page-name" readOnly={!!page} value={slug} onChange={e => { setFileError(""); setName(e.target.value); }} placeholder="pricing-model"
           aria-invalid={!!error} aria-describedby="page-name-hint" className="font-mono md:text-[12.5px]" />
         <p id="page-name-hint" role={error ? "alert" : undefined} className={error ? "text-label text-destructive" : "text-label text-text-secondary"}>
           {error ?? "How you and agents ask for it. It cannot change later."}
@@ -157,14 +170,14 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="grid gap-1.5">
           <Label htmlFor="page-project">Project</Label>
-          <select id="page-project" className={SELECT} value={project} onChange={e => setProject(e.target.value)}>
+          <select id="page-project" className={SELECT} value={project} onChange={e => { setFileError(""); setProject(e.target.value); }}>
             <option value="">No project</option>
             {projects.map(({ project: p }) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="page-tags">Tags</Label>
-          <Input id="page-tags" value={tags} onChange={e => setTags(e.target.value)} placeholder="decision, pricing" />
+          <Input id="page-tags" value={tags} onChange={e => { setFileError(""); setTags(e.target.value); }} placeholder="decision, pricing" />
         </div>
       </div>
       {!page ? (
@@ -175,6 +188,7 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
             <FileUp aria-hidden className="size-4 shrink-0" />
             {file ? <span className="truncate">{file.name} · {file.body.split("\n").length} lines</span> : "Start from a Markdown file (optional)"}
           </button>
+          {file ? <Button type="button" variant="ghost" size="sm" onClick={removeFile}>Remove file</Button> : null}
           {fileError ? <p role="alert" className="text-label text-destructive">{fileError}</p> : null}
         </div>
       ) : null}

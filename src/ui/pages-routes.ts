@@ -67,7 +67,7 @@ export const PAGE_ACTIONS = new Set([
 
 const ref = z.string().min(1);
 const revisionRef = z.union([z.number().int().positive().safe(), ref]);
-const target = z.object({ ws: ref.optional(), name: ref, actor: z.string().optional(), person: z.boolean().optional() });
+const target = z.object({ ws: ref.optional(), name: ref, actor: z.string().optional() });
 const details = z.object({ title: ref.optional(), projectId: ref.nullish(), tags: z.array(ref).optional() });
 const takeBack = z.object({ reason: z.string().optional(), baseRevision: revisionRef });
 
@@ -97,17 +97,22 @@ export function writePages(path: string, body: Record<string, unknown>, resolve:
       return pages.updateDetails(name, parse(details, body));
     case "/api/pages/archive": return pages.archivePage(name, decision);
     case "/api/pages/unarchive": return pages.unarchivePage(name, decision);
-    case "/api/pages/revert":
-      return pages.revertPage(name, parse(revisionRef, body.revision), { ...decision, ...parse(takeBack, body) });
+    case "/api/pages/revert": {
+      const { revision, ...options } = parse(takeBack.extend({ revision: revisionRef }), body);
+      return pages.revertPage(name, revision, { ...decision, ...options });
+    }
     case "/api/pages/retract": return pages.retractPage(name, { ...decision, ...parse(takeBack, body) });
     case "/api/pages/restore": return pages.restorePage(name, { ...decision, ...parse(takeBack, body) });
     case "/api/pages/link": {
       const link = parse(z.object({ ref, mode: z.enum(["live", "pinned"]).optional(), revision: revisionRef.optional() }), body);
       return pages.linkPage(name, link.ref, { mode: link.mode, revision: link.revision, author });
     }
-    case "/api/pages/unlink": return { removed: pages.unlinkPage(name, parse(ref, body.ref)) };
-    case "/api/pages/promote":
-      return pages.promoteDocumentToPage(parse(ref, body.ref), parse(ref, body.key), { ...parse(details, body), name, author });
+    case "/api/pages/unlink": return { removed: pages.unlinkPage(name, parse(z.object({ ref }), body).ref) };
+    case "/api/pages/promote": {
+      const input = parse(details.extend({ ref, key: ref }), body);
+      const { ref: issue, key, ...metadata } = input;
+      return pages.promoteDocumentToPage(issue, key, { ...metadata, name, author });
+    }
     default: throw new StapleError("not_found", "Unknown Pages route.");
   }
 }

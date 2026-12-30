@@ -13,6 +13,8 @@ it.each([
 
 it.each([
   ["a\nb", "a\nB", "a\nC"],
+  ["a\nb\n", "a\nb\nc", "a\nb\nd\n"],
+  ["a\nb\n", "a\nb", "a\nb\nd\n"],
   ["a\nb\nc", "a\nc", "a\nB\nc"],
   ["a\nb", "a\nx\nb", "a\ny\nb"],
   ["a\nb\nc", "c", "a\nx\nb\nc"],

@@ -9,7 +9,7 @@ import { apiRequest, queryString } from "@/lib/api";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { goPage, usePagesPlace, type PageRef } from "@/lib/pages-place";
 import { recordPageState } from "@/lib/record-page";
-import { currentWorkspace, isAllWorkspaces, useSession } from "@/lib/session";
+import { canCreateTask, currentWorkspace, isAllWorkspaces, useSession } from "@/lib/session";
 import { useIsDesk } from "@/lib/use-media";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
@@ -25,6 +25,7 @@ type Result = Matches & { ws: string };
 export function PagesView({ onAuthError }: { onAuthError: AuthHandler }) {
   const session = useSession();
   const desk = useIsDesk();
+  const canCreate = canCreateTask(session);
   const place = usePagesPlace();
   const index = usePageIndex(onAuthError);
   const here = currentWorkspace(session);
@@ -40,7 +41,7 @@ export function PagesView({ onAuthError }: { onAuthError: AuthHandler }) {
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target) || floatingSurfaceIsOpen() || recordPageState()) return;
-      if (event.key === "n") {
+      if (canCreate && event.key === "n") {
         event.preventDefault();
         newPage();
       }
@@ -56,7 +57,7 @@ export function PagesView({ onAuthError }: { onAuthError: AuthHandler }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [desk, open]);
+  }, [canCreate, desk, open]);
 
   return (
     <div ref={root} className="flex h-full min-h-0" data-pages="" data-touch-reach="">
@@ -214,7 +215,7 @@ export function Row({ ws, page, open }: { ws: string; page: PageSummary; open?: 
           <span className="mt-0.5 line-clamp-2 text-label text-text-secondary">{page.snippet.map((span, i) => span.match
             ? <mark key={i} className="rounded-[2px] bg-[color-mix(in_oklab,var(--status-task-todo)_24%,transparent)] text-foreground">{span.text}</mark>
             : span.text)}</span>
-        ) : <span className="mt-0.5 truncate text-label text-text-secondary">{page.retractedReason ?? page.changeSummary ?? "First revision"}</span>}
+        ) : <span className="mt-0.5 truncate text-label text-text-secondary">{page.retractedReason || page.changeSummary?.trim() || (page.currentRevision > 1 ? `Revision ${page.currentRevision}` : "First revision")}</span>}
       </button>
     </li>
   );

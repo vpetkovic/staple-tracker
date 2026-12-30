@@ -18,7 +18,7 @@ export function PageMenu({ page, ws, archive, notify }: { page: PageDetail; ws: 
   function download() {
     const url = URL.createObjectURL(new Blob([page.body], { type: "text/markdown" }));
     Object.assign(document.createElement("a"), { href: url, download: `${page.name}.md` }).click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
   return (
     <DropdownMenu>

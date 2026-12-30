@@ -3783,6 +3783,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         if (
           req.method === "POST" &&
           !CLOUD_LIFECYCLE_WRITES.has(url.pathname) &&
+          // Pages and their links are local to this computer. They produce no sync journal entries.
+          url.pathname !== "/api/pages" && !PAGE_ACTIONS.has(url.pathname) &&
           !BUDGET_COLLECTION_WRITES.has(url.pathname) &&
           !BUDGET_CONFIG_WRITES.has(url.pathname) &&
           !HOOK_WRITES.has(url.pathname) &&

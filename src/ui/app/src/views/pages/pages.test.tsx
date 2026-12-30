@@ -131,3 +131,9 @@ it("guards leaving the editor for Read or History without blocking search", () =
     expect(reader()).toContain("Editing revision 6");
   } finally { release(); }
 });
+
+it.each([null, "", "  "])("identifies later revisions with an empty summary (%j)", changeSummary => {
+  const html = render(<Row ws="acme" page={{ ...page, changeSummary }} />);
+  expect(html).toContain("Revision 6");
+  expect(html).not.toContain("First revision");
+});

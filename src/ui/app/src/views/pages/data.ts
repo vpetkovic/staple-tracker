@@ -1,3 +1,4 @@
+import { personActor } from "@/detail/parts/person";
 import { apiRequest, queryString, type AuthError } from "@/lib/api";
 import { currentWorkspace, useSession } from "@/lib/session";
 import { useResource } from "@/lib/useStaple";
@@ -7,6 +8,7 @@ export interface PageSummary {
   name: string;
   title: string;
   updatedAt: string;
+  currentRevision: number;
   changeSummary: string | null;
   tags: string[];
   projectId: string | null;
@@ -29,7 +31,6 @@ export interface PageDetail extends PageSummary {
   author: string | null;
   project: string | null;
   headRevisionId: string;
-  currentRevision: number;
   revision: number;
   revisionAt: string;
   body: string;
@@ -65,7 +66,7 @@ export function usePageIndex(auth: AuthHandler, wait = false) {
 
 export function postPage<T = unknown>(action: "" | "details" | "archive" | "unarchive" | "link" | "unlink" | "retract" | "restore" | "revert", data: { ws: string; name: string } & Record<string, unknown>) {
   return apiRequest<T>(action ? `/api/pages/${action}` : "/api/pages", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data),
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...data, actor: personActor() }),
   });
 }
 

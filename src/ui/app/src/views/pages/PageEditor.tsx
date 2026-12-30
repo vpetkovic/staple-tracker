@@ -1,7 +1,7 @@
 import { TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { DetailNotice } from "@/detail/parts";
+import { actorLabel, DetailNotice } from "@/detail/parts";
 import { Segmented } from "@/detail/tabs/DocumentsTab";
 import { ApiError } from "@/lib/api";
 import { useBackToClose } from "@/lib/back-to-close";
@@ -26,16 +26,17 @@ function impact(links: PageDetail["links"], next: number) {
   ].filter(Boolean).join("; ");
 }
 
+const editorText = (body: string) => body.replace(/\r\n?/g, "\n");
 const read = () => goPage({ mode: "read", rev: undefined });
 
 export function PageEditor({ page, ws }: { page: PageDetail; ws: string }) {
   const session = useSession();
   const [base, setBase] = useState<Head>(page);
-  const [text, setText] = useState(page.body);
+  const [text, setText] = useState(() => editorText(page.body));
   const [summary, setSummary] = useState("");
   const [preview, setPreview] = useState(false);
   const [showDiff, setShowDiff] = useState(false);
-  const [settled, setSettled] = useState<"combined" | "mine">();
+  const [settled, setSettled] = useState<"combined" | "mine" | "matched">();
   const [asking, setAsking] = useState<() => void>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -43,14 +44,25 @@ export function PageEditor({ page, ws }: { page: PageDetail; ws: string }) {
   // A refused write can tell us about a newer head before the next poll does.
   const [winner, setWinner] = useState<Head>();
   const head = winner && winner.currentRevision > page.currentRevision ? winner : page;
-  const conflict = head.headRevisionId !== base.headRevisionId;
   const retracted = page.state === "retracted";
-  const author = head.author || "Someone";
+  const newer = !busy && !retracted && head.headRevisionId !== base.headRevisionId;
+  const edited = text !== editorText(base.body);
+  const matches = text === editorText(head.body);
+  const conflict = newer && edited && !matches;
+  // Only diverging drafts need a choice. Adopt the head before rendering a stale
+  // base or announcing a conflict, without touching the person's change summary.
+  if (newer && !conflict) {
+    setBase(head);
+    setText(editorText(head.body));
+    setSettled(edited ? "matched" : undefined);
+    setShowDiff(false);
+  }
+  const author = actorLabel(head.author);
   const next = head.currentRevision + 1;
-  const dirty = text !== base.body || summary !== "";
-  const disabled = busy || conflict || retracted || !text.trim() || text === head.body;
-  const both = useMemo(() => conflict && !retracted ? combineLines(base.body, text, head.body) : null,
-    [conflict, retracted, base.body, text, head.body]);
+  const dirty = edited || summary !== "";
+  const disabled = busy || conflict || retracted || !text.trim() || matches;
+  const both = useMemo(() => conflict ? combineLines(base.body, text, head.body) : null,
+    [conflict, base.body, text, head.body]);
   const pair = useMemo(() => ({ from: base.body, to: head.body }), [base.body, head.body]);
   const reach = impact(page.links, next);
 
@@ -96,7 +108,8 @@ export function PageEditor({ page, ws }: { page: PageDetail; ws: string }) {
   }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || !["s", "Enter"].includes(event.key) || floatingSurfaceIsOpen()) return;
+      const shortcut = event.key === "Enter" || (!event.shiftKey && event.key.toLowerCase() === "s");
+      if (!(event.metaKey || event.ctrlKey) || !shortcut || floatingSurfaceIsOpen()) return;
       event.preventDefault();
       void save();
     };
@@ -123,22 +136,27 @@ export function PageEditor({ page, ws }: { page: PageDetail; ws: string }) {
               <Button size="sm" variant="outline" onClick={settle}>{both !== null ? "Combine both" : "Keep mine"}</Button>
               <Button size="sm" variant="ghost" onClick={() => leave()}>Discard mine</Button>
             </>} />
+        ) : settled === "matched" ? (
+          <DetailNotice tone="ok" className="mb-3 shrink-0" title={`Revision ${head.currentRevision} matches your text. You’re up to date.`} />
         ) : settled ? (
           <DetailNotice tone={settled === "combined" ? "ok" : "review"} className="mb-3 shrink-0"
             title={settled === "combined" ? `Their changes are in your text now. Read it through, then save revision ${next}.` : `Your text leaves out what ${author} changed in revision ${head.currentRevision}.`}
             detail={settled === "mine" ? "Copy over what you want to keep. Their revision stays in the history." : undefined} />
         ) : null}
-        {conflict && showDiff && !retracted ? <div className="mb-3 shrink-0">
+        {conflict && showDiff ? <div className="mb-3 shrink-0">
           <PageDiff pair={pair} from={base.currentRevision} to={head.currentRevision} title={`What ${author} changed`} />
         </div> : null}
         {error ? <p role="alert" className="text-body text-destructive">{error}</p> : null}
         {preview ? <Markdown text={readingText({ body: text, title: page.title })} className="staple-detail-prose staple-document-prose staple-page-prose max-w-readable pb-6" /> : (
-          <textarea value={text} readOnly={busy} onChange={event => setText(event.target.value)} aria-label={`${page.title}, Markdown`} spellCheck autoFocus
+          <textarea value={text} readOnly={busy || retracted} onChange={event => {
+            setText(event.target.value);
+            if (settled === "matched") setSettled(undefined);
+          }} aria-label={`${page.title}, Markdown`} spellCheck autoFocus
             className="min-h-64 w-full flex-1 resize-none rounded-lg border border-input bg-field px-4 py-3 font-mono text-base leading-6 text-foreground hover:border-border-strong focus-ring md:text-[12.5px] md:leading-5" data-page-text="" />
         )}
       </div>
       <footer className="flex shrink-0 flex-wrap items-center gap-2 px-page py-3">
-        <input value={summary} readOnly={busy} onChange={event => setSummary(event.target.value)} placeholder="What changed (agents read this first)" aria-label="What changed"
+        <input value={summary} readOnly={busy || retracted} onChange={event => setSummary(event.target.value)} placeholder="What changed (agents read this first)" aria-label="What changed"
           className="h-8 min-h-0 min-w-0 flex-1 rounded-md border border-input bg-field px-2.5 text-base placeholder:text-text-tertiary hover:border-border-strong focus-ring @max-[34rem]/page:basis-full md:text-body" />
         <Button size="sm" variant="ghost" disabled={busy} className="@max-[34rem]/page:ml-auto" onClick={read}>Cancel</Button>
         <Button size="sm" disabled={disabled} onClick={() => void save()} data-page-save="">Save revision {next}</Button>

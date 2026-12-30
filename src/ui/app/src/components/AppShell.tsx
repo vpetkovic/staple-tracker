@@ -279,7 +279,7 @@ export function TopBar({
         {editing ? <div data-top-bar-verbs-slot className="contents" /> : session.view === "workspaces" ? (
           // Workspaces' own verbs take New task's place; the first run (an empty list) draws none.
           listed !== null && listed.length > 0 ? <WorkspacesBarActions /> : null
-        ) : session.view === "pages" && session.labs?.computer.pages ? (
+        ) : session.view === "pages" && session.labs?.computer.pages && canCreateTask(session) ? (
           <Button data-new-page="" onClick={newPage} className="h-control-md gap-1.5 rounded-lg px-3 text-body" title="Write or import a page (N)">
             <Plus aria-hidden className="size-4" />New page
           </Button>
@@ -573,7 +573,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <BarButton label="Search and commands" onClick={openCommandPalette} data-bar-search>
                 <Search aria-hidden />
               </BarButton>
-              {session.view === "pages" && session.labs?.computer.pages ? (
+              {session.view === "pages" && session.labs?.computer.pages && canCreateTask(session) ? (
                 <BarButton label="New page" onClick={newPage} data-new-page=""><Plus aria-hidden /></BarButton>
               ) : canCreateTask(session) ? (
                 <BarButton label="New task" onClick={() => openCreateIssue()} data-bar-new-task>

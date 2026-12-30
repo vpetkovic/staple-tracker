@@ -291,12 +291,21 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
   });
 
   const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
-  async function put(page: Page, name: string, body: string, baseRevision?: number) {
-    const response = await page.request.post(new URL("/api/pages", page.url()).href, {
+  async function write(page: Page, path: string, data: object) {
+    const response = await page.request.post(new URL("/api/pages" + path, page.url()).href, {
       headers: { "x-staple-token": ui.token },
-      data: { ws: "acme", name, body, baseRevision, actor: "Sam", changeSummary: "Adjusted the price" },
+      data: { ws: "acme", ...data },
     });
     expect(response.status()).toBe(200);
+  }
+  async function put(page: Page, name: string, body: string, baseRevision?: number) {
+    await write(page, "", { name, body, baseRevision, actor: "Sam", changeSummary: "Adjusted the price" });
+  }
+  async function edit(page: Page, name: string, body = "Original") {
+    await put(page, name, body);
+    await page.locator(`[data-page-row="${name}"]`).click();
+    await page.locator(`[data-page="${name}"] [data-page-edit]`).click();
+    return page.locator("[data-page-text]");
   }
   async function menu(page: Page, name: string) {
     await page.locator("[data-page-menu]").click();
@@ -498,5 +507,155 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
       await button(page, "Cancel").click();
       await page.locator('[data-document-revision="3"]').waitFor();
     });
+  });
+  it("keeps the draft through a failed refresh and locks it on a subsequent retraction", async () => {
+    await visit("view=pages&open=guide", async page => {
+      const text = await edit(page, "withheld");
+      await text.fill("Unpublished correction");
+      await page.route("**/api/pages/get?**", route => route.fulfill({ status: 503, json: { message: "Offline" } }), { times: 1 });
+      const failed = page.waitForResponse(r => r.url().includes("/api/pages/get?") && r.status() === 503);
+      await put(page, "withheld", "Updated", 1);
+      await failed;
+      await page.locator('[data-page-row="withheld"]').getByText("Adjusted the price").waitFor();
+      expect(await text.inputValue()).toBe("Unpublished correction");
+      await write(page, "/retract", { name: "withheld", baseRevision: 2, reason: "Wrong audience" });
+      await page.getByText("This page was retracted while you were editing.").waitFor();
+      expect(await text.inputValue()).toBe("Unpublished correction");
+      expect(await text.isEditable()).toBe(false);
+      expect(await page.locator("[data-page-save]").isDisabled()).toBe(true);
+      expect(await page.locator("[data-page-conflict]").count()).toBe(0);
+    });
+  });
+
+  it("warns before unload only while dirty and discards to the newest revision", async () => {
+    await visit("view=pages&open=guide", async page => {
+      const text = await edit(page, "line-endings", "One\r\nTwo\r\n");
+      const warned = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+      await text.fill("One\nTwo!\n");
+      expect(await warned()).toBe(true);
+      await text.fill("One\nTwo\n");
+      expect(await warned()).toBe(false);
+      expect(await page.locator("[data-page-save]").isDisabled()).toBe(true);
+      await text.fill("Draft");
+      await write(page, "", { name: "line-endings", body: "Final wording", baseRevision: 1 });
+      expect(await page.locator("[data-page-conflict]").innerText()).toContain("Someone in the web app saved revision 2");
+      await button(page, "Discard mine").click();
+      await page.locator(".staple-page-prose").getByText("Final wording").waitFor();
+      expect(await warned()).toBe(false);
+    });
+  });
+
+  it("adopts a newer revision when untouched and recognizes identical edits", async () => {
+    await visit("view=pages&open=guide", async page => {
+      const text = await edit(page, "converge");
+      await put(page, "converge", "New text", 1);
+      await page.getByText("Editing revision 2").waitFor();
+      expect(await text.inputValue()).toBe("New text");
+      await text.fill("Same decision");
+      await put(page, "converge", "Same decision", 2);
+      await page.getByText("Editing revision 3").waitFor();
+      await page.getByText(/matches your text/).waitFor();
+      expect(await page.locator("[data-page-conflict]").count()).toBe(0);
+      await button(page, "Cancel").click();
+      await page.locator("[data-page-edit]").waitFor();
+    });
+  });
+
+  it("uses the browser identity and ignores its own poll update while a Caps Lock save is pending", async () => {
+    await visit("view=pages&open=guide", async page => {
+      const text = await edit(page, "latency");
+      await page.evaluate(() => localStorage.setItem("staple:me", "Riley"));
+      await text.fill("A slow save");
+      let release!: () => void;
+      const paused = new Promise<void>(resolve => { release = resolve; });
+      await page.route("**/api/pages", async route => {
+        const response = await route.fetch();
+        await paused;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      try {
+        await text.dispatchEvent("keydown", { key: "S", ctrlKey: true });
+        await page.locator("[data-page-head]").getByText("revision 2").waitFor();
+        expect(await page.locator("[data-page-head]").innerText()).toContain("Riley");
+        expect(await page.locator("[data-page-editor] [data-detail-notice]").count()).toBe(0);
+        expect(await text.isEditable()).toBe(false);
+      } finally { release(); }
+      await page.locator(".staple-page-prose").getByText("A slow save").waitFor();
+    });
+  });
+
+  it("recovers from an invalid file, allows removing a valid file, and creates a blank page", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await button(page, "New page").click();
+      const picker = page.locator('[role=dialog] input[type=file]');
+      await picker.setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Notes\nFile content") });
+      await button(page, "Remove file").click();
+      await picker.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Wrong type") });
+      await page.getByText(/Choose a Markdown file/).waitFor();
+      await page.locator("#page-title").fill("Meeting notes");
+      expect(await page.getByText(/Choose a Markdown file/).count()).toBe(0);
+      await button(page, "Create and write").click();
+      expect(await page.locator("[data-page-text]").inputValue()).toBe("# Meeting notes\n\n");
+    });
+  });
+
+  it("sends only changed metadata and preserves concurrent tags", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await put(page, "metadata", "Guide");
+      await page.locator('[data-page-row="metadata"]').click();
+      await menu(page, "Edit details");
+      await page.locator("#page-title").fill("Team reference");
+      await write(page, "/details", { name: "metadata", tags: ["concurrent"] });
+      const request = page.waitForRequest(r => r.url().endsWith("/api/pages/details"));
+      await button(page, "Save").click();
+      expect((await request).postDataJSON()).toEqual({ ws: "acme", name: "metadata", title: "Team reference" });
+      await page.locator("[data-page-head]").getByText("Team reference").waitFor();
+      await page.locator("aside").getByText("concurrent").waitFor();
+    });
+  });
+
+  it("copies a reference and keeps the download URL alive until the browser accepts it", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+      await menu(page, "Copy reference");
+      await page.getByText("Copied acme:guide").waitFor();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("acme:guide");
+      await page.clock.install();
+      await page.evaluate(() => {
+        const revoke = URL.revokeObjectURL;
+        URL.revokeObjectURL = url => { document.body.dataset.revoked = url; revoke(url); };
+      });
+      const downloaded = page.waitForEvent("download");
+      await menu(page, "Download Markdown");
+      const file = await downloaded;
+      expect(file.suggestedFilename()).toBe("guide.md");
+      expect(await file.failure()).toBeNull();
+      expect(await page.locator("body").getAttribute("data-revoked")).toBeNull();
+      await page.clock.fastForward(10_000);
+      expect(await page.locator("body").getAttribute("data-revoked")).toMatch(/^blob:/);
+    });
+  });
+
+  it("offers no New page command or shortcut in an empty hub on desktop or phone", async () => {
+    vi.stubEnv("STAPLE_HOME", join(home, "empty"));
+    const empty = startUiServer({ port: 0, hub: true });
+    try {
+      await once(empty.server, "listening");
+      for (const phone of [false, true]) {
+        await visit("view=pages", async page => {
+          await page.locator("[data-pages-search]").waitFor();
+          expect(await page.locator("[data-new-page]").count()).toBe(0);
+          await page.keyboard.press("n");
+          await page.keyboard.press("Control+k");
+          await page.locator("[cmdk-input]").fill("new page");
+          await page.getByText("Search pages for", { exact: false }).waitFor();
+          expect(await page.getByRole("option", { name: "New page", exact: true }).count()).toBe(0);
+          expect(await page.locator("#page-title").count()).toBe(0);
+        }, "pages", phone, empty);
+      }
+    } finally {
+      empty.close();
+      vi.stubEnv("STAPLE_HOME", home);
+    }
   });
 });
