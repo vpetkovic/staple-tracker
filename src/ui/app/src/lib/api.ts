@@ -278,7 +278,7 @@ function pageOriginHeader(path: string): Record<string, string> {
   return path === "/api/bootstrap" && typeof location !== "undefined" ? { "x-staple-page-origin": location.origin } : {};
 }
 
-async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function fetchJsonWithResponse<T>(path: string, init?: RequestInit): Promise<{ body: T; res: Response }> {
   const res = await fetch(path, {
     ...init,
     headers: { ...(init?.headers ?? {}), ...pageOriginHeader(path), "x-staple-token": token },
@@ -317,7 +317,11 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
     return {};
   })) as unknown;
   if (!res.ok) throw new ApiError(res.status, body as Partial<ErrorEnvelope>);
-  return body as T;
+  return { body: body as T, res };
+}
+
+async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await fetchJsonWithResponse<T>(path, init)).body;
 }
 
 function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -391,7 +395,13 @@ const qs = (params: Record<string, string | number | undefined>): string => {
 
 export const getBootstrap = (signal?: AbortSignal) => request<Bootstrap>("/api/bootstrap", signal ? { signal } : undefined);
 
-export const getPoll = (signal?: AbortSignal) => request<Poll>("/api/poll", { signal });
+export const getPoll = async (signal?: AbortSignal): Promise<Poll> => {
+  const { body, res } = await fetchJsonWithResponse<Poll>("/api/poll", { signal });
+  const header = res.headers?.get?.("x-staple-clock") ?? null;
+  const parsed = header !== null && header !== "" ? Number(header) : Number.NaN;
+  const clock = Number.isFinite(parsed) ? parsed : (body.clock ?? null);
+  return { ...body, clock };
+};
 
 /**
  * This machine's cloud state — the same `CloudSurfaceReport` the CLI prints and

@@ -175,8 +175,12 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
   const home = options.home ?? stapleHome();
   const foreignGateSql = options.contractsOnly ? "('contract')" : startGateSql;
   const hasAnyEdges =
-    (stmt(store.db, "SELECT EXISTS(SELECT 1 FROM relations WHERE type='contract') AS any").get() as { any: number }).any === 1 ||
-    (stmt(store.db, `SELECT EXISTS(SELECT 1 FROM foreign_relations WHERE type IN ${foreignGateSql}) AS any`).get() as { any: number }).any === 1;
+    (
+      stmt(
+        store.db,
+        `SELECT (EXISTS(SELECT 1 FROM relations WHERE type='contract') OR EXISTS(SELECT 1 FROM foreign_relations WHERE type IN ${foreignGateSql})) AS any`,
+      ).get() as { any: number }
+    ).any === 1;
   const selected = hasAnyEdges && options.ids ? JSON.stringify(options.ids) : null;
   const filter = (column: string) => selected ? " AND " + column + " IN (SELECT value FROM json_each(?))" : "";
   // Local hard blockers already have a batched index and an atomic checkout guard.

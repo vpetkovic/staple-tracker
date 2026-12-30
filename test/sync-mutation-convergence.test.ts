@@ -75,7 +75,7 @@ const READS: Record<StoreName, readonly string[]> = {
     "externalLinks", "journaled", "getStatuses", "getKinds", "kindAppearance", "getKindsWithAppearance", "kindOrder", "defaultKind",
     "statusOrder", "openStatusOrder", "inboxPickupOrder", "checkoutExpectedStatuses", "categoryOf", "isResolvedStatus",
     "isActiveStatus", "primaryStatusFor", "assertConfiguredStatus", "assertConfiguredKind", "statusUsageCount", "statusUsageCounts",
-    "kindUsageCount", "kindUsageCounts", "getSetting", "settingValue", "settingChanges", "settingValues", "unknownSettingKeys", "labFlagState", "labFlagStates", "assertLabFlag", "ignoredPlanFiles", "movedOff", "removedByRestore", "getIssue", "issuesById", "listGraphNodes", "presentationOrder",
+    "kindUsageCount", "kindUsageCounts", "getSetting", "settingValue", "settingChanges", "settingValues", "unknownSettingKeys", "labFlagState", "labFlagStates", "assertLabFlag", "ignoredPlanFiles", "movedOff", "removedByRestore", "getIssue", "issuesById", "listGraphNodes", "presentationOrder", "presentationQuery", "resolvedSql",
     "readScope", "inScope", "stmt",
     "listEvents", "members", "otherMemberAssignees", "blockersOf", "dependentsOf", "unresolvedBlockersOf", "unresolvedBlockersFor", "openDependentsFor",
     "blockingChildrenOf", "gate", "gateFor", "gateDecision", "queuedByFor", "gateQueueOf", "gateReleasesOf", "queuedBy", "claimActivity",

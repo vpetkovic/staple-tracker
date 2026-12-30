@@ -2377,9 +2377,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
   }
 
   /**
-   * 30-second clock bucket reported alongside `fingerprint` on `/api/poll` while any workspace has
-   * active, review or gated work, and `null` otherwise. Decoupled from `fingerprint` so idle tabs
-   * tick elapsed/idle clocks client-side instead of refetching the full page payload every 30s.
+   * 30-second clock bucket sent via the `x-staple-clock` response header on `/api/poll` while any
+   * workspace has active, review or gated work, and omitted (`null`) otherwise. Decoupled from
+   * `fingerprint` and kept out of the JSON body so idle tabs tick elapsed/idle clocks client-side
+   * without refetching the full page payload every 30s and without altering `/api/poll`'s JSON shape.
    */
   function pollClock(handles: StoreHandle[] = allHandles()): number | null {
     return handles.some((h) => workspaceFpEntry(h).hasStarted)
@@ -6226,12 +6227,17 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         if (options.discoverPullRequests !== false) for (const h of handles) schedulePullRequestDiscovery(h);
         const runtime = pollRuntime(stapleHome(), restartAnnounced);
         const version = createHash("sha256").update(JSON.stringify(runtime)).digest("base64url");
-        json(res, 200, {
-          fingerprint: fingerprint(handles) + "|runtime" + version,
-          clock: pollClock(handles),
-          runtime,
-          ...(options.hub ? { registryVersion } : {}),
-        });
+        const clock = pollClock(handles);
+        json(
+          res,
+          200,
+          {
+            fingerprint: fingerprint(handles) + "|runtime" + version,
+            runtime,
+            ...(options.hub ? { registryVersion } : {}),
+          },
+          clock === null ? {} : { "x-staple-clock": String(clock) },
+        );
         return;
       }
 

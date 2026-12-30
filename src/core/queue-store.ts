@@ -1104,14 +1104,18 @@ export class QueueStore {
       const ids = raw.map((row) => row.node.id);
       const blockers = this.store.inScope("queue.sparseBlockers", () => {
         const byIssue = new Map<string, string[]>();
-        const all = this.store
-          .stmt(
-            `SELECT r.blocked_id AS blocked_id, b.identifier AS identifier
-               FROM relations r JOIN issues b ON b.id = r.blocker_id
-              WHERE r.type = 'blocks' AND b.status NOT IN ${this.store.resolvedSql()}
-              ORDER BY b.identifier`,
-          )
-          .all() as Array<{ blocked_id: string; identifier: string }>;
+        // Share the raw relation scan with `WorkspaceStore.unresolvedBlockersFor()` inside a
+        // readScope so callers like `inbox()` don't run the exact same query twice.
+        const all = this.store.inScope("unresolvedBlockers", () =>
+          this.store
+            .stmt(
+              `SELECT r.blocked_id AS blocked_id, b.identifier AS identifier
+                 FROM relations r JOIN issues b ON b.id = r.blocker_id
+                WHERE r.type = 'blocks' AND b.status NOT IN ${this.store.resolvedSql()}
+                ORDER BY b.identifier`,
+            )
+            .all() as Array<{ blocked_id: string; identifier: string }>,
+        );
         for (const row of all) {
           const list = byIssue.get(row.blocked_id);
           if (list) list.push(row.identifier);
@@ -1786,7 +1790,7 @@ export class QueueStore {
       const statusRank = new Map<string, number>();
       const statuses = this.store.getStatuses();
       // Match WorkspaceStore.statusRankSql(): listOrder index, fallback to listOrder.length.
-      const listOrder = this.store.listOrder();
+      const listOrder = this.store.statusOrder();
       for (let i = 0; i < listOrder.length; i += 1) statusRank.set(listOrder[i]!, i);
       const fallbackStatusRank = listOrder.length;
       const priorityRank = (p: string): number => (p === "critical" ? 0 : p === "high" ? 1 : p === "medium" ? 2 : 3);

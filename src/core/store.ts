@@ -10426,17 +10426,6 @@ export class WorkspaceStore {
     });
   }
 
-  /** Status id order used by `listIssues` / `presentationOrder` (matches `statusRankSql`). */
-  listOrder(): readonly string[] {
-    return this.settings().listOrder;
-  }
-
-  /** Exact `ORDER BY` expression `listIssues` / `presentationOrder` uses, so fast queue paths sort identically. */
-  presentationOrderBySql(alias?: string): string {
-    const col = (name: string) => (alias ? `${alias}.${name}` : name);
-    return `${this.statusRankSql(col("status"))}, CASE ${col("priority")} WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, ${col("created_at")}, ${col("rowid")}`;
-  }
-
   /** SQL + params for iterating open issues in presentation order with a custom column list. */
   presentationQuery(columns: string): { sql: string; params: unknown[] } {
     return this.issuesQuery({}, columns);
@@ -10659,12 +10648,13 @@ export class WorkspaceStore {
     const planPositions = new Map(
       this.queue().entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition]),
     );
+    // Load the gate index only when at least one row sits in the plan band; an empty queue
+    // skips the full-table scan entirely.
+    let gateNodes: Map<string, GateWalkNode> | null = null;
     const NOT_IN_PLAN = Number.MAX_SAFE_INTEGER;
     const planRank = new Map<string, number>();
-    let gateNodes: Map<string, GateWalkNode> | null = null;
     for (const row of effective.rows) {
       if (row.band === "unqueued") continue;
-      // Lazily load the gate index only when at least one row sits in a plan band.
       gateNodes ??= this.gateWalkIndex().nodes;
       let cursor: string | null = row.issueId;
       for (let hops = 0; cursor !== null && hops < MAX_TREE_DEPTH; hops += 1) {

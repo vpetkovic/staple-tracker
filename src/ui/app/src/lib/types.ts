@@ -993,8 +993,9 @@ export interface WorkspaceVerdictLite {
 export interface Poll {
   fingerprint: string;
   /**
-   * 30-second clock bucket while any workspace has active, review or gated work, else null.
-   * Decoupled from `fingerprint` so elapsed/idle clocks tick locally without triggering a full refetch.
+   * 30-second clock bucket read from the `x-staple-clock` response header on `GET /api/poll`
+   * while any workspace has active, review or gated work, else null. Decoupled from `fingerprint`
+   * so elapsed/idle clocks tick locally without triggering a full refetch.
    */
   clock?: number | null;
   /** The list's digest on an all-workspaces server; the fingerprint already carries it. */
