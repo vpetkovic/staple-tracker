@@ -10909,7 +10909,8 @@ export class WorkspaceStore {
   private milestoneStore: MilestoneStore | null = null;
 
   /** The milestone service over this store: dates, ordered membership, progress. Built on first use. */
-  milestones(): MilestoneStore {
+  milestones(options: { memberOrigins?: boolean } = {}): MilestoneStore {
+    if (options.memberOrigins) return new MilestoneStore(this, options);
     return (this.milestoneStore ??= new MilestoneStore(this));
   }
 
