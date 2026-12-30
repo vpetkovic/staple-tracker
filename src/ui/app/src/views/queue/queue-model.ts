@@ -304,8 +304,9 @@ export function orderForPosition(entries: readonly QueueEntry[], from: number, p
  */
 export function retryOrder(intended: readonly string[], current: readonly QueueEntry[]): string[] | null {
   const present = current.map((entry) => entry.identifier);
+  const presentSet = new Set(present);
   const wanted = new Set(intended);
-  const order = [...intended.filter((id) => present.includes(id)), ...present.filter((id) => !wanted.has(id))];
+  const order = [...intended.filter((id) => presentSet.has(id)), ...present.filter((id) => !wanted.has(id))];
   if (order.length === present.length && order.every((id, i) => id === present[i])) return null;
   return order;
 }

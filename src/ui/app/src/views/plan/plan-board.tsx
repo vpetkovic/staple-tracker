@@ -282,6 +282,26 @@ export function FeatureMenu({
   menu: FeatureMenuProps;
 }) {
   const reach = useTouchReach();
+  if (!menu.open) {
+    return (
+      <Button
+        variant="ghost"
+        size="icon"
+        className="size-7 shrink-0 text-text-tertiary"
+        aria-label={`${row.title} options`}
+        aria-haspopup="menu"
+        aria-expanded={false}
+        tabIndex={-1}
+        data-plan-row-menu={row.key}
+        onClick={(event) => {
+          event.stopPropagation();
+          menu.onOpenChange(true);
+        }}
+      >
+        <MoreHorizontal aria-hidden />
+      </Button>
+    );
+  }
   const moves = [...targets.filter((horizon) => canMove(row, horizon.id)).map((horizon) => ({ id: horizon.id as string | null, title: horizon.name })), ...(canMove(row, null) ? [{ id: null, title: "Not scheduled" }] : [])];
   const others = row.item.kind === "idea" ? planActionItems("", row.item.idea).filter((item) => item.id !== "schedule" && !["open_epic", "scaffold"].includes(item.id) && item.call) : [];
   return (

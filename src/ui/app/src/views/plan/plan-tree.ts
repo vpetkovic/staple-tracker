@@ -6,7 +6,7 @@
  * reserved row. Pure, and it computes no number: every count, unit and percent is the server's.
  */
 import type { HorizonData, IdeaData, PlanStepData, PlanUnits } from "../../lib/plan-types.js";
-import { dayLabel } from "./plan-model";
+import { dayLabel, getHorizonNames, getIdeasIndex } from "./plan-model";
 import { planCounts } from "./plan-counts";
 
 /** A plan step as a row says it: a few words, and whether it waits on the person. */
@@ -43,21 +43,41 @@ const DELIVERY = new Set(["shaped", "started", "shipped"]);
  */
 export function planTree(input: { horizonId: string | null; ideas: readonly IdeaData[]; horizons: ReadonlyArray<{ id: string; name: string }> }): TreeRow[] {
   const { horizonId, ideas } = input;
-  const live = ideas.filter((idea) => idea.state !== "dropped");
+  const index = getIdeasIndex(ideas);
+  const carriedList = index.liveByCarriedBy.get(horizonId);
+  if (!carriedList || carriedList.length === 0) return [];
   // Carried here: where a record is. A member of this column: a carried record the column lists
   // (Unscheduled lists only what delivery tracks, so a shaped sub-idea of an unscheduled raw or
   // exploring parent is a top row there, not hidden under a parent the column never shows).
-  const carriedHere = new Set(live.filter((idea) => idea.carriedBy === horizonId).map((idea) => idea.id));
-  const here = new Set(live.filter((idea) => carriedHere.has(idea.id) && (horizonId !== null || DELIVERY.has(idea.state))).map((idea) => idea.id));
-  const titleOf = new Map(ideas.map((idea) => [idea.id, idea.title]));
-  const nameOf = new Map(input.horizons.map((horizon) => [horizon.id, horizon.name]));
+  const carriedHere = new Set<string>();
+  const here = horizonId !== null ? carriedHere : new Set<string>();
+  for (let i = 0; i < carriedList.length; i++) {
+    const idea = carriedList[i]!;
+    carriedHere.add(idea.id);
+    if (horizonId === null && DELIVERY.has(idea.state)) here.add(idea.id);
+  }
+  if (here.size === 0) return [];
+  const nameOf = getHorizonNames(input.horizons);
   const where = (idea: IdeaData): string | null => {
     if (carriedHere.has(idea.id)) return null;
     return idea.carriedBy === null ? "unscheduled" : `on ${nameOf.get(idea.carriedBy) ?? "another horizon"}`;
   };
-  const row = (idea: IdeaData, seen: ReadonlySet<string>): TreeRow => {
+  const seen = new Set<string>();
+  const row = (idea: IdeaData): TreeRow => {
     const away = where(idea);
-    const children = away !== null || seen.has(idea.id) ? [] : live.filter((child) => child.parentId === idea.id).map((child) => row(child, new Set([...seen, idea.id])));
+    let children: TreeRow[];
+    if (away !== null || seen.has(idea.id)) {
+      children = [];
+    } else {
+      const rawChildren = index.liveChildrenByParent.get(idea.id);
+      if (!rawChildren || rawChildren.length === 0) {
+        children = [];
+      } else {
+        seen.add(idea.id);
+        children = rawChildren.map((child) => row(child));
+        seen.delete(idea.id);
+      }
+    }
     return {
       idea,
       reserved: THINKING.has(idea.state),
@@ -68,9 +88,16 @@ export function planTree(input: { horizonId: string | null; ideas: readonly Idea
       children,
     };
   };
-  return live
-    .filter((idea) => here.has(idea.id) && (idea.parentId === null || !here.has(idea.parentId)))
-    .map((idea) => ({ ...row(idea, new Set()), parentTitle: idea.parentId === null ? null : (titleOf.get(idea.parentId) ?? null) }));
+  const out: TreeRow[] = [];
+  for (let i = 0; i < carriedList.length; i++) {
+    const idea = carriedList[i]!;
+    if (!here.has(idea.id)) continue;
+    if (idea.parentId !== null && here.has(idea.parentId)) continue;
+    const built = row(idea);
+    built.parentTitle = idea.parentId === null ? null : (index.byId.get(idea.parentId)?.title ?? null);
+    out.push(built);
+  }
+  return out;
 }
 
 /** What a record's plan step needs, in the words a row prints. */

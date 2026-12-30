@@ -12,7 +12,7 @@
  * the stuck line it grows a hairline, as the drawer's stuck tab strip does.
  */
 import { CalendarPlus, ChevronDown, ChevronRight, ListPlus, MoreHorizontal, SlidersHorizontal, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -28,7 +28,7 @@ import { PlanSection } from "./PlanSection";
 import { PlanTree } from "./PlanTree";
 import { horizonLine, inProgressOrder } from "./feature-row";
 import type { FeatureGroup } from "./plan-outline";
-import { horizonCounts, horizonPhases, moveTargetHorizons, notScheduledBuckets, type SectionCounts } from "./roadmap-model";
+import { horizonPhases, moveTargetHorizons, notScheduledBuckets, type SectionCounts } from "./roadmap-model";
 import { percentText } from "./plan-tree";
 import { useTouchReach } from "@/lib/unified-workflow";
 
@@ -382,9 +382,19 @@ export function RoadmapHorizonSection({
   const [adding, setAdding] = useState(false);
   const [finishing, setFinishing] = useState(false);
   const reach = useTouchReach();
-  const counts = horizonCounts(kit.plan, horizon.id);
-  const phases = horizonPhases(kit.shown, horizon.id);
-  const facts = horizonFacts(horizon, counts);
+  const whole = useMemo(() => horizonPhases(kit.plan, horizon.id), [kit.plan, horizon.id]);
+  const counts = useMemo<SectionCounts>(
+    () => ({
+      open: whole.inProgress.length + whole.upNext.length + whole.exploring.length,
+      inProgress: whole.inProgress.length,
+      upNext: whole.upNext.length,
+      exploring: whole.exploring.length,
+      shipped: whole.shipped.length,
+    }),
+    [whole],
+  );
+  const phases = useMemo(() => (kit.shown === kit.plan ? whole : horizonPhases(kit.shown, horizon.id)), [kit.shown, kit.plan, whole, horizon.id]);
+  const facts = useMemo(() => horizonFacts(horizon, counts), [horizon, counts]);
   const items = horizonActionItems("", horizon);
   const queue = items.find((item) => item.id === "queue");
   const archive = items.find((item) => item.id === "archive");
@@ -395,20 +405,22 @@ export function RoadmapHorizonSection({
   const canDate = offers(horizon, "date");
   const canRun = offers(horizon, "run");
   const canReorder = offers(horizon, "reorder");
-  const targets = moveTargetHorizons(kit.plan);
+  const targets = useMemo(() => moveTargetHorizons(kit.plan), [kit.plan]);
+  const rowContext = useMemo(() => rowContextOf(kit.plan), [kit.plan]);
   const isTarget = targets.some((target) => target.id === horizon.id);
   const finishable = counts.shipped > 0 && counts.open > 0;
   const { mark, handlers, state } = useRowDrop(kit, horizon.id);
   const percent = percentText(horizon.percent, horizon.complete);
-  const live = phases.inProgress.filter((row) => row.activeWork !== null || row.underway).length;
-  const groups: FeatureGroup[] = [
-    { key: "inProgress", label: phases.hasMultiplePhases ? "In progress" : null, note: phases.hasMultiplePhases && live > 0 ? `${live} being worked on now` : null, rows: inProgressOrder(phases.inProgress) },
-    { key: "upNext", label: phases.hasMultiplePhases ? "Up next" : null, rows: phases.upNext },
-    { key: "exploring", label: phases.hasMultiplePhases ? "Exploring" : null, rows: phases.exploring },
-  ];
+  const groups = useMemo<FeatureGroup[]>(() => {
+    const live = phases.inProgress.filter((row) => row.activeWork !== null || row.underway).length;
+    return [
+      { key: "inProgress", label: phases.hasMultiplePhases ? "In progress" : null, note: phases.hasMultiplePhases && live > 0 ? `${live} being worked on now` : null, rows: inProgressOrder(phases.inProgress) },
+      { key: "upNext", label: phases.hasMultiplePhases ? "Up next" : null, rows: phases.upNext },
+      { key: "exploring", label: phases.hasMultiplePhases ? "Exploring" : null, rows: phases.exploring },
+    ];
+  }, [phases]);
   // Finishing works on the whole horizon, as its counts do, never only on what a filter left.
-  const whole = horizonPhases(kit.plan, horizon.id);
-  const remaining = liveRowsDeep([...whole.inProgress, ...whole.upNext, ...whole.exploring]);
+  const remaining = useMemo(() => (finishing ? liveRowsDeep([...whole.inProgress, ...whole.upNext, ...whole.exploring]) : []), [finishing, whole]);
   const reorder = (before: string | null) => void kit.write("horizon-update", { ref: horizon.id, before });
   const after = (horizonId: string) => {
     // Move down: before the horizon that follows the one below, or to the end.
@@ -591,7 +603,7 @@ export function RoadmapHorizonSection({
           onOpen={kit.onOpen}
           onOpenFeature={kit.onOpenFeature}
           onOpenPage={kit.onOpenPage}
-          context={rowContextOf(kit.plan)}
+          context={rowContext}
           selected={kit.selected}
           unfold={kit.filtering}
           menu={kitMenu(kit, targets)}
