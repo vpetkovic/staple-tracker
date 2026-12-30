@@ -2,7 +2,7 @@ name: Release
 
 # Publishes `staple-cli` to npm with OIDC trusted publishing (no NPM_TOKEN secret):
 #   - Stable (`latest`): publishing a non-draft, non-prerelease GitHub Release with tag vX.Y.Z.
-#   - Nightly (`nightly`): scheduled daily at 02:00 UTC from `master` when new commits have
+#   - Nightly (`nightly`): scheduled daily at 02:23 UTC from `master` when new commits have
 #     landed, or triggered manually via workflow_dispatch from `master`. Nightlies never
 #     touch npm's `latest` dist-tag, so `npx staple-cli` stays on the latest stable release.
 # Keeping both channels in release.yml preserves the single npm Trusted Publisher binding.
@@ -10,11 +10,15 @@ on:
   release:
     types: [published]
   schedule:
-    - cron: "0 2 * * *"
+    - cron: "23 2 * * *"
   workflow_dispatch:
     inputs:
       force:
         description: "Publish a nightly build even if master HEAD matches the last nightly or stable commit"
+        type: boolean
+        default: false
+      force_full_gates:
+        description: "Re-run all CI test lanes even when a green ci.yml run already tested this exact git tree"
         type: boolean
         default: false
 
@@ -26,12 +30,18 @@ concurrency:
 permissions:
   contents: read
 
-# Mirror ci.yml's parallel sharded lanes so release gates finish in ~3 minutes
-# instead of ~35 minutes, and browser suites run with the same worker cap.
+# Mirror ci.yml's parallel sharded lanes when full gates run, and reuse a green
+# ci.yml `tested-tree-<tree>` proof when the exact git tree was already verified.
 jobs:
   plan:
     name: Plan release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # No id-token: write here so ANTHROPIC_API_KEY stays isolated from the npm OIDC publish job.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       should_publish: ${{ steps.decide.outputs.should_publish }}
       channel: ${{ steps.decide.outputs.channel }}
@@ -42,6 +52,7 @@ jobs:
       reason: ${{ steps.decide.outputs.reason }}
       latest_stable_tag: ${{ steps.decide.outputs.latest_stable_tag }}
       previous_ref: ${{ steps.decide.outputs.previous_ref }}
+      ci_tested: ${{ steps.ci-reuse.outputs.ci_tested }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -114,6 +125,85 @@ jobs:
 
           node scripts/plan-nightly.mjs
 
+      # Only a non-expired artifact from this repository's own CI runs counts: a fork's
+      # run executes the fork's workflow. Any error defaults safely to `ci_tested=false`.
+      - name: Check for green CI run on this git tree
+        id: ci-reuse
+        if: ${{ steps.decide.outputs.should_publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_COMMIT: ${{ steps.decide.outputs.commit }}
+          FORCE_FULL_GATES: ${{ inputs.force_full_gates == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "${FORCE_FULL_GATES}" = "true" ]; then
+            echo "force_full_gates=true; running full CI test lanes."
+            echo "ci_tested=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          TREE="$(git rev-parse "${TARGET_COMMIT}^{tree}" 2>/dev/null || true)"
+          found=""
+          if [ -n "${TREE}" ]; then
+            found="$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=tested-tree-${TREE}" \
+              --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id) | .workflow_run.id] | first // empty' 2>/dev/null || true)"
+          fi
+
+          if [ -n "${TREE}" ] && [ -n "${found}" ]; then
+            echo "Tree ${TREE} already passed CI in run ${found}; reusing green CI lanes and running release-specific gates."
+            echo "ci_tested=true" >> "${GITHUB_OUTPUT}"
+            echo "Reusing green CI proof for tree \`${TREE::12}\` (run \`${found}\`); running release build + package gates." >> "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "No non-expired green CI artifact found for tree ${TREE:-unknown}; running full test lanes."
+            echo "ci_tested=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      # Runs in `plan` (without id-token: write) so ANTHROPIC_API_KEY stays isolated
+      # from the npm OIDC publish job without extra runner startup or duplicate checkout.
+      # Falls back deterministically to offline structured notes if the key is absent,
+      # API errors, or output fails parseReleaseNotes validation.
+      - name: Generate and validate structured nightly release notes
+        if: ${{ steps.decide.outputs.should_publish == 'true' && steps.decide.outputs.channel == 'nightly' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TARGET_VERSION: ${{ steps.decide.outputs.version }}
+          TARGET_COMMIT: ${{ steps.decide.outputs.commit }}
+          PREVIOUS_REF: ${{ steps.decide.outputs.previous_ref }}
+        run: |
+          set -euo pipefail
+          notes_file="${RUNNER_TEMP}/nightly-release-notes.md"
+          args=(
+            --structured
+            --ai
+            --repository "${GITHUB_REPOSITORY}"
+            --version "${TARGET_VERSION}"
+            --ref "${TARGET_COMMIT}"
+            --output "${notes_file}"
+            --overwrite
+          )
+          if [ -n "${PREVIOUS_REF}" ]; then
+            args+=(--previous-ref "${PREVIOUS_REF}")
+          fi
+
+          node scripts/generate-release-notes.mjs "${args[@]}"
+          node scripts/validate-release-notes.mjs "${TARGET_VERSION}" --file "${notes_file}"
+
+          {
+            echo "### Nightly release highlights (\`v${TARGET_VERSION}\`)"
+            echo ""
+            node scripts/validate-release-notes.mjs "${TARGET_VERSION}" --file "${notes_file}" --render
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload nightly release notes artifact
+        if: ${{ steps.decide.outputs.should_publish == 'true' && steps.decide.outputs.channel == 'nightly' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-release-notes
+          path: ${{ runner.temp }}/nightly-release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Summarize skipped nightly
         if: ${{ steps.decide.outputs.should_publish != 'true' && github.event_name != 'release' }}
         run: |
@@ -150,74 +240,9 @@ jobs:
           node scripts/validate-release-notes.mjs "$VERSION" --render > "$RUNNER_TEMP/body.md"
           gh release edit "v$VERSION" --notes-file "$RUNNER_TEMP/body.md"
 
-  # Runs in its own job without id-token: write so ANTHROPIC_API_KEY stays
-  # isolated from the npm OIDC publish job. Falls back deterministically to
-  # offline structured notes if the key is absent, API errors, or output fails
-  # parseReleaseNotes validation.
-  nightly-notes:
-    name: Generate nightly release highlights
-    needs: [plan]
-    if: ${{ needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.channel == 'nightly' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          ref: ${{ needs.plan.outputs.commit }}
-
-      - name: Setup Node 22
-        uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-
-      - name: Generate and validate structured nightly release notes
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          TARGET_VERSION: ${{ needs.plan.outputs.version }}
-          TARGET_COMMIT: ${{ needs.plan.outputs.commit }}
-          PREVIOUS_REF: ${{ needs.plan.outputs.previous_ref }}
-        run: |
-          set -euo pipefail
-          notes_file="${RUNNER_TEMP}/nightly-release-notes.md"
-          args=(
-            --structured
-            --ai
-            --repository "${GITHUB_REPOSITORY}"
-            --version "${TARGET_VERSION}"
-            --ref "${TARGET_COMMIT}"
-            --output "${notes_file}"
-            --overwrite
-          )
-          if [ -n "${PREVIOUS_REF}" ]; then
-            args+=(--previous-ref "${PREVIOUS_REF}")
-          fi
-
-          node scripts/generate-release-notes.mjs "${args[@]}"
-          node scripts/validate-release-notes.mjs "${TARGET_VERSION}" --file "${notes_file}"
-
-          {
-            echo "### Nightly release highlights (\`v${TARGET_VERSION}\`)"
-            echo ""
-            node scripts/validate-release-notes.mjs "${TARGET_VERSION}" --file "${notes_file}" --render
-          } >> "${GITHUB_STEP_SUMMARY}"
-
-      - name: Upload nightly release notes artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: nightly-release-notes
-          path: ${{ runner.temp }}/nightly-release-notes.md
-          if-no-files-found: error
-          retention-days: 7
-
   unit:
     needs: [plan]
-    if: ${{ needs.plan.outputs.should_publish == 'true' }}
+    if: ${{ needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.ci_tested != 'true' }}
     name: Unit tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     strategy:
@@ -255,14 +280,8 @@ jobs:
         run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm test -- --shard=${{ matrix.shard }}/4
 
   browser:
-    needs: [plan, nightly-notes]
-    if: >-
-      ${{
-        !cancelled() &&
-        needs.plan.result == 'success' &&
-        needs.plan.outputs.should_publish == 'true' &&
-        (needs.plan.outputs.channel != 'nightly' || needs.nightly-notes.result == 'success')
-      }}
+    needs: [plan]
+    if: ${{ needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.ci_tested != 'true' }}
     name: Browser & package tests (shard ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     strategy:
@@ -313,7 +332,12 @@ jobs:
       - name: Install Chromium headless shell for playwright-core
         run: |
           if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
-            npx playwright-core install-deps chromium
+            if node --input-type=module -e "import { chromium } from 'playwright-core'; const b = await chromium.launch(); await b.close();"; then
+              echo "Cached Chromium headless shell launched cleanly; skipping install-deps."
+            else
+              echo "Cached Chromium launch check failed; installing system dependencies."
+              npx playwright-core install-deps chromium
+            fi
           else
             npx playwright-core install --only-shell --with-deps chromium
           fi
@@ -329,7 +353,7 @@ jobs:
 
   worker:
     needs: [plan]
-    if: ${{ needs.plan.outputs.should_publish == 'true' }}
+    if: ${{ needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.ci_tested != 'true' }}
     name: Worker tests
     runs-on: ubuntu-latest
     steps:
@@ -343,6 +367,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            worker/package-lock.json
 
       - name: Prepare version for ${{ needs.plan.outputs.channel }} release
         env:
@@ -382,7 +409,7 @@ jobs:
   oldest-node:
     name: Packaged CLI on Node 22.16.0
     needs: [plan]
-    if: ${{ needs.plan.outputs.should_publish == 'true' }}
+    if: ${{ needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.ci_tested != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -395,6 +422,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            worker/package-lock.json
       - run: npm ci
       - run: npm ci --prefix worker
       - run: npm run build:package
@@ -407,7 +437,7 @@ jobs:
   server-image:
     name: Sync server image and TLS smoke test
     needs: [plan]
-    if: ${{ needs.plan.outputs.should_publish == 'true' }}
+    if: ${{ needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.ci_tested != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -418,14 +448,8 @@ jobs:
       - run: bash worker/scripts/smoke-image.sh
 
   build:
-    needs: [plan, nightly-notes]
-    if: >-
-      ${{
-        !cancelled() &&
-        needs.plan.result == 'success' &&
-        needs.plan.outputs.should_publish == 'true' &&
-        (needs.plan.outputs.channel != 'nightly' || needs.nightly-notes.result == 'success')
-      }}
+    needs: [plan]
+    if: ${{ needs.plan.outputs.should_publish == 'true' }}
     name: Build, typecheck, MCP smoke + npx drill
     runs-on: ubuntu-latest
     steps:
@@ -440,6 +464,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            worker/package-lock.json
 
       - name: Download nightly release notes
         if: ${{ needs.plan.outputs.channel == 'nightly' }}
@@ -484,6 +511,17 @@ jobs:
           RELEASE_NOTES_FILE: ${{ needs.plan.outputs.channel == 'nightly' && format('{0}/nightly-release-notes.md', runner.temp) || '' }}
         run: npm run drill:npx
 
+      # When reusing a green ci.yml run, still execute the 4 non-Chromium release-specific
+      # package suites against the prepared release version, channel, commit, and highlights.
+      - name: Release-specific package and schema matrix tests
+        if: ${{ needs.plan.outputs.ci_tested == 'true' }}
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+          RELEASE_NOTES_FILE: ${{ needs.plan.outputs.channel == 'nightly' && format('{0}/nightly-release-notes.md', runner.temp) || '' }}
+          STAPLE_TEST_SKIP_BROWSER_PROBE: "1"
+        run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npx vitest run test/package-payload.test.ts test/package-tarball.test.ts test/install-real-package.test.ts test/install-schema-matrix.test.ts
+
   deploy-worker:
     name: Deploy and verify Sync Worker
     needs: [plan, unit, browser, worker, server-image, oldest-node, build]
@@ -492,12 +530,12 @@ jobs:
         !cancelled() &&
         needs.plan.result == 'success' &&
         needs.plan.outputs.should_publish == 'true' &&
-        needs.unit.result == 'success' &&
-        needs.browser.result == 'success' &&
-        needs.worker.result == 'success' &&
-        needs.server-image.result == 'success' &&
-        needs.oldest-node.result == 'success' &&
-        needs.build.result == 'success'
+        needs.build.result == 'success' &&
+        (needs.unit.result == 'success' || (needs.plan.outputs.ci_tested == 'true' && needs.unit.result == 'skipped')) &&
+        (needs.browser.result == 'success' || (needs.plan.outputs.ci_tested == 'true' && needs.browser.result == 'skipped')) &&
+        (needs.worker.result == 'success' || (needs.plan.outputs.ci_tested == 'true' && needs.worker.result == 'skipped')) &&
+        (needs.server-image.result == 'success' || (needs.plan.outputs.ci_tested == 'true' && needs.server-image.result == 'skipped')) &&
+        (needs.oldest-node.result == 'success' || (needs.plan.outputs.ci_tested == 'true' && needs.oldest-node.result == 'skipped'))
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -511,6 +549,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            worker/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm ci --prefix worker
       - name: Apply D1 migrations, deploy and check live capabilities
@@ -531,14 +572,13 @@ jobs:
 
   publish-image:
     name: Publish the self-hosted sync server to GHCR
-    needs: [plan, nightly-notes, server-image, deploy-worker]
+    needs: [plan, server-image, deploy-worker]
     if: >-
       ${{
         !cancelled() &&
         needs.plan.result == 'success' &&
         needs.plan.outputs.should_publish == 'true' &&
-        (needs.plan.outputs.channel != 'nightly' || needs.nightly-notes.result == 'success') &&
-        needs.server-image.result == 'success' &&
+        (needs.server-image.result == 'success' || (needs.plan.outputs.ci_tested == 'true' && needs.server-image.result == 'skipped')) &&
         needs.deploy-worker.result == 'success'
       }}
     runs-on: ubuntu-latest
@@ -598,19 +638,17 @@ jobs:
 
   publish:
     name: Publish to npm with provenance (${{ needs.plan.outputs.dist_tag }})
-    needs: [plan, nightly-notes, unit, browser, worker, server-image, oldest-node, build, deploy-worker, publish-image]
+    needs: [plan, unit, browser, worker, server-image, oldest-node, build, deploy-worker]
     if: >-
       ${{
         !cancelled() &&
         needs.plan.result == 'success' &&
         needs.plan.outputs.should_publish == 'true' &&
-        (needs.plan.outputs.channel != 'nightly' || needs.nightly-notes.result == 'success') &&
-        needs.unit.result == 'success' &&
-        needs.browser.result == 'success' &&
-        needs.worker.result == 'success' &&
-        needs.server-image.result == 'success' &&
-        needs.publish-image.result == 'success' &&
-        needs.oldest-node.result == 'success' &&
+        (needs.unit.result == 'success' || (needs.plan.outputs.ci_tested == 'true' && needs.unit.result == 'skipped')) &&
+        (needs.browser.result == 'success' || (needs.plan.outputs.ci_tested == 'true' && needs.browser.result == 'skipped')) &&
+        (needs.worker.result == 'success' || (needs.plan.outputs.ci_tested == 'true' && needs.worker.result == 'skipped')) &&
+        (needs.server-image.result == 'success' || (needs.plan.outputs.ci_tested == 'true' && needs.server-image.result == 'skipped')) &&
+        (needs.oldest-node.result == 'success' || (needs.plan.outputs.ci_tested == 'true' && needs.oldest-node.result == 'skipped')) &&
         needs.build.result == 'success' &&
         needs.deploy-worker.result == 'success'
       }}

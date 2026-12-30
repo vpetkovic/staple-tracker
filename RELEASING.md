@@ -14,7 +14,7 @@ updates npm's `latest` tag or deploys the public docs site.
 | Channel | npm dist-tag | Version format | Trigger | Touches `npx staple-cli` (`latest`)? | Deploys docs & `/demo` site? |
 |---|---|---|---|---|---|
 | **Stable** | `latest` | `X.Y.Z` (e.g. `0.7.0`) | Publishing a non-draft, non-prerelease GitHub Release with tag `vX.Y.Z` | **Yes** | **Yes** (`site.yml`) |
-| **Nightly** | `nightly` | `X.(Y+1).0-nightly.YYYYMMDD.N` (e.g. `0.7.0-nightly.20261218.0`) | Daily at 02:00 UTC from `master` (skipped if no new commits landed) or manual **Run workflow** on `master` | **No** | **No** |
+| **Nightly** | `nightly` | `X.(Y+1).0-nightly.YYYYMMDD.N` (e.g. `0.7.0-nightly.20261218.0`) | Daily at 02:23 UTC from `master` (skipped if no new commits landed) or manual **Run workflow** on `master` | **No** | **No** |
 
 - **Why single trunk works:** `npx staple-cli` (and `npx staple-cli@latest`)
   only resolves npm's `latest` dist-tag. Nightlies publish strictly with
@@ -56,11 +56,10 @@ failure blocks `npm publish`. See the [compatibility rules](worker/README.md#dep
 
 CI and release runs both execute [the Docker smoke test](worker/scripts/smoke-image.sh).
 After that test and the Worker gate pass, only the release job `publish-image` has
-`packages: write`. It pushes Linux amd64 and arm64 images to
-`ghcr.io/<owner>/staple-sync-server` with the CLI version and either `latest`
-(stable) or `nightly`. npm waits for that push so a failed upload cannot leave a
-CLI release without its image. Re-run the failed jobs to retry the same image tags
-and resume publication.
+`packages: write`. It runs in parallel with npm `publish` and pushes Linux amd64 and
+arm64 images to `ghcr.io/<owner>/staple-sync-server` with the CLI version and either
+`latest` (stable) or `nightly`. Re-run failed jobs if an image upload fails to retry
+the same image tags.
 
 ## Schema contract — read before tagging or running nightlies
 
@@ -162,7 +161,7 @@ Nightlies ship unpolished work merged to `master` so you and opt-in testers can
 dogfood changes without moving `latest` for `npx staple-cli` users.
 
 - **Automatic cadence:** `.github/workflows/release.yml` runs daily at
-  `02:00 UTC` on `master`. `scripts/plan-nightly.mjs` checks `master` `HEAD`
+  `02:23 UTC` on `master`. `scripts/plan-nightly.mjs` checks `master` `HEAD`
   against both the latest published `staple-cli@nightly` (`staple.commit`) and
   the latest stable `vX.Y.Z` tag on `master`. If no new commits landed, the run
   skips cleanly without publishing.
@@ -175,19 +174,23 @@ dogfood changes without moving `latest` for `npx staple-cli` users.
   (optionally tick **force** to republish even when `HEAD` was already
   published). Manual dispatch only publishes `@nightly`; it can never publish
   to `@latest` or run from a non-`master` branch.
-- **Structured release highlights:** Every nightly runs an isolated
-  `nightly-notes` job (separate from the OIDC publish job) that generates 1 to 5
-  validated highlights from commits since the previous published nightly or the
-  latest stable tag. When `ANTHROPIC_API_KEY` is configured it summarizes the
-  range with Claude and validates the output against `parseReleaseNotes`; if the
-  key is absent, the API fails, or validation fails, it falls back
-  deterministically to offline structured generation so nightly publishing never
-  breaks. The validated notes are embedded in `dist-package/package.json` under
-  `staple.release.highlights`.
-- **Full gates:** Every nightly checks out the exact planned commit SHA and
-  runs the same sharded unit, browser/package, Worker, typecheck, MCP smoke,
-  and clean-machine `npx` drill gates as a stable release before publishing
-  with `--provenance --access public --tag nightly`.
+- **Structured release highlights:** Every nightly generates 1 to 5 validated
+  highlights inside the `plan` job (isolated from the OIDC publish job) from
+  commits since the previous published nightly or the latest stable tag. When
+  `ANTHROPIC_API_KEY` is configured it summarizes the range with Claude and
+  validates the output against `parseReleaseNotes`; if the key is absent, the
+  API fails, or validation fails, it falls back deterministically to offline
+  structured generation so nightly publishing never breaks. The validated notes
+  are embedded in `dist-package/package.json` under `staple.release.highlights`.
+- **Full gates (or verified CI reuse):** Every nightly checks out the exact
+  planned commit SHA and runs the sharded unit, browser/package, Worker,
+  oldest-node, and server-image gates unless a non-expired green `ci.yml` run
+  already verified the exact same git tree (`tested-tree-<tree>`). Regardless of
+  CI reuse, `build` always runs `prepare-release.mjs`, `build:package`,
+  typecheck, MCP smoke, and clean-machine `npx` drill (plus the 4 release-specific
+  package and schema-matrix suites when CI lanes are reused) before publishing
+  with `--provenance --access public --tag nightly`. Tick **force_full_gates**
+  on manual dispatch to re-run all CI lanes unconditionally.
 - **Try or install the latest nightly:**
 
   ```bash

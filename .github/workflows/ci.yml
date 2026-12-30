@@ -123,7 +123,12 @@ jobs:
       - name: Install Chromium headless shell for playwright-core
         run: |
           if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
-            npx playwright-core install-deps chromium
+            if node --input-type=module -e "import { chromium } from 'playwright-core'; const b = await chromium.launch(); await b.close();"; then
+              echo "Cached Chromium headless shell launched cleanly; skipping install-deps."
+            else
+              echo "Cached Chromium launch check failed; installing system dependencies."
+              npx playwright-core install-deps chromium
+            fi
           else
             npx playwright-core install --only-shell --with-deps chromium
           fi
@@ -306,22 +311,23 @@ jobs:
               and all(.unit, .browser, .worker, ."server-image", ."oldest-node", .windows; .result == "success" or ($reused and .result == "skipped"))
           ' > /dev/null
 
-      # The files this run tested: for a pull request, its merge into the base branch.
+      # The files this run tested: for a pull request, its merge into the base branch;
+      # for a push to master that ran the full lanes, HEAD itself so release.yml can reuse it.
       - name: Checkout
-        if: github.event_name == 'pull_request'
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.tested.outputs.already != 'true') }}
         uses: actions/checkout@v5
         with:
           persist-credentials: false
 
       - name: Name the tested tree
         id: tree
-        if: github.event_name == 'pull_request'
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.tested.outputs.already != 'true') }}
         run: |
           git rev-parse 'HEAD^{tree}' | tee tested-tree.txt
           echo "id=$(cat tested-tree.txt)" >> "$GITHUB_OUTPUT"
 
-      - name: Record it for master
-        if: github.event_name == 'pull_request'
+      - name: Record it for master and release
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.tested.outputs.already != 'true') }}
         uses: actions/upload-artifact@v4
         with:
           name: tested-tree-${{ steps.tree.outputs.id }}
