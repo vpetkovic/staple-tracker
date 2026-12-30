@@ -64,6 +64,7 @@ import {
   EMPTY_CREATE_FORM,
   buildCreatePayload,
   createFormDefaultKind,
+  canCreateOnRoadmap,
   forWorkspaceSwitch,
   labelOptions,
   parentOptions,
@@ -129,6 +130,7 @@ export function CreateIssueDialog({
    * (lib/session-workspace.ts) or on nothing, and the form asks, at the top.
    */
   const [ws, setWs] = useState(() => defaultTargetWorkspace(session, loadRememberedWorkspace()));
+  const roadmapEnabled = canCreateOnRoadmap(unified, session.features, ws);
   const asksWhere = asksForWorkspace(session);
   const [missingWorkspace, setMissingWorkspace] = useState(false);
 
@@ -221,7 +223,7 @@ export function CreateIssueDialog({
       // Every pick by id (`lib/write-ref.ts`); another workspace's as `<slug>:<id>`.
       const created = await action<Issue>(
         { ws: ws || undefined },
-        buildCreatePayload(unified ? form : { ...form, onRoadmap: false }, (ref) => pinnedRef(rows, ws, ref)),
+        buildCreatePayload(form, (ref) => pinnedRef(rows, ws, ref), roadmapEnabled),
       );
       if (asksWhere) rememberWorkspace(ws);
       // Refetch, then select what was just made: creating a task and then having to
@@ -403,7 +405,7 @@ export function CreateIssueDialog({
 
           </div>
 
-          {unified && form.kind === "milestone" ? (
+          {roadmapEnabled && form.kind === "milestone" ? (
             <Label className="flex min-h-9 items-center gap-2">
               <input
                 type="checkbox"

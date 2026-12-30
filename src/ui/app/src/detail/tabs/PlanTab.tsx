@@ -44,7 +44,7 @@ import { useFieldText, useUnifiedWorkflow } from "@/lib/unified-workflow";
 
 export function PlanTab(props: TabProps) {
   const { workspace } = props;
-  const { record, plan, write, refusal, rootRef, stick, jump, scaffold } = usePlanTab(props);
+  const { record, plan, write, refusal, notice, rootRef, stick, jump, scaffold } = usePlanTab(props);
   if (!record) return null;
   const { idea } = record;
   // Started or shipped: the work in the tracker is what it is now, so it comes right under the properties.
@@ -55,6 +55,7 @@ export function PlanTab(props: TabProps) {
       <div className="min-w-0 space-y-3">
         <WhereItStands record={record} write={write} onJump={jump} scaffold={scaffold} />
         <Fields record={record} plan={plan} write={write} />
+        {notice ? <p role="status" className="text-body text-text-secondary">{notice}</p> : null}
       </div>
       {workFirst ? <Work record={record} write={write} /> : null}
       <SectionNav record={record} onJump={jump} />

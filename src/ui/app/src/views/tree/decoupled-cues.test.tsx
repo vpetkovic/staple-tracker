@@ -77,6 +77,7 @@ describe("the two axes on a row", () => {
     expect(desk).toContain('data-testid="row-horizon-cue"');
     expect(desk).toContain('data-horizon-chip="LAR-3"');
     expect(desk).toContain('aria-label="Roadmap milestone Now · Beta"');
+    expect(desk).toContain('title="On roadmap milestone LAR-3: Now · Beta — open on Roadmap"');
     expect(desk).toContain('class="staple-row-signpost-chip"');
     expect(desk).toContain('data-milestone="LAR-20"');
     expect(desk).toContain('data-milestone-more="1"');
@@ -120,6 +121,7 @@ describe("the two axes on a row", () => {
     const desk = draw(off, 1440);
     expect(desk).toContain("staple-row-milestone-chip");
     expect(desk).not.toContain("row-horizon-cue");
+    expect(desk).toContain('title="On horizon LAR-3: Now · Beta — open the horizon"');
     expect(desk).not.toContain("staple-row-signpost-chip");
     expect(draw(off, 390)).not.toContain("staple-row-axes-indicator");
   });

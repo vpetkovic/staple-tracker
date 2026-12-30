@@ -899,10 +899,9 @@ function AssigneeFact({ detail, editor }: { detail: IssueDetail; editor: FactEdi
  */
 function ScheduleFact({ detail, editor }: { detail: IssueDetail; editor: FactEditor }) {
   const milestone = detail.milestone && detail.milestone.id !== detail.epicHorizon?.effective?.id ? detail.milestone : null;
-  const hasHorizon = Boolean(detail.epicHorizon && (detail.epicHorizon.horizon || detail.epicHorizon.effective));
   return (
     <>
-      {hasHorizon && detail.epicHorizon ? <InlineHorizon {...editor} epic={detail.epicHorizon} /> : null}
+      {detail.epicHorizon ? <InlineHorizon {...editor} epic={detail.epicHorizon} /> : null}
       {milestone ? <MilestoneFact title={milestone.title} identifier={milestone.identifier} workspace={detail.workspace} via={milestone.via?.title ?? null} /> : null}
     </>
   );

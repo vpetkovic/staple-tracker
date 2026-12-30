@@ -428,15 +428,37 @@ describe("a section's work", () => {
     expect(inSession(<AddWorkForm busy={false} ready={false} exampleRef={null} failure={null} onAdd={noop} />)).toMatch(/type="submit"[^>]*disabled=""/);
   });
 
+  const items = (over: Partial<Parameters<typeof SectionMenuItems>[0]>) =>
+    inSession(
+      <Menu.Root open>
+        <Menu.Content forceMount>
+          <SectionMenuItems status="in_progress" decision={null} folded={false} queued={false} queue={idle} addable={false} onOpenDetails={noop} onChangeDue={noop} onRequestApproval={noop} onAddWork={noop} onFold={noop} {...over} />
+        </Menu.Content>
+      </Menu.Root>,
+    );
+
+  it("keeps Status for plain milestones only and respects Roadmap queue availability in both controls", () => {
+    const reason = "No open work to queue.";
+    const active = { rank: 1, archived: false, reopened: false, featureCount: 1, ideaCount: 1 };
+    const planned = { ...active, queueDisabledReason: reason };
+    const header = (roadmap: MilestoneListRow["roadmap"]) =>
+      section({ ...listRow(), roadmap }, work(null)).match(/<button[^>]*data-milestone-queue[^>]*>/)?.[0];
+    const queueItem = (roadmap: MilestoneListRow["roadmap"]) =>
+      items({ roadmap }).match(/<[^>]*data-menu-item="queue"[^>]*>/)?.[0];
+    for (const control of [header, queueItem]) {
+      expect(control(planned)).toContain('disabled=""');
+      expect(control(planned)).toContain(`title="${reason}"`);
+      expect(control(active)).not.toContain('disabled=""');
+      expect(control(null)).not.toContain('disabled=""');
+    }
+    expect(items({})).toContain('data-menu-item="status"');
+    expect(items({ roadmap: null })).toContain('data-menu-item="status"');
+    expect(items({ roadmap: active })).not.toContain('data-menu-item="status"');
+    expect(items({ roadmap: planned })).not.toContain('data-menu-item="status"');
+    expect(items({ roadmap: planned, queued: true })).toContain('data-menu-item="dequeue"');
+  });
+
   it("puts Add work in the section's menu under 760px", () => {
-    const items = (over: Partial<Parameters<typeof SectionMenuItems>[0]>) =>
-      inSession(
-        <Menu.Root open>
-          <Menu.Content forceMount>
-            <SectionMenuItems status="in_progress" decision={null} folded={false} queued={false} queue={idle} addable={false} onOpenDetails={noop} onChangeDue={noop} onRequestApproval={noop} onAddWork={noop} onFold={noop} {...over} />
-          </Menu.Content>
-        </Menu.Root>,
-      );
     expect(items({ addable: true })).toContain('data-menu-item="add"');
     expect(items({ addable: false })).not.toContain('data-menu-item="add"');
     // Only a phone's open milestone: the desk has the header's button, a finished one offers none.

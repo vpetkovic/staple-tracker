@@ -206,7 +206,7 @@ describe("/api/milestones", () => {
       const on = await withUnified(true, () => get(single, `/api/milestones?ws=${ACME}${suffix}`));
       expect(on.map((r: any) => r.milestone.identifier)).toEqual([ref.H, ref.M, ref.next, ref.N]);
       expect(on[0].roadmap).toEqual({ rank: expect.any(Number), archived: false, reopened: false, ideaCount: 1, featureCount: 1 });
-      expect(on[2].roadmap).toMatchObject({ ideaCount: 1, featureCount: 1 });
+      expect(on[2].roadmap).toMatchObject({ ideaCount: 1, featureCount: 1, queueDisabledReason: "No open work to queue." });
       expect(on[1].roadmap).toBeNull();
       expect(on[3].roadmap).toBeNull();
     }
@@ -331,6 +331,7 @@ describe("unified delivery", () => {
       const plain = store.createIssue({ title: "Other", kind: "milestone" });
       store.milestones().addMember(plain.id, epic.id, {}, "Mira");
       const rows = await withUnified(true, () => get(hub, `/api/milestones?ws=${ws}`));
+      expect(rows[1].roadmap.queueDisabledReason).toBeUndefined(); // The open epic is placed elsewhere by hand.
       expect(rows).toMatchObject([
         { milestone: { id: now!.id }, roadmap: { ideaCount: 1, featureCount: 2 } },
         { milestone: { id: next!.id }, roadmap: { ideaCount: 0, featureCount: 1 }, memberCount: 0 },
@@ -369,6 +370,79 @@ describe("unified delivery", () => {
       expect((await read(true)).horizons.slice(0, 2)).toMatchObject([
         { otherWorkCount: 3, openOtherWorkCount: 2 }, { memberCount: 0, otherWorkCount: 0 },
       ]);
+    } finally {
+      store.db.close();
+    }
+  });
+
+  it("counts pinned children of linked and plain epics inside their features, including nested work", () => {
+    const { store } = initWorkspace({ global: true, slug: "represented" });
+    try {
+      const plan = store.plan();
+      const [from] = plan.view().horizons;
+      const idea = plan.capture({ title: "Checkout", maturity: "shaped", plan: READY_PLAN, horizon: from!.id }, "Mira", person);
+      const linked = store.createIssue({ title: "Cart", kind: "epic" });
+      const plain = store.createIssue({ title: "Support", kind: "epic" });
+      plan.adopt(idea.id, linked.id, "agent");
+      plan.scheduleEpic(plain.id, from!.id, "Mira", person);
+      for (const root of [linked, plain]) {
+        const child = store.createIssue({ title: "Child", parent: root.id });
+        const nested = store.createIssue({ title: "Nested", parent: child.id });
+        for (const task of [child, nested]) store.milestones().addMember(from!.id, task.id, {}, "Mira");
+      }
+      expect(plan.view({ unified: true }).horizons[0]).toMatchObject({ memberCount: 6, otherWorkCount: 0, openOtherWorkCount: 0 });
+    } finally {
+      store.db.close();
+    }
+  });
+
+  it("reports pinned work of carried ideas but skips sub-ideas with their own schedule", async () => {
+    const ws = "carried-move";
+    const { store } = initWorkspace({ global: true, slug: ws });
+    try {
+      const plan = store.plan();
+      const [from, to] = plan.view().horizons;
+      const shaped = { maturity: "shaped", plan: READY_PLAN } as const;
+      const parent = plan.capture({ ...shaped, title: "Parent", horizon: from!.id }, "Mira", person);
+      const child = plan.capture({ ...shaped, title: "Child", parent: parent.id }, "Mira", person);
+      const independent = plan.capture({ ...shaped, title: "Independent", parent: parent.id, horizon: from!.id }, "Mira", person);
+      const pin = (id: string, title: string) => {
+        const ticket = store.createIssue({ title });
+        plan.adopt(id, ticket.id, "agent");
+        store.milestones().addMember(from!.id, ticket.id, {}, "Mira");
+        return ticket;
+      };
+      const pinned = pin(child.id, "Carried work");
+      pin(independent.id, "Separate work");
+      const answer = await withUnified(true, () => post("/api/plan/update", { ws, ref: parent.id, horizon: to!.id }));
+      expect(answer.stayedOnMilestone).toEqual([{ identifier: pinned.identifier, title: pinned.title, milestoneIdentifier: from!.identifier, milestoneTitle: from!.name }]);
+    } finally {
+      store.db.close();
+    }
+  });
+
+  it("reports pinned tasks beneath plain, promoted and linked epics on individual and bulk moves", async () => {
+    const ws = "epic-move";
+    const { store } = initWorkspace({ global: true, slug: ws });
+    try {
+      const plan = store.plan();
+      const [from, to] = plan.view().horizons;
+      const capture = (title: string) => plan.capture({ title, maturity: "shaped", plan: READY_PLAN, horizon: from!.id }, "Mira", person);
+      const idea = capture("Cart");
+      const linked = store.createIssue({ title: "Checkout", kind: "epic" });
+      plan.adopt(idea.id, linked.id, "agent");
+      const promoted = plan.promote(capture("Settings").id, "Mira", person);
+      const plain = store.createIssue({ title: "Support", kind: "epic" });
+      plan.scheduleEpic(plain.id, from!.id, "Mira", person);
+      const [a, b, c] = [plain, promoted, linked].map(root => {
+        const child = store.createIssue({ title: "Pinned child", parent: root.id });
+        store.milestones().addMember(from!.id, child.id, {}, "Mira");
+        return { identifier: child.identifier, title: child.title, milestoneIdentifier: from!.identifier, milestoneTitle: from!.name };
+      });
+      const epic = await withUnified(true, () => post("/api/plan/epic-horizon", { ws, ref: plain.id, horizon: to!.id }));
+      expect(epic.stayedOnMilestone).toEqual([a]);
+      const bulk = await withUnified(true, () => post("/api/plan/bulk-schedule", { ws, refs: [promoted.id, idea.id], horizonId: null }));
+      expect(bulk.stayedOnMilestone).toEqual([b, c]);
     } finally {
       store.db.close();
     }

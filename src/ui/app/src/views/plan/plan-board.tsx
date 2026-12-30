@@ -5,6 +5,7 @@
 import { MoreHorizontal } from "lucide-react";
 import { useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { openRecordPage } from "@/lib/record-page";
+import { stayedNotes } from "@/lib/plan-placement";
 import type { PlanMoveResult } from "@/lib/types";
 import { pushPage, replaceUrl } from "@/lib/back-to-close";
 import { Button } from "@/components/ui/button";
@@ -134,10 +135,6 @@ export function openOnKey(event: KeyboardEvent, open: () => void): void {
 /** What a write answered, whole: the plan, and the batch verbs' lists (`archived`, `moved`, `refused`). Null when it was refused. */
 export type SendResult = PlanWriteResult & PlanMoveResult & { archived?: string[] };
 export type Send = (verb: string, body: Record<string, unknown>) => Promise<SendResult | null>;
-
-export function stayedNotes(result: PlanMoveResult): string[] {
-  return (result.stayedOnMilestone ?? []).map(item => `${item.identifier} stayed on ${item.milestoneTitle} (added directly).`);
-}
 
 /** A single move made by the Ideas editor has no bulk-move notice of its own. */
 export function notifyPlacement(result: PlanMoveResult, notify: (notice: Notice) => void) {

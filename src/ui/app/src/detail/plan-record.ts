@@ -9,6 +9,7 @@
  */
 import { useCallback, useState } from "react";
 import { planWrite } from "@/lib/api";
+import { stayedNotes } from "@/lib/plan-placement";
 import type { IdeaDetailData } from "@/lib/plan-types";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import type { IssueDetail } from "@/lib/types";
@@ -73,13 +74,15 @@ export type PlanWrite = (verb: string, body: Record<string, unknown>) => Promise
  * A plan write from the drawer: sent as the person (the page is the person), then the page
  * refreshes. A refusal is kept for the tab to show where the change was asked for.
  */
-export function usePlanWrite(workspace: string, refresh: () => void): { write: PlanWrite; refusal: Refusal | null } {
+export function usePlanWrite(workspace: string, refresh: () => void, reportPlacement?: (notice: string) => void): { write: PlanWrite; refusal: Refusal | null } {
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const write = useCallback<PlanWrite>(
     async (verb, body) => {
       setRefusal(null);
+      reportPlacement?.("");
       try {
-        await planWrite(verb, { ws: workspace, actor: personActor() ?? "ui", ...body });
+        const result = await planWrite(verb, { ws: workspace, actor: personActor() ?? "ui", ...body });
+        reportPlacement?.(stayedNotes(result).join(" "));
         refresh();
         return true;
       } catch (error) {
@@ -87,7 +90,7 @@ export function usePlanWrite(workspace: string, refresh: () => void): { write: P
         return false;
       }
     },
-    [workspace, refresh],
+    [workspace, refresh, reportPlacement],
   );
   return { write, refusal };
 }

@@ -214,6 +214,11 @@ export function horizonCueLabel(cue: RowMilestoneCue): string {
   return `Roadmap milestone ${cue.title ?? cue.identifier}`;
 }
 
+export function horizonCueTitle(cue: RowMilestoneCue): string {
+  const named = cue.title ? `${cue.identifier}: ${cue.title}` : cue.identifier;
+  return `On roadmap milestone ${named} — open on Roadmap`;
+}
+
 /** The milestone chip's accessible name, every milestone named: "Milestone Beta launch, and 1 more: Docs refresh". */
 export function milestoneChipLabel(cue: RowMilestoneCue, others: readonly RowMilestone[] = []): string {
   const name = `Milestone ${cue.title ?? cue.identifier}`;

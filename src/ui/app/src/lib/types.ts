@@ -2266,7 +2266,7 @@ export interface PlanMoveResult {
 export type MilestoneListRow = Omit<MilestoneView, "members" | "goal"> & {
   memberCount: number;
   /** In unified lists, null for plain milestones. Absent in the legacy workflow. */
-  roadmap?: { rank: number; archived: boolean; reopened: boolean; ideaCount: number; featureCount: number } | null;
+  roadmap?: { rank: number; archived: boolean; reopened: boolean; ideaCount: number; featureCount: number; queueDisabledReason?: string } | null;
   /** Present only on a hub read with no workspace named: the workspace the row belongs to. */
   workspace?: string;
 };

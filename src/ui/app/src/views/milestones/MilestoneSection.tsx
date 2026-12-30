@@ -292,6 +292,7 @@ export function SectionView({
     />
   );
   const queued = milestone.planPosition !== null;
+  const queueReason = row.roadmap?.queueDisabledReason;
   const finished = isFinishedMilestone(milestone.state);
   const addWork = finished ? null : (
     <Popover open={addOpen} onOpenChange={setAddOpen}>
@@ -359,7 +360,15 @@ export function SectionView({
               {queued ? (
                 <QueuedMark position={milestone.planPosition} />
               ) : (
-                <Button variant="outline" size="sm" className="h-7 min-h-0" disabled={queue.busy || !queue.onQueue} onClick={queue.onQueue} data-milestone-queue={milestone.identifier}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className={cn("h-7 min-h-0", queueReason && "disabled:pointer-events-auto")}
+                  title={queueReason}
+                  disabled={queue.busy || !queue.onQueue || Boolean(queueReason)}
+                  onClick={queue.onQueue}
+                  data-milestone-queue={milestone.identifier}
+                >
                   <ListPlus aria-hidden />
                   Queue
                 </Button>
@@ -369,6 +378,7 @@ export function SectionView({
               title={milestone.title}
               identifier={milestone.identifier}
               status={milestone.status}
+              roadmap={row.roadmap}
               decision={decision}
               folded={folded}
               queued={queued}
@@ -455,6 +465,7 @@ function SectionMenu({
 
 interface SectionMenuItemsProps {
   status: string;
+  roadmap?: MilestoneListRow["roadmap"];
   decision: MilestoneWork["decision"];
   folded: boolean;
   queued: boolean;
@@ -471,14 +482,14 @@ interface SectionMenuItemsProps {
 }
 
 /** The header menu's items. */
-export function SectionMenuItems({ status, decision, folded, queued, queue, addable, onOpenDetails, onChangeDue, onRequestApproval, onAddWork, onFold, handOver = (next) => next }: SectionMenuItemsProps) {
+export function SectionMenuItems({ status, roadmap, decision, folded, queued, queue, addable, onOpenDetails, onChangeDue, onRequestApproval, onAddWork, onFold, handOver = (next) => next }: SectionMenuItemsProps) {
   return (
     <>
       <DropdownMenuItem data-menu-item="open" onSelect={onOpenDetails}>
         <ArrowUpRight aria-hidden />
         Open details
       </DropdownMenuItem>
-      <StatusSubmenu decision={decision} status={status} onRequestApproval={handOver(onRequestApproval)} />
+      {roadmap ? null : <StatusSubmenu decision={decision} status={status} onRequestApproval={handOver(onRequestApproval)} />}
       <DropdownMenuItem data-menu-item="due" onSelect={handOver(onChangeDue)}>
         <CalendarDays aria-hidden />
         Change due date
@@ -495,9 +506,16 @@ export function SectionMenuItems({ status, decision, folded, queued, queue, adda
           Remove from the queue
         </DropdownMenuItem>
       ) : (
-        <DropdownMenuItem data-menu-item="queue" disabled={queue.busy || !queue.onQueue} onSelect={queue.onQueue}>
+        <DropdownMenuItem
+          data-menu-item="queue"
+          title={roadmap?.queueDisabledReason}
+          disabled={queue.busy || !queue.onQueue || Boolean(roadmap?.queueDisabledReason)}
+          onSelect={queue.onQueue}
+        >
           <ListPlus aria-hidden />
-          Queue
+          {roadmap?.queueDisabledReason ? (
+            <span>Queue<span className="block text-label">{roadmap.queueDisabledReason}</span></span>
+          ) : "Queue"}
         </DropdownMenuItem>
       )}
       <DropdownMenuSeparator />

@@ -531,6 +531,7 @@ interface PlanFacts {
 export type RoadmapMilestone = Pick<HorizonView, "rank" | "archived" | "reopened" | "ideaCount"> & {
   /** Non-dropped records carried on the roadmap, including sub-ideas, plus its plain epics. */
   featureCount: number;
+  queueDisabledReason?: string;
 };
 
 export interface PlanView {
@@ -1607,10 +1608,11 @@ export class PlanStore {
     if (unified) {
       for (const row of facts.horizons) represented.set(row.id, new Set());
       for (const [id, horizon] of facts.carrier) {
-        for (const issue of facts.records.get(id)!.ownPresent) represented.get(horizon)!.add(issue);
+        this.includeWork(represented.get(horizon)!, facts.records.get(id)!.ownPresent, facts.work.children);
       }
       for (const epic of this.plainEpics()) {
-        if (epic.horizonId && epic.state !== "dropped") represented.get(epic.horizonId)?.add(epic.id);
+        const work = epic.horizonId && represented.get(epic.horizonId);
+        if (work && epic.state !== "dropped") this.includeWork(work, [epic.id], facts.work.children);
       }
     }
     const horizons = facts.horizons.map(row => this.horizonView(row, ideas, facts, represented.get(row.id)));
@@ -2080,14 +2082,18 @@ export class PlanStore {
     }
     const horizons = new Map<string, RoadmapMilestone>();
     for (const row of facts.horizons) {
-      const { archived, reopened, memberCount, queued } = this.horizonActivity(row, facts);
+      const activity = this.horizonActivity(row, facts);
+      const { archived, reopened, memberCount, queued } = activity;
       const { ideaCount, featureCount } = counts.get(row.id)!;
       if (!isResolvedCategory(facts.categoryOf(row.status)) && !reopened) {
         if (archived) continue;
         const hasGoal = row.acceptance_criteria && (JSON.parse(row.acceptance_criteria) as string[]).length > 0;
         if (row.target_date === null && !featureCount && !memberCount && !queued && !hasGoal) continue;
       }
-      horizons.set(row.id, { rank: row.plan_rank!, archived, reopened, ideaCount, featureCount });
+      const { state, actions } = horizonLifecycle({ ...activity, shipped: facts.categoryOf(row.status) === "done" });
+      const queue = actions.find(action => action.id === "queue");
+      const queueDisabledReason = queue ? queue.disabledReason : state === "shipped" ? "This milestone has shipped." : "No open work to queue.";
+      horizons.set(row.id, { rank: row.plan_rank!, archived, reopened, ideaCount, featureCount, ...(queueDisabledReason && { queueDisabledReason }) });
     }
     return horizons;
   }
@@ -2121,17 +2127,19 @@ export class PlanStore {
   }
 
   private subtree(root: string, children: Map<string, string[]>): string[] {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    const stack = [root];
+    const ids = new Set<string>();
+    this.includeWork(ids, [root], children);
+    return [...ids];
+  }
+
+  private includeWork(seen: Set<string>, roots: readonly string[], children: Map<string, string[]>): void {
+    const stack = [...roots];
     while (stack.length > 0) {
       const id = stack.pop()!;
       if (seen.has(id)) continue;
       seen.add(id);
-      out.push(id);
       for (const child of children.get(id) ?? []) stack.push(child);
     }
-    return out;
   }
 
   /** Progress and dates over a set of roots, each leaf counted once. */
@@ -2966,6 +2974,7 @@ export class PlanStore {
   update(ref: string, patch: IdeaPatch, actor: string | null, options: ScheduleOptions = {}): IdeaView & ScheduleReport {
     this.assertEnabled();
     const row = this.recordRow(ref);
+    const previous = options.reportPlacements && patch.horizon !== undefined ? this.facts() : null;
     const before = this.stateOf(row.id);
     let state = before;
     const allow = (action: IdeaAction) => this.allowIdea(row, action, options, state);
@@ -3062,25 +3071,42 @@ export class PlanStore {
       this.settleMembership(actor);
     });
     const idea = this.ideaView(row.id);
-    return options.reportPlacements && patch.horizon !== undefined ? { ...idea, ...this.placementsAfterMove([row]) } : idea;
+    return previous ? { ...idea, ...this.placementsAfterMove([row], previous) } : idea;
   }
 
-  /** Only successful moves contribute. Compare the old schedule to the persisted one,
-   * and read only direct delivery work still placed by hand on that exact milestone.
-   * One read per batch, including when multiple features share a delivery link. */
-  private placementsAfterMove(rows: PlanRow[]): ScheduleReport {
-    const before = rows.filter(row => row.plan_horizon_id !== null).map(row => [row.id, row.plan_horizon_id]);
-    if (!before.length) return {};
+  /** Compare effective schedules across the whole batch. A carried sub-idea follows its
+   * parent, but one with its own unchanged schedule leaves no work behind. */
+  private placementsAfterMove(rows: PlanRow[], previous: PlanFacts): ScheduleReport {
+    if (!rows.length) return {};
+    const current = this.facts();
+    const candidates: [string, string, number][] = [];
+    const visited = new Set<string>();
+    for (const [order, row] of rows.entries()) {
+      const from = previous.carrier.get(row.id) ?? row.plan_horizon_id;
+      if (!from) continue;
+      const tickets = new Set<string>();
+      if (row.plan_maturity === null) {
+        if (current.work.rows.get(row.id)?.plan_horizon_id === from) continue;
+        this.includeWork(tickets, [row.id], previous.work.children);
+      } else {
+        for (const id of this.subtree(row.id, previous.childIds)) {
+          if (visited.has(id) || previous.carrier.get(id) !== from || current.carrier.get(id) === from) continue;
+          visited.add(id);
+          this.includeWork(tickets, previous.records.get(id)!.ownPresent, previous.work.children);
+        }
+      }
+      for (const id of tickets) candidates.push([id, from, order]);
+    }
+    if (!candidates.length) return {};
+    // Only manual membership on the old milestone counts, once per ticket even for shared links.
     const stayedOnMilestone = this.store.stmt(`
       SELECT i.identifier, i.title, h.identifier AS milestoneIdentifier, h.title AS milestoneTitle
         FROM json_each(?) moved
-        JOIN issues f ON f.id = json_extract(moved.value, '$[0]')
-        JOIN issues h ON h.id = json_extract(moved.value, '$[1]')
-        JOIN milestone_members m ON m.milestone_id = h.id AND
-          (m.issue_id = f.id OR m.issue_id IN (SELECT issue_id FROM plan_links WHERE idea_id = f.id AND purpose = 'delivery'))
+        JOIN milestone_members m ON m.issue_id = json_extract(moved.value, '$[0]') AND m.milestone_id = json_extract(moved.value, '$[1]')
+        JOIN issues h ON h.id = m.milestone_id
         JOIN issues i ON i.id = m.issue_id
-       WHERE f.plan_horizon_id IS NOT h.id AND ${visibleSql(this.db, "i")}
-       GROUP BY i.id ORDER BY MIN(moved.key), m.rank`).all(JSON.stringify(before)) as NonNullable<ScheduleReport["stayedOnMilestone"]>;
+       WHERE ${visibleSql(this.db, "i")}
+       GROUP BY i.id ORDER BY MIN(json_extract(moved.value, '$[2]')), m.rank`).all(JSON.stringify(candidates)) as NonNullable<ScheduleReport["stayedOnMilestone"]>;
     return stayedOnMilestone.length ? { stayedOnMilestone } : {};
   }
 
@@ -3113,6 +3139,7 @@ export class PlanStore {
     if (refusal !== null && !leftover) throw refusal;
     const target = horizon === null ? null : this.scheduleTargetRow(horizon, row.plan_horizon_id);
     this.steer("horizon", row.identifier, options);
+    const previous = options.reportPlacements && row.plan_horizon_id ? this.facts() : null;
     if ((target?.id ?? null) !== row.plan_horizon_id) {
       this.store.journaled(() => {
         this.write(row.id, { plan_horizon_id: target?.id ?? null }, actor, "epic_scheduled", { fields: ["plan_horizon_id"] });
@@ -3120,7 +3147,7 @@ export class PlanStore {
       });
     }
     const epic = this.epicHorizon(row.id);
-    return options.reportPlacements ? { ...epic, ...this.placementsAfterMove([row]) } : epic;
+    return previous ? { ...epic, ...this.placementsAfterMove([row], previous) } : epic;
   }
 
   /** Why `scheduleEpic` refuses this issue whoever asks, as its sentence; null when a person may schedule it. */
@@ -4368,6 +4395,7 @@ export class PlanStore {
     this.assertEnabled();
     this.steer("horizon", null, options);
     const target = horizon === null ? null : this.scheduleTargetRow(horizon).id;
+    const previous = options.reportPlacements ? this.facts() : null;
     const moved: PlanRow[] = [];
     const single = { person: options.person };
     const result = this.batch(refs, "Moving needs the ideas or epics to move: refs.", (ref) => {
@@ -4385,7 +4413,7 @@ export class PlanStore {
       if (options.reportPlacements) moved.push(row);
       return { id, changed: true };
     });
-    return { ...result, ...this.placementsAfterMove(moved) };
+    return previous ? { ...result, ...this.placementsAfterMove(moved, previous) } : result;
   }
 
   /**

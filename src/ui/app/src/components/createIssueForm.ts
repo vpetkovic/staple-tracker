@@ -21,7 +21,7 @@
  * Pure and DOM-free on purpose — it is unit-tested next door without React.
  */
 import type { SelectOption } from "./ui/searchable-select";
-import { DEFAULT_ISSUE_KIND, type ActionPayload, type IssueKind, type IssuePriority, type IssueRow } from "../lib/types";
+import { DEFAULT_ISSUE_KIND, type ActionPayload, type Bootstrap, type IssueKind, type IssuePriority, type IssueRow } from "../lib/types";
 
 /** Exactly what the dialog holds in state. */
 export interface CreateFormState {
@@ -137,7 +137,12 @@ export function splitRefs(raw: string): string[] {
  * a blocker chosen before the switch is still a real task, just a cross-workspace one now.
  */
 export function forWorkspaceSwitch(state: CreateFormState): CreateFormState {
-  return { ...state, parent: "", project: "" };
+  return { ...state, parent: "", project: "", onRoadmap: false };
+}
+
+/** All workspaces has no page-level plan. The chosen destination decides. */
+export function canCreateOnRoadmap(unified: boolean, features: Bootstrap["features"], ws: string): boolean {
+  return unified && features?.[ws]?.planning === true;
 }
 
 /**
@@ -157,6 +162,7 @@ export function buildCreatePayload(
   state: CreateFormState,
   /** A picked or pasted task, as the write names it: its id (`lib/write-ref.ts`). */
   pin: (ref: string) => string = (ref) => ref,
+  roadmapEnabled = false,
 ): Extract<ActionPayload, { type: "create" }> {
   const payload: Extract<ActionPayload, { type: "create" }> = {
     type: "create",
@@ -174,7 +180,7 @@ export function buildCreatePayload(
    */
   const kind = state.kind.trim();
   if (kind) payload.kind = kind;
-  if (kind === "milestone" && state.onRoadmap) payload.onRoadmap = true;
+  if (roadmapEnabled && kind === "milestone" && state.onRoadmap) payload.onRoadmap = true;
 
   const description = state.description.trim();
   if (description) payload.description = description;

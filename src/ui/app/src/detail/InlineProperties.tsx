@@ -363,22 +363,30 @@ const horizonLabel = (horizon: EpicHorizonChoice) => `◇ ${horizon.name}${horiz
  * (a plan record's work) or the epic is finished, except that a horizon it kept can be taken off.
  */
 export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row", report }: EditorProps & { epic: EpicHorizonDetail }) {
-  const { schedule, busy, refusal, dismiss } = useHorizonSchedule(issue, workspace, refresh);
+  const [notice, setNotice] = useState("");
+  const { schedule, busy, refusal, dismiss } = useHorizonSchedule(issue, workspace, refresh, setNotice);
   const unified = useUnifiedWorkflow();
   const current = epic.horizon;
   // Not scheduled itself, it may still sit on a horizon it takes from above it.
   const inherited = current === null ? epic.effective : null;
   const words = current ? horizonLabel(current) : inherited ? `${horizonLabel(inherited)} (from above)` : "Not scheduled";
 
+  const placement = notice ? <span role="status" className="basis-full text-label text-text-secondary">{notice}</span> : null;
+
+  // The facts line drops an empty picker after unscheduling. Keep its move notice through the refresh.
+  if (variant === "fact" && !current && !inherited) return placement;
   if (epic.refusal !== null && current === null) {
     return (
-      <span
-        data-epic-horizon=""
-        title={unified ? epic.refusal.replace("its horizon is", "its roadmap milestone is").replace("the horizon it finished on", "the milestone it finished on") : epic.refusal}
-        className={cn(variant === "fact" && "inline-flex h-7 min-w-0 items-center px-2 text-body whitespace-nowrap", !epic.effective && "text-text-tertiary")}
-      >
-        {epic.effective ? horizonLabel(epic.effective) : "Not scheduled"}
-      </span>
+      <>
+        <span
+          data-epic-horizon=""
+          title={unified ? epic.refusal.replace("its horizon is", "its roadmap milestone is").replace("the horizon it finished on", "the milestone it finished on") : epic.refusal}
+          className={cn(variant === "fact" && "inline-flex h-7 min-w-0 items-center px-2 text-body whitespace-nowrap", !epic.effective && "text-text-tertiary")}
+        >
+          {epic.effective ? horizonLabel(epic.effective) : "Not scheduled"}
+        </span>
+        {placement}
+      </>
     );
   }
 
@@ -398,6 +406,7 @@ export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row"
           ))}
         </SelectContent>
       </Select>
+      {placement}
       <RefusalSlot refusal={refusal} onDismiss={dismiss} report={report} />
     </>
   );
