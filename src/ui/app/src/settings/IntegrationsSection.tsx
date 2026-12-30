@@ -15,7 +15,7 @@ import type { ApplyTo } from "./CategoryContent";
 import { ConnectionsSection } from "./integrations/ConnectionsSection";
 import { IncomingSection } from "./integrations/IncomingSection";
 import { WorkspacesSection } from "./integrations/WorkspacesSection";
-import type { MappedTarget, WorkspaceMapping } from "./integrations/integrations-model";
+import { withMappedLabels, type MappedTarget, type WorkspaceMapping } from "./integrations/integrations-model";
 
 export function IntegrationsSection({ ws, onDirtyChange }: {
   ws?: string;
@@ -55,9 +55,10 @@ export function IntegrationsSection({ ws, onDirtyChange }: {
 
   const current = session.mode === "hub" ? session.ws : (session.workspaces[0]?.slug ?? "");
   const prefixes = Object.fromEntries(session.workspaces.map((w) => [w.slug, w.prefix]));
+  const connections = withMappedLabels(state.connections, rows);
   return (
     <div className="@container space-y-8" data-integrations>
-      <ConnectionsSection state={state} ws={ws} onDirtyChange={onDirtyChange} />
+      <ConnectionsSection state={{ ...state, connections }} ws={ws} onDirtyChange={onDirtyChange} />
       <IncomingSection mapping={rows} />
       <WorkspacesSection
         rows={rows}
@@ -65,7 +66,7 @@ export function IntegrationsSection({ ws, onDirtyChange }: {
         onRetry={loadMapping}
         current={current}
         prefixes={prefixes}
-        connections={state.connections}
+        connections={connections}
         cachedOnly={state.cachedOnly}
         onlyCurrent={session.mode !== "hub"}
         onRowChange={setRow}

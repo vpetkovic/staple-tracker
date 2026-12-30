@@ -43,7 +43,14 @@ export function stateLabel(item: SourceItem): string | null {
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : null;
 }
 
-export function providerName(providerId: string): string {
+export function providerName(providerId: string, label?: string): string {
+  if (providerId.includes("/")) {
+    if (label) return label;
+    const [plugin = "", provider] = providerId.split("/");
+    const name = plugin.slice(plugin.lastIndexOf(".") + 1);
+    const words = (!provider || name.endsWith("-" + provider) ? name : provider).replaceAll("-", " ");
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
   if (providerId === "github") return "GitHub";
   if (providerId === "linear") return "Linear";
   if (providerId === "azure_devops") return "Azure DevOps";
@@ -59,6 +66,8 @@ export function providerName(providerId: string): string {
  * account, which their keys do not name: that name when a connection here has read it, else the provider.
  */
 export function containerLabel(item: SourceItem, workspaces?: ReadonlyMap<string, string>): string {
+  if (item.ref.providerId.includes("/"))
+    return providerName(item.ref.providerId, workspaces?.get(workspaceKey(item.ref.providerId, item.ref.scopeId)));
   if (item.ref.providerId === "clickup" || item.ref.providerId === "monday") return workspaces?.get(workspaceKey(item.ref.providerId, item.ref.scopeId)) ?? providerName(item.ref.providerId);
   const hash = item.key.lastIndexOf("#");
   if (hash > 0) return item.key.slice(0, hash);
@@ -71,10 +80,11 @@ export const workspaceKey = (providerId: string, scopeId: string) => `${provider
 
 /** ClickUp workspace and monday.com account names, keyed by `workspaceKey`, from what each connection's last check read. */
 export function workspaceNames(
-  connections: ReadonlyArray<{ providerId: string; scopeId?: string; health?: { identity?: { organization?: string } | null } | null }>,
+  connections: ReadonlyArray<{ providerId: string; scopeId?: string; providerLabel?: string; health?: { identity?: { organization?: string } | null } | null }>,
 ): Map<string, string> {
   const names = new Map<string, string>();
   for (const c of connections) {
+    if (c.providerLabel && c.scopeId) names.set(workspaceKey(c.providerId, c.scopeId), c.providerLabel);
     const name = c.health?.identity?.organization;
     if ((c.providerId === "clickup" || c.providerId === "monday") && c.scopeId && name) names.set(workspaceKey(c.providerId, c.scopeId), name);
   }
@@ -87,6 +97,7 @@ export function workspaceNames(
  * repository names differ, and stays whole when two owners share a repository name.
  */
 export function shortKey(item: SourceItem, peers: readonly SourceItem[]): string {
+  if (item.ref.providerId.includes("/")) return item.key;
   const hash = item.key.lastIndexOf("#");
   if (hash <= 0) return item.key;
   const container = item.key.slice(0, hash);

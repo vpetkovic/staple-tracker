@@ -186,11 +186,11 @@ export function LinkDialogView({
         <KindSegments value={state.kind} onChange={actions.onKind} />
         <ScopeMenu state={state} actions={actions} />
         {state.connections.length ? (
-          <div className="ml-auto hidden shrink-0 items-center gap-3 md:flex" data-connections="">
+          <div className="ml-auto hidden min-w-0 items-center gap-3 md:flex" data-connections="">
             {state.connections.map((c) => (
-              <span key={c.id} className="inline-flex items-center gap-1.5 text-label text-muted-foreground">
+              <span key={c.id} className="inline-flex min-w-0 items-center gap-1.5 text-label text-muted-foreground">
                 <ConnectionDot health={c.health} />
-                {connectionLabel(c, state.connections)}
+                <span className="truncate">{connectionLabel(c, state.connections)}</span>
               </span>
             ))}
           </div>
@@ -396,7 +396,7 @@ function Results({
                   className="flex h-7 items-center gap-1.5 px-2.5 text-label text-text-tertiary"
                 >
                   <ProviderMark providerId={group.providerId} />
-                  <span className="truncate" title={group.label}>{group.label}</span>
+                  <GroupName group={group} connections={state.connections} />
                 </div>
                 {group.hits.map((hit) => (
                   <Row
@@ -504,6 +504,22 @@ function Row({
   );
 }
 
+function labelFor(id: string, connections: ConnectionView[]) {
+  const connection = connections.find(c => c.providerId === id);
+  return connection && "pluginId" in connection ? connection.providerLabel : undefined;
+}
+
+function GroupName({ group, connections }: { group: ResultGroup; connections: ConnectionView[] }) {
+  const name = group.providerId.includes("/") ? providerName(group.providerId, labelFor(group.providerId, connections)) : null;
+  return <>
+    {name && name !== group.label && <>
+      <span title={group.providerId} className="max-w-[45%] truncate">{name}</span>
+      <span aria-hidden>·</span>
+    </>}
+    <span className="truncate" title={group.label}>{group.label}</span>
+  </>;
+}
+
 function Preview({
   state,
   actions,
@@ -523,7 +539,7 @@ function Preview({
   const here = state.linkedHere.has(key);
   const others = hit.associations.filter((a) => a.id !== target?.id);
   const create = state.create?.key === key ? state.create : null;
-  const provider = providerName(item.ref.providerId);
+  const provider = providerName(item.ref.providerId, labelFor(item.ref.providerId, state.connections));
   const busy = state.linking === key || create?.phase === "checking" || create?.phase === "creating";
   const scroller = useRef<HTMLDivElement>(null);
   return (

@@ -77,6 +77,7 @@ describe("the registered set", () => {
     expect(settingDefinitionsFor("workspace").map((d) => d.key)).toEqual([
       "integrations.repositories",
       "integrations.mapping",
+      "integrations.pluginMapping",
       "kinds.default",
       "kinds.appearance",
       "queue.policy",
@@ -111,6 +112,12 @@ describe("the registered set", () => {
       "labs.coordination",
       "labs.retraction",
     ]);
+  });
+
+  it("registers the shared plugin list and explains where credentials stay", () => {
+    const definition = requireSettingDefinition("integrations.pluginMapping", "workspace");
+    expect(definition).toMatchObject({ default: "[]", version: 1, schema: { type: "string" } });
+    expect(definition.ui.description).toContain("credentials stay on this computer");
   });
 
   it("lists statuses, kinds and the Workflow category as workspace categories the shell can enumerate", () => {
@@ -179,7 +186,7 @@ describe("the registered set", () => {
     expect(settingDefinition("kinds.default")?.scope).toBe("workspace");
     expect(settingDefinition("nothing")).toBeUndefined();
     expect(() => requireSettingDefinition("nothing", "workspace")).toThrow(
-      /Unknown workspace setting "nothing"\. Known: integrations\.repositories, integrations\.mapping, kinds\.default/,
+      /Unknown workspace setting "nothing"\. Known: integrations\.repositories, integrations\.mapping, integrations\.pluginMapping, kinds\.default/,
     );
     expect(() => requireSettingDefinition("machine.port", "workspace")).toThrow(
       /"machine\.port" is a global setting, not a workspace one\. Global settings are edited with `staple config set`/,
@@ -337,6 +344,7 @@ describe("wire views", () => {
     expect(view.categories.map((c) => c.id)).toEqual(["statuses", "kinds", "queue", "integrations", "flows", "machine"]);
     expect(view.definitions.map((d) => d.key)).toEqual([
       "integrations.mapping",
+      "integrations.pluginMapping",
       "flows.default",
       "integrations.repositories",
       "kinds.default",

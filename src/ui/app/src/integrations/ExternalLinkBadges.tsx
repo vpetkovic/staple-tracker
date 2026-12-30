@@ -90,6 +90,8 @@ function Badge({
       className={ROW_COUNT_BADGE}
       card={(close) => (
         <LinkListCard
+          workspace={workspace}
+          issueId={issueId}
           kind={kind}
           count={group.count}
           items={group.items}

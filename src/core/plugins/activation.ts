@@ -7,7 +7,7 @@ import { waitForFileLock } from "../file-lock.js";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError } from "../types.js";
 import { checkCompatibility, HOST_METHODS, type Capability } from "./compatibility.js";
-import { suggestedCredentials, validateConfig, type ConfigField, type ConfigValues } from "./config-schema.js";
+import { describeProblems, fieldProblems, suggestedCredentials, validateConfig, type ConfigField, type ConfigValues } from "./config-schema.js";
 import { pluginEnvironment } from "./environment.js";
 import { publicEventNames, type PublicEventName } from "./events.js";
 import { contributionNameSchema, pluginIdSchema } from "./ids.js";
@@ -84,7 +84,11 @@ function configuration(plugin: InstalledPlugin, t: Target, input: unknown, appro
   const fields = t.key ? plugin.manifest.config ?? [] : [];
   let config;
   try { config = validateConfig(fields, input); }
-  catch { throw new StapleError("validation", "Check the configuration for " + t.id + ". Use variable names for credentials. See staple plugins info " + t.id + "."); }
+  catch {
+    const problems = fieldProblems(fields, input);
+    throw new StapleError("validation", (describeProblems(problems) || "Check the configuration for " + t.id + ".")
+      + " See staple plugins info " + t.id + ".", { fields: problems });
+  }
   const envNames = environmentNames(fields, config);
   checkCredentials(t.id, envNames, approved);
   return { config, envNames };

@@ -113,3 +113,42 @@ export function validateConfig(fields: readonly ConfigField[], input: unknown): 
   }));
   return z.strictObject(shape).parse(input) as ConfigValues;
 }
+
+export interface FieldProblem { field: string; message: string }
+
+/** One sentence per wrong field, never the value: a credential may have been typed where its name belongs. */
+export function fieldProblems(fields: readonly ConfigField[], input: unknown): FieldProblem[] {
+  const values = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
+  const problems = Object.keys(values).filter(key => fieldKeySchema.safeParse(key).success && !fields.some(f => f.key === key))
+    .map(field => ({ field, message: "is not one of the fields." }));
+  for (const f of fields) {
+    const value = Object.hasOwn(values, f.key) ? values[f.key] : undefined;
+    if (value === undefined) {
+      if (f.required && (f.default === undefined || f.type === "envVar")) problems.push({ field: f.key, message: "is required." });
+    } else if (!valueSchema(f).safeParse(value).success) problems.push({ field: f.key, message: expectation(f) });
+  }
+  return problems;
+}
+
+function range(min: number | undefined, max: number | undefined, unit: string): string {
+  return min !== undefined && max !== undefined ? ` from ${min} to ${max}${unit}`
+    : min !== undefined ? ` of at least ${min}${unit}` : max !== undefined ? ` of at most ${max}${unit}` : "";
+}
+
+function expectation(f: ConfigField): string {
+  switch (f.type) {
+    case "envVar": return "must be the name of an environment variable, not the secret itself.";
+    case "enum": return "must be one of " + f.options.map(o => o.value).join(", ") + ".";
+    case "boolean": return "must be true or false.";
+    case "number": return "must be a " + (f.integer ? "whole " : "") + "number" + range(f.min, f.max, "") + ".";
+    case "string": {
+      if (f.format === "host") return "must be a host name, like example.com.";
+      if (f.format === "url") return "must be an https:// address without a user name or password.";
+      return "must be text" + range(f.minLength || undefined, f.maxLength, " characters") + (f.pattern ? " that matches " + f.pattern : "") + ".";
+    }
+  }
+}
+
+export function describeProblems(problems: readonly FieldProblem[]): string {
+  return problems.map(p => p.field + " " + p.message).join(" ");
+}

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError } from "../types.js";
 import { activationCheck, activationStatus, environmentNames, subscriptionApproved } from "./activation.js";
-import { validateConfig } from "./config-schema.js";
+import { describeProblems, fieldProblems, validateConfig } from "./config-schema.js";
 import { pluginEnvironment } from "./environment.js";
 import type { PublicEvent } from "./events.js";
 import type { Invocation } from "./grants.js";
@@ -19,7 +19,8 @@ function consent(id: string, store?: WorkspaceStore, home?: string) {
     const reason = status.reason ? " " + status.reason : "";
     throw new StapleError("forbidden", "Plugin " + id + " " + problem + "." + reason + " Run " + status.command + ".");
   }
-  const plugin = inspectPlugin(id, home);
+  // launchPlugin verifies the tree before every spawn. A running child only needs fresh consent.
+  const plugin = inspectPlugin(id, home, "manifest");
   if ("problem" in plugin) throw new StapleError("validation", plugin.problem);
   const record = status.activation;
   const isActive = activationCheck(record, store, home);
@@ -60,7 +61,10 @@ export function workspaceSession(id: string, store: WorkspaceStore, options: { h
       if (!command) throw new StapleError("validation", "Choose a declared command. Run staple plugins info " + id + ".");
       let values;
       try { values = validateConfig(command.input, input); }
-      catch { throw new StapleError("validation", "Check command input. Run staple plugins info " + id + "."); }
+      catch {
+        const fields = fieldProblems(command.input, input);
+        throw new StapleError("validation", (describeProblems(fields) || "Check command input.") + " Run staple plugins info " + id + ".", { fields });
+      }
       const invocationId = randomUUID();
       return pool.request(session, "command.run", { invocationId, name, input: values }, {
         signal: options.signal, handlers: handlers({ type: "command", invocationId, access: command.access, caller: options.caller }),

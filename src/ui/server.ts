@@ -34,6 +34,7 @@ import { flowSettingChoices } from "../core/flow-settings.js";
 import { applyBatch, parseBatchItems, parseBatchOp, writeRowStatus } from "./batch-actions.js";
 import { IncomingIssues } from "./incoming.js";
 import { IssueInbox } from "../core/integrations/issue-inbox.js";
+import { disposeProviderPool } from "../core/plugins/provider-adapter.js";
 import { IntegrationOperations, INTEGRATION_READ_ACTIONS, INTEGRATION_WRITE_ACTIONS, INTEGRATION_CONFIG_ACTIONS, type AdapterFactory } from "../core/integrations/operations.js";
 import { branchDiscoveryNotice, DISCOVERY_ACTOR, type DiscoveryReport, discoveryOutcome, discoveryRuns, rowPullRequests } from "../core/integrations/pr-discovery.js";
 import { subtreePullRequestsField, subtreePullRequestsFor } from "../core/subtree-pull-requests.js";
@@ -8440,6 +8441,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       stopUpdateChecks?.();
       clearInterval(budgetTimer);
       incoming.refresh.close();
+      void disposeProviderPool();
       autoSync.stop();
       server.closeAllConnections();
       server.close();

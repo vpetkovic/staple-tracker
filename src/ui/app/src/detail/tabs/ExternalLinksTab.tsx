@@ -16,6 +16,7 @@ import { InlineError } from "@/settings/form/primitives";
 import type { ConnectionView } from "@/integrations/connection-status";
 import { containerLabel, shortKey, savedAge, workspaceNames } from "@/integrations/link-state";
 import { ItemGlyph, LinkStatePill, KindSegments } from "@/integrations/parts";
+import { PluginNotice } from "@/integrations/PluginNotice";
 import { LinkRow, LinkGroups, LinkSkeleton, type WriteLink } from "@/integrations/LinkList";
 import {
   connectionNotices,
@@ -231,7 +232,7 @@ export function ExternalLinksView({
           {refreshAll.error ? <InlineError>{refreshAll.error}</InlineError> : null}
         </div>
       ) : null}
-      {notices.map((notice) => (
+      {notices.map((notice) => notice.command ? <PluginNotice key={notice.key} notice={notice} /> : (
         <div
           key={notice.key}
           data-connection-notice
@@ -329,7 +330,7 @@ export function ConnectionLinks({
     {failure && <DetailNotice tone="blocked" role="alert" icon={<TriangleAlert />} title={failure}
       detail={counts.all ? "Showing the saved copies below." : undefined}
       actions={<Button size="xs" variant="outline" className="relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:content-['']" disabled={refreshAll.running} onClick={loadError ? retry : refreshAll.run}>Try again</Button>} />}
-    {notices.map(notice => <DetailNotice key={notice.key} data-connection-notice="" icon={<TriangleAlert />}
+    {notices.map(notice => notice.command ? <PluginNotice key={notice.key} notice={notice} /> : <DetailNotice key={notice.key} data-connection-notice="" icon={<TriangleAlert />}
       title={notice.text} detail="These are saved copies and can’t be refreshed until the connection is fixed.">
       <div className="mt-2">{settings}</div>
     </DetailNotice>)}
@@ -344,7 +345,7 @@ export function ConnectionLinks({
         const item = link.resource;
         const group = peers.get(link.id) ?? [link];
         if (expanded === link.id) return (
-          <LinkRow key={link.id} link={link} peers={group} links={group} depth={0} guides={[]} hasChildren={false}
+          <LinkRow key={link.id} link={link} providerLabel={containerLabel(item, names)} peers={group} links={group} depth={0} guides={[]} hasChildren={false}
             refreshWith={refreshConnection(link, known)} open onOpenChange={open => {
               // A failed write requests the open row so its error stays visible.
               if (open) return;
@@ -381,7 +382,7 @@ function ConnectionLinkRow({ item, entry, fetchedAt, now, onOpen, owners, contai
   const age = formatRelative(fetchedAt, { now: new Date(now), inSentence: true });
   const key = shortKey(item, [item]);
   const title = ("title" in item && item.title) || item.key;
-  const meta = [key, container !== key && container, item.ref.kind === "issue" && "issue",
+  const meta = [key, container !== key && container, item.ref.kind === "issue" && !item.ref.providerId.includes("/") && "issue",
     parent && "stacked on " + parent, age ? "saved " + age : "not read yet"].filter(Boolean).join(" · ");
   const checks = entry && checksWords(entry);
   // Owner buttons must remain separate from the provider link.

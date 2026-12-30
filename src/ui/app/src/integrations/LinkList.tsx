@@ -81,7 +81,7 @@ export function LinkGroups({
             <h3 className="flex h-7 min-w-0 items-center gap-2 text-label">
               <ProviderMark providerId={first.ref.providerId} className="text-muted-foreground" />
               <span className="min-w-0 truncate font-medium text-foreground">{containerLabel(first, workspaces)}</span>
-              {first.ref.providerId !== "github" && containerLabel(first, workspaces) !== providerName(first.ref.providerId) ? (
+              {!first.ref.providerId.includes("/") && first.ref.providerId !== "github" && containerLabel(first, workspaces) !== providerName(first.ref.providerId) ? (
                 <span className="shrink-0 text-text-tertiary">{providerName(first.ref.providerId)}</span>
               ) : null}
               <span className="ml-auto shrink-0 pl-2 font-normal text-text-tertiary">{countWords(group.links)}</span>
@@ -91,6 +91,7 @@ export function LinkGroups({
                 <LinkRow
                   key={row.link.id}
                   link={row.link}
+                  providerLabel={containerLabel(first, workspaces)}
                   peers={peers}
                   links={peers}
                   depth={row.depth}
@@ -136,6 +137,7 @@ const x = (level: number) => `calc(38px + var(--step) * ${level})`;
 
 export function LinkRow({
   link,
+  providerLabel,
   peers,
   links,
   depth,
@@ -148,6 +150,7 @@ export function LinkRow({
   now,
 }: {
   link: ExternalLink;
+  providerLabel?: string;
   peers: readonly ExternalLink[];
   /** The links in this group: where "Stacked on" chooses from. */
   links: ExternalLink[];
@@ -170,8 +173,8 @@ export function LinkRow({
   const key = shortKey(r, peers.map((p) => p.resource));
   const title = r.title ?? r.key;
   const age = savedAge(r, now);
-  const open_ = openLabel(r.ref.providerId);
-  const provider = providerName(r.ref.providerId);
+  const open_ = openLabel(r.ref.providerId, providerLabel);
+  const provider = providerName(r.ref.providerId, providerLabel);
   const entry = r.ref.kind === "pull_request" ? linkEntry(link) : null;
   const checks = entry ? checksWords(entry) : null;
 

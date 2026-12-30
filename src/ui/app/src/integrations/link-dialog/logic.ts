@@ -115,6 +115,7 @@ export function groupResults(answers: ReadonlyArray<Pick<MixedResults, "cached" 
  * ClickUp the space or one of the lists it sat in when read, for monday.com the board it sat on, for Jira the project it sat in. Linear project membership is optional on older copies.
  */
 function holds(target: MappingTarget, item: SearchHit["item"]): boolean {
+  if (target.providerId.includes("/")) return item.ref.containerId === target.containerId;
   // Linear issues belong to teams and Jira issues to sites. Project mappings need the saved project ID.
   if ((target.providerId === "linear" && target.kind === "project") || target.providerId === "jira")
     return "projectId" in item && item.projectId === target.containerId;
@@ -223,7 +224,9 @@ export function connectionFor(
     // A pasted Azure DevOps address names its organization or Server collection.
     && (where.url === undefined || c.organization === undefined || servesUrl({ host: c.host, organization: c.organization }, where.url)));
   const inScope = new Set(targets.map((t) => t.connectionId));
-  return (ready.find((c) => inScope.has(c.id)) ?? ready[0])?.id;
+  const builtins = ready.filter(c => !c.providerId.includes("/"));
+  const choices = builtins.length ? builtins : ready;
+  return (choices.find((c) => inScope.has(c.id)) ?? choices[0])?.id;
 }
 
 /** Where a pasted link lives, for choosing its connection: its host, and for Azure DevOps its organization or collection. */
@@ -234,10 +237,11 @@ export function pastedPlace(url: string): { host: string; url?: string } {
 
 /** What the header calls a connection: its provider, and where two share one, which account or organization. */
 export function connectionLabel(connection: ConnectionView, all: readonly ConnectionView[]): string {
-  const name = providerName(connection.providerId);
+  const name = providerName(connection.providerId, "pluginId" in connection ? connection.providerLabel : undefined);
   if (all.filter((c) => c.providerId === connection.providerId).length < 2) return name;
   const place =
-    connection.providerId === "azure_devops" ? (isServices(connection.host) ? connection.organization : `${connection.host}/${connection.organization}`)
+    "pluginId" in connection ? connection.label ?? connection.account ?? connection.host
+    : connection.providerId === "azure_devops" ? (isServices(connection.host) ? connection.organization : `${connection.host}/${connection.organization}`)
     : connection.providerId === "github" ? connection.account
     : connection.health?.identity?.organization ?? null;
   return place ? `${name} · ${place}` : name;

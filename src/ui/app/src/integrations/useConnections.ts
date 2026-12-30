@@ -7,11 +7,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { integrationRead } from "@/lib/api";
 import type { ConnectionHealthSnapshot, DetectedConnection } from "../../../../core/integrations/contracts";
-import { CONNECTIONS_CHANGED, mergeHealth, type ConnectionView } from "./connection-status";
+import { CONNECTIONS_CHANGED, mergeHealth, pluginViews, type PluginCatalog, type PluginProvider, type ConnectionView } from "./connection-status";
 
 const announce = () => window.dispatchEvent(new Event(CONNECTIONS_CHANGED));
 
-interface ConnectionsPayload {
+interface ConnectionsPayload extends PluginCatalog {
   connections: ConnectionView[];
   /** Absent from older servers and some test payloads. */
   detected?: DetectedConnection[];
@@ -24,6 +24,7 @@ interface HealthPayload {
 }
 
 export interface Connections {
+  pluginProviders?: PluginProvider[];
   connections: ConnectionView[];
   detected: DetectedConnection[];
   /** False until the first read returns. */
@@ -43,6 +44,7 @@ const DEFAULT_POLL_SECONDS = 120;
 
 export function useConnections(ws: string | undefined, { poll = false }: { poll?: boolean } = {}): Connections {
   const [connections, setConnections] = useState<ConnectionView[]>([]);
+  const [pluginProviders, setProviders] = useState<PluginProvider[]>([]);
   const [detected, setDetected] = useState<DetectedConnection[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [checking, setChecking] = useState<string | null>(null);
@@ -76,17 +78,19 @@ export function useConnections(ws: string | undefined, { poll = false }: { poll?
     [ws],
   );
 
-  const reload = useCallback(async () => {
+  const load = useCallback(async (force = false, connectionId?: string) => {
     try {
       const answer = await integrationRead<ConnectionsPayload>({ action: "connections" }, ws);
       if (!alive.current) return;
       if (answer.pollIntervalSeconds) interval.current = answer.pollIntervalSeconds;
-      setConnections(answer.connections);
+      const all = [...answer.connections, ...pluginViews(answer)];
+      setConnections(all);
+      setProviders(answer.pluginProviders ?? []);
       setDetected(answer.detected ?? []);
       setCachedOnly(answer.execution === "cached_only");
       setError(null);
       announce();
-      if (answer.execution !== "cached_only" && answer.connections.length > 0) await check(false);
+      if (answer.execution !== "cached_only" && all.length > 0) await check(force, connectionId);
     } catch (caught) {
       if (alive.current) setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -94,22 +98,26 @@ export function useConnections(ws: string | undefined, { poll = false }: { poll?
     }
   }, [ws, check]);
 
+  const reload = useCallback(() => load(), [load]);
   useEffect(() => {
     void reload();
   }, [reload]);
 
+  const hasPlugins = pluginProviders.length > 0 || connections.some(c => "pluginId" in c);
   useEffect(() => {
-    if (!poll) return;
+    // Activation and installation can change outside the browser. Re-read
+    // metadata as well as health while a plugin connection is on screen.
+    if (!poll && !hasPlugins) return;
     let timer: ReturnType<typeof setTimeout>;
     const tick = () => {
       timer = setTimeout(() => {
-        if (document.visibilityState === "visible") void check(false);
+        if (document.visibilityState === "visible") void reload();
         tick();
       }, interval.current * 1000);
     };
     // Coming back to the tab after a while checks at once instead of waiting out the interval.
     const onVisible = () => {
-      if (document.visibilityState === "visible") void check(false);
+      if (document.visibilityState === "visible") void reload();
     };
     tick();
     document.addEventListener("visibilitychange", onVisible);
@@ -117,8 +125,8 @@ export function useConnections(ws: string | undefined, { poll = false }: { poll?
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [poll, check]);
+  }, [poll, hasPlugins, reload]);
 
-  const refresh = useCallback((connectionId?: string) => check(true, connectionId), [check]);
-  return { connections, detected, loaded, checking, cachedOnly, error, refresh, reload };
+  const refresh = useCallback((connectionId?: string) => hasPlugins ? load(true, connectionId) : check(true, connectionId), [check, hasPlugins, load]);
+  return { connections, pluginProviders, detected, loaded, checking, cachedOnly, error, refresh, reload };
 }
