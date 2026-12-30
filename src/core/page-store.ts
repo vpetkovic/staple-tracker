@@ -317,7 +317,9 @@ export class PageStore {
       FROM page_links l JOIN issues i ON i.id = l.issue_id
       JOIN pages p ON p.id = l.page_id JOIN page_revisions h ON h.id = p.head_revision_id
       JOIN page_revisions r ON r.id = coalesce(l.pinned_revision_id, p.head_revision_id) AND r.page_id = p.id
-      WHERE l.${by} = ? AND (? IS NULL OR l.issue_id = ?) ORDER BY p.name, i.identifier`)
+      WHERE l.${by} = ? AND (? IS NULL OR l.issue_id = ?)
+        ${by === "page_id" ? `AND ${visibleSql(this.db, "i")}` : ""}
+      ORDER BY p.name, i.identifier`)
       .all(id, otherId ?? null, otherId ?? null) as unknown as Array<{
         id: string; pageId: string; issueId: string; pinnedRevisionId: string | null;
         identifier: string; issueTitle: string; kind: string; status: string; name: string; title: string;
@@ -376,7 +378,8 @@ export class PageStore {
   listRevisions(ref: string) {
     const { id } = this.getPage(ref);
     const pins = stmt(this.db, `SELECT l.pinned_revision_id AS pin, i.id, i.identifier, i.title
-      FROM page_links l JOIN issues i ON i.id = l.issue_id WHERE l.page_id = ? AND l.pinned_revision_id IS NOT NULL
+      FROM page_links l JOIN issues i ON i.id = l.issue_id
+      WHERE l.page_id = ? AND l.pinned_revision_id IS NOT NULL AND ${visibleSql(this.db, "i")}
       ORDER BY i.identifier`).all(id) as Array<{ pin: string; id: string; identifier: string; title: string }>;
     const rows = stmt(this.db, `SELECT ${REVISION}, r.retracted_reason AS retractedReason
       FROM page_revisions r WHERE r.page_id = ? ORDER BY r.revision DESC`).all(id) as unknown as

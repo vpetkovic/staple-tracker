@@ -352,7 +352,7 @@ describe("tool inventory", () => {
   // Recording what came of a stage added record_flow_outcome: 131 -> 132.
   // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 132 -> 134.
   // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 134 -> 136.
-  it("exposes exactly these 143 tools with these annotations and output schemas", async () => {
+  it("exposes exactly these 147 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -719,6 +719,10 @@ describe("tool inventory", () => {
         },
         hasOutputSchema: false,
       },
+      { name: "search_pages", annotations: { title: "Search pages", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "get_page", annotations: { title: "Read page", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "put_page", annotations: { title: "Write page", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
+      { name: "link_page", annotations: { title: "Link page", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       {
         name: "put_document",
         annotations: {
@@ -1427,6 +1431,8 @@ describe("tool inventory", () => {
       "unscaffold_idea",
       "retract_actor",
       "list_comments",
+      "search_pages",
+      "get_page",
       "get_document",
       "list_document_revisions",
       "list_files",
@@ -2328,6 +2334,8 @@ describe("tool response shapes (31/31)", () => {
       "set_blocked_by",
       "add_comment",
       "list_comments",
+      // Workspace pages are exercised over stdio in pages-cli-mcp.test.ts.
+      "search_pages", "get_page", "put_page", "link_page",
       "put_document",
       "get_document",
       // The MCP Apps about view: pinned in test/mcp-views-host.test.ts, shape, text and view.

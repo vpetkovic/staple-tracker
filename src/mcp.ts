@@ -117,6 +117,7 @@ import { stageBlock } from "./core/flow-stage-block.js";
 import { decideAtStage, recordOutcome, type OutcomeRecorder } from "./core/flow-outcomes.js";
 import { flowRecordsField, recordFlowEvidence, recordFlowEvidenceInput } from "./mcp-flow-records.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
+import { pageLinkMetadata, taskPages } from "./core/page-context.js";
 import { assertFeatureGate, featureGate, labsNotice, surfaceFlagSources } from "./core/labs-gates.js";
 import { unifiedWorkflowOn } from "./core/unified-workflow.js";
 import {
@@ -316,7 +317,7 @@ const autoSync = new SurfaceAutoSync({
 // `start_run` is not here: a goal run gates its milestone at start, a write that replicates.
 // Following and unfollowing write a conversation's selection in hub.db, never the workspace; so does
 // marking it read.
-const MACHINE_LOCAL_WRITES = new Set(["disable_plugin", "configure_integration","record_budget_sample", "stop_run", "pause_run", "resume_run", "follow_items", "unfollow_items", "mark_thread_read"]);
+const MACHINE_LOCAL_WRITES = new Set(["put_page", "disable_plugin", "configure_integration","record_budget_sample", "stop_run", "pause_run", "resume_run", "follow_items", "unfollow_items", "mark_thread_read"]);
 {
   type ToolConfig = {
     description?: string;
@@ -337,6 +338,8 @@ const MACHINE_LOCAL_WRITES = new Set(["disable_plugin", "configure_integration",
     (...args: unknown[]) => {
       const result = cb(...args);
       const first = args[0] as { ws?: unknown; action?: unknown } | undefined;
+      // A local page link needs the issue renumber guard, but has no sync operation.
+      if (name === "link_page") return result;
       if ((name === "link_tasks" || name === "relate") && first?.action === "check") return result;
       const ws = typeof first?.ws === "string" ? first.ws : undefined;
       const fire = (value: unknown) => {
@@ -1957,6 +1960,12 @@ server.registerTool(
       comments: z.array(z.object(commentShape)),
       gateReleases: gateReleasesSchema,
       commentPage: z.object({ total: z.number(), before: z.number() }).optional(),
+      pages: z.array(z.object({
+        name: z.string(), title: z.string(), state: z.enum(["active", "archived", "retracted"]),
+        linkKind: z.enum(["live", "pinned"]), revision: z.number(), revisionId: z.string(),
+        latestRevision: z.number(), behind: z.number(), changeSummary: z.string().nullable(),
+        retractedReason: z.string().optional(), tokens: z.number(),
+      }).strict()).optional().describe("Linked page metadata only, even with include_documents. Read text with get_page."),
       documents: z.array(z.object(documentMetaShape)),
       attachments: z
         .array(z.object(attachmentMetaShape))
@@ -2028,6 +2037,7 @@ server.registerTool(
         });
         return {
           ...context,
+          ...taskPages(store, context.issue.id),
           ...store.agentContextCoordination(context.issue),
           claim: store.claimActivity(context.issue.id),
           /*
@@ -3686,6 +3696,86 @@ server.registerTool(
   },
   ({ ref, blockers, actor, ws }) =>
     run(() => storeFor(ws).setBlockedBy(ref, blockers, requireActor(actor))),
+);
+
+const pageRevision = z.union([z.number().int().positive().safe(), z.string().uuid().toLowerCase()]).describe("Revision number or immutable revision UUID");
+const pageName = z.string().min(1).describe("Stable workspace page name");
+
+server.registerTool(
+  "search_pages",
+  {
+    description: "Search active workspace pages with ranked snippets. An omitted or blank query lists the latest pages. Ticket document matches are separate and require a nonblank query. Use get_page for text.",
+    inputSchema: {
+      ws: wsSchema, query: z.string().optional(), project: z.string().optional(), tag: z.string().optional(),
+      limit: z.number().int().nonnegative().safe().optional(), include_ticket_docs: z.boolean().optional(),
+    },
+    annotations: { title: "Search pages", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws, query, project, tag, limit = 50, include_ticket_docs }) => run(() => {
+    const pages = storeFor(ws).pages();
+    if (query?.trim()) return pages.searchPages(query, { project, tag, limit, includeTicketDocs: include_ticket_docs });
+    const latest = pages.listPages({ project, tag });
+    return { ...latest, pages: latest.pages.slice(0, limit), ticketDocuments: [] };
+  }),
+);
+
+server.registerTool(
+  "get_page",
+  {
+    description: "Read one workspace page at its head or a chosen revision. Optionally include history with pins and linked work. Task context only names linked pages.",
+    inputSchema: {
+      ws: wsSchema, name: pageName, revision: pageRevision.optional(),
+      include_revisions: z.boolean().optional(), include_links: z.boolean().optional(),
+    },
+    annotations: { title: "Read page", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws, name, revision, include_revisions, include_links }) => run(() => {
+    const store = storeFor(ws);
+    const pages = store.pages();
+    return store.readScope(() => ({
+      ...pages.getPage(name, revision),
+      ...(include_revisions ? { revisions: pages.listRevisions(name) } : {}),
+      ...(include_links ? { links: pages.listPageLinks(name).map(pageLinkMetadata) } : {}),
+    }));
+  }),
+);
+
+server.registerTool(
+  "put_page",
+  {
+    description: "Create a workspace page or append a revision. Once the name exists, supply base_revision from get_page. Re-read on revision_conflict.",
+    inputSchema: {
+      ws: wsSchema, actor: actorSchema, name: pageName, body: z.string(), title: z.string().optional(),
+      project: z.string().optional(), tags: z.array(z.string()).optional(), base_revision: pageRevision.optional(), summary: z.string().optional(),
+    },
+    annotations: { title: "Write page", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  ({ ws, actor, name, body, title, project, tags, base_revision, summary }) => run(() =>
+    storeFor(ws).pages().putPage(name, body, {
+      author: requireActor(actor), title, projectId: project, tags, baseRevision: base_revision ?? 0, changeSummary: summary,
+    }),
+  ),
+);
+
+server.registerTool(
+  "link_page",
+  {
+    description: "Link a page to a ticket, feature or milestone, or unlink it. New links follow the latest. Set mode explicitly to change a link. Pinned links default to the current head.",
+    inputSchema: {
+      ws: wsSchema, actor: actorSchema, name: pageName, ref: refSchema,
+      action: z.enum(["link", "unlink"]).optional(), mode: z.enum(["live", "pinned"]).optional(), revision: pageRevision.optional(),
+    },
+    annotations: { title: "Link page", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws, actor, name, ref, action, mode, revision }) => run(() => {
+    const author = requireActor(actor);
+    const pages = storeFor(ws).pages();
+    if (action === "unlink") {
+      if (mode || revision !== undefined) throw new StapleError("validation", "Only a link takes a mode or revision.");
+      return { unlinked: pages.unlinkPage(name, ref) };
+    }
+    return pageLinkMetadata(pages.linkPage(name, ref, { mode, revision, author }));
+  }),
 );
 
 server.registerTool(

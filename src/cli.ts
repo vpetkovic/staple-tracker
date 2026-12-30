@@ -35,6 +35,7 @@ import { setTicketBranch, ticketBranch } from "./core/ticket-branch.js";
 import { versionWords } from "./core/ticket-flow.js";
 import { blockText, changedWords, stageBlock, stageBlockText, stageLines } from "./core/flow-stage-block.js";
 import { EXIT_CODES, exitCodeFor } from "./commands/exit-codes.js";
+import { taskPages } from "./core/page-context.js";
 import { assertFeatureGate, featureGate } from "./core/labs-gates.js";
 import { CLI_COMMAND_TRIGGERS, spawnCommandTrigger } from "./core/cloud/auto-triggers.js";
 import {
@@ -1460,6 +1461,7 @@ async function main() {
         // get_task does not — see the note on it, and src/mcp.ts's get_task.
         outJson({
           ...ctx,
+          ...taskPages(store, ctx.issue.id),
           claim: store.claimActivity(ctx.issue.id),
           /**
            * The CANONICAL appearance of this issue's kind (R5e, STA-185).
@@ -3001,6 +3003,13 @@ async function main() {
     case "file": {
       const { runFileCommand } = await import("./commands/file.js");
       runFileCommand(rest);
+      break;
+    }
+
+    case "page": {
+      const { parsePageArgs, runPageCommand } = await import("./commands/page.js");
+      const parsed = parsePageArgs(rest);
+      runPageCommand(getStore(parsed.values).store.pages(), parsed, agentName(), outJson);
       break;
     }
 

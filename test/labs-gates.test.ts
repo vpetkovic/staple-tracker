@@ -185,10 +185,14 @@ describe("the feature_off refusal", () => {
 });
 
 describe("the gate tables", () => {
-  it("gate the guided link tools on coordination, and the comment and document tools, an actor's work taken back, voiding, restoring and undoing a scaffold on retraction", () => {
+  it("gate page, coordination and retraction surfaces on their own experiments", () => {
     // Read before any test in this file registers a fixture gate (tests in a file run in order).
     expect(featureGates()).toEqual({
       mcp: {
+        search_pages: "pages",
+        get_page: "pages",
+        put_page: "pages",
+        link_page: "pages",
         link_tasks: "coordination",
         relate: "coordination",
         retract_comment: "retraction",
@@ -204,7 +208,7 @@ describe("the gate tables", () => {
         void_from_view: "retraction",
         restore_from_view: "retraction",
       },
-      cli: { void: "retraction", retract: "retraction" },
+      cli: { page: "pages", void: "retraction", retract: "retraction" },
       http: {
         "/api/void": "retraction",
         "/api/void/preview": "retraction",
