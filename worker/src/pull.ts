@@ -93,7 +93,7 @@ export async function pull(
                             payload, actor, client_seq, schema_version, created_at, server_ts,
                             length(CAST(payload AS BLOB)) AS bytes,
                             length(payload) - length(replace(replace(payload, '\\', ''), '"', '')) AS escapes
-                       FROM ops
+                       FROM ops INDEXED BY ops_epoch_seq
                       WHERE repo_id = ?1 AND epoch = ?2 AND seq > ?3
                       ORDER BY seq
                       LIMIT ?4))

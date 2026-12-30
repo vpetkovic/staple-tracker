@@ -638,10 +638,10 @@ async function holdsAttachmentBytes(env: Env, repoId: string, source: BackupRow)
         ).bind(repoId, source.backup_id)
       : env.DB.prepare(
           `SELECT 1 AS hit WHERE
-             EXISTS (SELECT 1 FROM fold_versions
+             EXISTS (SELECT 1 FROM fold_versions INDEXED BY fold_versions_attachment
                       WHERE repo_id = ?1 AND epoch = ?2 AND seq <= ?3 AND entity = 'attachment'
                         AND json_extract(state, '$.bytes') IS NOT NULL)
-             OR EXISTS (SELECT 1 FROM ops
+             OR EXISTS (SELECT 1 FROM ops INDEXED BY ops_attachment_create
                          WHERE repo_id = ?1 AND epoch = ?2 AND seq <= ?3 AND entity = 'attachment'
                            AND verb = 'create' AND json_extract(payload, '$.bytes') IS NOT NULL)`,
         ).bind(repoId, source.epoch, source.cutoff_seq);
@@ -1369,7 +1369,7 @@ async function commitRestore(
   await foldWhatWasStaged(env, session.repoId, restore, requestFoldBudget(planOf(env)));
 
   const intruder = await env.DB.prepare(
-    `SELECT seq FROM ops
+    `SELECT seq FROM ops INDEXED BY ops_epoch_seq
       WHERE repo_id = ?1 AND epoch = ?2 AND seq > ?3
       ORDER BY seq LIMIT 1`,
   )

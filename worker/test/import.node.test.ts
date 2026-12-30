@@ -95,15 +95,19 @@ it("refuses active or incomplete destinations", () => {
 });
 
 it("applies newer shipped migrations to a complete older export", () => {
-  const older = sql.replace(/^INSERT .*'0011_fleet.sql'.*$/m, "")
-    .replace(/CREATE TABLE (?:device_runtime|fleet_policy)[\s\S]*?\) STRICT;/g, "");
+  const older = sql
+    .replace(/^INSERT .*'001(?:1_fleet|2_perf_indexes)\.sql'.*$/gm, "")
+    .replace(/CREATE TABLE (?:device_runtime|fleet_policy)[\s\S]*?\) STRICT;/g, "")
+    .replace(/^CREATE INDEX (?:fold_versions_attachment|ops_attachment_create|ops_epoch_seq|join_requests_expires)[\s\S]*?;/gm, "");
   expect(older).not.toContain("fleet_policy");
+  expect(older).not.toContain("ops_epoch_seq");
   const result = command(older);
   expect(result.status, result.stderr).toBe(0);
   const db = new NodeSqlite(join(data, "sync.db"));
   try {
     expect(db.raw.prepare("SELECT count(*) n FROM fleet_policy").get()?.n).toBe(0);
     expect(db.raw.prepare("SELECT id FROM d1_migrations WHERE name='0011_fleet.sql'").get()?.id).toBe(48);
+    expect(db.raw.prepare("SELECT id FROM d1_migrations WHERE name='0012_perf_indexes.sql'").get()?.id).toBe(49);
   } finally {
     db.close();
   }
@@ -281,8 +285,9 @@ it.each(["CHECK (v > 0)", "REFERENCES repos(repo_id)"])("checks an imported viol
   const ddl = "CREATE TABLE probe (v INTEGER " + constraint + ")";
   const migration = join(root, "dist/migrations/9999_probe.sql");
   writeFileSync(migration, ddl + ";");
+  const nextId = readdirSync("migrations").filter(f => f.endsWith(".sql")).length + 1;
   try {
-    const result = command(sql + "\n" + ddl + ";\nINSERT INTO d1_migrations VALUES (12,'9999_probe.sql','now');\n" +
+    const result = command(sql + "\n" + ddl + ";\nINSERT INTO d1_migrations VALUES (" + nextId + ",'9999_probe.sql','now');\n" +
       "INSERT INTO probe VALUES(-1);", [], {}, `
       import { DatabaseSync } from "node:sqlite";
       const exec = DatabaseSync.prototype.exec;

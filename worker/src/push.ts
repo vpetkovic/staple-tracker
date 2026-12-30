@@ -287,7 +287,8 @@ async function applyBatch(
             WHEN (SELECT json_extract(payload,'$.value.reader')=?5
                      AND json_extract(payload,'$.value.generation')=?19
                      AND json_extract(payload,'$.value.mode') IN ('show','auto')
-                    FROM ops WHERE repo_id=?1 AND epoch=?16 AND entity='setting'
+                    FROM ops INDEXED BY ops_incoming_policy
+                   WHERE repo_id=?1 AND epoch=?16 AND entity='setting'
                      AND entity_id GLOB 'incoming.config.*' AND entity_id=?18 ORDER BY seq DESC LIMIT 1)
             THEN ?10 ELSE '{}' END,
        ?11, ?12, ?13, ?14, ?15
