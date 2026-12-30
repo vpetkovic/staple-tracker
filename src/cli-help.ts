@@ -1,4 +1,25 @@
 import { ISSUE_STATUSES, STATUS_CATEGORIES } from "./core/types.js";
+import { pagesOn } from "./core/pages-flag.js";
+
+const PAGE_HELP = `  page ls [--project P] [--tag T] [--archived | --retracted | --all]
+  page search <query> [--project P] [--tag T] [--limit N] [--include-ticket-docs]
+  page <name> [--revision R | --revisions]
+              Read a workspace page or its history. R is a revision number or UUID.
+  page <name> --put <file|-> [--title T] [--project P] [--tag T]... [--base R] [--summary S]
+              Create or revise. Supply --base with the current revision for every update.
+  page <name> --details [--title T] [--project P|none] [--tag T]...
+              Edit details without a revision. The name is fixed.
+  page <name> --revert R --reason R [--base R] --person
+  page <name> --archive|--unarchive --person
+  page <name> --retract --reason R [--base R] --person
+  page <name> --restore [--reason R] [--base R] --person
+              These decisions require your configured humanName.
+  page link <name> <ref> [--pin [R]]
+              New links follow the latest. --pin pins the current head or revision R.
+              A repeat link keeps an existing pin. Unlink and link again to follow the latest.
+  page unlink <name> <ref>
+  page promote <ref> <key> --name <name> [--title T] [--project P] [--tag T]...
+              Copy a ticket or idea document to a new page and link it live.`;
 
 export const HELP = `staple — local-first task tracker for coding agents
 
@@ -674,7 +695,7 @@ Documents & events
   file ls <ref>                         list a ticket's files (metadata only)
   file get <id> --out <path>            write one file's bytes to a path
   file rm <id>                          remove a file
-  doc <ref> <key>                       read (latest)
+${pagesOn() ? PAGE_HELP + "\n" : ""}  doc <ref> <key>                       read (latest)
   doc <ref> <key> --put <file|->        write (--base N for optimistic concurrency)
               --instructions makes it an instruction document, delivered to every
               ticket beneath <ref> and to runs that take them; --no-instructions
@@ -822,7 +843,7 @@ export function commandHelp(command: string): string | null {
   const names = command === "kinds" ? ["kinds", "statuses"] : [command];
   const picked: string[] = [];
   let taking = false;
-  for (const line of HELP.split("\n")) {
+  for (const line of (command === "page" ? PAGE_HELP : HELP).split("\n")) {
     const entry = /^  (\S+)/.exec(line);
     if (entry) {
       taking = entry[1]!.split("|").some((name) => names.includes(name));

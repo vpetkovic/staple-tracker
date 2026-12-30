@@ -101,6 +101,12 @@ const COMMANDS: ReadonlyArray<{
   { name: "tree", strings: ["db", "ws"], booleans: ["json"], shorts: [] },
   { name: "board", strings: ["db", "ws"], booleans: ["json"], shorts: [] },
   { name: "inbox", strings: ["db", "ws", "assignee"], booleans: ["json", "hub"], shorts: [] },
+  {
+    name: "page",
+    strings: ["db", "ws", "name", "title", "tag", "project", "limit", "put", "base", "summary", "revision", "pin", "revert", "reason"],
+    booleans: ["json", "archived", "retracted", "all", "include-ticket-docs", "revisions", "details", "archive", "unarchive", "retract", "restore", "person"],
+    shorts: [],
+  },
   { name: "doc", strings: ["db", "ws", "put", "base", "summary"], booleans: ["json", "revisions"], shorts: [] },
   { name: "events", strings: ["db", "ws", "since", "interval", "exec", "max"], booleans: ["json", "follow"], shorts: [] },
   // QUIRK (A6): `hub` never calls parseArgs. It picks its subcommand with
@@ -237,7 +243,7 @@ describe("command inventory", () => {
     expect(COMMAND_NAMES).toEqual([
       "init", "guide", "backup", "new", "ls", "explain", "show", "checkout", "start", "done", "cancel",
       "status", "estimate", "release", "block", "blocked-by", "wait", "link", "comment",
-      "tree", "board", "inbox", "doc", "events", "hub", "ui", "open", "config",
+      "tree", "board", "inbox", "page", "doc", "events", "hub", "ui", "open", "config",
       "migrate", "install", "doctor", "add", "discover", "milestone", "settings", "labs",
       "queue", "budget", "attempt", "attempts", "compare", "timing", "calibrate",
       "forecast", "run", "update", "plugins", "skill",
@@ -261,7 +267,7 @@ describe("command inventory", () => {
     // 39 with `calibrate`, the calibration cohorts read. 40 with `forecast`. 41 with
     // `run`, autopilot runs. 42 with `labs`, the person's experiments. 44 with `skill`,
     // the bundled agent skill.
-    expect(COMMAND_NAMES).toHaveLength(48);
+    expect(COMMAND_NAMES).toHaveLength(49);
   });
 
   it.each(COMMANDS.map((c) => c.name))(
@@ -352,7 +358,7 @@ describe("flag inventory", () => {
         args.push(`--${flag}`, flag === "db" ? absentDb : flag === "port" ? "abc" : "x");
       }
       for (const flag of booleans) args.push(`--${flag}`);
-      const result = runCliAt(scratch, args, { STAPLE_HOME: home }, 20_000);
+      const result = runCliAt(scratch, args, { STAPLE_HOME: home, STAPLE_LABS: "pages" }, 20_000);
       // The command itself is expected to fail (no workspace); what must NOT
       // appear is parseArgs rejecting one of the tokens above.
       expect(result.stderr).not.toContain("Unknown option");
@@ -374,7 +380,7 @@ describe("flag inventory", () => {
   it.each(COMMANDS.filter((c) => c.name !== "hub"))(
     "`$name` rejects a flag that is not in its golden",
     ({ name }) => {
-      const result = runCliAt(scratch, [name, "--zzz-not-a-real-flag", "--json"], { STAPLE_HOME: home }, 20_000);
+      const result = runCliAt(scratch, [name, "--zzz-not-a-real-flag", "--json"], { STAPLE_HOME: home, STAPLE_LABS: "pages" }, 20_000);
       expect(result.status).toBe(2);
       expect(result.stderr).toContain("Unknown option");
       expect(result.stderr).toContain("--zzz-not-a-real-flag");
@@ -519,7 +525,7 @@ describe("help surface", () => {
   }, 30_000);
 
   it("documents every command token it dispatches", () => {
-    const help = cli("help").stdout;
+    const help = runCliAt(scratch, ["help"], { STAPLE_HOME: home, STAPLE_LABS: "pages" }).stdout;
     // `start` and `cancel` are documented on shared lines with their aliases.
     for (const name of COMMAND_NAMES) {
       expect(help, name).toContain(name);
