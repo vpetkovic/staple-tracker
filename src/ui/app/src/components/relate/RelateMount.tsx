@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { useBackToClose } from "@/lib/back-to-close";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { labEnabled } from "@/lib/labs";
 import { lazyNamed } from "@/lib/lazy";
@@ -14,7 +13,6 @@ export function RelateMount() {
   const unified = useUnifiedWorkflow();
   const [target, setTarget] = useState<RelateRequest | null>(null);
   const close = () => setTarget(null);
-  useBackToClose(!!target, close);
   const enabled = unified && labEnabled(session.labs, "coordination");
   useEffect(() => {
     if (!enabled) { setTarget(null); return; }
