@@ -3,7 +3,7 @@ import { stapleHome } from "../../config/home.js";
 import { stmt } from "../db.js";
 import { withHub } from "../hub-read.js";
 import { readStoredRepositoryId } from "../repo-identity.js";
-import { producerFact } from "../sources.js";
+import { producerFacts, type ProducerFact } from "../sources.js";
 import type { WorkspaceStore } from "../store.js";
 import type { StatusCategory } from "../types.js";
 import { voidedSql } from "../visibility.js";
@@ -19,7 +19,7 @@ type Ticket = {
 type Edge = {
   repository: string; producer: string; consumer: string; identifier: string; type: "contract" | "blocks" | "may-affect";
 };
-type Producer = NonNullable<ReturnType<typeof producerFact>>;
+type Producer = ProducerFact;
 type Owner = Pick<WorkspaceStore, "db" | "slug">;
 type Work = Map<string, Set<string>>;
 
@@ -87,11 +87,18 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
   // A source can gate many workspaces. Share its decoded fact only within this synchronous
   // index build, and only for the exact connection that passed registration checks.
   const facts = new Map<DatabaseSync, Map<string, Producer | null>>();
-  function readProducer(db: DatabaseSync, id: string) {
-    const byId = facts.get(db) ?? new Map<string, Producer | null>();
-    if (!byId.has(id)) byId.set(id, producerFact(db, id));
-    facts.set(db, byId);
-    return byId.get(id)!;
+  function readProducers(db: DatabaseSync, ids: readonly string[]): Map<string, Producer | null> {
+    let byId = facts.get(db);
+    if (!byId) {
+      byId = new Map<string, Producer | null>();
+      facts.set(db, byId);
+    }
+    const missing = [...new Set(ids)].filter(id => !byId!.has(id));
+    if (missing.length) {
+      const loaded = producerFacts(db, missing);
+      for (const id of missing) byId.set(id, loaded.get(id) ?? null);
+    }
+    return byId;
   }
   let incomplete = false;
   function collect(hub?: DatabaseSync) {
@@ -128,10 +135,15 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
       const tickets = readTickets(owner, voided, work && selected.get(id));
       if (work) {
         const ids = [...work.get(id) ?? []];
-        const gates = ids.length ? resolveGates(owner, { hub, ids, openByPath, holdsOnly: true, readProducer }) : null;
+        const gates = ids.length ? resolveGates(owner, { hub, ids, openByPath, holdsOnly: true, readProducers }) : null;
+        const producerIds: string[] = [];
+        for (const t of tickets.values()) {
+          if (t.declared || tracked.get(id)?.has(t.id)) producerIds.push(t.id);
+        }
+        const loadedProducers = producerIds.length ? readProducers(owner.db, producerIds) : null;
         for (const t of tickets.values()) {
           if (t.declared || tracked.get(id)?.has(t.id)) {
-            const fact = readProducer(owner.db, t.id);
+            const fact = loadedProducers?.get(t.id) ?? null;
             if (fact) producers.set(t, fact);
           }
           if (!gates || !work.get(id)?.has(t.id)) continue;

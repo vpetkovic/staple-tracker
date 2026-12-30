@@ -4,9 +4,9 @@ import { stmt } from "../db.js";
 import type { CrossBlockerDetail } from "../hub.js";
 import { openReadOnly, withHub, type PeerReaders } from "../hub-read.js";
 import { readStoredRepositoryId } from "../repo-identity.js";
-import { ticketReader, ticketRevision } from "../source-revisions.js";
+import { ticketReader, ticketRevisions } from "../source-revisions.js";
 import { listVerdicts, type SourceVerdict } from "../source-verdicts.js";
-import { producerFact } from "../sources.js";
+import { producerFact, producerFacts } from "../sources.js";
 import type { WorkspaceStore } from "../store.js";
 import { RESOLVED_CATEGORIES, RESOLVED_STATUSES, type Issue } from "../types.js";
 import { voidedSql } from "../visibility.js";
@@ -84,6 +84,8 @@ type Options = PeerReaders & {
   hub?: DatabaseSync;
   /** A page may already have read this producer for a different workspace. */
   readProducer?: typeof producerFact;
+  /** Batched variant of `readProducer`, used when a caller caches facts across workspaces. */
+  readProducers?: (db: DatabaseSync, ids: readonly string[]) => Map<string, Producer | null>;
 };
 
 export function holdingCrossBlockers<T extends { resolved: boolean; unresolvable: boolean }>(blockers: readonly T[]): T[] {
@@ -186,19 +188,25 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
   type Agreement = { fact: Producer | null; status: HardFact | undefined; revision: { label: string; commit: string | null } | null };
   function agreementsOf(db: DatabaseSync, ids: Iterable<string>): Map<string, Agreement> {
     const keys = [...new Set(ids)];
-    const readProducer = options.readProducer ?? producerFact;
-    const facts = new Map(keys.map(key => [key, readProducer(db, key)] as const));
+    if (!keys.length) return new Map();
+    const facts: Map<string, Producer | null> = options.readProducers
+      ? options.readProducers(db, keys)
+      : options.readProducer
+        ? new Map(keys.map(key => [key, options.readProducer!(db, key)] as const))
+        : producerFacts(db, keys);
     // Only an agreed producer can make a consumer speculative; only then is its status worth a read.
     const agreed = options.holdsOnly ? [] : keys.filter(key => facts.get(key)?.state === "agreed");
     const statuses = agreed.length ? hardFacts(db, "id", agreed) : new Map<string, HardFact>();
+    const manualItems = options.holdsOnly ? [] : agreed.flatMap(key => {
+      const fact = facts.get(key);
+      return fact?.source?.definition.kind === "manual" ? [{ id: key, kind: "manual" as const, source: fact.source }] : [];
+    });
+    const manualRevisions = manualItems.length ? ticketRevisions(ticketReader(db), manualItems) : null;
     return new Map(keys.map(key => {
       const fact = facts.get(key) ?? null;
-      const definition = fact?.source?.definition;
       let revision: Agreement["revision"] = null;
-      if (!options.holdsOnly && fact?.state === "agreed" && definition?.kind === "manual") {
-        const read = ticketRevision(ticketReader(db), key, "manual");
-        if (read.label) revision = { label: read.label, commit: read.history?.at(-1)?.commit ?? null };
-      }
+      const read = manualRevisions?.get(key);
+      if (read?.label) revision = { label: read.label, commit: read.history?.at(-1)?.commit ?? null };
       return [key, { fact, status: statuses.get(key), revision }];
     }));
   }

@@ -32,7 +32,7 @@ import { stapleHome } from "../config/home.js";
 import { flowRow, personStageWords } from "./ticket-flow.js";
 import { queueReviews, SOURCE_REVIEW_ORIGIN_KIND, type SourceReviewMeta } from "./coordination/review-tasks.js";
 import { coordinationGuidanceLines, matchSummary } from "./coordination/brief-lines.js";
-import { activeDeferralFor, detectObservedOverlaps, predictOverlap, type OverlapPair } from "./coordination/overlap.js";
+import { activeDeferrals, firstObservedOverlaps, predictOverlaps, type OverlapPair } from "./coordination/overlap.js";
 import { memoryBook, standingFromMemory } from "./coordination/standing.js";
 import { withHub, type PeerReaders } from "./hub-read.js";
 import { milestoneGroups } from "./milestone-references.js";
@@ -896,501 +896,495 @@ export class QueueStore {
     // Resolved before any of the work below, so a bad scope costs one lookup.
     const virtual = isFollowUpsScope(opts.scope);
     const scope = opts.scope == null || virtual ? null : this.scopeOf(opts.scope, nodes);
-    /**
-     * The milestone side, for the whole workspace, in two queries (R3d,
-     * STA-174): what a queued milestone expands to, the date those rows inherit,
-     * and which milestone an issue belongs to. Deliberately not `milestones().get()`
-     * — that view's `planPosition` and `next` are computed from THIS function.
-     */
-    const seam = this.store.milestones().queueSeam();
 
-    /**
-     * PRESENTATION SORT, borrowed whole rather than restated: `listIssues` is
-     * what the inbox and the list already order by, so "siblings inside a
-     * container expand in presentation sort" and "the unqueued band is in
-     * presentation sort" are the SAME sort by construction, not by agreement.
-     */
-    const presentation = this.store.presentationOrder();
-    const presentationIndex = new Map(presentation.map((issue, index) => [issue.id, index]));
-    const openChildren = new Map<string, IssueNode[]>();
-    for (const node of nodes.values()) {
-      if (node.parent_id === null || this.store.isResolvedStatus(node.status)) continue;
-      const siblings = openChildren.get(node.parent_id) ?? [];
-      siblings.push(node);
-      openChildren.set(node.parent_id, siblings);
-    }
-    for (const siblings of openChildren.values()) {
-      siblings.sort(
-        (a, b) =>
-          (presentationIndex.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
-          (presentationIndex.get(b.id) ?? Number.MAX_SAFE_INTEGER),
-      );
-    }
-
-    interface Raw {
-      node: IssueNode;
-      planPosition: number | null;
-      via: string | null;
-      dueAt: string | null;
-      unqueued: boolean;
-    }
-    const emitted = new Set<string>();
-    const raw: Raw[] = [];
-
-    /**
-     * STEP 1 — EXPAND. A leaf is one effective row. A container (an issue with
-     * at least one OPEN child — the same "nothing open underneath" test gates
-     * use, so a parent a human resolved after its children finished is a leaf)
-     * is never emitted as itself; it expands in place, depth-first, to its open
-     * leaf descendants. An issue reached twice is emitted once, at its FIRST
-     * occurrence, which is what `emitted` enforces. It holds the containers a walk
-     * has entered too, which is what keeps a cycle finite.
-     */
-    const expand = (
-      node: IssueNode,
-      planPosition: number | null,
-      via: string | null,
-      dueAt: string | null,
-      depth: number,
-      seen: Set<string> = emitted,
-      emit: (node: IssueNode, planPosition: number | null, via: string | null, dueAt: string | null) => void = (
-        leaf,
-        position,
-        container,
-        due,
-      ) => raw.push({ node: leaf, planPosition: position, via: container, dueAt: due, unqueued: false }),
-    ): void => {
-      if (seen.has(node.id) || depth > MAX_TREE_DEPTH) return;
-      /**
-       * A CONTAINER is expanded once per walk, and marked on the way IN. The
-       * tree and milestone membership together form a graph, not a tree — an
-       * epic can be a member of a milestone parented under itself — and without
-       * this a cycle is walked again at every level, forking wherever two
-       * cycles overlap: exponential, and reachable from a read. The order does
-       * not change for anything that is not a cycle. A container reached again
-       * after it was expanded has nothing left to emit, because every leaf under
-       * it is already in `seen`. One reached again WHILE it is being expanded
-       * (a cycle) is already being walked by the outer call.
-       */
-      const container = node.kind === MILESTONE_KIND || (openChildren.get(node.id) ?? []).length > 0;
-      if (container) seen.add(node.id);
-      /**
-       * A milestone is a container over its MEMBERSHIP rather than over its
-       * children — nothing is ever re-parented into one — so it expands in
-       * MEMBERSHIP ORDER FIRST, THEN HIERARCHY ORDER: each direct member in rank
-       * order, each member expanded by the tree rule below, then the milestone's
-       * own open children (if a human ever parented anything under it) by that
-       * same rule. Membership is read on every call, so a `milestone mv` is
-       * visible on the next read with no queue write. Its target date rides
-       * along as `dueAt`: an explanation of urgency, never an input to order.
-       * It rides as the day's INCLUSIVE END (`milestoneDateBounds(target).endsAt`,
-       * design/milestones.md "Dates"), so a consumer comparing `dueAt` to `now` is
-       * on time all through the target day instead of overdue from its 00:00Z.
-       */
-      if (node.kind === MILESTONE_KIND) {
-        const target = seam.targetDateOf.get(node.id) ?? null;
-        const due = target === null ? null : milestoneDateBounds(target).endsAt;
-        for (const memberId of seam.membersOf.get(node.id) ?? []) {
-          const memberNode = nodes.get(memberId);
-          if (memberNode) expand(memberNode, planPosition, via ?? node.identifier, due, depth + 1, seen, emit);
-        }
-        for (const child of openChildren.get(node.id) ?? []) {
-          expand(child, planPosition, via ?? node.identifier, due, depth + 1, seen, emit);
-        }
-        return;
-      }
-      const children = openChildren.get(node.id) ?? [];
-      if (children.length > 0) {
-        for (const child of children) expand(child, planPosition, via ?? node.identifier, dueAt, depth + 1, seen, emit);
-        return;
-      }
-      seen.add(node.id);
-      emit(node, planPosition, via, dueAt);
-    };
-
-    const planEntries = this.entries({ all: true });
-    for (const entry of planEntries) {
-      const node = nodes.get(entry.issueId);
-      if (node) expand(node, entry.planPosition, null, null, 0);
-    }
-
-    /**
-     * STEP 2 — THE UNQUEUED BAND. Every open leaf not reached by step 1 follows,
-     * in presentation sort. The queue is a PREFIX, not a filter: unqueued work is
-     * still work, it is just later. Containers stay out of it for the same reason
-     * they stay out of step 1 — a row here is a thing an agent may be told to
-     * take, and an epic with open children is not one.
-     */
-    const planReached = new Set(emitted);
-    for (const issue of presentation) {
-      if (emitted.has(issue.id)) continue;
-      if ((openChildren.get(issue.id) ?? []).length > 0) continue;
-      // A milestone is a container over its MEMBERSHIP rather than over its
-      // children, so "has no open child" does not make it a leaf. Nobody checks
-      // out a milestone; its members are what an agent takes.
-      if (issue.kind === MILESTONE_KIND) continue;
-      const node = nodes.get(issue.id);
-      if (!node) continue;
-      emitted.add(node.id);
-      raw.push({ node, planPosition: null, via: null, dueAt: null, unqueued: true });
-    }
-
-    /**
-     * STEP 3 — CLASSIFY. Hard constraints only, first match wins, and rank is
-     * NOT on the ladder: the queue can only order what is already takeable. Rows
-     * are never dropped for being ineligible — the plan is shown whole, so a
-     * human can see what their order is waiting on.
-     */
-    const reviews = queueReviews(this.store);
-    // Stable within both bands. Keep every started or resolved row in its original slot.
-    if (reviews.size) {
-      const unstarted = ({ node }: typeof raw[number]) => !node.checkout_agent &&
-        ["ready", "unstarted"].includes(this.store.categoryOf(node.status) ?? "");
-      const pending = raw.filter(unstarted).sort((a, b) => Number(reviews.has(b.node.id)) - Number(reviews.has(a.node.id)));
-      let next = 0;
-      for (const [index, row] of raw.entries()) if (unstarted(row)) raw[index] = pending[next++]!;
-    }
-    const ids = raw.map((row) => row.node.id);
-    const blockers = this.store.unresolvedBlockersFor([...nodes.keys()]);
-    const findings = new Map<string, IssueNode>();
-    const origins = new Map<string, string>();
     const open = (node: IssueNode | undefined): node is IssueNode => !!node && !this.store.isResolvedStatus(node.status);
-    let horizon: IssueNode | undefined;
-    for (const node of nodes.values()) {
-      if (node.origin_kind === "finding") {
-        findings.set(node.identifier, node);
-        const origin = node.origin_id?.split("/")[0];
-        // Found in a ticket that should never have existed, it follows up on nothing: it is work of its own.
-        if (origin && !voided.has(origin)) origins.set(node.id, origin);
-      }
-      if (node.kind === MILESTONE_KIND && node.plan_rank !== null && open(node) &&
-          (!horizon || node.plan_rank < horizon.plan_rank! || (node.plan_rank === horizon.plan_rank && node.id < horizon.id))) horizon = node;
-    }
-    if (!this.store.planningOn()) horizon = undefined;
-    const reverse = new Map<string, IssueNode[]>();
-    const blocksOpen = new Set<string>();
-    for (const [id, refs] of blockers) {
-      if (!refs.length || !open(nodes.get(id))) continue;
-      const incoming = refs.map(ref => findings.get(ref)).filter(open).sort((a, b) => a.id.localeCompare(b.id));
-      if (incoming.length) reverse.set(id, incoming);
-      for (const node of incoming) blocksOpen.add(node.id);
-    }
-    const band = this.store.getSetting("queue.followUps") === "band";
-    // Inbox supplies both maps from the same read, including items outside its page.
-    const dependencies = opts.crossBlockers && opts.contracts ? null : resolveGates(this.store, { ids, ...milestones?.readers, holdsOnly: !!milestones });
-    const contracts = opts.contracts ?? dependencies!.contracts;
-    const crossBlockers = opts.crossBlockers ?? dependencies!.crossBlockers;
-    const overlapPolicy = this.store.getSetting("queue.overlapPolicy") as OverlapPolicy;
-    const reportPredictionSkipped = this.store.labFlagState("coordination").effective
-      || overlapPolicy === "hold"
-      || raw.some(({ node }) => Boolean(node.checkout_agent) || this.store.categoryOf(node.status) === "active");
-    const speculative = opts.speculative ?? dependencies?.speculative;
-    // A warm standing book can fill an unpinned repository revision without invoking git.
-    const standing = !milestones && memoryBook().now.size ? standingFromMemory(this.store, { consumers: "local" }) : null;
-    const own = standing && readStoredRepositoryId(this.db);
-    // Most unstarted leaves have no file evidence. Avoid opening a branch reader and
-    // scanning worklogs for every such leaf (legacy branch pointers live in comments).
-    const checkPaths = !milestones || overlapPolicy === "hold";
-    const evidence = new Set(checkPaths ? this.store.stmt(`SELECT id FROM issues WHERE paths IS NOT NULL OR branch IS NOT NULL
-      UNION SELECT d.issue_id FROM documents d JOIN document_revisions r ON r.issue_id=d.issue_id AND r.key=d.key
-        AND r.revision=d.current_revision WHERE d.key='worklog' AND ${standingSql(this.db)}
-      UNION SELECT issue_id FROM comments WHERE deleted_at IS NULL AND lower(body) LIKE '%branch%'`).all().map(row => row.id) : []);
-    const deferredIds = new Set(this.store.stmt("SELECT issue_id FROM overlap_decisions WHERE decision='defer' AND cleared_at IS NULL")
-      .all().map(row => row.issue_id));
-    const issues = this.store.issuesById(checkPaths ? raw.filter(({ node }) => evidence.has(node.id) || node.checkout_agent ||
-      this.store.categoryOf(node.status) === "active").map(({ node }) => node.id) : []);
-    const gates = this.store.queuedByFor(ids);
-    const claims = this.store.claimActivityFor(ids);
-    const checkoutStatuses = new Set(this.store.checkoutExpectedStatuses());
+    const canShare = !opts.crossBlockers && !opts.contracts && !opts.speculative && !opts.pickup && !milestones;
 
-    /** The row's own id first, then its parent, then the grandparent — one walk, two paths. */
-    const chainOf = (id: string): string[] => {
-      const chain = [id];
-      let current = nodes.get(id)?.parent_id ?? null;
-      for (let depth = 0; depth < MAX_TREE_DEPTH && current !== null; depth += 1) {
-        if (chain.includes(current)) break;
-        chain.push(current);
-        current = nodes.get(current)?.parent_id ?? null;
-      }
-      return chain;
-    };
-
-    const proximity = (origin: string): FollowUpProximity => {
-      const chain = chainOf(origin);
-      if (chain.some(id => planReached.has(id) && open(nodes.get(id)))) return "active_commitment";
-      const milestone = nodes.get(nearestMilestone(chain, seam.milestoneOf) ?? "");
-      if (open(milestone) && (milestone === horizon || ["active", "review"].includes(this.store.categoryOf(milestone.status) ?? ""))) {
-        return "active_commitment";
-      }
-      return chain.some((id, index) => {
-        const ancestor = nodes.get(id);
-        return open(ancestor) && (index === 0 || ancestor.kind === EPIC_KIND);
-      }) ? "open_work" : "shipped";
-    };
-
-    const waitsOnPerson = (node: IssueNode) => (node.flow_id ? personStageWords(this.store, flowRow(this.store.db, node.id)) : null);
-    const rows: EffectiveQueueRow[] = raw.map((row, index) => {
-      const node = row.node;
+    const computeWhole = () => {
       /**
-       * WHERE THIS ROW SITS IN THE PLAN, both ways (R3d). The milestone path is
-       * MEMBERSHIP-derived — the nearest milestone the row or an ancestor is a
-       * member of — so a row reached through a queued milestone and a row that
-       * merely belongs to one report the same thing, and `via` stays the field
-       * that says which container it was expanded out of. The epic path is the
-       * ANCESTOR epics, outermost first; the row itself is never in its own path.
+       * The milestone side, for the whole workspace, in two queries (R3d,
+       * STA-174): what a queued milestone expands to, the date those rows inherit,
+       * and which milestone an issue belongs to. Deliberately not `milestones().get()`
+       * — that view's `planPosition` and `next` are computed from THIS function.
        */
-      const chain = chainOf(node.id);
-      const milestoneId = nearestMilestone(chain, seam.milestoneOf);
-      const origin = origins.get(node.id);
-      const followUp = origin && row.unqueued && milestoneId === null && !blocksOpen.has(node.id) && open(node)
-        ? { foundIn: nodes.get(origin)?.identifier ?? origin, priority: node.priority, proximity: proximity(origin), createdAt: node.created_at }
-        : null;
-      const milestonePath = milestoneId === null ? [] : [nodes.get(milestoneId)?.identifier ?? milestoneId];
-      const epicPath = chain
-        .slice(1)
-        .filter((id) => nodes.get(id)?.kind === EPIC_KIND)
-        .map((id) => nodes.get(id)!.identifier)
-        .reverse();
-      const category = this.store.categoryOf(node.status);
-      const local = blockers.get(node.id) ?? [];
-      const cross = holdingCrossBlockers(crossBlockers.get(node.identifier) ?? []);
-      const gate = gates.get(node.id) ?? null;
-      const claim = claims.get(node.id) ?? null;
-      let eligibility: QueueEligibility = "eligible";
-      let reason: string | null = null;
-      let detail: EffectiveQueueRow["detail"] = null;
-      if (this.store.isResolvedStatus(node.status)) {
-        eligibility = "resolved";
-        reason = `${node.identifier} is ${node.status}.`;
-        detail = { status: node.status };
-      } else if (node.voided_at !== null && node.checkout_agent === null) {
-        /**
-         * Voided on one device while another took it or moved it (`visibility.ts`). It is shown,
-         * for a person to settle, and every write to it is refused until they do: handing it out
-         * would answer with a ticket whose checkout fails, for good.
-         */
-        eligibility = "unavailable";
-        reason = `${node.identifier} ${VOIDED_CONFLICT_REASON}`;
-        detail = { status: node.status, conflict: VOIDED_CONFLICT };
-      } else if (gate !== null || category === "gated") {
-        // The gate is named BEFORE the blocker, as the inbox does: a blocker
-        // cannot even be worked until a human opens the gate above it.
-        eligibility = "gated";
-        reason = gate
-          ? `${node.identifier} is queued behind ${gate.identifier}, awaiting approval by ${gate.owner}.`
-          : `${node.identifier} is awaiting approval.`;
-        detail = gate ? { queuedBy: { identifier: gate.identifier, owner: gate.owner } } : { status: node.status };
-      } else if (node.pickup_hold) {
-        const pickupHold = JSON.parse(node.pickup_hold) as NonNullable<Issue["pickupHold"]>;
-        eligibility = "blocked";
-        reason = `${node.identifier} is on hold for ${pickupHold.owner}: ${pickupHold.action}.`;
-        detail = { pickupHold };
-      } else if (local.length > 0 || cross.length > 0 || category === "blocked") {
-        eligibility = "blocked";
-        const named = [...local, ...cross.map(describeCrossBlocker)];
-        reason =
-          named.length > 0
-            ? `${node.identifier} is blocked by ${named.join(", ")}.`
-            : `${node.identifier} is blocked.`;
-        detail = {
-          blockers: local,
-          crossBlockers: cross.map((blocker) => ({
-            identifier: blocker.identifier,
-            ...(blocker.workspace === undefined ? {} : { workspace: blocker.workspace }),
-            unresolvable: blocker.unresolvable,
-          })),
-        };
-      } else if (node.checkout_agent !== null) {
-        eligibility = "claimed";
-        reason = `${node.identifier} is held by ${node.checkout_agent}.`;
-        detail = { heldBy: node.checkout_agent, idleSeconds: claim?.idleSeconds ?? null, ...(node.voided_at !== null ? { conflict: VOIDED_CONFLICT } : {}) };
-        if (node.voided_at !== null) reason = `${node.identifier} ${VOIDED_CONFLICT_REASON} ${node.checkout_agent} still holds it.`;
-      } else if (contracts.has(node.id)) {
-        const holds = contracts.get(node.id)!;
-        eligibility = "blocked";
-        reason = holds.map(hold => hold.reason).join(" · ");
-        detail = { contracts: holds };
-      } else if (!checkoutStatuses.has(node.status)) {
-        eligibility = "unavailable";
-        reason = `${node.identifier} is ${node.status}, which cannot be checked out.`;
-        detail = { status: node.status };
-      } else if (waitsOnPerson(node)) {
-        // Its flow has it wait on a person's decision, whatever status it was given since.
-        eligibility = "unavailable";
-        reason = waitsOnPerson(node);
-        detail = { status: node.status };
-      } else if (opts.pickup) {
-        /**
-         * THE MEMBER RUNG, on pickup answers only (`next`, `next_task`, `run continue`
-         * and the strict guard), and only in a shared workspace with a member list on
-         * this machine. Last on the ladder, so it names only work that would otherwise
-         * be taken: a ticket assigned to ANOTHER member is theirs to take. Unassigned
-         * work, this machine's member's own, and an agent's free-text assignee all stay
-         * eligible. `--any-assignee` is the caller not passing `pickup` at all.
-         */
-        const other = opts.pickup.otherMember(node.assignee);
-        if (other !== null) {
-          eligibility = "assigned_to_other_member";
-          reason = `${node.identifier} is assigned to ${other.name}, another member.`;
-          detail = { assignee: node.assignee, memberId: other.memberId };
-        }
+      const seam = this.store.milestones().queueSeam();
+
+      /**
+       * PRESENTATION SORT, borrowed whole rather than restated: `listIssues` is
+       * what the inbox and the list already order by, so "siblings inside a
+       * container expand in presentation sort" and "the unqueued band is in
+       * presentation sort" are the SAME sort by construction, not by agreement.
+       */
+      const presentation = this.store.presentationOrder();
+      const presentationIndex = new Map(presentation.map((issue, index) => [issue.id, index]));
+      const openChildren = new Map<string, IssueNode[]>();
+      for (const node of nodes.values()) {
+        if (node.parent_id === null || this.store.isResolvedStatus(node.status)) continue;
+        const siblings = openChildren.get(node.parent_id) ?? [];
+        siblings.push(node);
+        openChildren.set(node.parent_id, siblings);
       }
-      const coordination: QueueRowCoordination = {};
-      let feedback: PickupFeedback = {};
-      if (eligibility !== "resolved") {
-        const edges = own ? standing!.uses({ repositoryId: own, issueId: node.id }) : [];
-        const draft = edges.find(edge => edge.state === "may_be_behind" && edge.now.draft && edge.baseline.label);
-        if (draft) coordination.mayBeBehind = { sourceName: draft.source.fact?.source?.definition.name ?? draft.source.ref.identifier,
-          fromLabel: draft.baseline.label!, draftLabel: draft.now.draft!.label };
-        const agreed = speculative?.get(node.id);
-        if (agreed?.length) coordination.speculative = agreed.map(item => {
-          const cached = edges.find(edge => edge.source.ref.issueId === item.producerIssueId
-            && edge.source.ref.repositoryId === (item.producerRepositoryId ?? own))?.now.revision;
-          return { producerIdentifier: item.producerIdentifier, producerWorkspace: item.producerWorkspace, sourceName: item.sourceName,
-            revisionLabel: item.revisionLabel ?? cached?.label ?? null,
-            commitSha: item.revisionLabel ? item.commitSha : cached?.commit ?? null };
-        });
-        const holds = contracts.get(node.id);
-        if (holds && !node.checkout_agent) {
-          coordination.waitsOnAgreement = holds.map(({ identifier, workspace, missingWorkspace, state, reason }) =>
-            ({ producerIdentifier: identifier, workspace, ...(missingWorkspace ? { missingWorkspace } : {}), state, reason }));
-        } else if (holds) {
-          const revoked = holds.flatMap<AgreementRevoked>(hold => hold.state === "revoked" || hold.state === "cancelled"
-            ? [{ producerIdentifier: hold.identifier, state: hold.state, sourceName: hold.sourceName ?? null,
-                by: hold.revokedBy ?? null, reason: hold.revokedReason ?? null, at: hold.since }] : []);
-          if (revoked.length) coordination.agreementRevoked = revoked;
-        }
-        const deferral = deferredIds.has(node.id) && activeDeferralFor(this.store, node.id);
-        if (deferral) {
-          const { otherIdentifier, otherWorkspace, files, actor: by, at, pairKey } = deferral;
-          coordination.deferred = { otherIdentifier, otherWorkspace, files, by, at, pairKey };
-          if (eligibility === "eligible") {
-            eligibility = "blocked";
-            reason = "Held · deferred for " + otherIdentifier;
+      for (const siblings of openChildren.values()) {
+        siblings.sort(
+          (a, b) =>
+            (presentationIndex.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
+            (presentationIndex.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+        );
+      }
+
+      interface Raw {
+        node: IssueNode;
+        planPosition: number | null;
+        via: string | null;
+        dueAt: string | null;
+        unqueued: boolean;
+      }
+      const emitted = new Set<string>();
+      const raw: Raw[] = [];
+
+      /**
+       * STEP 1 — EXPAND. A leaf is one effective row. A container (an issue with
+       * at least one OPEN child — the same "nothing open underneath" test gates
+       * use, so a parent a human resolved after its children finished is a leaf)
+       * is never emitted as itself; it expands in place, depth-first, to its open
+       * leaf descendants. An issue reached twice is emitted once, at its FIRST
+       * occurrence, which is what `emitted` enforces. It holds the containers a walk
+       * has entered too, which is what keeps a cycle finite.
+       */
+      const expand = (
+        node: IssueNode,
+        planPosition: number | null,
+        via: string | null,
+        dueAt: string | null,
+        depth: number,
+        seen: Set<string> = emitted,
+        emit: (node: IssueNode, planPosition: number | null, via: string | null, dueAt: string | null) => void = (
+          leaf,
+          position,
+          container,
+          due,
+        ) => raw.push({ node: leaf, planPosition: position, via: container, dueAt: due, unqueued: false }),
+      ): void => {
+        if (seen.has(node.id) || depth > MAX_TREE_DEPTH) return;
+        const container = node.kind === MILESTONE_KIND || (openChildren.get(node.id) ?? []).length > 0;
+        if (container) seen.add(node.id);
+        if (node.kind === MILESTONE_KIND) {
+          const target = seam.targetDateOf.get(node.id) ?? null;
+          const due = target === null ? null : milestoneDateBounds(target).endsAt;
+          for (const memberId of seam.membersOf.get(node.id) ?? []) {
+            const memberNode = nodes.get(memberId);
+            if (memberNode) expand(memberNode, planPosition, via ?? node.identifier, due, depth + 1, seen, emit);
           }
+          for (const child of openChildren.get(node.id) ?? []) {
+            expand(child, planPosition, via ?? node.identifier, due, depth + 1, seen, emit);
+          }
+          return;
         }
-        const issue = issues.get(node.id);
-        if (issue && (node.checkout_agent || category === "active")) {
-          const pair = !milestones && detectObservedOverlaps(this.store, issue, { policy: overlapPolicy }).overlaps[0];
-          if (pair) coordination.overlap = overlapDetail(pair, false, false);
-        } else if (checkPaths && eligibility === "eligible") {
-          const prediction = issue ? predictOverlap(this.store, issue, { policy: overlapPolicy }) : null;
-          const first = prediction?.overlaps[0];
-          if (reportPredictionSkipped && (!prediction || prediction.predictionSkipped)) coordination.predictionSkipped = "no_declared_paths_or_branch";
-          if (first && prediction) {
-            coordination.overlap = overlapDetail(first, true, prediction.held);
-            if (prediction.held) {
-              eligibility = "blocked";
-              reason = "Held · overlaps " + first.other.identifier;
+        const children = openChildren.get(node.id) ?? [];
+        if (children.length > 0) {
+          for (const child of children) expand(child, planPosition, via ?? node.identifier, dueAt, depth + 1, seen, emit);
+          return;
+        }
+        seen.add(node.id);
+        emit(node, planPosition, via, dueAt);
+      };
+
+      const planEntries = this.entries({ all: true });
+      for (const entry of planEntries) {
+        const node = nodes.get(entry.issueId);
+        if (node) expand(node, entry.planPosition, null, null, 0);
+      }
+
+      /**
+       * STEP 2 — THE UNQUEUED BAND. Every open leaf not reached by step 1 follows,
+       * in presentation sort.
+       */
+      const planReached = new Set(emitted);
+      for (const issue of presentation) {
+        if (emitted.has(issue.id)) continue;
+        if ((openChildren.get(issue.id) ?? []).length > 0) continue;
+        if (issue.kind === MILESTONE_KIND) continue;
+        const node = nodes.get(issue.id);
+        if (!node) continue;
+        emitted.add(node.id);
+        raw.push({ node, planPosition: null, via: null, dueAt: null, unqueued: true });
+      }
+
+      /**
+       * STEP 3 — CLASSIFY. Hard constraints only, first match wins.
+       */
+      const reviews = queueReviews(this.store);
+      if (reviews.size) {
+        const unstarted = ({ node }: typeof raw[number]) => !node.checkout_agent &&
+          ["ready", "unstarted"].includes(this.store.categoryOf(node.status) ?? "");
+        const pending = raw.filter(unstarted).sort((a, b) => Number(reviews.has(b.node.id)) - Number(reviews.has(a.node.id)));
+        let next = 0;
+        for (const [index, row] of raw.entries()) if (unstarted(row)) raw[index] = pending[next++]!;
+      }
+      const ids = raw.map((row) => row.node.id);
+      const blockers = this.store.unresolvedBlockersFor([...nodes.keys()]);
+      const findings = new Map<string, IssueNode>();
+      const origins = new Map<string, string>();
+      let horizon: IssueNode | undefined;
+      for (const node of nodes.values()) {
+        if (node.origin_kind === "finding") {
+          findings.set(node.identifier, node);
+          const origin = node.origin_id?.split("/")[0];
+          if (origin && !voided.has(origin)) origins.set(node.id, origin);
+        }
+        if (node.kind === MILESTONE_KIND && node.plan_rank !== null && open(node) &&
+            (!horizon || node.plan_rank < horizon.plan_rank! || (node.plan_rank === horizon.plan_rank && node.id < horizon.id))) horizon = node;
+      }
+      if (!this.store.planningOn()) horizon = undefined;
+      const reverse = new Map<string, IssueNode[]>();
+      const blocksOpen = new Set<string>();
+      for (const [id, refs] of blockers) {
+        if (!refs.length || !open(nodes.get(id))) continue;
+        const incoming = refs.map(ref => findings.get(ref)).filter(open).sort((a, b) => a.id.localeCompare(b.id));
+        if (incoming.length) reverse.set(id, incoming);
+        for (const node of incoming) blocksOpen.add(node.id);
+      }
+      const band = this.store.getSetting("queue.followUps") === "band";
+      // Inbox supplies both maps from the same read, including items outside its page.
+      const dependencies = opts.crossBlockers && opts.contracts ? null : resolveGates(this.store, { ids, ...milestones?.readers, holdsOnly: !!milestones });
+      const contracts = opts.contracts ?? dependencies!.contracts;
+      const crossBlockers = opts.crossBlockers ?? dependencies!.crossBlockers;
+      const overlapPolicy = this.store.getSetting("queue.overlapPolicy") as OverlapPolicy;
+      const reportPredictionSkipped = this.store.labFlagState("coordination").effective
+        || overlapPolicy === "hold"
+        || raw.some(({ node }) => Boolean(node.checkout_agent) || this.store.categoryOf(node.status) === "active");
+      const speculative = opts.speculative ?? dependencies?.speculative;
+      // A warm standing book can fill an unpinned repository revision without invoking git.
+      const standing = !milestones && memoryBook().now.size ? standingFromMemory(this.store, { consumers: "local" }) : null;
+      const own = standing && readStoredRepositoryId(this.db);
+      const checkPaths = !milestones || overlapPolicy === "hold";
+      const deferredRows = this.store.stmt("SELECT issue_id FROM overlap_decisions WHERE decision='defer' AND cleared_at IS NULL").all() as Array<{ issue_id: string }>;
+      const deferrals = deferredRows.length ? activeDeferrals(this.store) : null;
+      const gates = this.store.queuedByFor(ids);
+      const claims = this.store.claimActivityFor(ids);
+      const checkoutStatuses = new Set(this.store.checkoutExpectedStatuses());
+
+      /** The row's own id first, then its parent, then the grandparent — one walk, two paths. */
+      const chainOf = (id: string): string[] => {
+        const chain = [id];
+        let current = nodes.get(id)?.parent_id ?? null;
+        for (let depth = 0; depth < MAX_TREE_DEPTH && current !== null; depth += 1) {
+          if (chain.includes(current)) break;
+          chain.push(current);
+          current = nodes.get(current)?.parent_id ?? null;
+        }
+        return chain;
+      };
+
+      const proximity = (origin: string): FollowUpProximity => {
+        const chain = chainOf(origin);
+        if (chain.some(id => planReached.has(id) && open(nodes.get(id)))) return "active_commitment";
+        const milestone = nodes.get(nearestMilestone(chain, seam.milestoneOf) ?? "");
+        if (open(milestone) && (milestone === horizon || ["active", "review"].includes(this.store.categoryOf(milestone.status) ?? ""))) {
+          return "active_commitment";
+        }
+        return chain.some((id, index) => {
+          const ancestor = nodes.get(id);
+          return open(ancestor) && (index === 0 || ancestor.kind === EPIC_KIND);
+        }) ? "open_work" : "shipped";
+      };
+
+      const waitsOnPerson = (node: IssueNode) => (node.flow_id ? personStageWords(this.store, flowRow(this.store.db, node.id)) : null);
+
+      type DraftRow = {
+        row: Raw;
+        index: number;
+        category: string | null;
+        followUp: EffectiveQueueRow["followUp"];
+        milestonePath: string[];
+        epicPath: string[];
+        claim: EffectiveQueueRow["claim"];
+        eligibility: QueueEligibility;
+        reason: string | null;
+        detail: EffectiveQueueRow["detail"];
+        coordination: QueueRowCoordination;
+      };
+
+      const activeOverlapIds: string[] = [];
+      const eligibleCandidateIds: string[] = [];
+      const drafts: DraftRow[] = raw.map((row, index) => {
+        const node = row.node;
+        const chain = chainOf(node.id);
+        const milestoneId = nearestMilestone(chain, seam.milestoneOf);
+        const origin = origins.get(node.id);
+        const followUp = origin && row.unqueued && milestoneId === null && !blocksOpen.has(node.id) && open(node)
+          ? { foundIn: nodes.get(origin)?.identifier ?? origin, priority: node.priority, proximity: proximity(origin), createdAt: node.created_at }
+          : null;
+        const milestonePath = milestoneId === null ? [] : [nodes.get(milestoneId)?.identifier ?? milestoneId];
+        const epicPath = chain
+          .slice(1)
+          .filter((id) => nodes.get(id)?.kind === EPIC_KIND)
+          .map((id) => nodes.get(id)!.identifier)
+          .reverse();
+        const category = this.store.categoryOf(node.status);
+        const local = blockers.get(node.id) ?? [];
+        const cross = holdingCrossBlockers(crossBlockers.get(node.identifier) ?? []);
+        const gate = gates.get(node.id) ?? null;
+        const claim = claims.get(node.id) ?? null;
+        let eligibility: QueueEligibility = "eligible";
+        let reason: string | null = null;
+        let detail: EffectiveQueueRow["detail"] = null;
+        if (this.store.isResolvedStatus(node.status)) {
+          eligibility = "resolved";
+          reason = `${node.identifier} is ${node.status}.`;
+          detail = { status: node.status };
+        } else if (node.voided_at !== null && node.checkout_agent === null) {
+          eligibility = "unavailable";
+          reason = `${node.identifier} ${VOIDED_CONFLICT_REASON}`;
+          detail = { status: node.status, conflict: VOIDED_CONFLICT };
+        } else if (gate !== null || category === "gated") {
+          eligibility = "gated";
+          reason = gate
+            ? `${node.identifier} is queued behind ${gate.identifier}, awaiting approval by ${gate.owner}.`
+            : `${node.identifier} is awaiting approval.`;
+          detail = gate ? { queuedBy: { identifier: gate.identifier, owner: gate.owner } } : { status: node.status };
+        } else if (node.pickup_hold) {
+          const pickupHold = JSON.parse(node.pickup_hold) as NonNullable<Issue["pickupHold"]>;
+          eligibility = "blocked";
+          reason = `${node.identifier} is on hold for ${pickupHold.owner}: ${pickupHold.action}.`;
+          detail = { pickupHold };
+        } else if (local.length > 0 || cross.length > 0 || category === "blocked") {
+          eligibility = "blocked";
+          const named = [...local, ...cross.map(describeCrossBlocker)];
+          reason =
+            named.length > 0
+              ? `${node.identifier} is blocked by ${named.join(", ")}.`
+              : `${node.identifier} is blocked.`;
+          detail = {
+            blockers: local,
+            crossBlockers: cross.map((blocker) => ({
+              identifier: blocker.identifier,
+              ...(blocker.workspace === undefined ? {} : { workspace: blocker.workspace }),
+              unresolvable: blocker.unresolvable,
+            })),
+          };
+        } else if (node.checkout_agent !== null) {
+          eligibility = "claimed";
+          reason = `${node.identifier} is held by ${node.checkout_agent}.`;
+          detail = { heldBy: node.checkout_agent, idleSeconds: claim?.idleSeconds ?? null, ...(node.voided_at !== null ? { conflict: VOIDED_CONFLICT } : {}) };
+          if (node.voided_at !== null) reason = `${node.identifier} ${VOIDED_CONFLICT_REASON} ${node.checkout_agent} still holds it.`;
+        } else if (contracts.has(node.id)) {
+          const holds = contracts.get(node.id)!;
+          eligibility = "blocked";
+          reason = holds.map(hold => hold.reason).join(" · ");
+          detail = { contracts: holds };
+        } else if (!checkoutStatuses.has(node.status)) {
+          eligibility = "unavailable";
+          reason = `${node.identifier} is ${node.status}, which cannot be checked out.`;
+          detail = { status: node.status };
+        } else {
+          const flowWait = waitsOnPerson(node);
+          if (flowWait) {
+            eligibility = "unavailable";
+            reason = flowWait;
+            detail = { status: node.status };
+          } else if (opts.pickup) {
+            const other = opts.pickup.otherMember(node.assignee);
+            if (other !== null) {
+              eligibility = "assigned_to_other_member";
+              reason = `${node.identifier} is assigned to ${other.name}, another member.`;
+              detail = { assignee: node.assignee, memberId: other.memberId };
             }
           }
-          if (eligibility === "eligible") feedback = pickupFeedback(node.identifier, coordination.speculative,
-            prediction?.overlaps ?? [], coordination.predictionSkipped, reviews.has(node.id) ? [reviews.get(node.id)!] : undefined);
         }
-        if (Object.keys(coordination).length) detail = { ...detail, coordination };
-      }
-      return {
-        ...feedback,
-        ...reviewRow(reviews.get(node.id)),
-        issueId: node.id,
-        identifier: node.identifier,
-        title: node.title,
-        kind: node.kind,
-        status: node.status,
-        position: index + 1,
-        planPosition: row.planPosition,
-        via: row.via,
-        unqueued: row.unqueued,
-        band: !row.unqueued ? "plan" : band && followUp ? "follow_up" : "unqueued",
-        followUp,
-        ridesWith: null,
-        eligibility,
-        claim,
-        reason,
-        detail,
-        dueAt: row.dueAt,
-        milestonePath,
-        epicPath,
-        parent: row.node.parent_id === null ? null : (nodes.get(row.node.parent_id)?.identifier ?? null),
-      };
-    });
-
-    // A blocker can itself be a container. Keep its ID for membership and gates,
-    // but insert only its leaves in pickup order. Walk dependencies before dependants.
-    const byId = new Map(rows.map(row => [row.issueId, row]));
-    const children = new Map<string, string[]>();
-    const leavesOf = (node: IssueNode): string[] => {
-      let leaves = children.get(node.id);
-      if (!leaves) {
-        leaves = [];
-        expand(node, null, null, null, 0, new Set(), leaf => { if (open(leaf)) leaves!.push(leaf.id); });
-        children.set(node.id, leaves);
-      }
-      return leaves;
-    };
-    const closure = (targets: Iterable<string>, visit: (id: string, target: string) => void, ridingSeen?: Set<string>) => {
-      const seen = ridingSeen ?? new Set<string>();
-      const stack = Array.from(targets, id => ({ id, target: id, emit: false }));
-      while (stack.length) {
-        const { id, target, emit } = stack.pop()!;
-        if (emit) { visit(id, target); continue; }
-        if (seen.has(id)) continue;
-        seen.add(id);
-        for (const node of [...(reverse.get(id) ?? [])].reverse()) {
-          // A planned blocker anchors its own dependencies at the person's
-          // chosen position. Scope membership still traverses the entire chain.
-          if (ridingSeen && planReached.has(node.id)) continue;
-          stack.push({ id: node.id, target: id, emit: true });
-          for (const leaf of [...leavesOf(node)].reverse()) {
-            if (ridingSeen && planReached.has(leaf)) continue;
-            if (leaf !== node.id) stack.push({ id: leaf, target: id, emit: true }, { id: leaf, target: id, emit: false });
+        const coordination: QueueRowCoordination = {};
+        if (eligibility !== "resolved") {
+          const edges = own ? standing!.uses({ repositoryId: own, issueId: node.id }) : [];
+          const draft = edges.find(edge => edge.state === "may_be_behind" && edge.now.draft && edge.baseline.label);
+          if (draft) coordination.mayBeBehind = { sourceName: draft.source.fact?.source?.definition.name ?? draft.source.ref.identifier,
+            fromLabel: draft.baseline.label!, draftLabel: draft.now.draft!.label };
+          const agreed = speculative?.get(node.id);
+          if (agreed?.length) coordination.speculative = agreed.map(item => {
+            const cached = edges.find(edge => edge.source.ref.issueId === item.producerIssueId
+              && edge.source.ref.repositoryId === (item.producerRepositoryId ?? own))?.now.revision;
+            return { producerIdentifier: item.producerIdentifier, producerWorkspace: item.producerWorkspace, sourceName: item.sourceName,
+              revisionLabel: item.revisionLabel ?? cached?.label ?? null,
+              commitSha: item.revisionLabel ? item.commitSha : cached?.commit ?? null };
+          });
+          const holds = contracts.get(node.id);
+          if (holds && !node.checkout_agent) {
+            coordination.waitsOnAgreement = holds.map(({ identifier, workspace, missingWorkspace, state, reason }) =>
+              ({ producerIdentifier: identifier, workspace, ...(missingWorkspace ? { missingWorkspace } : {}), state, reason }));
+          } else if (holds) {
+            const revoked = holds.flatMap<AgreementRevoked>(hold => hold.state === "revoked" || hold.state === "cancelled"
+              ? [{ producerIdentifier: hold.identifier, state: hold.state, sourceName: hold.sourceName ?? null,
+                  by: hold.revokedBy ?? null, reason: hold.revokedReason ?? null, at: hold.since }] : []);
+            if (revoked.length) coordination.agreementRevoked = revoked;
           }
-          stack.push({ id: node.id, target: id, emit: false });
+          const deferral = deferrals?.get(node.id);
+          if (deferral) {
+            const { otherIdentifier, otherWorkspace, files, actor: by, at, pairKey } = deferral;
+            coordination.deferred = { otherIdentifier, otherWorkspace, files, by, at, pairKey };
+            if (eligibility === "eligible") {
+              eligibility = "blocked";
+              reason = "Held · deferred for " + otherIdentifier;
+            }
+          }
+          if (checkPaths) {
+            if (node.checkout_agent || category === "active") activeOverlapIds.push(node.id);
+            else if (eligibility === "eligible") eligibleCandidateIds.push(node.id);
+          }
+        }
+        return { row, index, category, followUp, milestonePath, epicPath, claim, eligibility, reason, detail, coordination };
+      });
+
+      // Most unstarted leaves have no file evidence. Scope the evidence check to only
+      // open eligible candidates instead of scanning all comments/documents/issues.
+      const evidence = new Set<string>();
+      if (checkPaths && eligibleCandidateIds.length) {
+        const eligibleJson = JSON.stringify(eligibleCandidateIds);
+        for (const row of this.store.stmt(`SELECT id FROM issues WHERE id IN (SELECT value FROM json_each(?)) AND (paths IS NOT NULL OR branch IS NOT NULL)
+          UNION SELECT d.issue_id FROM documents d JOIN document_revisions r ON r.issue_id=d.issue_id AND r.key=d.key
+            AND r.revision=d.current_revision WHERE d.key='worklog' AND d.issue_id IN (SELECT value FROM json_each(?)) AND ${standingSql(this.db)}
+          UNION SELECT issue_id FROM comments WHERE issue_id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL AND lower(body) LIKE '%branch%'`)
+          .all(eligibleJson, eligibleJson, eligibleJson) as Array<{ id: string }>) {
+          evidence.add(row.id);
         }
       }
+      const neededIssueIds = checkPaths
+        ? [...activeOverlapIds, ...eligibleCandidateIds.filter(id => evidence.has(id))]
+        : [];
+      const issues = this.store.issuesById(neededIssueIds);
+      const observedMap = !milestones && activeOverlapIds.length
+        ? firstObservedOverlaps(this.store, activeOverlapIds.filter(id => issues.has(id)), { policy: overlapPolicy })
+        : null;
+      const predictedIssues = checkPaths
+        ? eligibleCandidateIds.filter(id => evidence.has(id)).map(id => issues.get(id)).filter((issue): issue is Issue => !!issue)
+        : [];
+      const predictionMap = predictedIssues.length
+        ? predictOverlaps(this.store, predictedIssues, { policy: overlapPolicy })
+        : null;
+
+      const rows: EffectiveQueueRow[] = drafts.map((draft) => {
+        const { row, index, category, followUp, milestonePath, epicPath, claim, coordination } = draft;
+        const node = row.node;
+        let { eligibility, reason, detail } = draft;
+        let feedback: PickupFeedback = {};
+        if (eligibility !== "resolved") {
+          const issue = issues.get(node.id);
+          if (issue && (node.checkout_agent || category === "active")) {
+            const pair = observedMap?.get(node.id);
+            if (pair) coordination.overlap = overlapDetail(pair, false, false);
+          } else if (checkPaths && eligibility === "eligible") {
+            const prediction = issue ? predictionMap?.get(node.id) ?? null : null;
+            const first = prediction?.overlaps[0];
+            if (reportPredictionSkipped && (!prediction || prediction.predictionSkipped)) coordination.predictionSkipped = "no_declared_paths_or_branch";
+            if (first && prediction) {
+              coordination.overlap = overlapDetail(first, true, prediction.held);
+              if (prediction.held) {
+                eligibility = "blocked";
+                reason = "Held · overlaps " + first.other.identifier;
+              }
+            }
+            if (eligibility === "eligible") feedback = pickupFeedback(node.identifier, coordination.speculative,
+              prediction?.overlaps ?? [], coordination.predictionSkipped, reviews.has(node.id) ? [reviews.get(node.id)!] : undefined);
+          }
+          if (Object.keys(coordination).length) detail = { ...detail, coordination };
+        }
+        return {
+          ...feedback,
+          ...reviewRow(reviews.get(node.id)),
+          issueId: node.id,
+          identifier: node.identifier,
+          title: node.title,
+          kind: node.kind,
+          status: node.status,
+          position: index + 1,
+          planPosition: row.planPosition,
+          via: row.via,
+          unqueued: row.unqueued,
+          band: !row.unqueued ? "plan" : band && followUp ? "follow_up" : "unqueued",
+          followUp,
+          ridesWith: null,
+          eligibility,
+          claim,
+          reason,
+          detail,
+          dueAt: row.dueAt,
+          milestonePath,
+          epicPath,
+          parent: row.node.parent_id === null ? null : (nodes.get(row.node.parent_id)?.identifier ?? null),
+        };
+      });
+
+      const byId = new Map(rows.map(row => [row.issueId, row]));
+      const children = new Map<string, string[]>();
+      const leavesOf = (node: IssueNode): string[] => {
+        let leaves = children.get(node.id);
+        if (!leaves) {
+          leaves = [];
+          expand(node, null, null, null, 0, new Set(), leaf => { if (open(leaf)) leaves!.push(leaf.id); });
+          children.set(node.id, leaves);
+        }
+        return leaves;
+      };
+      const closure = (targets: Iterable<string>, visit: (id: string, target: string) => void, ridingSeen?: Set<string>) => {
+        const seen = ridingSeen ?? new Set<string>();
+        const stack = Array.from(targets, id => ({ id, target: id, emit: false }));
+        while (stack.length) {
+          const { id, target, emit } = stack.pop()!;
+          if (emit) { visit(id, target); continue; }
+          if (seen.has(id)) continue;
+          seen.add(id);
+          for (const node of [...(reverse.get(id) ?? [])].reverse()) {
+            if (ridingSeen && planReached.has(node.id)) continue;
+            stack.push({ id: node.id, target: id, emit: true });
+            for (const leaf of [...leavesOf(node)].reverse()) {
+              if (ridingSeen && planReached.has(leaf)) continue;
+              if (leaf !== node.id) stack.push({ id: leaf, target: id, emit: true }, { id: leaf, target: id, emit: false });
+            }
+            stack.push({ id: node.id, target: id, emit: false });
+          }
+        }
+      };
+      const compareRows = (a: EffectiveQueueRow, b: EffectiveQueueRow) =>
+        compareFollowUps({ id: a.issueId, ...a.followUp! }, { id: b.issueId, ...b.followUp! });
+      const ordered = [
+        ...rows.filter(row => !row.unqueued),
+        ...rows.filter(row => row.band === "follow_up").sort(compareRows),
+        ...rows.filter(row => row.band === "unqueued"),
+      ];
+      const before = new Map<string, EffectiveQueueRow[]>();
+      const riders = new Set<string>();
+      const visited = new Set<string>();
+      const intermediate = new Set<string>();
+      for (const id of blocksOpen) {
+        for (const leaf of leavesOf(nodes.get(id)!)) if (!planReached.has(leaf)) intermediate.add(leaf);
+      }
+      const anchors = ordered.filter(row => !intermediate.has(row.issueId));
+      for (const target of [...anchors, ...ordered.filter(row => intermediate.has(row.issueId))]) {
+        if (!reverse.has(target.issueId) || riders.has(target.issueId)) continue;
+        const targetNode = nodes.get(target.issueId);
+        if (!target.unqueued && (target.eligibility !== "blocked" || targetNode?.checkout_agent || targetNode?.pickup_hold)) continue;
+        closure([target.issueId], (id, blockedId) => {
+          const rider = byId.get(id);
+          if (!rider || id === target.issueId || planReached.has(id) || riders.has(id)) return;
+          riders.add(id);
+          rider.band = target.band;
+          rider.unqueued = target.unqueued;
+          rider.planPosition = null;
+          rider.ridesWith = nodes.get(blockedId)!.identifier;
+          rider.ridesBeforeEntry = target.planPosition === null ? null : planEntries[target.planPosition - 1]?.issueId ?? null;
+          rider.ridesBefore = rider.ridesBeforeEntry ?? target.issueId;
+          rider.followUp = null;
+          const bucket = before.get(target.issueId) ?? [];
+          bucket.push(rider);
+          before.set(target.issueId, bucket);
+        }, visited);
+      }
+      const whole = ordered.filter(row => !riders.has(row.issueId)).flatMap(row => [...(before.get(row.issueId) ?? []), row]);
+      whole.forEach((row, index) => { row.position = index + 1; });
+      const detached = whole.filter(row => row.followUp !== null).sort(compareRows);
+      return { whole, detached, byId, reverse, origins, openChildren, seam, overlapPolicy, expand, closure };
     };
-    const compareRows = (a: EffectiveQueueRow, b: EffectiveQueueRow) =>
-      compareFollowUps({ id: a.issueId, ...a.followUp! }, { id: b.issueId, ...b.followUp! });
-    const ordered = [
-      ...rows.filter(row => !row.unqueued),
-      ...rows.filter(row => row.band === "follow_up").sort(compareRows),
-      ...rows.filter(row => row.band === "unqueued"),
-    ];
-    const before = new Map<string, EffectiveQueueRow[]>();
-    const riders = new Set<string>();
-    const visited = new Set<string>();
-    // Anchor whole chains before considering intermediate unqueued blockers
-    // as targets themselves. Otherwise moving B could strand C's bucket in C → B → A.
-    const intermediate = new Set<string>();
-    for (const id of blocksOpen) {
-      for (const leaf of leavesOf(nodes.get(id)!)) if (!planReached.has(leaf)) intermediate.add(leaf);
-    }
-    const anchors = ordered.filter(row => !intermediate.has(row.issueId));
-    // The second pass also covers components with no outer target (cycles).
-    for (const target of [...anchors, ...ordered.filter(row => intermediate.has(row.issueId))]) {
-      if (!reverse.has(target.issueId) || riders.has(target.issueId)) continue;
-      // A held, gated, or pickup-held target cannot be unlocked by completing the finding.
-      const targetNode = nodes.get(target.issueId);
-      if (!target.unqueued && (target.eligibility !== "blocked" || targetNode?.checkout_agent || targetNode?.pickup_hold)) continue;
-      closure([target.issueId], (id, blockedId) => {
-        const rider = byId.get(id);
-        if (!rider || id === target.issueId || planReached.has(id) || riders.has(id)) return;
-        riders.add(id);
-        rider.band = target.band;
-        rider.unqueued = target.unqueued;
-        rider.planPosition = null;
-        rider.ridesWith = nodes.get(blockedId)!.identifier;
-        rider.ridesBeforeEntry = target.planPosition === null ? null : planEntries[target.planPosition - 1]?.issueId ?? null;
-        rider.ridesBefore = rider.ridesBeforeEntry ?? target.issueId;
-        rider.followUp = null;
-        const bucket = before.get(target.issueId) ?? [];
-        bucket.push(rider);
-        before.set(target.issueId, bucket);
-      }, visited);
-    }
-    const whole = ordered.filter(row => !riders.has(row.issueId)).flatMap(row => [...(before.get(row.issueId) ?? []), row]);
-    whole.forEach((row, index) => { row.position = index + 1; });
-    const detached = whole.filter(row => row.followUp !== null).sort(compareRows);
+
+    const { whole, detached, byId, reverse, origins, openChildren, seam, overlapPolicy, expand, closure } =
+      canShare ? this.store.inScope("queue.whole", computeWhole) : computeWhole();
 
     /**
      * The order queueing `container` would give its leaves, as leaf id → index: a
@@ -1463,7 +1457,7 @@ export class QueueStore {
       }
       return out;
     };
-    const answer = virtual ? virtualRows() : scope ? scopedRows(scope, shapeRank(scope), capture) : whole;
+    const answer = virtual ? virtualRows() : scope ? scopedRows(scope, shapeRank(scope), capture) : [...whole];
     const memberOrder = new Map<string, Map<string, number>>();
     const memberNext = new Map<string, { identifier: string; position: number }>();
     if (opts.memberOrder) {
