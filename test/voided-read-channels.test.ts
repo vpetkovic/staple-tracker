@@ -395,7 +395,7 @@ const ROUTES_ELSEWHERE: Record<string, readonly string[]> = {
   "the vocabulary, the settings and the experiments": ["/api/settings", "/api/labs", "/api/analytics/cost-model", "/api/members-cache", "/api/retractable"],
   "this machine: its accounts, hooks, connections and versions": [
     "/api/analytics/account-mappings",
-    ...["/api/health", "/api/hooks", "/api/integrations", "/api/budget", "/api/budget/bindings", "/api/budget/collection", "/api/budget/polling", "/api/budget/proxies"],
+    ...["/api/health", "/api/hooks", "/api/integrations", "/api/plugins", "/api/budget", "/api/budget/bindings", "/api/budget/collection", "/api/budget/polling", "/api/budget/proxies"],
     ...["/api/update", "/api/update/progress", "/api/update/skills", "/api/update/skills/diff", "/api/update/fleet"],
   ],
   "sharing: who and what is connected": ["/api/cloud/status", "/api/cloud/workspaces", "/api/cloud/shared-workspaces", "/api/cloud/workspace/join/offer"],

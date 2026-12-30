@@ -3,10 +3,11 @@
  * wears in the rail where there is one (Usage). An unknown section gets the generic sliders.
  */
 import type { LucideIcon } from "lucide-react";
-import { Plug, BatteryMedium, FlaskConical, CircleArrowUp, CircleDashed, Cloud, FolderKanban, HardDrive, ListOrdered, Monitor, MonitorSmartphone, PanelLeft, RefreshCw, Shapes, SlidersHorizontal, Users, Workflow } from "lucide-react";
+import { Plug, Puzzle, BatteryMedium, FlaskConical, CircleArrowUp, CircleDashed, Cloud, FolderKanban, HardDrive, ListOrdered, Monitor, MonitorSmartphone, PanelLeft, RefreshCw, Shapes, SlidersHorizontal, Users, Workflow } from "lucide-react";
 
 const ICONS: Record<string, LucideIcon> = {
   integrations: Plug,
+  plugins: Puzzle,
   cloud: Cloud,
   "hub-registry": HardDrive,
   telemetry: BatteryMedium,

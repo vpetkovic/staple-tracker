@@ -981,6 +981,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/plan/scaffold",
       "/api/plan/unlink",
       "/api/plan/update",
+      "/api/plugins",
+      "/api/plugins/disable",
       "/api/poll",
       // Migration 009: one read (plural, GET-only) and four writes under the
       // singular prefix, the milestone family's shape.

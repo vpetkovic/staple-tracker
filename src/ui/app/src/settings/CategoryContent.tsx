@@ -21,6 +21,7 @@
 import { settingValueIn, type SettingCategoryView, type SettingOp, type WorkspaceSettingsEnvelope } from "@/lib/settings";
 import type { Refusal } from "@/lib/refusal";
 import type { VocabularyOp } from "@/lib/types";
+import { PLUGINS_CATEGORY } from "./plugins/model";
 import { IntegrationsSection } from "./IntegrationsSection";
 import { CloudSection } from "./CloudSection";
 import { isCloudCategory } from "./cloud-settings";
@@ -51,7 +52,9 @@ import { lazyNamed } from "@/lib/lazy";
 import { LoadingState } from "@/views/ViewChrome";
 import { isLabsCategory, isNavigationCategory } from "./settings-shell";
 
-/** Labs loads the first time it is opened, as the views and dialogs do. */
+/** These sections load the first time they are opened, as the views and dialogs do. */
+const PluginsSection = lazyNamed(() => import("./plugins/PluginsSection"), "PluginsSection", <LoadingState rows={4} />).Component;
+
 const LabsSection = lazyNamed(() => import("./LabsSection"), "LabsSection", <LoadingState rows={4} />).Component;
 
 const NavigationSection = lazyNamed(() => import("./NavigationSection"), "NavigationSection", <LoadingState rows={4} />).Component;
@@ -114,6 +117,7 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
   if (isLabsCategory(category.id)) return <LabsSection settings={settings} target={joinWs ?? ""} chooseWorkspace={chooseWorkspace} />;
   /** The order of the pages: its own store (`lib/navigation-store.ts`), saved as it is changed. */
   if (isNavigationCategory(category.id)) return <NavigationSection />;
+  if (category.id === PLUGINS_CATEGORY.id) return <PluginsSection />;
   if (category.id === INTEGRATIONS_CATEGORY_ID) return <IntegrationsSection ws={ws} settings={settings} applyTo={applyTo} onDirtyChange={onDirtyChange} />;
   if (isCloudCategory(category.id)) {
     return (

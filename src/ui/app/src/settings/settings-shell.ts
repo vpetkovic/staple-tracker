@@ -43,6 +43,7 @@ import type { SettingCategoryView, SettingScope, WorkspaceSettingsEnvelope } fro
 import { MEMBERS_CATEGORY } from "./members-settings";
 import { PROJECTS_CATEGORY } from "./projects-settings";
 import { COMPUTERS_CATEGORY } from "./computers-settings";
+import { PLUGINS_CATEGORY } from "./plugins/model";
 import { UPDATES_CATEGORY } from "./updates-settings";
 
 /** The search parameter. `?settings` alone opens the shell; `?settings=<id>` focuses a category. */
@@ -327,6 +328,7 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     description: "The version of Staple on this computer and how it stays current.",
   },
   integrations: { group: "computer", order: 20, label: "Integrations" },
+  plugins: { group: "computer", order: 25 },
   telemetry: {
     group: "computer",
     order: 30,
@@ -543,7 +545,7 @@ export function withLabsFlag(href: string, flag: string | undefined): string {
 /** The registry plus the client's own sections (the two split out of Cloud, Members, Projects, Navigation, updates, Labs); untouched while the registry is empty. */
 export function withShellCategories(categories: readonly SettingCategoryView[]): SettingCategoryView[] {
   if (categories.length === 0) return [...categories];
-  const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY, PROJECTS_CATEGORY, NAVIGATION_CATEGORY, UPDATES_CATEGORY, COMPUTERS_CATEGORY, LABS_CATEGORY].filter(
+  const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY, PROJECTS_CATEGORY, NAVIGATION_CATEGORY, PLUGINS_CATEGORY, UPDATES_CATEGORY, COMPUTERS_CATEGORY, LABS_CATEGORY].filter(
     (added) => !categories.some((category) => category.id === added.id),
   );
   return navOrder(
