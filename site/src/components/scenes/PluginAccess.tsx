@@ -16,7 +16,10 @@ export default function PluginAccess(options: SceneOptions): ReactNode {
         <div className={styles.terminal}>
           <div className={styles.command}>
             <span className={styles.accent}>$</span>
-            <span>staple plugins enable example.release-notes --ws demo --grant task.list</span>
+            <span>
+              staple plugins enable example.release-notes <span className={styles.flag}>--ws demo</span>{' '}
+              <span className={styles.flag}>--grant task.list</span>
+            </span>
           </div>
           <Reveal on={step >= 1} className={styles.request}>
             Requests

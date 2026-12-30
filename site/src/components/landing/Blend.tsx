@@ -701,8 +701,9 @@ export default function Blend(): ReactNode {
             </div>
             <div className={styles.prose}>
               <p>
-                Add a command to draft release notes or connect your own issue tracker alongside GitHub and Linear
-                with read-only links. A plugin can notify you when a task changes while <code>staple plugins watch</code> runs.
+                Add your own command, such as one that drafts release notes. Connect your own issue tracker beside GitHub
+                and Linear, with read-only links. Or get notified when a task changes, while{' '}
+                <code>staple plugins watch</code> runs.
               </p>
               <p>
                 A plugin is a program that runs as you. Choose one you trust and check what access it asks for.
@@ -737,8 +738,8 @@ export default function Blend(): ReactNode {
                   The rules are enforced by the store, not by a prompt, so they hold for every agent and every person.
                 </p>
                 <p className={styles.legendText}>
-                  Sync is off by default. <Link to="/docs/self-hosting">Self-hosted sync</Link> runs on one server
-                  with Docker or Node.
+                  Sync between computers is off by default. Turn it on and you can{' '}
+                  <Link to="/docs/self-hosting">host it yourself</Link>, on your own server.
                 </p>
               </div>
             </div>
