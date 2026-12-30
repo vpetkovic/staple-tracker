@@ -184,9 +184,14 @@ describe("buildCommands", () => {
     const views = buildCommands(context({ view: "tree" })).filter((c) => c.action.type === "view");
     // In the navigation's order, the view on screen left out. Estimates keeps its command (it opens
     // the Estimates lens of Analytics), and Analytics is last, as on the rail.
-    expect(views.map((c) => c.id)).toEqual(["view:attention", "view:plan", "view:milestones", "view:graph", "view:autopilot", "view:queue", "view:flows", "view:calibration", "view:budget", "view:analytics"]);
+    expect(views.map((c) => c.id)).toEqual(["view:attention", "view:plan", "view:milestones", "view:graph", "view:pages", "view:autopilot", "view:queue", "view:flows", "view:calibration", "view:budget", "view:analytics"]);
     const fromInbox = buildCommands(context({ view: "attention" })).filter((c) => c.action.type === "view");
-    expect(fromInbox.map((c) => c.id)).toEqual(["view:tree", "view:plan", "view:milestones", "view:graph", "view:autopilot", "view:queue", "view:flows", "view:calibration", "view:budget", "view:analytics"]);
+    expect(fromInbox.map((c) => c.id)).toEqual(["view:tree", "view:plan", "view:milestones", "view:graph", "view:pages", "view:autopilot", "view:queue", "view:flows", "view:calibration", "view:budget", "view:analytics"]);
+  });
+
+  it("offers Go to Pages only while the view is visible", () => {
+    expect(buildCommands(context({})).find(c => c.id === "view:pages")?.label).toBe("Go to Pages");
+    expect(buildCommands(context({ hiddenViews: new Set(["pages"]) })).some(c => c.id === "view:pages")).toBe(false);
   });
 
   it("offers Plan everywhere: with planning not set up, and on All workspaces", () => {

@@ -1,0 +1,15 @@
+/* A page's body is the ticket document's prose; only what a longer text needs differs. */
+.staple-page-prose table { font-size: var(--text-body); }
+
+/* In a narrow pane a notice's buttons go under its words, not beside them. */
+@container page (width < 34rem) {
+  [data-pages] [data-detail-notice] { flex-wrap: wrap; }
+  [data-pages] [data-detail-notice] > div.shrink-0:last-child { flex-basis: 100%; padding-left: 26px; }
+}
+
+@media (pointer: coarse), (width < 48rem) {
+  [data-pages] :is(button, select) { min-height: 44px; min-width: 44px; }
+  [data-pages] :is([data-pages-filter], select) { height: 44px; }
+  [data-pages] span:has(> [data-pages-filter]), [data-pages] span:has(> select) { height: 44px; }
+  [data-pages-search] { font-size: 16px; padding-right: 48px; }
+}

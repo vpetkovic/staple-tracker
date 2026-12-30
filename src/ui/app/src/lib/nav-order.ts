@@ -25,7 +25,7 @@ export interface NavOrder {
 }
 
 export const DEFAULT_NAV_ORDER: NavOrder = {
-  first: ["tree", "plan", "milestones", "graph"],
+  first: ["tree", "plan", "milestones", "graph", "pages"],
   second: ["autopilot", "queue", "flows"],
 };
 
@@ -59,6 +59,8 @@ export function readNavTokens(value: unknown): NavTokens {
 /** What is stored for a list: nothing for the default, so a later default reaches whoever uses it. */
 export function writeNavTokens(tokens: NavTokens): string {
   if (tokens.join() === DEFAULT_TOKENS.join()) return "";
+  // Leave the implicit Pages position out of saved orders, including when Labs hides it.
+  if (tokens.indexOf("pages") === tokens.indexOf("graph") + 1) tokens = tokens.filter(token => token !== "pages");
   const divider = tokens.indexOf(NAV_DIVIDER);
   return `${tokens.slice(0, divider).join()}${NAV_DIVIDER}${tokens.slice(divider + 1).join()}`;
 }

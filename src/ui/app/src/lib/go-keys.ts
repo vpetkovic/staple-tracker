@@ -1,8 +1,8 @@
 /**
- * G-CHORDS — `G` then a letter goes to a page (DESIGN-SPEC §8), unified workflow only:
+ * G-CHORDS — `G` then a letter goes to a page (DESIGN-SPEC §8), Pages in either layout, the rest in the unified workflow:
  *
  *   G I  Inbox     G A  Autopilot     G Q  Queue
- *   G T  Tasks     G F  Features      G M  Milestones
+ *   G T  Tasks     G F  Features      G M  Milestones     G P  Pages
  *
  * A bare `G` arms the chord for a moment; the next key either completes it or disarms it and is
  * left alone. Never while typing, never with a dialog, menu or popover open, never with a
@@ -18,6 +18,7 @@ export const GO_KEYS: Readonly<Record<string, ViewName>> = {
   t: "tree",
   f: "plan",
   m: "milestones",
+  p: "pages",
 };
 
 /** How long a bare G waits for its second key. */

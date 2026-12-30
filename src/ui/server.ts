@@ -253,6 +253,7 @@ import { PROMOTED_KIND, hideDraftIdentifiers } from "../core/plan.js";
 import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type PlainEpicFeature, type StartedFeature, type StartedFeatures, type VoidedEpic } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
+import { readPages } from "./pages-routes.js";
 import { LabsRunningValues, labsReport, noteLabsServed, writeLabFlag } from "../core/labs-report.js";
 import { STAPLE_RELEASE, findAllWorkspacesServer, readHomeUiToken, readServerRecords, type HealthReport, type RestartAnnouncement, type RestartReply, type RunningServer } from "./running-server.js";
 import { configuredHumanName } from "../mcp-view-actions.js";
@@ -6947,6 +6948,11 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         return;
       }
 
+      if (url.pathname === "/api/pages" || url.pathname.startsWith("/api/pages/")) {
+        json(res, 200, readPages(url, handleFor));
+        return;
+      }
+
       if (url.pathname === "/api/graph") {
         /**
          * The graph of one record (`?root=<ref>`, with `ws` on All workspaces): a feature's or a
@@ -8944,7 +8950,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     } catch (error) {
       const envelope = errorEnvelope(error);
       if (error instanceof StapleError) {
-        const status = error.code === "not_found" ? 404 : error.code === "payload_too_large" ? 413 : 409;
+        // The browser reserves 403 for authentication failures. A disabled page is unavailable.
+        const pagesOff = error.code === "feature_off" && error.detail?.flag === "pages";
+        const status = error.code === "not_found" || pagesOff ? 404 : error.code === "payload_too_large" ? 413 : 409;
         json(res, status, {
           error: envelope.message,
           message: envelope.message,

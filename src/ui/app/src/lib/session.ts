@@ -30,7 +30,7 @@ import { navigationOrder } from "./navigation-store";
  * preference. What the user sees is `VIEW_LABELS` — the tree view is called "Tasks"
  * everywhere a human reads it.
  */
-export const VIEWS = ["tree", "queue", "attention", "autopilot", "graph", "milestones", "plan", "flows", "calibration", "workspaces", "budget", "analytics"] as const;
+export const VIEWS = ["tree", "queue", "attention", "autopilot", "graph", "milestones", "plan", "pages", "flows", "calibration", "workspaces", "budget", "analytics"] as const;
 export type ViewName = (typeof VIEWS)[number];
 
 /**
@@ -66,6 +66,8 @@ export const VIEW_LABELS: Record<ViewName, string> = {
   graph: "Graph",
   milestones: "Milestones",
   plan: "Plan",
+  // Living documents that belong to the workspace, not to a ticket (views/pages). Behind the pages experiment.
+  pages: "Pages",
   // How a ticket moves through the workspace's stages, and the tickets on their way (views/flows).
   flows: "Flows",
   // What the work delivered and what it cost (views/analytics): capacity, delivery, speed,
@@ -168,6 +170,7 @@ const VIEW_CONTROLS: Record<ViewName, ViewControls> = {
   graph: { arrange: false, filter: true, done: false, voided: false },
   milestones: { arrange: false, filter: false, done: true, voided: false },
   plan: { arrange: false, filter: false, done: false, voided: false },
+  pages: { arrange: false, filter: false, done: false, voided: false },
   flows: { arrange: false, filter: false, done: false, voided: false },
   analytics: { arrange: false, filter: false, done: false, voided: false },
   queue: { arrange: false, filter: false, done: false, voided: false },

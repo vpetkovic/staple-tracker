@@ -65,6 +65,7 @@ import { triageInbox } from "@/lib/inbox-triage";
 import { inboxReminders } from "@/lib/inbox-snooze";
 import { NOTHING_OPEN, readFlowsPlace, setFlowsPlace } from "@/lib/flows-place";
 import { leaving } from "@/lib/leave-guard";
+import { finishPagesNavigation, readPagesPlace, setPagesPlace } from "@/lib/pages-place";
 import { NO_QUEUE_STATUS, queueStatus } from "@/lib/nav-status";
 import { navigationStore, useNavigation } from "@/lib/navigation-store";
 import { QueueStatusContext } from "@/lib/queue-status";
@@ -176,6 +177,7 @@ const QueueViewChunk = lazyNamed(() => import("@/views/queue/QueueView"), "Queue
 const AttentionViewChunk = lazyNamed(() => import("@/views/attention/AttentionView"), "AttentionView", opening);
 const AutopilotViewChunk = lazyNamed(() => import("@/views/autopilot/AutopilotView"), "AutopilotView", opening);
 const AnalyticsViewChunk = lazyNamed(() => import("@/views/analytics/AnalyticsView"), "AnalyticsView", opening);
+const PagesViewChunk = lazyNamed(() => import("@/views/pages/PagesView"), "PagesView", opening);
 const FlowsViewChunk = lazyNamed(() => import("@/views/flows/FlowsView"), "FlowsView", opening);
 const BudgetViewChunk = lazyNamed(() => import("@/views/budget/BudgetView"), "BudgetView", opening);
 const WorkspacesViewChunk = lazyNamed(() => import("@/components/workspaces/WorkspacesView"), "WorkspacesView", opening);
@@ -187,6 +189,7 @@ const QueueView = QueueViewChunk.Component;
 const AttentionView = AttentionViewChunk.Component;
 const AutopilotView = AutopilotViewChunk.Component;
 const AnalyticsView = AnalyticsViewChunk.Component;
+const PagesView = PagesViewChunk.Component;
 const FlowsView = FlowsViewChunk.Component;
 const BudgetView = BudgetViewChunk.Component;
 const WorkspacesView = WorkspacesViewChunk.Component;
@@ -201,6 +204,7 @@ const VIEW_CHUNKS: Partial<Record<ViewName, () => Promise<unknown>>> = {
   autopilot: AutopilotViewChunk.preload,
   analytics: AnalyticsViewChunk.preload,
   calibration: AnalyticsViewChunk.preload,
+  pages: PagesViewChunk.preload,
   flows: FlowsViewChunk.preload,
   budget: BudgetViewChunk.preload,
   workspaces: WorkspacesViewChunk.preload,
@@ -218,6 +222,7 @@ const VIEW_COMPONENTS: Record<ViewName, ViewComponent> = {
   analytics: AnalyticsView,
   // Never on screen: Estimates is a lens of Analytics, and `viewLanding` sends this id there.
   calibration: AnalyticsView,
+  pages: PagesView,
   flows: FlowsView,
   budget: BudgetView,
   workspaces: WorkspacesView,
@@ -810,15 +815,17 @@ export function App() {
     setView("analytics");
   }), []);
 
-  /** G then I, A, Q, T, F or M: Inbox, Autopilot, Queue, Tasks, Features, Milestones (unified workflow, lib/go-keys.ts). */
+  // Pages owns G P in either layout. All other chords belong to the unified workflow.
+  const pagesOn = bootstrap.data?.labs?.computer.pages === true;
   const goKeys = useRef({ goToView, view });
   goKeys.current = { goToView, view };
   useEffect(() => {
-    if (!unified) return;
+    if (!unified && !pagesOn) return;
     const chord = createGoChord();
     const onKey = (event: KeyboardEvent) => {
       const step = chord.press(event, Date.now(), isTyping(event.target) || floatingSurfaceIsOpen());
       if (step.kind === "pass") return;
+      if (step.kind === "go" && (step.view === "pages" ? !pagesOn : !unified)) return;
       // Ahead of every other key handler: G I is Inbox, never New idea.
       event.preventDefault();
       event.stopPropagation();
@@ -829,7 +836,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [unified]);
+  }, [unified, pagesOn]);
 
   const focusMilestone = useCallback((ref: string | null) => leaving(() => {
     setMilestoneFocus(ref);
@@ -925,7 +932,10 @@ export function App() {
   const setWs = useCallback((next: string) => leaving(() => {
     const landing = afterWorkspaceSwitch({ view: switchFrom.current.view }, next, () => switchFrom.current.filters);
     // What is open on the Flows page is the workspace's that is left.
-    if (next !== switchFrom.current.ws) setFlowsPlace({ flow: null, ...NOTHING_OPEN });
+    if (next !== switchFrom.current.ws) {
+      setFlowsPlace({ flow: null, ...NOTHING_OPEN });
+      if (switchFrom.current.view === "pages") setPagesPlace({});
+    }
     setWsState(landing.ws);
     setView(landing.view);
     setMilestoneFocus(landing.focus);
@@ -1095,6 +1105,7 @@ export function App() {
     // While the Graph lens of Tasks waits on the bootstrap, the address is left as it arrived: the
     // page it describes is not known yet (`graphLensAsked`), and the one write after is a correction.
     if (!startupResolved || graphLensAsked) return;
+    const wasPages = lastSynced.current?.view === "pages";
     const navigating = !correcting.current && isNavigation(lastSynced.current, shellState);
     /**
      * Switching Tasks between List and Graph (unified workflow) is still a page in history, but
@@ -1129,6 +1140,7 @@ export function App() {
         if (navigating) pushPage(href);
         else replaceUrl(href);
       }
+      if (navigating && (wasPages || shellState.view === "pages")) finishPagesNavigation(shellState.view);
       if (keptSelection) setSelection((current) => current ?? keptSelection);
     };
     // Going somewhere closes whatever is open on top first, so Back from the new page
@@ -1173,6 +1185,7 @@ export function App() {
       }
       setWsState(next.ws);
       showView(next.view);
+      if (next.view === "pages" || view === "pages") setPagesPlace(readPagesPlace(window.location.search));
       if (next.view === "flows") setFlowsPlace(readFlowsPlace(window.location.search));
       setMilestoneFocus(next.focus);
       setRun(next.run);
@@ -1183,7 +1196,7 @@ export function App() {
     watchTraversals();
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [shellOptions, unified, hubMode, knownWorkspaces]);
+  }, [shellOptions, unified, hubMode, knownWorkspaces, view]);
 
   /**
    * A workspace this hub does not have (named by a link from another machine, or unregistered

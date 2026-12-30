@@ -15,7 +15,7 @@
  * without a DOM. The width itself is `rail-mode.ts`'s.
  */
 import type { LucideIcon } from "lucide-react";
-import { BatteryMedium, Bot, Box, ChartNoAxesColumn, Gauge, GitFork, Inbox, LayoutGrid, Layers, Lightbulb, ListOrdered, Milestone, Workflow } from "lucide-react";
+import { BatteryMedium, Bot, Box, ChartNoAxesColumn, Gauge, GitFork, Inbox, LayoutGrid, Layers, Lightbulb, ListOrdered, Milestone, NotebookText, Workflow } from "lucide-react";
 import { FOOT_VIEWS, MACHINE_VIEWS, navOrder, type ViewName } from "@/lib/session";
 import { tasksLensOf, viewLabelFor } from "@/lib/unified-views";
 
@@ -55,6 +55,7 @@ const ICONS: Record<ViewName, LucideIcon> = {
   graph: GitFork,
   milestones: Milestone,
   plan: Lightbulb,
+  pages: NotebookText,
   flows: Workflow,
   analytics: ChartNoAxesColumn,
   calibration: Gauge,

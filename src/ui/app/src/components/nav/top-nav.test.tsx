@@ -332,7 +332,7 @@ describe("the More sheet's views", () => {
 
   it("lists the workspace's pages that are not tabs in the rail's order, with no label, the current one marked", () => {
     const markup = sheet({ view: "queue" });
-    expect(listed(markup)).toEqual(["graph", "autopilot", "queue", "flows"]);
+    expect(listed(markup)).toEqual(["graph", "pages", "autopilot", "queue", "flows"]);
     expect(markup).not.toContain("<h3");
     expect(markup).toMatch(/data-more-view="queue" aria-current="page"/);
     expect(markup.match(/ aria-current="/g)).toHaveLength(1);
@@ -341,7 +341,7 @@ describe("the More sheet's views", () => {
   it("leads with the features in progress under their own label while Features is a tab, at most three", () => {
     const markup = sheet({ unified: { allWorkspaces: false }, features });
     expect(markup).toContain(">Features in progress</h3>");
-    expect(listed(markup)).toEqual(["one", "two", "three", "autopilot", "queue", "flows"]);
+    expect(listed(markup)).toEqual(["one", "two", "three", "pages", "autopilot", "queue", "flows"]);
     // None in progress: no label over nothing.
     expect(sheet({ unified: { allWorkspaces: false } })).not.toContain("<h3");
     // Features offered nowhere in scope: it is no tab, and nothing of it is listed.

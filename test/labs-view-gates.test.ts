@@ -36,7 +36,7 @@ describe("the web UI's view gates", () => {
     }
   });
 
-  it("are none in this build: no view belongs to an experiment yet", () => {
-    expect(parseViewGates(SOURCE)).toEqual([]);
+  it("register Pages as a computer-wide experiment", () => {
+    expect(parseViewGates(SOURCE)).toEqual([{ view: "pages", flag: "pages", scope: "computer" }]);
   });
 });

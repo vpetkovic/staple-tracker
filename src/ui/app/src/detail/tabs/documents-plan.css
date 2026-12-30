@@ -10,22 +10,28 @@
   margin-top: 0;
 }
 
-/* `# Title` and `## Section` (the renderer draws them as bold paragraphs). */
-.staple-document-prose > p.font-semibold {
+/* `# Title` and `## Section`. */
+.staple-document-prose > :is(h1, h2, h3, h4).font-semibold {
   margin: 22px 0 8px;
   font-size: var(--text-title);
   line-height: 22px;
   letter-spacing: var(--tracking-heading);
 }
 
-.staple-document-prose > p.font-semibold.text-base {
+.staple-document-prose > h1.font-semibold {
   margin-bottom: 10px;
   font-size: var(--text-heading);
   line-height: 26px;
 }
 
-.staple-document-prose > p.font-semibold:first-child {
+.staple-document-prose > :is(h1, h2, h3, h4).font-semibold:first-child {
   margin-top: 0;
+}
+
+/* Keep words intact. Wide tables scroll inside their own frame. */
+.staple-document-prose :is(th, td) {
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 /* On a phone the body reads at 15/23, as Overview's description does. */

@@ -41,6 +41,7 @@ export const VIEW_SLUGS: Record<ViewName, string> = {
   graph: "graph",
   milestones: "milestones",
   plan: "plan",
+  pages: "pages",
   flows: "flows",
   analytics: "analytics",
   calibration: "estimate-accuracy",
@@ -73,6 +74,9 @@ export const GRAPH_PARAM = "graph";
  */
 export const FLOWS_PARAMS = { workspace: "workspace", flow: "flow", stage: "stage", ticket: "ticket", proposal: "proposal", mode: "mode" } as const;
 
+/** The reader and its return address belong only to Pages. */
+export const PAGES_PARAMS = ["open", "open-ws", "rev", "mode", "from", "to", "back", "back-view", "back-full", "back-under", "back-title", "pages-q"] as const;
+
 /** What Analytics says of itself (views/analytics/AnalyticsView.tsx, ReturnPage.tsx), beside its `lens`. */
 const ANALYTICS_PARAMS = ["workspace", "period", "from", "to", "role", "lens-flow", "lens-version"] as const;
 
@@ -86,6 +90,7 @@ function dropPageWords(params: URLSearchParams, before: ViewName | null, view: V
   if (before !== null && before !== view) {
     params.delete(LENS_PARAM);
     if (before === "analytics") for (const key of ANALYTICS_PARAMS) params.delete(key);
+    if (before === "pages") for (const key of PAGES_PARAMS) params.delete(key);
     if (before === "flows") for (const key of Object.values(FLOWS_PARAMS)) params.delete(key);
   }
   // The year in review's words mean nothing on another page, whichever page the address was on.

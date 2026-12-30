@@ -13,7 +13,7 @@
  * ── A view behind an experiment ─────────────────────────────────────────────────────────
  *
  * `VIEW_GATES` names the views that exist because of an experiment, `view -> { flag, scope }`.
- * None in this build. An adopter adds its view to `lib/session.ts`, its flag
+ * An adopter adds its view to `lib/session.ts`, its flag
  * to `src/core/labs-registry.ts` (with the `ui` surface), and one entry here, naming the flag's
  * scope as the registry does (`lib/labs.test.ts` checks every entry against the registry). From
  * then on the view follows its flag (`viewGate`): the rail, the More sheet and the palette list
@@ -41,8 +41,8 @@ export interface ViewGateEntry {
   readonly scope: "computer" | "workspace";
 }
 
-/** The views an experiment owns. None ship yet. */
-const VIEW_GATES: Partial<Record<ViewName, ViewGateEntry>> = {};
+/** The views an experiment owns. */
+const VIEW_GATES: Partial<Record<ViewName, ViewGateEntry>> = { pages: { flag: "pages", scope: "computer" } };
 
 /** The gate on a view, or undefined for a view that is part of Staple. */
 export function viewGateFor(view: ViewName): ViewGateEntry | undefined {

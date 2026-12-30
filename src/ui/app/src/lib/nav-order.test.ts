@@ -17,8 +17,8 @@ describe("reading a stored navigation order", () => {
   });
 
   it("is what was stored, a group with nothing in it included", () => {
-    expect(order("graph,tree/flows,plan,milestones,autopilot,queue")).toEqual({ first: ["graph", "tree"], second: ["flows", "plan", "milestones", "autopilot", "queue"] });
-    expect(order("/flows,tree,plan,milestones,graph,autopilot,queue")).toEqual({ first: [], second: ["flows", "tree", "plan", "milestones", "graph", "autopilot", "queue"] });
+    expect(order("graph,tree/flows,plan,milestones,autopilot,queue")).toEqual({ first: ["graph", "pages", "tree"], second: ["flows", "plan", "milestones", "autopilot", "queue"] });
+    expect(order("/flows,tree,plan,milestones,graph,autopilot,queue")).toEqual({ first: [], second: ["flows", "tree", "plan", "milestones", "graph", "pages", "autopilot", "queue"] });
     expect(order("tree,plan,milestones,graph,autopilot,queue,flows/").second).toEqual([]);
   });
 
@@ -27,16 +27,16 @@ describe("reading a stored navigation order", () => {
   });
 
   it("puts a missing page after the one it follows by default, in that one's group", () => {
-    expect(repaired("tree,plan,graph/autopilot,queue,flows")).toBe("tree plan milestones graph / autopilot queue flows");
+    expect(repaired("tree,plan,graph/autopilot,queue,flows")).toBe("tree plan milestones graph pages / autopilot queue flows");
     // Plan was moved to the second group, and Milestones goes with it.
-    expect(repaired("tree,graph/autopilot,plan,queue,flows")).toBe("tree graph / autopilot plan milestones queue flows");
+    expect(repaired("tree,graph/autopilot,plan,queue,flows")).toBe("tree graph pages / autopilot plan milestones queue flows");
     // The first page of a group leads it.
-    expect(repaired("plan,milestones,graph/queue,flows")).toBe("tree plan milestones graph / autopilot queue flows");
-    expect(repaired("/")).toBe("tree plan milestones graph / autopilot queue flows");
+    expect(repaired("plan,milestones,graph/queue,flows")).toBe("tree plan milestones graph pages / autopilot queue flows");
+    expect(repaired("/")).toBe("tree plan milestones graph pages / autopilot queue flows");
   });
 
   it("counts a repeated page once, where it is first", () => {
-    expect(repaired("graph,tree,graph,plan,milestones/queue,tree,autopilot,flows")).toBe("graph tree plan milestones / queue autopilot flows");
+    expect(repaired("graph,tree,graph,plan,milestones/queue,tree,autopilot,flows")).toBe("graph pages tree plan milestones / queue autopilot flows");
   });
 
   it("leaves a page of another version off the screen and in the value, through a move", () => {
@@ -48,7 +48,7 @@ describe("reading a stored navigation order", () => {
   });
 
   it("does not take Inbox or one of the computer's pages for a page to order", () => {
-    expect(order("attention,budget,plan,tree,milestones,graph/autopilot,queue,flows")).toEqual({ first: ["plan", "tree", "milestones", "graph"], second: DEFAULT_NAV_ORDER.second });
+    expect(order("attention,budget,plan,tree,milestones,graph/autopilot,queue,flows")).toEqual({ first: ["plan", "tree", "milestones", "graph", "pages"], second: DEFAULT_NAV_ORDER.second });
   });
 });
 
@@ -57,7 +57,7 @@ describe("moving a page", () => {
     expect(move("", "plan", "tree")).toBe("plan,tree,milestones,graph/autopilot,queue,flows");
     expect(move("", "tree", "plan")).toBe("plan,tree,milestones,graph/autopilot,queue,flows");
     expect(move("", "autopilot", NAV_DIVIDER)).toBe("tree,plan,milestones,graph,autopilot/queue,flows");
-    expect(move("", "graph", NAV_DIVIDER)).toBe("tree,plan,milestones/graph,autopilot,queue,flows");
+    expect(move("", "graph", NAV_DIVIDER)).toBe("tree,plan,milestones,pages/graph,autopilot,queue,flows");
     expect(move("", "flows", "tree")).toBe("flows,tree,plan,milestones,graph/autopilot,queue");
   });
 
@@ -72,8 +72,8 @@ describe("moving a page", () => {
   it("takes a page not offered now along with the one above it, so there and back is no move", () => {
     const noGraph = (view: string) => view !== "graph";
     const rows = navRows("", noGraph);
-    expect(rows).toEqual(["tree", "plan", "milestones", NAV_DIVIDER, "autopilot", "queue", "flows"]);
-    expect(move("", "milestones", NAV_DIVIDER, noGraph)).toBe("tree,plan/milestones,graph,autopilot,queue,flows");
+    expect(rows).toEqual(["tree", "plan", "milestones", "pages", NAV_DIVIDER, "autopilot", "queue", "flows"]);
+    expect(move("", "milestones", NAV_DIVIDER, noGraph)).toBe("tree,plan,pages/milestones,graph,autopilot,queue,flows");
     expect(move("", "autopilot", NAV_DIVIDER, noGraph)).toBe("tree,plan,milestones,graph,autopilot/queue,flows");
     // Every move, over every distance, for every page left out: undone, it is the order it was, and nothing is stored.
     for (const hidden of navRows("", every)) {
@@ -108,8 +108,8 @@ describe("moving a page", () => {
 
 describe("where a page stands, in words", () => {
   it("counts the pages and names the group, not the divider", () => {
-    expect(navPlace(navRows("", every), "plan")).toBe("2 of 7, first group");
-    expect(navPlace(navRows("", every), "autopilot")).toBe("5 of 7, second group");
-    expect(navPlace(navRows("", (view) => view !== "graph"), "autopilot")).toBe("4 of 6, second group");
+    expect(navPlace(navRows("", every), "plan")).toBe("2 of 8, first group");
+    expect(navPlace(navRows("", every), "autopilot")).toBe("6 of 8, second group");
+    expect(navPlace(navRows("", (view) => view !== "graph"), "autopilot")).toBe("5 of 7, second group");
   });
 });
