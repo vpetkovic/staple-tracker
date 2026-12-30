@@ -332,10 +332,14 @@ function writeArtifactManifest(dir: string, bundledPackages: string[], viewPacka
     "",
     "## MCP Apps views",
     "",
-    "Each `views/*.html` file is a single page with its script inlined. The following",
-    "packages are compiled into them; their own licenses continue to apply to their code.",
-    "",
-    ...viewPackages.map((name) => `- ${name}`),
+    ...(viewPackages.length > 0
+      ? [
+          "Each `views/*.html` file is a single page with its script inlined. The following",
+          "packages are compiled into them; their own licenses continue to apply to their code.",
+          "",
+          ...viewPackages.map((name) => `- ${name}`),
+        ]
+      : ["Each `views/*.html` file is a single page with its script inlined and no third-party npm packages compiled into it."]),
     "",
     // The fonts are not bundled INTO staple.mjs — they are separate assets served
     // by the UI — so they are not in `bundledPackages` and would otherwise ship

@@ -7,13 +7,14 @@
  * and hands it the tool's result. Hosts without MCP Apps ignore all of this and show the
  * tool's text content, which is why every view tool still answers in plain text.
  *
- * The HTML is built by `scripts/build-views.ts` (`npm run build:views`) from `src/views/`, and
- * read from disk on every resources/read, so a rebuilt view is served without a restart:
+ * The HTML is built by `scripts/build-views.ts` (`npm run build:views`) from `src/views/`.
+ * `readViewHtml` caches the file contents in memory keyed by `mtimeMs` and `size`, so repeat
+ * `resources/read` calls avoid disk reads while a rebuilt view is still served without a restart:
  *
  *   packaged   <dir of staple.mjs>/views/<name>.html   (build:package copies it there)
  *   source     src/views/dist/<name>.html              (tsx src/mcp.ts)
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RESOURCE_MIME_TYPE, RESOURCE_URI_META_KEY } from "@modelcontextprotocol/ext-apps/server";
@@ -153,11 +154,26 @@ export function resolveViewsDir(runtimeDir: string): string {
 
 export const VIEWS_DIR = resolveViewsDir(dirname(fileURLToPath(import.meta.url)));
 
-/** The built HTML of one view. A missing build is an instruction, not a stack trace. */
+const viewHtmlCache = new Map<string, { mtimeMs: number; size: number; html: string }>();
+
+/** The built HTML of one view. Cached by `mtimeMs` and `size`; a missing build is an instruction, not a stack trace. */
 export function readViewHtml(name: string, dir = VIEWS_DIR): string {
   const file = join(dir, `${name}.html`);
-  if (!existsSync(file)) {
-    throw new StapleError("not_found", `The "${name}" view is not built (expected ${file}). Run \`npm run build:views\`.`);
+  let stats: { mtimeMs: number; size: number };
+  try {
+    stats = statSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      viewHtmlCache.delete(file);
+      throw new StapleError("not_found", `The "${name}" view is not built (expected ${file}). Run \`npm run build:views\`.`);
+    }
+    throw error;
   }
-  return readFileSync(file, "utf8");
+  const cached = viewHtmlCache.get(file);
+  if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+    return cached.html;
+  }
+  const html = readFileSync(file, "utf8");
+  viewHtmlCache.set(file, { mtimeMs: stats.mtimeMs, size: stats.size, html });
+  return html;
 }
