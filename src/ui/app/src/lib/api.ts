@@ -398,9 +398,9 @@ export const getBootstrap = (signal?: AbortSignal) => request<Bootstrap>("/api/b
 export const getPoll = async (signal?: AbortSignal): Promise<Poll> => {
   const { body, res } = await fetchJsonWithResponse<Poll>("/api/poll", { signal });
   const header = res.headers?.get?.("x-staple-clock") ?? null;
-  const parsed = header !== null && header !== "" ? Number(header) : Number.NaN;
-  const clock = Number.isFinite(parsed) ? parsed : (body.clock ?? null);
-  return { ...body, clock };
+  if (header === null || header === "") return body;
+  const parsed = Number(header);
+  return Number.isFinite(parsed) ? { ...body, clock: parsed } : body;
 };
 
 /**
