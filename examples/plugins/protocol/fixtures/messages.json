@@ -1,0 +1,595 @@
+[
+  {
+    "name": "event.deliver",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 0,
+      "method": "event.deliver",
+      "params": {
+        "invocationId": "run01",
+        "name": "notify",
+        "event": {
+          "version": 1,
+          "name": "task.completed",
+          "key": "local:abc:task.completed",
+          "issueId": "one",
+          "identifier": "DEMO-1",
+          "title": "Prepare notes",
+          "status": "shipped",
+          "category": "done",
+          "actor": "pat",
+          "createdAt": "2026-01-01T12:00:00Z",
+          "resolvesConflict": false,
+          "from": "review",
+          "fromCategory": "review"
+        }
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "event.deliver reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 0,
+      "result": null
+    },
+    "expect": true
+  },
+  {
+    "name": "provider.health",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "provider.health",
+      "params": {
+        "providerId": "acme.tools/cards",
+        "host": "cards.example",
+        "scopeId": "team",
+        "config": {
+          "server": "cards.example"
+        }
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "provider.health reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "state": "ready",
+        "scopeId": "team"
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "provider.listContainers",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "provider.listContainers",
+      "params": {
+        "providerId": "acme.tools/cards",
+        "host": "cards.example",
+        "scopeId": "team",
+        "config": {
+          "server": "cards.example"
+        }
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "provider.listContainers reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "result": {
+        "items": [
+          {
+            "id": "board",
+            "name": "Ideas",
+            "url": "https://cards.example/board"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "provider.readContainer",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "provider.readContainer",
+      "params": {
+        "providerId": "acme.tools/cards",
+        "host": "cards.example",
+        "scopeId": "team",
+        "config": {
+          "server": "cards.example"
+        },
+        "id": "board",
+        "kind": "board"
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "provider.readContainer reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "result": {
+        "id": "board",
+        "name": "Ideas",
+        "url": "https://cards.example/board"
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "provider.search",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "method": "provider.search",
+      "params": {
+        "providerId": "acme.tools/cards",
+        "host": "cards.example",
+        "scopeId": "team",
+        "config": {
+          "server": "cards.example"
+        },
+        "text": "notes"
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "provider.search reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "result": {
+        "items": [
+          {
+            "ref": {
+              "providerId": "acme.tools/cards",
+              "host": "cards.example",
+              "scopeId": "team",
+              "containerId": "board",
+              "id": "card",
+              "kind": "issue"
+            },
+            "key": "CARD-1",
+            "url": "https://cards.example/1",
+            "title": "Prepare notes",
+            "status": null,
+            "body": null,
+            "fetchedAt": "2026-01-01T12:00:00Z"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "provider.resolve",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 5,
+      "method": "provider.resolve",
+      "params": {
+        "providerId": "acme.tools/cards",
+        "host": "cards.example",
+        "scopeId": "team",
+        "config": {
+          "server": "cards.example"
+        },
+        "locator": {
+          "url": "https://cards.example/1"
+        }
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "provider.resolve reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 5,
+      "result": {
+        "ref": {
+          "providerId": "acme.tools/cards",
+          "host": "cards.example",
+          "scopeId": "team",
+          "containerId": "board",
+          "id": "card",
+          "kind": "issue"
+        },
+        "key": "CARD-1",
+        "url": "https://cards.example/1"
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "provider.read",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 6,
+      "method": "provider.read",
+      "params": {
+        "providerId": "acme.tools/cards",
+        "host": "cards.example",
+        "scopeId": "team",
+        "config": {
+          "server": "cards.example"
+        },
+        "ref": {
+          "providerId": "acme.tools/cards",
+          "host": "cards.example",
+          "scopeId": "team",
+          "containerId": "board",
+          "id": "card",
+          "kind": "issue"
+        }
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "provider.read reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 6,
+      "result": {
+        "ref": {
+          "providerId": "acme.tools/cards",
+          "host": "cards.example",
+          "scopeId": "team",
+          "containerId": "board",
+          "id": "card",
+          "kind": "issue"
+        },
+        "key": "CARD-1",
+        "url": "https://cards.example/1",
+        "title": "Prepare notes",
+        "status": null,
+        "body": null,
+        "fetchedAt": "2026-01-01T12:00:00Z"
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "task.list",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "method": "task.list",
+      "params": {
+        "invocationId": "run01"
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "task.list of finished tasks",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "method": "task.list",
+      "params": {
+        "invocationId": "run01",
+        "categories": [
+          "done"
+        ]
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "task.list with a status name instead of a category",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "method": "task.list",
+      "params": {
+        "invocationId": "run01",
+        "categories": [
+          "shipped"
+        ]
+      }
+    },
+    "expect": false
+  },
+  {
+    "name": "task.list reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "result": {
+        "items": [],
+        "nextCursor": null
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "document.read",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 8,
+      "method": "document.read",
+      "params": {
+        "invocationId": "run01",
+        "ref": "DEMO-1",
+        "key": "guide"
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "document.read reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 8,
+      "result": {
+        "key": "guide",
+        "revision": 1,
+        "body": "Guide"
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "comment.add",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 9,
+      "method": "comment.add",
+      "params": {
+        "invocationId": "run01",
+        "ref": "DEMO-1",
+        "body": "Updated."
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "comment.add reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 9,
+      "result": {
+        "commentId": "c"
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "document.put",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 10,
+      "method": "document.put",
+      "params": {
+        "invocationId": "run01",
+        "ref": "DEMO-1",
+        "name": "summary",
+        "baseRevision": 0,
+        "body": "Summary"
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "document.put reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 10,
+      "result": {
+        "revision": 1
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "state.get",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 11,
+      "method": "state.get",
+      "params": {
+        "invocationId": "run01"
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "state.get reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 11,
+      "result": {
+        "revision": 0,
+        "value": null
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "state.put",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 12,
+      "method": "state.put",
+      "params": {
+        "invocationId": "run01",
+        "baseRevision": 0,
+        "value": {
+          "ids": [
+            1,
+            2
+          ]
+        }
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "state.put reply",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 12,
+      "result": {
+        "revision": 1
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "cancel",
+    "input": {
+      "jsonrpc": "2.0",
+      "method": "$/cancel",
+      "params": {
+        "id": 2
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "denied",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "error": {
+        "code": -32000,
+        "message": "Denied",
+        "data": {
+          "code": "grant_denied"
+        }
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "unsupported version",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "version": "2.0",
+        "host": {
+          "name": "Staple",
+          "version": "1.0.0"
+        },
+        "scope": {
+          "type": "workspace",
+          "slug": "demo",
+          "prefix": "DEMO"
+        },
+        "config": {},
+        "grants": [
+          "task.read"
+        ]
+      }
+    },
+    "expect": false
+  },
+  {
+    "name": "unknown method",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "task.claim",
+      "params": {
+        "invocationId": "run01",
+        "ref": "DEMO-1"
+      }
+    },
+    "expect": false
+  },
+  {
+    "name": "missing invocation",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "state.get",
+      "params": {}
+    },
+    "expect": false
+  },
+  {
+    "name": "bad URL",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "id": "board",
+        "name": "Ideas",
+        "url": "http://cards.example/1"
+      }
+    },
+    "expect": false
+  },
+  {
+    "name": "wrong membership",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "ref": {
+          "providerId": "acme.tools/cards",
+          "host": "cards.example",
+          "scopeId": "team",
+          "containerId": "board",
+          "id": "card",
+          "kind": "issue"
+        },
+        "key": "CARD-1",
+        "url": "https://cards.example/1",
+        "title": "Prepare notes",
+        "status": null,
+        "body": null,
+        "fetchedAt": "2026-01-01T12:00:00Z",
+        "projectId": "p"
+      }
+    },
+    "expect": false
+  },
+  {
+    "name": "first health check without a tenant",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "method": "provider.health",
+      "params": {
+        "providerId": "acme.tools/cards",
+        "host": "cards.example",
+        "config": {}
+      }
+    },
+    "expect": true
+  },
+  {
+    "name": "ready health without a tenant",
+    "input": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "result": {
+        "state": "ready"
+      }
+    },
+    "expect": false
+  }
+]

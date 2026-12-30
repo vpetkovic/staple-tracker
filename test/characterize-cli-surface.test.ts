@@ -223,6 +223,7 @@ const COMMANDS: ReadonlyArray<{
     strings: ["to", "channel", "progress-file", "trigger", "limit", "for", "mode", "target", "window", "priority"],
     booleans: ["json", "yes", "no-restart", "no-skills", "when-idle", "replace-modified", "refresh", "trigger-all"],
     shorts: [] },
+  { name: "plugins", strings: ["db", "ws", "set", "config", "grant", "revoke"], booleans: ["json", "yes", "purge-state", "grant-requested", "no-grants"], shorts: [] },
   // `skill status|install|update`: the bundled agent skill in this computer's harnesses.
   // Machine-level like `budget`, so it takes no --db or --ws.
   { name: "skill", strings: ["harness"], booleans: ["json", "yes", "replace-modified"], shorts: [] },
@@ -239,7 +240,7 @@ describe("command inventory", () => {
       "tree", "board", "inbox", "doc", "events", "hub", "ui", "open", "config",
       "migrate", "install", "doctor", "add", "discover", "milestone", "settings", "labs",
       "queue", "budget", "attempt", "attempts", "compare", "timing", "calibrate",
-      "forecast", "run", "update", "skill",
+      "forecast", "run", "update", "plugins", "skill",
     ]);
     // 32 tokens, 29 distinct behaviours: checkout/start, done/cancel and ui/open
     // each share a case. Was 22 before A3 (STA-33) added `config`, 23 before A5
@@ -260,7 +261,7 @@ describe("command inventory", () => {
     // 39 with `calibrate`, the calibration cohorts read. 40 with `forecast`. 41 with
     // `run`, autopilot runs. 42 with `labs`, the person's experiments. 44 with `skill`,
     // the bundled agent skill.
-    expect(COMMAND_NAMES).toHaveLength(47);
+    expect(COMMAND_NAMES).toHaveLength(48);
   });
 
   it.each(COMMANDS.map((c) => c.name))(

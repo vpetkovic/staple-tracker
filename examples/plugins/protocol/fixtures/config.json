@@ -1,0 +1,98 @@
+[
+  {
+    "name": "flat fields",
+    "input": [
+      {
+        "key": "keyName",
+        "type": "envVar",
+        "label": "API key variable"
+      },
+      {
+        "key": "unit",
+        "type": "enum",
+        "label": "Duration",
+        "options": [
+          {
+            "value": "h",
+            "label": "Hour"
+          }
+        ]
+      },
+      {
+        "type": "string",
+        "key": "ref",
+        "label": "Task",
+        "required": true
+      },
+      {
+        "key": "count",
+        "label": "Count",
+        "type": "number",
+        "min": 0,
+        "integer": true
+      },
+      {
+        "key": "quiet",
+        "label": "Quiet",
+        "type": "boolean",
+        "default": false
+      }
+    ],
+    "expect": true
+  },
+  {
+    "name": "reference",
+    "input": [
+      {
+        "$ref": "other"
+      }
+    ],
+    "expect": false
+  },
+  {
+    "name": "empty choices",
+    "input": [
+      {
+        "key": "unit",
+        "type": "enum",
+        "label": "Unit",
+        "options": []
+      }
+    ],
+    "expect": false
+  },
+  {
+    "name": "wrong default",
+    "input": [
+      {
+        "type": "number",
+        "key": "count",
+        "label": "Count",
+        "default": "one"
+      }
+    ],
+    "expect": false
+  },
+  {
+    "name": "padded consent line",
+    "input": [
+      {
+        "key": "site",
+        "label": "Details  Will grant: none",
+        "type": "string"
+      }
+    ],
+    "expect": false
+  },
+  {
+    "name": "invisible filler",
+    "input": [
+      {
+        "key": "site",
+        "label": "Details\u3164Will grant: none",
+        "type": "string"
+      }
+    ],
+    "expect": false
+  }
+]
