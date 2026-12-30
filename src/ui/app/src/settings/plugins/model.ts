@@ -6,10 +6,21 @@ export const PLUGINS_CATEGORY: SettingCategoryView = {
   description: "See what each plugin does, where it’s on and what it can access.",
 };
 
-const priority: PluginStatus[] = ["damaged", "not compatible", "changed since approval", "paused after failures", "needs setup", "on"];
+const priority: PluginStatus[] = ["damaged", "not compatible", "changed since approval", "paused after failures", "needs setup", "limited access", "on"];
 
 export function overallStatus(states: PluginStatus[]): PluginStatus {
   return priority.find(state => states.includes(state)) ?? "off";
+}
+
+const ACCESS: Record<string, string> = {
+  "task.read": "Read a task", "task.list": "List tasks", "document.read": "Read documents",
+  "comment.add": "Add comments", "document.put": "Write its own documents",
+  "state.get": "Read its saved data", "state.put": "Save its own data",
+};
+
+/** What an access name lets a plugin do. A name this page does not know stays as it is. */
+export function accessLabel(name: string) {
+  return ACCESS[name] ?? name;
 }
 
 export function accessCommand(id: string, ws: string, name: string, allowed: boolean) {

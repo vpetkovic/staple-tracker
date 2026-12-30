@@ -9,7 +9,7 @@ import { pluginTrust } from "../../../../../core/plugins/trust";
 import type { PluginRow, PluginScope, PluginStatus } from "../../../../plugin-settings-types";
 import { ConfirmDialog } from "../form/ConfirmDialog";
 import { Details, EmptyState, Notice, PageGroup, ROW_BUTTON, Rows, StateChip } from "../page/blocks";
-import { accessCommand, installationCommands, overallStatus } from "./model";
+import { accessCommand, accessLabel, installationCommands, overallStatus } from "./model";
 
 const link = "rounded text-label underline underline-offset-2 hover:text-foreground focus-ring";
 const add = (
@@ -21,8 +21,8 @@ const add = (
 );
 
 function Status({ state }: { state: PluginStatus }) {
-  const tone = state === "on" ? "ok" : state === "off" ? "neutral" : state === "damaged" ? "danger" : "warn";
-  return <StateChip tone={tone}>{state}</StateChip>;
+  const tone = state === "on" || state === "limited access" ? "ok" : state === "off" ? "neutral" : state === "damaged" ? "danger" : "warn";
+  return <StateChip tone={tone}>{state[0]!.toUpperCase() + state.slice(1)}</StateChip>;
 }
 
 function Access({ plugin, scope, turnOff }: { plugin: PluginRow; scope: PluginScope; turnOff: () => void }) {
@@ -54,7 +54,8 @@ function Access({ plugin, scope, turnOff }: { plugin: PluginRow; scope: PluginSc
         const allowed = scope.access.includes(name);
         return (
           <div key={name}>
-            <p>{name} · {allowed ? "Allowed" : "Not allowed"} <span className="text-muted-foreground">— {reason}</span></p>
+            <p title={name}>{accessLabel(name)} · {allowed ? "Allowed" : "Not allowed"}</p>
+            <p className="text-muted-foreground">Why it asks: {reason}</p>
             {!enable && !plugin.failure && (
               <Details summary={allowed ? "Command to remove access" : "Command to allow access"} className="pt-1">
                 <FixCommand command={accessCommand(plugin.id, ws, name, allowed)} />
@@ -183,10 +184,10 @@ export function PluginsSection() {
       {!!plugins?.length && <PageGroup title="Add a plugin">{add}</PageGroup>}
       <p className="max-w-readable text-label text-pretty text-text-tertiary">{pluginTrust}</p>
       {choice && (
-        <ConfirmDialog open title={`Turn off ${choice.plugin.id} ${choice.scope.ws ? "in " + choice.scope.ws : "on this computer"}?`}
+        <ConfirmDialog open title={`Turn off ${choice.plugin.name} ${choice.scope.ws ? "in " + choice.scope.ws : "on this computer"}?`}
           description={choice.scope.ws
-            ? "Commands and event delivery stop in this workspace. Saved links and workspace settings stay. You’ll need to approve access and enter plugin settings again to turn it back on."
-            : "Issue searches and link refreshes stop in every workspace on this computer. Saved links and connection settings stay."}
+            ? "It stops running commands and watching events in this workspace. To turn it on again, approve its access in your terminal and enter its settings again."
+            : "Searching and refreshing its issues stops in every workspace on this computer. Linked issues stay readable, and its connections are kept."}
           confirmLabel="Turn off" busy={busy} onConfirm={() => void turnOff()} onCancel={() => setChoice(undefined)} />
       )}
     </div>

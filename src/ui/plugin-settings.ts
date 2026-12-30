@@ -74,7 +74,9 @@ function scope(plugin: PluginInfo, connections: PluginProviderConnection[], work
         result.pending.push(...sub.events.filter(event => !approved.includes(event)));
         if (approved.length && cursorFile(workspaceKey(store), id, sub.name).read()?.paused) result.paused.push(sub.name);
       }
-      if (result.pending.length || manifest.capabilities.some(c => !record.grants.includes(c.name))) result.state = "needs setup";
+      // Allowing less than a plugin asks for is a person's choice, not something left to set up.
+      if (status.state === "enabled" && manifest.capabilities.some(c => !record.grants.includes(c.name))) result.state = "limited access";
+      if (result.pending.length) result.state = "needs setup";
     } else if (record.scope === "machine") {
       for (const provider of manifest.contributes.providers ?? []) {
         for (const connection of connections) {

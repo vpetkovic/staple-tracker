@@ -25,8 +25,10 @@ For a running issue service, follow **Manage connections in Integrations**.
 
 **Turn off** stops commands and event delivery in the selected workspace,
 or search and link refreshes for an issue service across this computer.
-Saved links, connection settings and workspace settings stay. Turning a
-workspace plugin back on requires fresh approval and its plugin settings.
+Linked issues stay readable and connections are kept. Turning a workspace
+plugin back on needs fresh approval and its settings again.
+
+**Limited access** means the plugin is on and you allowed less than it asked for.
 
 Copy commands to your terminal to add a plugin, turn it on or change access.
 Open **Terminal commands** to check, update, restore or remove a plugin.

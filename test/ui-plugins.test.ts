@@ -82,6 +82,11 @@ it("only reads local metadata, including missing variables, without returning cr
   expect(network).toHaveBeenCalledTimes(2);
 });
 
+it("calls access a person withheld limited, not unfinished setup", async () => {
+  await changeActivation(id, { store: ws.store, action: "grants", revoke: ["task.list"], confirm });
+  expect((await (await read()).json())[0].scopes[0]).toMatchObject({ state: "limited access", access: [] });
+});
+
 it("stops a real running provider and keeps the saved connection, never its values in the page", async () => {
   vi.stubEnv("CARDS_KEY", "private-token-value");
   const provider = await install("tiny-issues", { contributes: { providers: [{
@@ -171,7 +176,8 @@ describe.skipIf(Boolean(browserSkipReason("ui-plugins")))("Plugins on a phone", 
       const off = page.getByRole("button", { name: "Turn off", exact: true });
       await off.click();
       const dialog = page.getByRole("alertdialog");
-      await dialog.getByText(/Saved links/).waitFor();
+      await dialog.getByText(/approve its access in your terminal/).waitFor();
+      await page.waitForFunction(() => document.activeElement?.textContent === "Cancel");
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "hidden" });
       expect(activationStatus(id, ws.store).state).toBe("enabled");

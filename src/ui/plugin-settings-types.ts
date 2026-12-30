@@ -1,5 +1,5 @@
 /** The browser only receives display data. Never send activation or connection records. */
-export type PluginStatus = "on" | "off" | "needs setup" | "changed since approval" | "not compatible" | "damaged" | "paused after failures";
+export type PluginStatus = "on" | "limited access" | "off" | "needs setup" | "changed since approval" | "not compatible" | "damaged" | "paused after failures";
 
 export interface PluginScope {
   ws: string | null;
