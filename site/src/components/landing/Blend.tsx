@@ -6,7 +6,7 @@ import Link from '@docusaurus/Link';
 import Layout from '@theme/Layout';
 import Button, {ButtonRow} from '@site/src/components/Button';
 import CopyCommand from '@site/src/components/CopyCommand';
-import {Analytics, IdeaToShipped, ReturnOnSpend, StatusGlyph, TrackerSync} from '@site/src/components/scenes';
+import {Analytics, IdeaToShipped, PluginAccess, ReturnOnSpend, StatusGlyph, TrackerSync} from '@site/src/components/scenes';
 import CompareTable, {Planned} from './parts/CompareTable';
 import Faq from './parts/Faq';
 import FeatureMatrixBand from './parts/FeatureMatrixBand';
@@ -692,6 +692,37 @@ export default function Blend(): ReactNode {
             </div>
           </section>
 
+          <section className={clsx(styles.band, styles.split)} aria-labelledby="blend-plugins">
+            <div className={styles.legend}>
+              <p className={styles.eyebrow}>Plugins</p>
+              <h2 id="blend-plugins" className={clsx(styles.title, styles.tick)}>
+                Make it <em>yours</em>.
+              </h2>
+            </div>
+            <div className={styles.prose}>
+              <p>
+                Add a command to draft release notes or connect your own issue tracker alongside GitHub and Linear
+                with read-only links. A plugin can notify you when a task changes while <code>staple plugins watch</code> runs.
+              </p>
+              <p>
+                A plugin is a program that runs as you. Choose one you trust and check what access it asks for.
+              </p>
+              <ButtonRow>
+                <Link to="/docs/plugins" className={styles.more}>
+                  Use a plugin
+                  <Arrow />
+                </Link>
+                <Link to="/docs/plugin-authoring" className={styles.more}>
+                  Build a plugin
+                  <Arrow />
+                </Link>
+              </ButtonRow>
+            </div>
+            <div className={styles.figure}>
+              <PluginAccess />
+            </div>
+          </section>
+
           <section className={clsx(styles.band, styles.split, styles.underneath)} aria-labelledby="blend-underneath">
             <div className={styles.legend}>
               <p className={styles.eyebrow}>Underneath</p>
@@ -701,9 +732,15 @@ export default function Blend(): ReactNode {
                   <em>Strict</em> where it counts.
                 </span>
               </h2>
-              <p className={styles.legendText}>
-                The rules are enforced by the store, not by a prompt, so they hold for every agent and every person.
-              </p>
+              <div>
+                <p className={styles.legendText}>
+                  The rules are enforced by the store, not by a prompt, so they hold for every agent and every person.
+                </p>
+                <p className={styles.legendText}>
+                  Sync is off by default. <Link to="/docs/self-hosting">Self-hosted sync</Link> runs on one server
+                  with Docker or Node.
+                </p>
+              </div>
             </div>
             <dl className={styles.facts}>
               {FACTS.map((fact) => (

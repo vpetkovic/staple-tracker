@@ -9,6 +9,7 @@ import AutopilotRun from './AutopilotRun';
 import MilestoneGoal from './MilestoneGoal';
 import IdeaToShipped from './IdeaToShipped';
 import TrackerSync from './TrackerSync';
+import PluginAccess from './PluginAccess';
 import Budget from './Budget';
 import Analytics from './Analytics';
 import ReturnOnSpend from './ReturnOnSpend';
@@ -38,6 +39,7 @@ export const SCENES: SceneEntry[] = [
   {name: 'MilestoneGoal', feature: 'Milestone goal', story: 'A change to a watched path prompts a source review and a separate checkpoint decision.', Component: MilestoneGoal},
   {name: 'IdeaToShipped', feature: 'Planning', story: 'An idea is shaped, scheduled on a horizon, scaffolded into an epic and its tasks, and ships.', Component: IdeaToShipped},
   {name: 'TrackerSync', feature: 'Tracker links', story: 'staple beside GitHub, Linear, Azure DevOps, ClickUp, monday.com and Jira, which it reads, with writing back marked planned.', Component: TrackerSync},
+  {name: 'PluginAccess', feature: 'Plugins', story: 'You read why the release notes plugin needs to list tasks and grant it access in one workspace.', Component: PluginAccess},
   {name: 'Budget', feature: 'Budget', story: 'Provider limits as gauges with the reserve, and an estimate against what the work took.', Component: Budget},
   {name: 'Analytics', feature: 'Analytics', story: 'Agent capacity, features shipped and time to done arrive, then agent time per day stacks up by workspace.', Component: Analytics},
   {name: 'ReturnOnSpend', feature: 'Analytics: return', story: 'The people the tickets would have needed, what hiring them costs against the AI instead, and the return on total cost.', Component: ReturnOnSpend},

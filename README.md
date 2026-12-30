@@ -70,9 +70,13 @@ works with Claude Code and Codex. Keep `.staple/AGENTS.md` as the repository's p
   A Labs experiment, the unified workflow, organises it as Tasks, Features and
   Milestones with a page for each feature and milestone
   ([Tasks, Features and Milestones](https://github.com/vpetkovic/staple-tracker/blob/master/docs/unified-workflow.md)).
-- **Across machines and repositories.** Optional cloud sync between two machines,
-  and one list of every repository on this one, which the web UI opens by default
-  ([cloud sync](https://github.com/vpetkovic/staple-tracker/blob/master/docs/cloud-sync.md), [several repositories](https://github.com/vpetkovic/staple-tracker/blob/master/docs/hub.md)).
+- **Plugins.** Add a command of your own, get notified when a task changes while
+  `staple plugins watch` runs, or connect a read-only issue service. Only install
+  programs you trust ([use a plugin](https://github.com/vpetkovic/staple-tracker/blob/master/docs/plugins.md), [build a plugin](https://github.com/vpetkovic/staple-tracker/blob/master/docs/plugin-authoring.md)).
+- **Across machines and repositories.** The web UI opens with a list of the
+  repositories on this computer. Sync between computers is optional, and you can
+  run the sync service on your own server
+  ([cloud sync](https://github.com/vpetkovic/staple-tracker/blob/master/docs/cloud-sync.md), [self-hosted sync](https://github.com/vpetkovic/staple-tracker/blob/master/docs/self-hosting.md), [several repositories](https://github.com/vpetkovic/staple-tracker/blob/master/docs/hub.md)).
 
 ## Everyday commands
 
