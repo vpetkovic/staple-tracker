@@ -23,10 +23,25 @@ import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
 import { localWorkers, thisMachine } from "./test/setup/pool-size.js";
 import { BalancedShardSequencer } from "./test/setup/shard-sequencer.js";
+import { collectPureUiTestFiles } from "./test/setup/ui-pure.js";
+
+const repoRoot = fileURLToPath(new URL(".", import.meta.url));
+const uiAlias = { "@": fileURLToPath(new URL("./src/ui/app/src", import.meta.url)) };
+const pureUiFiles = collectPureUiTestFiles(repoRoot);
+const rootExclude = [...configDefaults.exclude, "worker/**"];
+const defaultSetupFiles = [
+  "test/setup/isolate-env.ts",
+  "test/setup/turn-event-loop.ts",
+  "test/setup/stall-probe.ts",
+];
+const pureUiSetupFiles = [
+  "test/setup/isolate-env.ts",
+  "test/setup/stall-probe.ts",
+];
 
 export default defineConfig({
   resolve: {
-    alias: { "@": fileURLToPath(new URL("./src/ui/app/src", import.meta.url)) },
+    alias: uiAlias,
   },
   test: {
     /**
@@ -45,7 +60,7 @@ export default defineConfig({
      * node_modules, dist and the rest, and dropping those would change what this suite
      * collects.
      */
-    exclude: [...configDefaults.exclude, "worker/**"],
+    exclude: rootExclude,
 
     /**
      * Build the packaged payload once, before any file is collected, into a
@@ -73,7 +88,7 @@ export default defineConfig({
      * logs every stretch in which a worker's loop did not turn, with the tests that
      * ran in it.
      */
-    setupFiles: ["test/setup/isolate-env.ts", "test/setup/turn-event-loop.ts", "test/setup/stall-probe.ts"],
+    setupFiles: defaultSetupFiles,
 
     /**
      * Vitest's default is 5000ms, which is wrong for this suite.
@@ -115,8 +130,22 @@ export default defineConfig({
     /**
      * A worker that leaks fails its own file with a heap error at 2 GB instead of growing
      * until the kernel kills something. The heaviest files measured peak under 700 MB.
+     *
+     * Vitest 3 keys worker isolation at the pool level (`poolOptions.<pool>.isolate`), so
+     * the default project stays on isolated `forks` while verified pure stateless `src/ui/`
+     * tests run in a separate non-isolated `threads` pool that reuses one module graph per
+     * worker thread.
      */
-    poolOptions: { forks: { execArgv: ["--max-old-space-size=2048"] } },
+    poolOptions: {
+      forks: {
+        isolate: true,
+        execArgv: ["--max-old-space-size=2048"],
+      },
+      threads: {
+        isolate: false,
+        singleThread: true,
+      },
+    },
 
     /**
      * CI runs the suite as four `--shard=i/4` jobs. Vitest's own split gives each shard
@@ -125,5 +154,59 @@ export default defineConfig({
      * `test/setup/shard-sequencer.ts`.
      */
     sequence: { sequencer: BalancedShardSequencer },
+
+    /**
+     * Two disjoint projects partitioning the suite:
+     *   - `ui-pure`: verified stateless `src/ui/` unit tests (`test/setup/ui-pure.ts`),
+     *     running in a single shared-module-graph worker thread (`pool: "threads"`,
+     *     `singleThread: true`, `isolate: false`) and without `turn-event-loop.ts`
+     *     (they never spawn subprocesses or hold HTTP servers). Using one worker thread
+     *     loads the React/UI module graph once per shard (instead of once per file or once
+     *     per worker) and avoids tinypool's multi-worker `recycleWorkers()` teardown race.
+     *   - `default`: every other test file (stateful UI tests, browser/package tests, and
+     *     all `test/` suites), running in isolated `forks` unchanged.
+     *
+     * Both projects share `groupOrder: 0` so the single `ui-pure` thread runs alongside
+     * the `forks` pool without delaying long-pole isolated tests, while
+     * `BalancedShardSequencer` shards each pool cleanly across `--shard=i/N`. Root
+     * `globalSetup` runs once and its provided context is inherited by both projects.
+     */
+    projects: [
+      {
+        resolve: { alias: uiAlias },
+        test: {
+          name: "ui-pure",
+          include: pureUiFiles,
+          exclude: rootExclude,
+          pool: "threads",
+          isolate: false,
+          poolOptions: {
+            threads: {
+              isolate: false,
+              singleThread: true,
+            },
+          },
+          globalSetup: [],
+          setupFiles: pureUiSetupFiles,
+          testTimeout: 20_000,
+          hookTimeout: 20_000,
+          sequence: { groupOrder: 0, sequencer: BalancedShardSequencer },
+        },
+      },
+      {
+        resolve: { alias: uiAlias },
+        test: {
+          name: "default",
+          exclude: [...rootExclude, ...pureUiFiles],
+          pool: "forks",
+          isolate: true,
+          globalSetup: [],
+          setupFiles: defaultSetupFiles,
+          testTimeout: 20_000,
+          hookTimeout: 20_000,
+          sequence: { groupOrder: 0, sequencer: BalancedShardSequencer },
+        },
+      },
+    ],
   },
 });

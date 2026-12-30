@@ -11,12 +11,17 @@
  * Two devices sharing a home would be one device, and a device whose workspace was built
  * by hand would skip `initWorkspace` — the path every real workspace takes.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
+import { openDb } from "../../src/core/db.js";
+import { hostFingerprint } from "../../src/core/host-id.js";
+import { Hub } from "../../src/core/hub.js";
 import { bindJournal } from "../../src/core/journal.js";
 import { openWorkspace } from "../../src/core/open.js";
+import { migrateHub, migrateWorkspace } from "../../src/core/schema.js";
+import { nowIso } from "../../src/core/types.js";
 import { initWorkspace } from "../../src/core/workspace.js";
 import type { WorkspaceStore } from "../../src/core/store.js";
 import { writeConnection } from "../../src/core/cloud/connection.js";
@@ -25,6 +30,133 @@ import { syncRepository, type SyncOptions, type SyncReport } from "../../src/cor
 import type { FakeSyncServer } from "./fake-sync-server.js";
 
 export const ENDPOINT = "https://sync.test.example";
+
+const realDateNow = Date.now;
+
+interface EmptyTemplate {
+  readonly root: string;
+  readonly stapleDb: string;
+  readonly hubDb: string;
+}
+
+interface WorkspaceTemplate {
+  readonly dir: string;
+  readonly stapleDb: string;
+  readonly hubDb: string;
+  readonly repositoryJson: string;
+  readonly agentsGuide: string;
+  readonly gitignore: string;
+  readonly slug: string;
+}
+
+let emptyTemplate: EmptyTemplate | null = null;
+const workspaceTemplates = new Map<string, WorkspaceTemplate>();
+const MAX_WORKSPACE_TEMPLATES = 4;
+let templateSeq = 0;
+
+function isLiveWallClock(): boolean {
+  if (Date.now !== realDateNow) return false;
+  return Math.abs(Date.parse(nowIso()) - realDateNow()) <= 1_000;
+}
+
+function finalizeTemplateDb(db: DatabaseSync): void {
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE");
+  db.close();
+}
+
+/**
+ * Lazily builds one pre-migrated empty `{ staple.db, hub.db }` pair per worker process so
+ * `Fleet.prepare()` never re-runs `CONSOLIDATED_DDL`, `seedWorkspaceSettings` or `HUB_DDL`.
+ */
+function ensureEmptyTemplate(): EmptyTemplate {
+  if (emptyTemplate) return emptyTemplate;
+  const root = mkdtempSync(join(tmpdir(), "staple-fleet-tpl-"));
+  process.once("exit", () => {
+    try {
+      rmSync(root, { recursive: true, force: true });
+    } catch {
+      // Best-effort worker-exit cleanup.
+    }
+  });
+  const stapleDb = join(root, "empty-staple.db");
+  const hubDb = join(root, "empty-hub.db");
+  const sdb = openDb(stapleDb);
+  migrateWorkspace(sdb);
+  finalizeTemplateDb(sdb);
+  const hdb = openDb(hubDb);
+  migrateHub(hdb);
+  finalizeTemplateDb(hdb);
+  emptyTemplate = { root, stapleDb, hubDb };
+  return emptyTemplate;
+}
+
+/**
+ * Lazily builds and caches an initialized workspace template for `(repositoryId, slug, host)`
+ * by running the real `initWorkspace()` once over the pre-migrated empty DBs, then cloning
+ * the resulting files for every subsequent machine in the same repository/worker.
+ */
+function ensureWorkspaceTemplate(repositoryId: string, slug: string): WorkspaceTemplate {
+  const key = `${repositoryId}\0${slug}\0${hostFingerprint()}`;
+  const existing = workspaceTemplates.get(key);
+  if (existing) {
+    // Refresh LRU order.
+    workspaceTemplates.delete(key);
+    workspaceTemplates.set(key, existing);
+    return existing;
+  }
+
+  const base = ensureEmptyTemplate();
+  if (workspaceTemplates.size >= MAX_WORKSPACE_TEMPLATES) {
+    const oldestKey = workspaceTemplates.keys().next().value;
+    if (oldestKey !== undefined) {
+      const oldest = workspaceTemplates.get(oldestKey);
+      workspaceTemplates.delete(oldestKey);
+      if (oldest) rmSync(oldest.dir, { recursive: true, force: true });
+    }
+  }
+
+  const dir = join(base.root, `ws-${++templateSeq}`);
+  const tplHome = join(dir, "home");
+  const tplClone = join(dir, "tracker");
+  const tplStapleDir = join(tplClone, ".staple");
+  mkdirSync(tplHome, { recursive: true });
+  mkdirSync(tplStapleDir, { recursive: true });
+
+  const stapleDb = join(tplStapleDir, "staple.db");
+  const hubDb = join(tplHome, "hub.db");
+  const repositoryJson = join(tplStapleDir, "repository.json");
+  copyFileSync(base.stapleDb, stapleDb);
+  copyFileSync(base.hubDb, hubDb);
+  writeFileSync(repositoryJson, `${JSON.stringify({ repositoryId, format: 1 }, null, 2)}\n`);
+
+  const previousHome = process.env.STAPLE_HOME;
+  process.env.STAPLE_HOME = tplHome;
+  try {
+    const ws = initWorkspace({ dir: tplClone, slug });
+    ws.store.db.close();
+    // Run openWorkspace once so `plan_records_upgraded_stamp` is recorded in the template,
+    // matching what `Fleet.connect()` produces and avoiding repeat plan-upgrade scans.
+    const opened = openWorkspace(stapleDb);
+    finalizeTemplateDb(opened.store.db);
+    const hub = Hub.openAt(tplHome);
+    finalizeTemplateDb(hub.db);
+  } finally {
+    if (previousHome === undefined) delete process.env.STAPLE_HOME;
+    else process.env.STAPLE_HOME = previousHome;
+  }
+
+  const entry: WorkspaceTemplate = {
+    dir,
+    stapleDb,
+    hubDb,
+    repositoryJson,
+    agentsGuide: join(tplStapleDir, "AGENTS.md"),
+    gitignore: join(tplStapleDir, ".gitignore"),
+    slug,
+  };
+  workspaceTemplates.set(key, entry);
+  return entry;
+}
 
 export interface Machine {
   readonly label: string;
@@ -59,14 +191,42 @@ export class Fleet {
   prepare(label: string, options: { dirName?: string; slug?: string } = {}): { home: string; dir: string } {
     const home = this.tmp(`home-${label}`);
     const root = this.tmp(`clone-${label}`);
+    const slug = options.slug ?? "tracker";
     const dir = join(root, options.dirName ?? "tracker");
-    mkdirSync(join(dir, ".staple"), { recursive: true });
+    const stapleDir = join(dir, ".staple");
+    mkdirSync(stapleDir, { recursive: true });
+
+    if (isLiveWallClock()) {
+      const tpl = ensureWorkspaceTemplate(this.repositoryId, slug);
+      const dbPath = join(stapleDir, "staple.db");
+      const hubPath = join(home, "hub.db");
+      copyFileSync(tpl.stapleDb, dbPath);
+      copyFileSync(tpl.repositoryJson, join(stapleDir, "repository.json"));
+      copyFileSync(tpl.agentsGuide, join(stapleDir, "AGENTS.md"));
+      copyFileSync(tpl.gitignore, join(stapleDir, ".gitignore"));
+      copyFileSync(tpl.hubDb, hubPath);
+      const now = nowIso();
+      const hubDb = new DatabaseSync(hubPath);
+      try {
+        hubDb.prepare("UPDATE workspaces SET path = ?, added_at = ?, last_seen_at = ? WHERE slug = ?").run(dbPath, now, now, slug);
+      } finally {
+        hubDb.close();
+      }
+      process.env.STAPLE_HOME = home;
+      return { home, dir };
+    }
+
+    // Under fake timers / injected clocks, clone the pre-migrated empty DBs (no timestamps)
+    // and run real `initWorkspace` so every horizon/event/hub timestamp reflects the test clock.
+    const base = ensureEmptyTemplate();
+    copyFileSync(base.stapleDb, join(stapleDir, "staple.db"));
+    copyFileSync(base.hubDb, join(home, "hub.db"));
     writeFileSync(
-      join(dir, ".staple", "repository.json"),
+      join(stapleDir, "repository.json"),
       `${JSON.stringify({ repositoryId: this.repositoryId, format: 1 }, null, 2)}\n`,
     );
     process.env.STAPLE_HOME = home;
-    const ws = initWorkspace({ dir, slug: options.slug ?? "tracker" });
+    const ws = initWorkspace({ dir, slug });
     ws.store.db.close();
     return { home, dir };
   }

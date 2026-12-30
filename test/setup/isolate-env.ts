@@ -7,21 +7,35 @@
  * (`STAPLE_TEST_SANDBOX`, `src/core/test-sandbox.ts`).
  */
 import { delimiter, join } from "node:path";
+import { isMainThread } from "node:worker_threads";
 import { inject } from "vitest";
-import { scrubInheritedStapleEnv } from "./scrub-env.js";
-
-scrubInheritedStapleEnv();
+import { keepsStapleVariable, scrubInheritedStapleEnv } from "./scrub-env.js";
 
 const { home, stapleHome, fakeBin, sandbox } = inject("isolatedHome");
-process.env.HOME = home;
-process.env.STAPLE_HOME = stapleHome;
-process.env.XDG_CONFIG_HOME = join(home, ".config");
-process.env.APPDATA = join(home, "AppData", "Roaming");
+
+if (isMainThread) {
+  scrubInheritedStapleEnv();
+} else {
+  // Worker threads share process.env with the main thread (which already ran
+  // globalSetup). Avoid transiently deleting STAPLE_HOME while sibling threads run.
+  for (const name of Object.keys(process.env)) {
+    if (name === "STAPLE_HOME" && process.env.STAPLE_HOME === stapleHome) continue;
+    if (name.startsWith("STAPLE_") && !keepsStapleVariable(name)) delete process.env[name];
+  }
+}
+
+if (process.env.HOME !== home) process.env.HOME = home;
+if (process.env.STAPLE_HOME !== stapleHome) process.env.STAPLE_HOME = stapleHome;
+const xdg = join(home, ".config");
+if (process.env.XDG_CONFIG_HOME !== xdg) process.env.XDG_CONFIG_HOME = xdg;
+const appdata = join(home, "AppData", "Roaming");
+if (process.env.APPDATA !== appdata) process.env.APPDATA = appdata;
 // The fake `launchctl` first on PATH, here and in every child: see isolated-home.ts.
 if (!(process.env.PATH ?? "").split(delimiter).includes(fakeBin)) process.env.PATH = `${fakeBin}${delimiter}${process.env.PATH ?? ""}`;
-process.env.STAPLE_TEST_LAUNCHCTL = join(fakeBin, "launchctl");
+const launchctl = join(fakeBin, "launchctl");
+if (process.env.STAPLE_TEST_LAUNCHCTL !== launchctl) process.env.STAPLE_TEST_LAUNCHCTL = launchctl;
 // No database outside the run's scratch root or the temp directory opens (src/core/test-sandbox.ts).
-process.env.STAPLE_TEST_SANDBOX = sandbox;
+if (process.env.STAPLE_TEST_SANDBOX !== sandbox) process.env.STAPLE_TEST_SANDBOX = sandbox;
 
 const bundles = inject("testBundles");
 if (bundles) {
