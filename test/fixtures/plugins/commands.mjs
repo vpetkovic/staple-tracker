@@ -12,6 +12,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   else if (method === "shutdown") { send({ id, result: null }); break; }
   else if (method === "$/cancel") continue;
   else if (!method) send({ id, result: { output: result ?? error.data.code } });
+  else if (params.name === "load" || params.name === "save") send({
+    id, method: params.name === "load" ? "state.get" : "state.put",
+    params: { invocationId: params.invocationId, ...params.input },
+  });
   else if (params.name === "checkout") send({ id, method: "document.put", params: {
     invocationId: params.invocationId, ref: params.input.ref, name: "note", baseRevision: 0, body: "Example",
   } });

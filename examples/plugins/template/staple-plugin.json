@@ -1,0 +1,18 @@
+{
+  "manifestVersion": 1,
+  "id": "example.release-notes",
+  "name": "Release notes",
+  "version": "1.0.0",
+  "description": "Draft a list of up to 20 completed tasks.",
+  "license": "MIT",
+  "api": { "min": "1.0" },
+  "runtime": { "type": "node", "minVersion": "22.5.0" },
+  "entrypoint": { "type": "node", "path": "main.mjs" },
+  "capabilities": [{ "name": "task.list", "reason": "Find completed tasks for the draft." }],
+  "contributes": {
+    "commands": [{
+      "name": "draft", "title": "Draft notes", "description": "List completed task titles.",
+      "access": "read", "input": []
+    }]
+  }
+}

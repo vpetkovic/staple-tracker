@@ -149,6 +149,16 @@ it("names each wrong field in a sentence and never repeats what was typed", () =
   expect(describeProblems(problems)).not.toMatch(/hunter2|https:\/\/x|99|bad key/);
   expect(fieldProblems(fields, { token: "MY_TOKEN", ref: "DEMO-1" })).toEqual([]);
 });
+it("refuses invisible consent text while allowing joining marks within words", () => {
+  for (const mark of ["\u00ad", "\u061c", "\u180e"])
+    expect(() => parse({ name: "Tools" + mark })).toThrow(/visible text/);
+  for (const mark of ["\u200c", "\u200d"]) {
+    const word = "\u0915" + mark + "\u0937";
+    expect(parse({ name: word }).name).toBe(word);
+    expect(() => parse({ capabilities: [{ name: "task.read", reason: mark }] })).toThrow(/visible text/);
+    expect(() => parseConfigSchema([{ ...token, label: mark }])).toThrow();
+  }
+});
 it("fills in ordinary defaults but never a credential variable nobody named", () => {
   const fields = parseConfigSchema([{ ...token, required: false, default: "SOME_SECRET" }, { key: "limit", type: "number", label: "Limit", default: 5 }]);
   expect(validateConfig(fields, {})).toEqual({ limit: 5 });

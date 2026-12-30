@@ -34,6 +34,12 @@ const sidebars: SidebarsConfig = {
     },
     {
       type: 'category',
+      label: 'Plugins',
+      collapsible: false,
+      items: ['plugins', 'plugin-authoring'],
+    },
+    {
+      type: 'category',
       label: 'The web UI',
       collapsible: false,
       items: ['web-ui', 'unified-workflow', 'analytics', 'budget-and-estimates'],
@@ -42,7 +48,7 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Reference',
       collapsible: false,
-      items: ['cli', 'mcp-tools', 'configuration', 'errors'],
+      items: ['cli', 'mcp-tools', 'configuration', 'plugin-reference', 'errors'],
     },
   ],
 };

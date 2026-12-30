@@ -309,6 +309,17 @@ export const FEATURES: FeatureEntry[] = [
     scores: {fundamentals: 3, cohesion: 2, importance: 3},
   },
   {
+    id: 'plugins',
+    pillar: 'ecosystem',
+    name: 'Plugins',
+    summary: 'Add commands, send notifications when tasks change and connect read-only issue services. Choose which workspace access to grant.',
+    status: 'shipped',
+    surfaces: ['CLI', 'MCP', 'UI'],
+    doc: '/docs/plugins',
+    docLabel: 'Use a plugin',
+    scores: {fundamentals: 2, cohesion: 2, importance: 2},
+  },
+  {
     id: 'budget-analytics',
     pillar: 'ecosystem',
     name: 'Estimates, budget and ROI analytics',

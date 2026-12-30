@@ -6,6 +6,20 @@ same source, and one ticket can reference sources from several providers.
 
 GitHub CLI, the Linear GraphQL API, the Azure DevOps REST API, the ClickUp REST API, the monday.com GraphQL API and the Jira Cloud REST API support live reads.
 
+## Connect a plugin provider
+
+For another service, [install and enable its plugin](plugins.md) from the
+CLI on this computer. Under **Settings → Integrations → Add connection**,
+choose the provider and enter its connection details. For credentials,
+enter variable names and set the values in the environment that starts
+Staple. Choose a source under **Workspaces** to search and link issues.
+
+Plugin providers are read-only. The workspace can sync mappings and links.
+Each computer needs its own approved plugin and matching connection to
+read live data. If the plugin is missing or disabled, existing links stay
+visible. See [Tiny Issues](../examples/plugins/tiny-issues/README.md) for
+a local example.
+
 ## Connect GitHub
 
 Install `gh` on the computer running Staple and authenticate there with `gh auth login`.
