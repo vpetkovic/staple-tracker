@@ -1240,6 +1240,7 @@ export function App() {
     if (!bootstrap.data || !startupResolved || graphLensAsked) return null;
     return {
       planningEnabled,
+      features: bootstrap.data.features,
       labs: bootstrap.data.labs,
       mode: bootstrap.data.mode,
       workspaces: bootstrap.data.workspaces,
