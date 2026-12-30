@@ -21,6 +21,8 @@ beforeEach(async () => {
     db.prepare("DELETE FROM backups"),
     db.prepare("DELETE FROM restores"),
     db.prepare("DELETE FROM fold_versions"),
+    db.prepare("DELETE FROM fold_current"),
+    db.prepare("DELETE FROM fold_current_head"),
     db.prepare("DELETE FROM fold_marks"),
     db.prepare("DELETE FROM join_requests"),
     db.prepare("DELETE FROM members"),

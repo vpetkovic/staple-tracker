@@ -96,18 +96,22 @@ it("refuses active or incomplete destinations", () => {
 
 it("applies newer shipped migrations to a complete older export", () => {
   const older = sql
-    .replace(/^INSERT .*'001(?:1_fleet|2_perf_indexes)\.sql'.*$/gm, "")
+    .replace(/^INSERT .*'001(?:1_fleet|2_perf_indexes|3_fold_current)\.sql'.*$/gm, "")
     .replace(/CREATE TABLE (?:device_runtime|fleet_policy)[\s\S]*?\) STRICT;/g, "")
-    .replace(/^CREATE INDEX (?:fold_versions_attachment|ops_attachment_create|ops_epoch_seq|join_requests_expires)[\s\S]*?;/gm, "");
+    .replace(/CREATE TABLE (?:fold_current|fold_current_head)[\s\S]*?\) WITHOUT ROWID, STRICT;/g, "")
+    .replace(/^CREATE INDEX (?:fold_versions_attachment|ops_attachment_create|ops_epoch_seq|join_requests_expires|fold_current_\w+)[\s\S]*?;/gm, "");
   expect(older).not.toContain("fleet_policy");
   expect(older).not.toContain("ops_epoch_seq");
+  expect(older).not.toContain("fold_current");
   const result = command(older);
   expect(result.status, result.stderr).toBe(0);
   const db = new NodeSqlite(join(data, "sync.db"));
   try {
     expect(db.raw.prepare("SELECT count(*) n FROM fleet_policy").get()?.n).toBe(0);
+    expect(db.raw.prepare("SELECT count(*) n FROM fold_current").get()?.n).toBe(0);
     expect(db.raw.prepare("SELECT id FROM d1_migrations WHERE name='0011_fleet.sql'").get()?.id).toBe(48);
     expect(db.raw.prepare("SELECT id FROM d1_migrations WHERE name='0012_perf_indexes.sql'").get()?.id).toBe(49);
+    expect(db.raw.prepare("SELECT id FROM d1_migrations WHERE name='0013_fold_current.sql'").get()?.id).toBe(50);
   } finally {
     db.close();
   }

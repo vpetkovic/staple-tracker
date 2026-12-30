@@ -17,7 +17,7 @@ import {
 import { type Env, isReadOnly } from "./env.js";
 import { minProtocolFor } from "./envelope.js";
 import { SyncError, json } from "./errors.js";
-import { advanceFold, foldProgress } from "./fold-store.js";
+import { advanceFold } from "./fold-store.js";
 import { ENTITY_NS, PARSE_NS_PER_BYTE, PARSE_NS_PER_ESCAPE, serveWork } from "./fold-work.js";
 import {
   DEFAULT_PULL_LIMIT,
@@ -71,41 +71,47 @@ export async function pull(
     after = cursor.s;
   }
 
-  /**
-   * `hasMore` by fetching limit + 1 and trimming. Never a COUNT(*), which scans the
-   * whole range to answer a question the extra row already answers.
-   *
-   * And no more than {@link PAGE_WORK} of estimated isolate time to parse and send
-   * (`serveWork`, `fold-work.ts`) — always the first operation, however large. SQLite
-   * measures each row and sums them, and a row past the budget comes back without its
-   * payload, so a page of escape-heavy operations is cut before the isolate reads it; the
-   * page is then shorter than its limit and says `hasMore`, which every client already
-   * follows.
-   */
-  const page = await env.DB.prepare(
-    `SELECT seq, epoch, op_id, device_id, entity, entity_id, verb, base_version,
-            CASE WHEN n = 1 OR spent <= ?5 THEN payload END AS payload,
-            actor, client_seq, schema_version, created_at, server_ts, bytes, escapes
-       FROM (SELECT *, SUM(${ENTITY_NS} + ${2 * PARSE_NS_PER_BYTE} * bytes + ${2 * PARSE_NS_PER_ESCAPE} * escapes)
-                         OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) AS spent,
-                       ROW_NUMBER() OVER (ORDER BY seq) AS n
-               FROM (SELECT seq, epoch, op_id, device_id, entity, entity_id, verb, base_version,
-                            payload, actor, client_seq, schema_version, created_at, server_ts,
-                            length(CAST(payload AS BLOB)) AS bytes,
-                            length(payload) - length(replace(replace(payload, '\\', ''), '"', '')) AS escapes
-                       FROM ops INDEXED BY ops_epoch_seq
-                      WHERE repo_id = ?1 AND epoch = ?2 AND seq > ?3
-                      ORDER BY seq
-                      LIMIT ?4))
-      ORDER BY seq`,
-  )
-    .bind(session.repoId, session.epoch, after, limit + 1, PAGE_WORK)
-    .all<Omit<OpRow, "payload"> & { payload: string | null; bytes: number; escapes: number }>();
+  // When the cursor is already at or above the repository's high-water mark read at
+  // authentication time, zero operations can exist above `after`: skip the `ops` scan.
+  let rows: Array<OpRow & { bytes: number; escapes: number }> = [];
+  let hasMore = false;
+  if (after < session.lastSeq) {
+    /**
+     * `hasMore` by fetching limit + 1 and trimming. Never a COUNT(*), which scans the
+     * whole range to answer a question the extra row already answers.
+     *
+     * And no more than {@link PAGE_WORK} of estimated isolate time to parse and send
+     * (`serveWork`, `fold-work.ts`) — always the first operation, however large. SQLite
+     * measures each row and sums them, and a row past the budget comes back without its
+     * payload, so a page of escape-heavy operations is cut before the isolate reads it; the
+     * page is then shorter than its limit and says `hasMore`, which every client already
+     * follows.
+     */
+    const page = await env.DB.prepare(
+      `SELECT seq, epoch, op_id, device_id, entity, entity_id, verb, base_version,
+              CASE WHEN n = 1 OR spent <= ?5 THEN payload END AS payload,
+              actor, client_seq, schema_version, created_at, server_ts, bytes, escapes
+         FROM (SELECT *, SUM(${ENTITY_NS} + ${2 * PARSE_NS_PER_BYTE} * bytes + ${2 * PARSE_NS_PER_ESCAPE} * escapes)
+                           OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) AS spent,
+                         ROW_NUMBER() OVER (ORDER BY seq) AS n
+                 FROM (SELECT seq, epoch, op_id, device_id, entity, entity_id, verb, base_version,
+                              payload, actor, client_seq, schema_version, created_at, server_ts,
+                              length(CAST(payload AS BLOB)) AS bytes,
+                              length(payload) - length(replace(replace(payload, '\\', ''), '"', '')) AS escapes
+                         FROM ops INDEXED BY ops_epoch_seq
+                        WHERE repo_id = ?1 AND epoch = ?2 AND seq > ?3
+                        ORDER BY seq
+                        LIMIT ?4))
+        ORDER BY seq`,
+    )
+      .bind(session.repoId, session.epoch, after, limit + 1, PAGE_WORK)
+      .all<Omit<OpRow, "payload"> & { payload: string | null; bytes: number; escapes: number }>();
 
-  const cut = page.results.findIndex((row) => row.payload === null);
-  const within = (cut >= 0 ? page.results.slice(0, cut) : page.results) as Array<OpRow & { bytes: number; escapes: number }>;
-  const hasMore = page.results.length > limit || cut >= 0;
-  const rows = within.slice(0, limit);
+    const cut = page.results.findIndex((row) => row.payload === null);
+    const within = (cut >= 0 ? page.results.slice(0, cut) : page.results) as Array<OpRow & { bytes: number; escapes: number }>;
+    hasMore = page.results.length > limit || cut >= 0;
+    rows = within.slice(0, limit);
+  }
 
   assertServable(rows, protocol);
 
@@ -157,8 +163,7 @@ export async function pull(
  */
 async function keepFoldNearHead(env: Env, session: Session, spent: number): Promise<void> {
   try {
-    const progress = await foldProgress(env, session.repoId, session.epoch);
-    if (session.lastSeq - progress.seq < LAZY_FOLD_BEHIND) return;
+    if (session.foldedSeq !== undefined && session.lastSeq - session.foldedSeq < LAZY_FOLD_BEHIND) return;
     await advanceFold(env, session.repoId, session.epoch, session.lastSeq, {
       budget: remainingFoldBudget(planOf(env), spent),
     });
