@@ -2,8 +2,8 @@
  * The Milestones page for one workspace, as an outline: the shape of Plan's Horizons lens. One
  * scroller of stacked sections, one per open milestone in `sortMilestones` order, then the
  * Finished shelf (one folded line, then a line per finished or cancelled milestone), then under
- * 760px of the page a full-width "Add a milestone" row. The full record (description, activity,
- * documents) opens in the detail drawer.
+ * 760px of the page a full-width "Add a milestone" row. In the unified workflow Open and
+ * Shipped replace the shelf, and the name opens the record page.
  *
  * FOLDING. Every open section folds with its chevron. The choice is remembered per workspace and
  * milestone in this browser (`milestones-memory.ts`); with none, a section is unfolded from 760px
@@ -14,11 +14,11 @@
  * open milestone's section scrolls to the top, unfolds for the visit (nothing remembered
  * changes) and is marked for a moment; a finished one opens the shelf and its line; one the
  * list does not carry gets a line saying so with a way to open it. The page itself never sets
- * the focus: a name opens the drawer. "Show in Milestones" for the milestone the address already
+ * the focus. "Show in Milestones" for the milestone the address already
  * names changes no focus, so it also asks for a landing (`landing-requests.ts`) and lands again.
  */
 import { Milestone, Plus } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { EmptyStateAction, EmptyState as PlainEmptyState, StaleLine } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -48,6 +48,25 @@ export function outlineGroups<T extends Pick<MilestoneListRow, "milestone">>(sor
     open: sorted.filter((row) => !isFinishedMilestone(row.milestone.state)),
     finished: sorted.filter((row) => isFinishedMilestone(row.milestone.state)).sort((a, b) => (b.milestone.closedAt ?? "").localeCompare(a.milestone.closedAt ?? "")),
   };
+}
+
+/** Keep plan order within each date group. Only unified Open separates undated work. */
+export function OpenRows({ rows, lens, children }: {
+  rows: readonly MilestoneListRow[];
+  lens: MilestonesLens | null;
+  children: (row: MilestoneListRow) => ReactNode;
+}) {
+  if (lens === "shipped") return null;
+  const draw = (row: MilestoneListRow) => <Fragment key={row.milestone.identifier}>{children(row)}</Fragment>;
+  if (lens === null) return rows.map(draw);
+  const undated = rows.filter(row => row.milestone.targetDate === null);
+  return (
+    <>
+      {rows.filter(row => row.milestone.targetDate !== null).map(draw)}
+      {undated.length > 0 ? <h3 className="m-0 border-b bg-surface-sunken px-4 py-2 text-label font-medium text-text-tertiary @max-[760px]/ms:px-3">No date</h3> : null}
+      {undated.map(draw)}
+    </>
+  );
 }
 
 /** Where a focus lands: an open section, a finished line, or nowhere this list carries. */
@@ -232,9 +251,8 @@ export function MilestonesOutline({
                 ) : null}
                 {lens !== "shipped" && open.length === 0 ? <NoOpenMilestones className="bg-surface-sunken" /> : null}
                 {lens === "shipped" && finished.length === 0 ? <NothingShipped /> : null}
-                {(lens === "shipped" ? [] : open).map((row) => (
+                <OpenRows rows={open} lens={lens}>{(row) => (
                   <OpenSection
-                    key={row.milestone.identifier}
                     row={row}
                     workspace={workspace}
                     effective={effective}
@@ -246,7 +264,7 @@ export function MilestonesOutline({
                     landed={landed === row.milestone.identifier}
                     sectionRef={register(row.milestone.identifier)}
                   />
-                ))}
+                )}</OpenRows>
                 {lens === "shipped" && finished.length > 0 ? (
                   <section aria-label="Shipped" data-milestones-shipped="">
                     {finished.map((row) => (

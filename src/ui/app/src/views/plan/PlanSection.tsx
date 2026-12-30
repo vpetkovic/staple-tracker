@@ -9,7 +9,7 @@
  * `nested` is a section inside a History section (a finished or archived horizon): the same line
  * and grid, 42px and not sticky, so its parent section's header keeps the place.
  */
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Milestone } from "lucide-react";
 import type { DragEvent, ReactNode } from "react";
 import { ShippedCheck } from "@/detail/ShippedMark";
 import { cn } from "@/lib/utils";
@@ -82,7 +82,7 @@ export function PlanSection({ id, title, name, onTitle, mark = null, folded, onF
   const heading = (
     <h2 className={cn("m-0 min-w-0 flex-[0_1_auto] truncate", nested ? "text-body font-[550]" : "text-[15px] leading-[22px] font-semibold tracking-[-0.021em]")}>
       {onTitle ? (
-        <button type="button" className="focus-ring block max-w-full min-h-0 truncate rounded-sm text-left underline-offset-[3px] hover:underline" onClick={onTitle} data-plan-section-title={id}>
+        <button type="button" className="focus-ring block max-w-full min-h-0 truncate rounded-sm text-left underline-offset-[3px] hover:underline" onClick={onTitle} title={nested ? undefined : "Open milestone"} data-plan-section-title={id}>
           {title}
         </button>
       ) : (
@@ -109,7 +109,7 @@ export function PlanSection({ id, title, name, onTitle, mark = null, folded, onF
           <div className="flex min-w-0 items-center gap-2">
             {lead}
             {fold}
-            {mark === "horizon" ? <span aria-hidden className="mx-[3px] size-[7px] shrink-0 rotate-45 border border-text-tertiary" data-plan-horizon-mark="" /> : null}
+            {mark === "horizon" ? <Milestone aria-hidden className="size-4 shrink-0 text-text-secondary" data-plan-horizon-mark="" /> : null}
             {mark === "finished" ? <ShippedCheck label="" className="size-4 shrink-0 [&_svg]:size-2.5" /> : null}
             {heading}
             {facts ? <span className="contents @min-[740px]/plan:hidden">{facts}</span> : null}
@@ -152,7 +152,7 @@ export function PlanSection({ id, title, name, onTitle, mark = null, folded, onF
       >
         {lead}
         {fold}
-        {mark === "horizon" ? <span aria-hidden className="mx-[3px] size-[7px] shrink-0 rotate-45 border border-text-tertiary" data-plan-horizon-mark="" /> : null}
+        {mark === "horizon" ? <Milestone aria-hidden className="size-4 shrink-0 text-text-secondary" data-plan-horizon-mark="" /> : null}
         {mark === "finished" ? <ShippedCheck label="" className="size-3.5 shrink-0 [&_svg]:size-2.5" /> : null}
         {heading}
         {facts}

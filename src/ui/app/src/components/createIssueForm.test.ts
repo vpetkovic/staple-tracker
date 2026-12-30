@@ -21,6 +21,7 @@ import {
   EMPTY_CREATE_FORM,
   buildCreatePayload,
   createFormDefaultKind,
+  canCreateOnRoadmap,
   forWorkspaceSwitch,
   labelOptions,
   parentOptions,
@@ -435,7 +436,7 @@ describe("project on the create form", () => {
   it("is dropped with the parent when the target workspace changes, while the relations survive", () => {
     const before = form({ title: "t", parent: "STA-1", project: "p-docs", blockedBy: ["STA-2"], blocking: ["STA-3"], labels: ["ui"] });
     const after = forWorkspaceSwitch(before);
-    expect(after).toEqual({ ...before, parent: "", project: "" });
+    expect(after).toEqual({ ...before, parent: "", project: "", onRoadmap: false });
     expect(buildCreatePayload(after)).not.toHaveProperty("project");
     expect(buildCreatePayload(after).blockedBy).toEqual(["STA-2"]);
   });
@@ -456,4 +457,27 @@ describe("project on the create form", () => {
     const none = form({ title: "t" });
     expect(withKnownProject(none, [])).toBe(none);
   });
+});
+
+it("requests Roadmap placement only for a checked milestone", () => {
+  expect(buildCreatePayload(form({ kind: "milestone", onRoadmap: true }), undefined, true)).toMatchObject({ kind: "milestone", onRoadmap: true });
+  expect(buildCreatePayload(form({ kind: "milestone" }), undefined, true)).not.toHaveProperty("onRoadmap");
+  expect(buildCreatePayload(form({ kind: "task", onRoadmap: true }), undefined, true)).not.toHaveProperty("onRoadmap");
+});
+
+it("only offers and sends Roadmap placement for a planning-enabled target in the unified workflow", () => {
+  const features = { alpha: { planning: true }, beta: { planning: false } };
+  const checked = form({ kind: "milestone", onRoadmap: true });
+  expect(canCreateOnRoadmap(true, features, "alpha")).toBe(true);
+  for (const enabled of [canCreateOnRoadmap(true, features, "beta"), canCreateOnRoadmap(true, features, ""), canCreateOnRoadmap(false, features, "alpha")]) {
+    expect(enabled).toBe(false);
+    expect(buildCreatePayload(checked, undefined, enabled)).not.toHaveProperty("onRoadmap");
+  }
+  expect(buildCreatePayload(checked)).not.toHaveProperty("onRoadmap");
+});
+
+it("clears a checked Roadmap choice on a workspace switch, even between enabled targets", () => {
+  const switched = forWorkspaceSwitch(form({ kind: "milestone", onRoadmap: true }));
+  expect(switched.onRoadmap).toBe(false);
+  expect(buildCreatePayload(switched, undefined, true)).not.toHaveProperty("onRoadmap");
 });

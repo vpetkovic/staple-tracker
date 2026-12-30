@@ -99,3 +99,8 @@ describe("projects, with the unified workflow on", () => {
     expect(one.find((command) => command.id === "project:edit:acme:p-1")?.hint).toBeUndefined();
   });
 });
+
+it("finds Roadmap, Milestones and New milestone by the former horizon name", () => {
+  const hits = filterCommands(buildCommands(context()), "horizon");
+  expect(hits.map(hit => hit.id)).toEqual(expect.arrayContaining(["view:plan:horizons", "view:milestones", "create:milestone"]));
+});

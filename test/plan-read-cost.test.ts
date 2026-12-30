@@ -156,6 +156,15 @@ describe("what the plan's accounting and hold cost", () => {
     expect((cost(4, 2) - base) / 2).toBeLessThanOrEqual(16);
   });
 
+  it("selects unified milestone snapshot owners with a fixed number of reads as horizons and ideas grow", () => {
+    const cost = (records: number, extra: number) => {
+      const w = world(records, extra);
+      const milestones = cold(w.db).milestones();
+      return statements(() => expect(milestones.listedIds({ horizons: "unified" })).toHaveLength(2));
+    };
+    expect(cost(16, 8)).toBe(cost(4, 0));
+  });
+
   it("costs a pull that changed nothing a constant, whatever the plan holds", () => {
     const cost = (records: number, extra: number) => {
       const w = world(records, extra);

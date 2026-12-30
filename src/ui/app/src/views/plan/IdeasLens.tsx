@@ -55,8 +55,8 @@ export function IdeasBoard({ plan, write: plainWrite, onOpen, selected, filterin
           if (idea && idea.horizonId === null) {
             kit.notify({
               key: `shaped:${idea.id}:${Date.now()}`,
-              text: `${idea.title} is shaped. Put it on a horizon?`,
-              actions: moveTargetHorizons(kit.plan).length > 0 ? [{ id: "choose-horizon", label: "Choose horizon", run: () => { kit.notify(null); setChoosing(idea); } }] : [],
+              text: `${idea.title} is shaped. Put it on a milestone?`,
+              actions: moveTargetHorizons(kit.plan).length > 0 ? [{ id: "choose-horizon", label: "Choose milestone", run: () => { kit.notify(null); setChoosing(idea); } }] : [],
             });
           }
         }
@@ -538,14 +538,14 @@ function DroppedShelf({ ideas, write }: { ideas: IdeaData[]; write: Write }) {
   );
 }
 
-/** Choose horizon, from the shaped notice: the horizons work may be moved onto, one click each. */
+/** Choose milestone, from the shaped notice: the horizons work may be moved onto, one click each. */
 function ChooseHorizonDialog({ kit, idea, onClose }: { kit: NonNullable<BoardProps["kit"]>; idea: IdeaData; onClose: () => void }) {
   const targets = moveTargetHorizons(kit.plan);
   return (
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent className="max-w-sm" data-plan-choose-horizon={idea.id}>
-        <DialogTitle>Put {idea.title} on a horizon</DialogTitle>
-        <DialogDescription>It moves to the Roadmap, under the horizon you choose.</DialogDescription>
+        <DialogTitle>Put {idea.title} on a milestone</DialogTitle>
+        <DialogDescription>It moves to the Roadmap, under the milestone you choose.</DialogDescription>
         <div className="flex flex-col gap-1">
           {targets.map((horizon) => (
             <button

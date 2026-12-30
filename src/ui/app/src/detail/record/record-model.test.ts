@@ -5,6 +5,8 @@
 import { describe, expect, it } from "vitest";
 import type { IdeaDetailData, IdeaData } from "@/lib/plan-types";
 import type { IssueDetail, MilestoneView, StatusCategory } from "@/lib/types";
+import { horizon } from "@/views/plan/fixtures";
+import { hasScopedMap } from "../tabs/MapTab";
 import { detail, issue, timing } from "../detail-fixture";
 import { featureWorkSections } from "./feature-work-model";
 import { overviewLayout } from "./feature-overview-model";
@@ -14,6 +16,7 @@ import {
   drawerTabFor,
   featureBand,
   featureFacts,
+  featurePlacement,
   featureTrack,
   milestoneBand,
   pageTabFor,
@@ -128,6 +131,16 @@ function ideaDetail(ideaPatch: Partial<IdeaData> = {}): IssueDetail {
   return detail({ issue: issue({ id: "idea-1", identifier: "idea-1", kind: "idea", title: "Audit log", createdAt: "2026-11-21T10:00:00Z" }), planRecord: record(ideaPatch) });
 }
 
+it("shows the roadmap placement once and keeps a separate plain milestone", () => {
+  const spring = horizon("spring");
+  const plain = { id: "beta", title: "Beta", identifier: "APP-4", status: "todo", targetDate: null, via: null };
+  const planRecord = { ...record(), horizon: spring };
+  expect(featurePlacement(plainEpic())).toEqual({ horizon: null, milestone: null });
+  expect(featurePlacement(plainEpic({ planRecord, milestone: plain }))).toMatchObject({ horizon: { ref: spring.identifier }, milestone: plain });
+  const epicHorizon = { horizon: null, effective: spring, horizons: [], refusal: null };
+  expect(featurePlacement(plainEpic({ epicHorizon, milestone: { ...plain, id: spring.id } }))).toMatchObject({ horizon: { name: spring.name }, milestone: null });
+});
+
 function milestone(criteria: Array<{ verdict: "met" | "unmet" | "unknown"; marked?: "met" | "unmet" | "unknown" | null }>): IssueDetail {
   const plan = {
     milestone: { id: "m1", identifier: "APP-30", title: "Beta launch", status: "todo", kind: "milestone", assignee: null, description: null, acceptanceCriteria: [], targetDate: "2027-01-09", startDate: null, state: "open", planPosition: null, closedAt: null },
@@ -147,13 +160,31 @@ function milestone(criteria: Array<{ verdict: "met" | "unmet" | "unknown"; marke
 }
 
 describe("which records are pages", () => {
-  it("is a feature for an idea or an epic, a milestone for a milestone that is not a horizon, and nothing for a task", () => {
+  it("is a feature for an idea or an epic, a milestone for either kind of milestone, and nothing for a task", () => {
     expect(recordKindOf(plainEpic())).toBe("feature");
     expect(recordKindOf(ideaDetail())).toBe("feature");
     expect(recordKindOf(milestone([]))).toBe("milestone");
     expect(recordKindOf(detail())).toBeNull();
-    const horizon = { ...milestone([]), horizonPlan: { horizon: {} as never, ideas: [], horizons: [] } };
-    expect(recordKindOf(horizon)).toBeNull();
+    const roadmap = { ...milestone([]), horizonPlan: { horizon: horizon("m1"), ideas: [], horizons: [] } };
+    expect(recordKindOf(roadmap)).toBe("milestone");
+    expect(recordKindOf({ ...roadmap, milestonePlan: null })).toBeNull();
+  });
+
+  it("gives a roadmap milestone its scoped Map and Features, including when nothing is scheduled", () => {
+    const roadmap = { ...milestone([]), horizonPlan: { horizon: horizon("m1"), ideas: [], horizons: [] } };
+    expect(hasScopedMap(roadmap)).toBe(true);
+    expect(recordTabs(roadmap, "milestone").map(tab => tab.label)).toEqual(["Overview", "Work", "Features", "Map", "Activity", "Documents", "Files"]);
+  });
+
+  it("counts planned work in the denominator and external deliveries on both sides", () => {
+    const d = milestone([]);
+    const progress = d.milestonePlan!.progress;
+    Object.assign(progress, { countable: 290, planned: 28, percent: 85, counts: { done: 272 } });
+    expect(milestoneBand(d)[0]).toMatchObject({ figure: "85%", line: "272 of 318 done · 28 planned" });
+    Object.assign(progress, { countable: 0, counts: { done: 0 }, percent: 0 });
+    expect(milestoneBand(d)[0]?.line).toBe("0 of 28 done · 28 planned");
+    Object.assign(progress, { delivered: 12, percent: 30 });
+    expect(milestoneBand(d)[0]).toMatchObject({ figure: "30%", line: "12 of 40 done · 28 planned" });
   });
 
   it("names a promoted record by the idea number it kept and its ticket number; an idea by its number", () => {

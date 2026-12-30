@@ -5,7 +5,7 @@
  */
 import { useCallback, useMemo } from "react";
 import { getScopedGraph, type AuthError } from "@/lib/api";
-import { askRecordPage } from "@/lib/record-page";
+import { openRecordPage } from "@/lib/record-page";
 import { useSession, type StapleSession } from "@/lib/session";
 import { statusCategory } from "@/lib/settings";
 import type { IssueDetail, ScopedGraph } from "@/lib/types";
@@ -46,6 +46,6 @@ export function startScaffold(session: StapleSession, detail: IssueDetail, targe
     window.setTimeout(requestScaffold, 0);
     return;
   }
-  askRecordPage("plan");
-  session.open(detail.workspace, target.ref);
+  const child = planRecordOf(detail)?.children.find(idea => idea.id === target.ideaId);
+  openRecordPage(session, detail.workspace, target.ref, { tab: "plan", crumb: child ? { noun: "Features", title: child.title } : null });
 }

@@ -204,8 +204,8 @@ export function progressSegments(progress: MilestoneProgress, risk: MilestoneRis
 }
 
 /** "3 of 4 tasks finished (75%)." — or the honest sentence when nothing is countable. */
-export function progressSentence(progress: MilestoneProgress): string {
-  if (progress.planned !== undefined) return horizonProgressSentence(progress, progress.planned);
+export function progressSentence(progress: MilestoneProgress, nounForPlan: "idea" | "feature" = "idea"): string {
+  if (progress.planned !== undefined) return horizonProgressSentence(progress, progress.planned, nounForPlan);
   if (progress.countable === 0) return "No tasks to count yet.";
   const noun = progress.countable === 1 ? "task" : "tasks";
   if (progress.complete) return `All ${progress.countable} ${noun} are finished.`;
@@ -216,13 +216,13 @@ export function progressSentence(progress: MilestoneProgress): string {
  * A horizon's, with planning on: its tasks, then the planned work in its ideas, then the server's
  * percent over both, and the ideas it cannot count yet.
  */
-function horizonProgressSentence(progress: MilestoneProgress, planned: number): string {
-  const unsized = progress.unsized ? ` ${progress.unsized} ${progress.unsized === 1 ? "idea has" : "ideas have"} no size yet.` : "";
+function horizonProgressSentence(progress: MilestoneProgress, planned: number, noun: "idea" | "feature"): string {
+  const unsized = progress.unsized ? ` ${progress.unsized} ${noun}${progress.unsized === 1 ? " has" : "s have"} no size yet.` : "";
   const delivered = progress.delivered ?? 0;
   if (progress.countable === 0 && planned === 0 && delivered === 0) return `No work to count yet.${unsized}`;
   const tasks = `${progress.counts.done} of ${progress.countable} ${progress.countable === 1 ? "task" : "tasks"} finished`;
   const deliveredText = delivered === 0 ? "" : `, ${delivered} delivered outside the tracker`;
-  const plannedText = planned === 0 ? "" : `, ${planned} planned in ideas with no tickets yet`;
+  const plannedText = planned === 0 ? "" : `, ${planned} planned in ${noun}s with no tickets yet`;
   const incomplete = progress.percent === 100 && !progress.complete ? ", incomplete" : "";
   return `${tasks}${deliveredText}${plannedText} (${progress.percent ?? 0}% of all work${incomplete}).${unsized}`;
 }

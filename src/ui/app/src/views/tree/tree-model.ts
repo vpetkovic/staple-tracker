@@ -1329,7 +1329,7 @@ export function buildHorizonGroups(rows: IssueRow[], options: BuildOptions): Sta
       count: bucket.length,
       heading: {
         issue: null,
-        label: horizon ? `${horizon.name}${horizon.date ? ` · ${horizonDay(horizon.date)}` : ""}` : "No horizon",
+        label: horizon ? `${horizon.name}${horizon.date ? ` · ${horizonDay(horizon.date)}` : ""}` : rows.some(row => row.milestones !== undefined) ? "Off the Roadmap" : "No horizon",
         identifier: horizon?.identifier ?? null,
         // A horizon is a milestone: its header wears the milestone glyph; the catch-all wears none.
         kind: horizon ? "milestone" : null,

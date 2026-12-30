@@ -3,8 +3,7 @@
  * detail the drawer already reads (`/api/issue`). Nothing here asks the server anything more,
  * and nothing is invented: a figure the detail does not carry is left out, never filled in.
  *
- *   Which records are pages: an idea, an epic (with a plan or without one), and a milestone that
- *     is not a horizon (a horizon says when; it lives on Features › Roadmap).
+ *   Which records are pages: an idea, an epic (with a plan or without one), and a milestone with its delivery plan.
  *   The track: a feature's five states, Raw → Exploring → Shaped → Started → Shipped, with a plain
  *     epic's first three drawn as one dashed "No plan" span; a milestone's checkpoints in order.
  *   The band: the figures that matter for where the record is, each with its label.
@@ -17,15 +16,14 @@ import { dayLabel } from "@/views/plan/plan-model";
 import type { FeatureState, IdeaData, PlainEpicState } from "@/lib/plan-types";
 import type { IssueDetail, StatusCategory } from "@/lib/types";
 import { formatEffort } from "@/lib/forecast-text";
-import { horizonPlanOf, isIdeaDetail, planRecordOf } from "../plan-record";
+import { isIdeaDetail, planRecordOf } from "../plan-record";
 import { PAGE_TABS, TABS, UNIFIED_TABS, type PageRecord, type TabDefinition } from "../tabs/registry";
 import type { RecordNoun } from "@/lib/record-page";
 
 export type RecordKind = "feature" | "milestone";
 
-/** Whether the detail is a record page's record, and which kind; null for a task or a horizon. */
+/** Whether the detail is a record page's record, and which kind; null for a task or a milestone without a plan. */
 export function recordKindOf(detail: IssueDetail): RecordKind | null {
-  if (horizonPlanOf(detail)) return null;
   if (planRecordOf(detail)) return "feature";
   const kind = detail.issue.kind;
   if (kind === "epic" || kind === "idea") return "feature";
@@ -35,6 +33,15 @@ export function recordKindOf(detail: IssueDetail): RecordKind | null {
 
 export function recordNoun(kind: RecordKind): RecordNoun {
   return kind === "feature" ? "Features" : "Milestones";
+}
+
+/** The header and Work tab show the same placement, including inherited schedules. */
+export function featurePlacement(detail: IssueDetail) {
+  const scheduled = planRecordOf(detail)?.horizon ?? detail.epicHorizon?.effective;
+  return {
+    horizon: scheduled ? { name: scheduled.name, ref: scheduled.identifier || scheduled.id } : null,
+    milestone: detail.milestone && detail.milestone.id !== scheduled?.id ? detail.milestone : null,
+  };
 }
 
 /** The day part of an ISO instant, as the plan writes days (`Nov 24`). */
@@ -470,13 +477,17 @@ export function milestoneBand(detail: IssueDetail): BandCell[] {
   const plan = detail.milestonePlan;
   if (!plan) return [];
   const { progress, goal } = plan;
-  const done = progress.counts.done ?? 0;
+  // The plan counts external deliveries as done units in addition to the ticket leaves.
+  const planned = progress.planned ?? 0;
+  const delivered = progress.delivered ?? 0;
+  const done = (progress.counts.done ?? 0) + delivered;
+  const total = progress.countable + planned + delivered;
   const cells: BandCell[] = [
     {
       id: "progress",
       figure: progress.percent === null ? "0%" : `${progress.percent}%`,
       label: "Progress",
-      line: progress.countable > 0 ? `${done} of ${progress.countable} done` : "No work yet",
+      line: total > 0 ? `${done} of ${total} done${planned ? ` · ${planned} planned` : ""}` : "No work yet",
       bar: progress.percent ?? 0,
     },
     {
@@ -509,7 +520,7 @@ export function milestoneBand(detail: IssueDetail): BandCell[] {
 
 /**
  * The page's tabs, in the page's order (Overview, Plan, Work, Map, Timeline, Activity,
- * Documents, Files, For agents for a feature; Overview, Work, Map, Readiness, Activity,
+ * Documents, Files, For agents for a feature; Overview, Work, Features (on the roadmap), Map, Readiness, Activity,
  * Documents, Files for a milestone): drawer tabs shown on the page, and the page's own
  * (detail/tabs/registry.ts `PAGE_TABS` says which, and why). Work's count is the page's: the
  * tickets under the feature among the rows it holds (`withWorkCount`).

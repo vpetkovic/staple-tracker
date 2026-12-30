@@ -59,16 +59,16 @@ export function NewHorizonDialog({ plan, write, open, onOpenChange }: { plan: Pi
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
       <DialogContent className="max-w-md" data-plan-new-horizon="">
-        <DialogTitle>New horizon</DialogTitle>
-        <DialogDescription>A horizon groups the features you mean to ship together.</DialogDescription>
+        <DialogTitle>New milestone</DialogTitle>
+        <DialogDescription>This milestone will appear on the Roadmap.</DialogDescription>
         <form onSubmit={submit} className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Input value={name} autoFocus onChange={(event) => setName(event.target.value)} placeholder="Name, e.g. Q2" aria-label="New horizon name" className={`h-9 min-w-0 flex-1 ${field}`} data-plan-new-horizon-name="" />
-            <DateField value={date} onChange={(event) => setDate(event.target.value)} aria-label="New horizon date (optional)" className="h-9 rounded-md border bg-field px-2" />
+            <Input value={name} autoFocus onChange={(event) => setName(event.target.value)} placeholder="Name, e.g. Q2" aria-label="New milestone name" className={`h-9 min-w-0 flex-1 ${field}`} data-plan-new-horizon-name="" />
+            <DateField value={date} onChange={(event) => setDate(event.target.value)} aria-label="New milestone date (optional)" className="h-9 rounded-md border bg-field px-2" />
           </div>
           {clash ? (
             <div className="flex flex-col gap-2 rounded-md border bg-surface-sunken p-3 text-label text-text-secondary" data-plan-new-horizon-clash={clash.identifier}>
-              <p className="m-0">An archived horizon is called {clash.name}.</p>
+              <p className="m-0">An archived milestone is called {clash.name}.</p>
               <Button type="button" variant="outline" size="sm" className="h-auto min-h-8 justify-start py-1.5 text-left whitespace-normal" disabled={busy} onClick={() => void run([() => write("horizon-update", { ref: clash.id, name: archivedRename(clash, plan.today) }), create])} data-plan-new-horizon-rename="">
                 Rename the archived one to {archivedRename(clash, plan.today)} and create
               </Button>

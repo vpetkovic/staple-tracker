@@ -69,6 +69,9 @@ export interface HorizonData {
   /** Its milestone is done: every member landed and nothing on its plan holds it. What folds its column. */
   shipped: boolean;
   memberCount: number;
+  /** Unified Roadmap only. Direct members outside this section's feature rows. */
+  otherWorkCount?: number;
+  openOtherWorkCount?: number;
   ideaCount: number;
   lateCount: number;
   notStartedCount: number;

@@ -325,9 +325,15 @@ goal with its evidence, and **Show in Milestones** opens its section there. A li
 names the milestone: `?view=milestones&focus=APP-11`.
 
 With the [unified workflow](unified-workflow.md#milestones-open-and-shipped) Labs
-experiment on, the page has **Open** and **Shipped** lenses and lists milestones only
-(horizons are on Features › Roadmap). A milestone's name opens its own page: Overview
-with its work in order and its checkpoints, Work and Map. A milestone whose work spans
+experiment on, **Open** lists plain and roadmap milestones together. Undated
+milestones appear under **No date**. An empty undated roadmap milestone appears
+there once it has features, work, a queue position or goal criteria. **Shipped**
+includes finished roadmap milestones. Unused archives stay in Roadmap history.
+
+Click a milestone's name for Overview, Work and Map. Roadmap milestones add
+**Features** and **Show on Roadmap**. In Work, **From plan** marks rows managed
+through their feature. You can reorder and remove the members you added yourself.
+A milestone whose work spans
 workspaces, tracks a source or has a checkpoint edge also shows its streams, sources
 and a Readiness tab. A task's row shows its horizon (`◇ Now`) beside its milestone chip,
 so putting it in a milestone no longer hides the horizon its epic is on.

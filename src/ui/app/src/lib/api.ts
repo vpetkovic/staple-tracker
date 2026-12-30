@@ -85,6 +85,7 @@ import type {
   IssueRow,
   MilestoneListRow,
   MilestoneView,
+  PlanMoveResult,
   Poll,
   ProjectFieldsInput,
   ProjectRemoval,
@@ -1905,7 +1906,7 @@ export const planFilesWrite = (verb: "files-import" | "files-ignore", body: Reco
  * idea's detail when the write named one.
  */
 export const planWrite = (verb: string, body: Record<string, unknown>) =>
-  request<PlanWriteResult>(`/api/plan/${verb}`, {
+  request<PlanWriteResult & PlanMoveResult>(`/api/plan/${verb}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ actor: "ui", ...body }),
