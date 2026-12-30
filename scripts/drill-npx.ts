@@ -1,7 +1,7 @@
 /**
  * Clean-machine npx drill (epic D, ticket D2).
  *
- * Proves the published artifact works on a machine that has Node >= 22.5 and
+ * Proves the published artifact works on a machine that has Node 22.16+ on 22.x or Node 24+ and
  * NOTHING else — no tsx, no vite, no repository checkout. The DRIVER (this
  * file) is allowed dev tooling; the ARTIFACT UNDER TEST is not.
  *

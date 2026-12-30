@@ -2,7 +2,7 @@
  * Build the publishable `staple-cli` payload.
  *
  * Produces dist-package/, a directory that is itself a complete npm package: run
- * `npm pack` inside it and the tarball installs and runs anywhere with Node >= 22.5
+ * `npm pack` inside it and the tarball installs and runs anywhere with Node 22.16+ on 22.x or Node 24+
  * and nothing else. No TypeScript, no tsx, no node_modules, no repository checkout.
  *
  *   dist-package/
@@ -98,7 +98,7 @@ async function bundle(dir: string, metadata: BuildMetadata): Promise<{ bundledPa
     minify: true,
     format: "esm",
     platform: "node",
-    target: "node22.5",
+    target: "node22.16",
     // No shebang banner: esbuild hoists the `#!/usr/bin/env node` that src/package/
     // staple.ts already carries. Adding one here emits it twice, and the second copy
     // is a syntax error only Node catches — at the user's first run, not at build.

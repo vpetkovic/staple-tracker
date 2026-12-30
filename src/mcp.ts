@@ -1,4 +1,5 @@
 import "./quiet-sqlite-warning.js";
+import "./require-node.js";
 import { explainBlockers } from "./core/explain-blockers.js";
 import { relationHelp } from "./core/coordination/relation-questions.js";
 import { listWorkspaceOverlaps } from "./core/coordination/overlap.js";

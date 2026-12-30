@@ -314,7 +314,7 @@ export const FAQ: {question: string; answer: ReactNode; link: {to: string; label
     question: 'What do I need to install?',
     answer: (
       <>
-        Node 22.5 or later, nothing else. Run <code>npx staple-cli</code> at the root of a git repository: the first
+        Node 22.16+ on 22.x or Node 24+, nothing else. Run <code>npx staple-cli</code> at the root of a git repository: the first
         run asks a few questions, sets the repository up and opens the web UI.
       </>
     ),

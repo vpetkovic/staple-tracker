@@ -1,4 +1,5 @@
 import "./quiet-sqlite-warning.js";
+import "./require-node.js";
 import { explainBlockers } from "./core/explain-blockers.js";
 import { isVersionRequest, printVersion } from "./package/version.js";
 import { relationHelp, relationQuestions } from "./core/coordination/relation-questions.js";

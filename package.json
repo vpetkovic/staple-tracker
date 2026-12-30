@@ -14,7 +14,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.16.0 <23 || >=24"
   },
   "scripts": {
     "staple": "tsx src/cli.ts",

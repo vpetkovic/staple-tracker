@@ -17,7 +17,7 @@ The build bundles the entrypoint with esbuild into one ESM file. Everything
 non-builtin is compiled in — the MCP SDK, Zod, Ajv, all of it — and only Node's
 own modules stay external, `node:sqlite` foremost. The published runtime
 therefore resolves nothing from `node_modules`, needs no TypeScript and no
-`tsx`, and runs on Node >= 22.5 and nothing else. The build fails if an
+`tsx`, and runs on Node 22.16+ on 22.x or Node 24+ and nothing else. The build fails if an
 unresolved non-builtin import survives, if the bin loses its shebang or its
 executable bit, or if anything other than runtime output lands in the payload.
 

@@ -925,6 +925,59 @@ function ordinaryCommands(identifier: string, title: string) {
 }
 
 const kill = 'process.kill(process.pid, "SIGKILL");';
+it.skipIf(process.platform === "win32").each([
+  ["snapshot", null], ["snapshot", ""], ["restore", "staple "], ["export", null], ["--into", "staple workspace"],
+] as const)("reaps %s staging after SIGKILL with owner %j", (target, partial) => {
+  const into = join(root, "copy");
+  const parent = target === "snapshot" ? join(dirname(path), "snapshots")
+    : target === "export" ? root : target === "--into" ? join(into, ".staple") : dirname(path);
+  if (target !== "export") save();
+  const hook = fsHook(`
+    const write = fs.writeFileSync;
+    fs.writeFileSync = (file, ...args) => {
+      if (typeof file === "string" && file.startsWith(${JSON.stringify(join(parent, ".backup-"))}) && file.endsWith("/.owner")) {
+        const partial = ${JSON.stringify(partial)};
+        if (partial !== null) write(file, partial, { flag: "wx" });
+        ${kill}
+      }
+      return write(file, ...args);
+    };`);
+  const selection = target === "--into" ? ["--into", into] : [];
+  const args = target === "export" ? ["export", backup] : ["restore", backup, ...selection, "--yes"];
+  const killed = run(hook, "backup", ...args);
+  expect(killed.signal, killed.stderr).toBe("SIGKILL");
+  const leftovers = () => readdirSync(parent).filter(name => name.startsWith(".backup-"));
+  expect(leftovers()).toHaveLength(1);
+  const dir = join(parent, leftovers()[0]!);
+  expect(readdirSync(dir)).toEqual(partial === null ? [] : [".owner"]);
+  if (partial !== null) expect(readFileSync(join(dir, ".owner"), "utf8")).toBe(partial);
+  const retry = cli(...args);
+  expect(retry.status, retry.stderr).toBe(0);
+  expect(leftovers()).toEqual([]);
+});
+
+it.skipIf(process.platform === "win32")("keeps live, unrelated and linked staging entries while removing only a dead owner's prefix", () => {
+  const dead = spawnSync(process.execPath, ["-e", ""]);
+  expect(dead.status).toBe(0);
+  const prefix = join(root, ".backup-" + dead.pid + "-");
+  const live = join(root, ".backup-" + process.pid + "-abcdef");
+  for (const dir of [live, prefix + "abcde", prefix + "abcdefg", prefix + "abc-de", prefix + "ABC123",
+    prefix + "extra1", prefix + "extra2", prefix + "wrong1", prefix + "linked"]) mkdirSync(dir);
+  writeFileSync(join(prefix + "ABC123", ".owner"), "staple");
+  writeFileSync(join(prefix + "extra1", "other"), "keep");
+  writeFileSync(join(prefix + "extra2", ".owner"), "staple");
+  writeFileSync(join(prefix + "extra2", "workspace.db"), "keep");
+  writeFileSync(join(prefix + "wrong1", ".owner"), "other");
+  const marker = join(root, "marker");
+  writeFileSync(marker, "staple workspace backup");
+  symlinkSync(marker, join(prefix + "linked", ".owner"));
+  symlinkSync(prefix + "extra1", prefix + "symdir");
+  const entries = () => readdirSync(root, { recursive: true }).filter(name => String(name).startsWith(".backup-")).sort();
+  const kept = entries().filter(name => !String(name).startsWith(".backup-" + dead.pid + "-ABC123"));
+  save();
+  expect(entries()).toEqual(kept);
+  expect(readFileSync(marker, "utf8")).toBe("staple workspace backup");
+});
 
 // SQLite's VACUUM is synchronous. Observe actual bytes from a second thread
 // so the signal interrupts the write itself, before the statement returns.
@@ -1252,4 +1305,17 @@ it.skipIf(process.platform === "win32")("keeps a linked global home and its per-
   expect(hub.findBySlug("orchard")).toMatchObject({ path, repositoryId: id });
   hub.close();
   expect(readWorkspaceManifest(path)?.repositoryId).toBe(id);
+});
+
+it("keeps a file that arrives during staging cleanup", () => {
+  const result = run(fsHook(`
+    const link = fs.linkSync;
+    fs.linkSync = (src, dest) => {
+      link(src, dest);
+      fs.writeFileSync(src + ".unexpected", "keep");
+    };`), "backup", "export", backup);
+  expect(result.status, result.stderr).toBe(0);
+  const staging = readdirSync(root).find(name => name.startsWith(".backup-"));
+  expect(staging).toBeDefined();
+  expect(readFileSync(join(root, staging!, "workspace.db.unexpected"), "utf8")).toBe("keep");
 });

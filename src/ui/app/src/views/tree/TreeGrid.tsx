@@ -37,7 +37,7 @@
  * that decision; the container lives in TreeView.tsx, one level up. R1's scroll-into-view
  * relies on the same fact.
  */
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, KeyboardEvent, ReactNode, SetStateAction } from "react";
 import { CircleDashed, Hourglass, Minus, PlayCircle, CheckCircle2, UserCheck } from "lucide-react";
 import {
@@ -139,6 +139,10 @@ function GroupKindGlyph({ kind }: { kind: string | null }) {
   }
   return <KindGlyph kind={kind} size={16} className="staple-group-icon" labelled={false} />;
 }
+
+// Only mounted menus subscribe. The row itself stays memoized while its choices load.
+type MenuBuilder = (row: TaskRow, trigger: ReactNode, control: RowMenuControl) => ReactNode;
+const RowMenus = createContext<{ actions?: MenuBuilder; status?: MenuBuilder }>({});
 
 /** One entry in the linear keyboard sequence: a group header or a row. */
 /** A row's (or a group header's) handlers: made once per key, see `handlersFor`. */
@@ -805,8 +809,8 @@ export function TreeGrid({
    * what lets `TaskRowLine`'s memo skip every row a keystroke, a poll or a focus move did not
    * touch. Fresh closures per render made every row re-render on every one of those.
    */
-  const latest = useRef({ nav, navIndex, openIssue, onOpen, onOpenPage, onOpenMilestone, expansion, toggleSelect, focus, handleKey, rowActionsMenu, rowStatusMenu });
-  latest.current = { nav, navIndex, openIssue, onOpen, onOpenPage, onOpenMilestone, expansion, toggleSelect, focus, handleKey, rowActionsMenu, rowStatusMenu };
+  const latest = useRef({ nav, navIndex, openIssue, onOpen, onOpenPage, onOpenMilestone, expansion, toggleSelect, focus, handleKey });
+  latest.current = { nav, navIndex, openIssue, onOpen, onOpenPage, onOpenMilestone, expansion, toggleSelect, focus, handleKey };
   // The caller's milestone handler is often a fresh closure per render; the rows get one that is not.
   const openMilestone = useCallback(
     (identifier: string, workspace: string, horizon: boolean) => latest.current.onOpenMilestone?.(identifier, workspace, horizon),
@@ -846,11 +850,11 @@ export function TreeGrid({
       },
       actionsMenu: (trigger, control) => {
         const row = rowOf();
-        return row ? latest.current.rowActionsMenu?.(row, trigger, control) : null;
+        return row && <RowMenus.Consumer>{({ actions }) => actions?.(row, trigger, control)}</RowMenus.Consumer>;
       },
       statusMenu: (trigger, control) => {
         const row = rowOf();
-        return row ? latest.current.rowStatusMenu?.(row, trigger, control) : null;
+        return row && <RowMenus.Consumer>{({ status }) => status?.(row, trigger, control)}</RowMenus.Consumer>;
       },
     };
     handlers.current.set(key, made);
@@ -937,7 +941,8 @@ export function TreeGrid({
     );
   };
 
-  return (
+  const menus = useMemo(() => ({ actions: rowActionsMenu, status: rowStatusMenu }), [rowActionsMenu, rowStatusMenu]);
+  const tree = (
     <div
       ref={rootRef}
       role="treegrid"
@@ -1048,4 +1053,5 @@ export function TreeGrid({
       )}
     </div>
   );
+  return <RowMenus.Provider value={menus}>{tree}</RowMenus.Provider>;
 }

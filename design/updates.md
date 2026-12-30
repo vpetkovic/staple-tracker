@@ -122,7 +122,7 @@ into `dist-package/package.json` under `staple`:
         "releasedSkillHashes": ["..."],
         "workerProtocolMin": 6,
         "workerCapabilities": ["fleet"],
-        "nodeEngine": ">=22.5.0"
+        "nodeEngine": ">=22.16.0 <23 || >=24"
       }
     }
   }

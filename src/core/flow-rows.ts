@@ -62,9 +62,9 @@ const rowFlow = ({ flowId, state, stage, place, round, cap, version, newer, held
  */
 function onStaplesFlow(store: WorkspaceStore, only: string | null = null): FlowTicket[] {
   const working = store.openStatusOrder().filter((status) => stapleStage(store, status) !== null);
-  const rows = stmt(store.db, `SELECT * FROM issues WHERE flow_id IS NULL AND (?2 IS NULL OR id = ?2) AND status IN (SELECT value FROM json_each(?1))
+  const rows = stmt(store.db, `SELECT * FROM issues WHERE flow_id IS NULL AND ($only IS NULL OR id = $only) AND status IN (SELECT value FROM json_each($working))
       AND ${visibleSql(store.db)} AND NOT EXISTS (SELECT 1 FROM issues child WHERE child.parent_id = issues.id AND ${visibleSql(store.db, "child")}) ORDER BY created_at, rowid`)
-    .all(JSON.stringify(working), only) as unknown as FlowTicketRow[];
+    .all({ $working: JSON.stringify(working), $only: only }) as unknown as FlowTicketRow[];
   return rows.flatMap((row) => stapleTicket(store, row) ?? []);
 }
 

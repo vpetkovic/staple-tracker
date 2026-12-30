@@ -168,14 +168,11 @@ function hubPresent(): string | null {
 
 function checkNodeRuntime(): CheckResult {
   const major = Number(process.versions.node.split(".")[0]);
-  // node:sqlite is the hard floor: it is where staple stores everything, and it
-  // is only present from 22.5 onward. If this module loaded at all it is there,
-  // which is why the check reports rather than probes.
-  const status = major >= 22 ? "pass" : "fail";
+  // The entrypoint has already checked the SQLite runtime requirements.
   return result(
     "node-runtime",
     "Node runtime",
-    status,
+    "pass",
     `Node ${process.versions.node} on ${process.platform}/${process.arch}; node:sqlite available.`,
     { node: process.versions.node, major, platform: process.platform },
   );

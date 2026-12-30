@@ -346,9 +346,9 @@ export const stageHistories = (db: DatabaseSync, issueIds: readonly string[]) =>
  * zero-based end that keeps earlier pages stable as records arrive. In one statement.
  */
 export function flowRecordsPage(db: DatabaseSync, issueId: string, limit: number, end?: number): { records: Array<WithId<FlowPayload<"flowRecord">>>; total: number; before: number } {
-  const rows = stmt(db, `WITH r AS (SELECT *, ROW_NUMBER() OVER (ORDER BY at, id) AS place, COUNT(*) OVER () AS total FROM flow_records WHERE issue_id = ?1)
-      SELECT * FROM r WHERE place <= MIN(?2, total) AND place > MIN(?2, total) - ?3 ORDER BY place`)
-    .all(issueId, end ?? Number.MAX_SAFE_INTEGER, limit) as Array<Record<string, unknown>>;
+  const rows = stmt(db, `WITH r AS (SELECT *, ROW_NUMBER() OVER (ORDER BY at, id) AS place, COUNT(*) OVER () AS total FROM flow_records WHERE issue_id = $issue)
+      SELECT * FROM r WHERE place <= MIN($end, total) AND place > MIN($end, total) - $limit ORDER BY place`)
+    .all({ $issue: issueId, $end: end ?? Number.MAX_SAFE_INTEGER, $limit: limit }) as Array<Record<string, unknown>>;
   return {
     records: rows.map((row) => ({ id: row.id as string, ...decode("flowRecord", row) })),
     total: Number(rows[0]?.total ?? 0), before: Math.max(0, Number(rows[0]?.place ?? 1) - 1),

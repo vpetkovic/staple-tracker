@@ -120,9 +120,9 @@ const pullRequestsOf = (linked: Parameters<typeof rowPullRequests>[0]): Pick<Flo
 };
 
 export function rowsOf(store: WorkspaceStore, { flowId, finishedSince }: FlowTicketsQuery): FlowTicketRow[] {
-  const rows = stmt(store.db, `SELECT * FROM issues WHERE flow_id IS NOT NULL AND (?1 IS NULL OR flow_id = ?1)
-      AND (status IN (SELECT value FROM json_each(?2)) OR COALESCE(completed_at, cancelled_at) >= ?3) ORDER BY created_at, rowid`)
-    .all(flowId ?? null, JSON.stringify(store.openStatusOrder()), finishedSince ?? null) as unknown as FlowTicketRow[];
+  const rows = stmt(store.db, `SELECT * FROM issues WHERE flow_id IS NOT NULL AND ($flow IS NULL OR flow_id = $flow)
+      AND (status IN (SELECT value FROM json_each($statuses)) OR COALESCE(completed_at, cancelled_at) >= $since) ORDER BY created_at, rowid`)
+    .all({ $flow: flowId ?? null, $statuses: JSON.stringify(store.openStatusOrder()), $since: finishedSince ?? null }) as unknown as FlowTicketRow[];
   return rows.filter((row) => onFlow(store, row));
 }
 

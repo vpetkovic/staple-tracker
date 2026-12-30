@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  constants, copyFileSync, existsSync, lstatSync, mkdirSync,
+  closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync,
   mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -164,20 +164,41 @@ function singleFile(file: string): void {
   }
 }
 
-// A kill can leave a full private copy behind. Only reap our own marked
-// directories, never a live owner, an unknown process or an unrelated file.
+const ownerMarker = "staple workspace backup";
+const copyFiles = new Set(["workspace.db", ...sidecars.map(ext => "workspace.db" + ext)]);
+
+// A kill between mkdtemp and the first copy can leave an empty directory or
+// just a prefix of the marker. Only a complete marker vouches for data files.
+function removeCopy(dir: string) {
+  if (!lstatSync(dir).isDirectory()) return;
+  const children = readdirSync(dir, { withFileTypes: true });
+  if (children.length) {
+    if (children.some(child => !child.isFile() || (child.name !== ".owner" && !copyFiles.has(child.name)))) return;
+    const marker = join(dir, ".owner");
+    const stat = lstatSync(marker, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size > ownerMarker.length) return;
+    const fd = openSync(marker, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const contents = readFileSync(fd, "utf8");
+      if (!ownerMarker.startsWith(contents) || (children.length > 1 && contents !== ownerMarker)) return;
+    } finally { closeSync(fd); }
+
+    // Keep the marker until the last data file is gone, even if cleanup itself
+    // is interrupted. Never recursively remove a file that arrived after the scan.
+    for (const child of children) if (child.name !== ".owner") rmSync(join(dir, child.name));
+    rmSync(marker);
+  }
+  rmdirSync(dir);
+}
+
 function reapCopies(parent: string) {
   for (const entry of readdirSync(parent, { withFileTypes: true })) {
     const match = /^\.backup-([1-9]\d*)-[a-zA-Z0-9]{6}$/.exec(entry.name);
     if (!match || !entry.isDirectory()) continue;
     try { process.kill(Number(match[1]), 0); continue; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue; }
-    const dir = join(parent, entry.name);
-    try {
-      const allowed = [".owner", "workspace.db", ...sidecars.map(ext => "workspace.db" + ext)];
-      if (readdirSync(dir, { withFileTypes: true }).some(child => !child.isFile() || !allowed.includes(child.name))) continue;
-      if (readFileSync(join(dir, ".owner"), "utf8") === "staple workspace backup") rmSync(dir, { recursive: true });
-    } catch { /* Another process may already have removed it. */ }
+    try { removeCopy(join(parent, entry.name)); }
+    catch { /* Another process may already have removed it. */ }
   }
 }
 
@@ -186,13 +207,13 @@ function staged<T>(parent: string, action: (temp: string) => T): T {
   reapCopies(parent);
   const dir = mkdtempSync(join(parent, ".backup-" + process.pid + "-"));
   try {
-    writeFileSync(join(dir, ".owner"), "staple workspace backup", { flag: "wx" });
+    writeFileSync(join(dir, ".owner"), ownerMarker, { flag: "wx" });
     return action(join(dir, "workspace.db"));
   }
   finally {
     // Publication or COMMIT may already have succeeded. A locked temp file
     // must never turn cleanup into a rollback of that completed workspace.
-    try { rmSync(dir, { recursive: true, force: true }); }
+    try { removeCopy(dir); }
     catch { /* A later run can reap the marked directory. */ }
   }
 }
