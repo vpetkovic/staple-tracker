@@ -11,7 +11,8 @@ export function usePlanTab({ detail, workspace, onAuthError, refresh }: TabProps
   const record = planRecordOf(detail);
   const session = useSession();
   const plan = useResource(() => getPlan({ ws: workspace }), [workspace, session.version], onAuthError, workspace, false, { stable: true });
-  const { write, refusal } = usePlanWrite(workspace, refresh);
+  const [notice, setNotice] = useState("");
+  const { write, refusal } = usePlanWrite(workspace, refresh, setNotice);
   const [scaffoldOpen, setScaffoldOpen] = useState(() => (record ? takeScaffoldArrival(record.idea.id) : false));
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -33,7 +34,7 @@ export function usePlanTab({ detail, workspace, onAuthError, refresh }: TabProps
   };
   const jump = (id: PlanSectionId) => jumpTo(rootRef.current, id);
   return {
-    record, plan: plan.data ?? null, planError: plan.error, write, refusal, rootRef, stick, jump,
+    record, plan: plan.data ?? null, planError: plan.error, write, refusal, notice, rootRef, stick, jump,
     scaffold: { open: scaffoldOpen, onToggle: () => setScaffoldOpen(open => !open), onConfirm: scaffold, busy },
   };
 }

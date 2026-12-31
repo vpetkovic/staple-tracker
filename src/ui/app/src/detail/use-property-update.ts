@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { action, assignProject, planWrite } from "@/lib/api";
+import { stayedNotes } from "@/lib/plan-placement";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import type { ActionPayload, Issue } from "@/lib/types";
 import { personActor } from "./parts/person";
@@ -13,7 +14,7 @@ export function fieldTarget(ws: string, ref: string): { ws: string; ref: string;
 type Refresh = () => void | Promise<void>;
 
 /** Lock synchronously, including a second event before React renders the disabled editor. */
-function usePropertyWrite(refresh: Refresh) {
+export function usePropertyWrite(refresh: Refresh) {
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -54,10 +55,14 @@ export function useProjectAssignment(issue: Issue, workspace: string, refresh: R
   return { assign, ...state };
 }
 
-export function useHorizonSchedule(issue: Issue, workspace: string, refresh: Refresh) {
+export function useHorizonSchedule(issue: Issue, workspace: string, refresh: Refresh, reportPlacement: (notice: string) => void) {
   const { submit, ...state } = usePropertyWrite(refresh);
   const schedule = async (horizon: string | null) => {
-    await submit(() => planWrite("epic-horizon", { ...fieldTarget(workspace, issue.id), horizon }));
+    await submit(async () => {
+      reportPlacement("");
+      const result = await planWrite("epic-horizon", { ...fieldTarget(workspace, issue.id), horizon });
+      reportPlacement(stayedNotes(result).join(" "));
+    });
   };
   return { schedule, ...state };
 }

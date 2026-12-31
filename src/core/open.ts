@@ -6,7 +6,7 @@ import { defaultBinDir } from "../install/bin-dir.js";
 import { schemaRepairGuidance } from "../install/schema-repair.js";
 import { openDb, tx } from "./db.js";
 import { isCheckoutBacked, tryReconcileWorkspaceIdentity } from "./repo-identity.js";
-import { assertNotNewer, describeSchema } from "./migrations/runner.js";
+import { assertNotNewer, assertUpgradeAllowed, describeSchema } from "./migrations/runner.js";
 import type { SchemaState } from "./migrations/types.js";
 import { WORKSPACE_TARGET, inspectWorkspaceSchema, migrateWorkspace } from "./schema.js";
 import { WorkspaceStore } from "./store.js";
@@ -195,6 +195,7 @@ export function openWorkspace(dbPath: string): OpenedWorkspace {
     );
   }
 
+  assertUpgradeAllowed(inspected, dbPath);
   let upgrade: WorkspaceUpgrade | undefined;
   // An empty file has nothing to protect; it takes the fresh-create path.
   if (inspected.detection !== "empty" && inspected.pending.length > 0) {

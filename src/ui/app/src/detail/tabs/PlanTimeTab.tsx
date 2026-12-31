@@ -3,6 +3,8 @@
  * was first started on. An idea has no estimate (that is a task's), so this is the plan's own
  * clock: three bars on one axis, and the words a reader needs when the bars disagree.
  */
+import { useOptionalSession } from "@/lib/session";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import type { IdeaData, PlanWindow } from "@/lib/plan-types";
 import { dayIndex, dayLabel } from "@/views/plan/plan-model";
 import { planRecordOf } from "../plan-record";
@@ -21,6 +23,7 @@ interface Bar {
 }
 
 export function PlanTimeTab({ detail }: TabProps) {
+  const unified = unifiedWorkflowOn(useOptionalSession()?.labs);
   const record = planRecordOf(detail);
   if (!record) return null;
   const { idea } = record;
@@ -38,7 +41,7 @@ export function PlanTimeTab({ detail }: TabProps) {
   return (
     <div className="@container min-w-0 space-y-6 md:space-y-7" data-plan-time={idea.id}>
       <div className="space-y-2">
-        <p className="text-heading font-semibold text-balance" data-plan-time-summary>{summary(idea)}</p>
+        <p className="text-heading font-semibold text-balance" data-plan-time-summary>{summary(idea, unified)}</p>
         {idea.units.total > 0 && <p className="text-body text-text-secondary">
           {idea.units.done} of {idea.units.total} work items done{record.children.length ? " across " + record.children.length +
             (record.children.length === 1 ? " sub-idea" : " sub-ideas") : ""}.
@@ -115,7 +118,7 @@ function barClass(bar: Bar): string {
   return "absolute inset-y-0.5 overflow-hidden rounded bg-[var(--status-task-icon-done)]";
 }
 
-function summary(idea: IdeaData): string {
+function summary(idea: IdeaData, unified: boolean): string {
   // Marked delivered outside the tracker with nothing linked: it landed on its delivery day.
   if (idea.delivered && idea.linkCount === 0) return `Delivered outside the tracker ${dayLabel(idea.delivered.on)}${idea.late ? ", later than planned" : ""}.`;
   if (idea.linkCount === 0) {
@@ -123,6 +126,6 @@ function summary(idea: IdeaData): string {
     return idea.planned.start || idea.planned.target ? "Planned, not started. The actual window appears once work is linked or the idea is promoted." : "No planned window yet.";
   }
   if (idea.stage === "shipped") return `Shipped ${dayLabel(idea.actual.end)}${idea.late ? ", later than planned" : ""}.`;
-  if (idea.late) return "Late: its work runs past the planned end or the horizon's date.";
+  if (idea.late) return unified ? "Work runs past the planned end or the milestone date." : "Late: its work runs past the planned end or the horizon's date.";
   return idea.actual.start ? `Underway since ${dayLabel(idea.actual.start)}${idea.actual.forecastEnd ? `, forecast to land about ${dayLabel(idea.actual.forecastEnd)}` : ""}.` : "Started: work is linked, and nobody has begun it yet.";
 }

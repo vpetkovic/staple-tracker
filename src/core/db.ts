@@ -1,7 +1,9 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { openSqlite } from "./sqlite.js";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { openSqlite, openSqlitePeek } from "./sqlite.js";
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { StapleError } from "./types.js";
 import { assertInTestSandbox } from "./test-sandbox.js";
 
 /**
@@ -86,6 +88,59 @@ export function openReadOnlyDb(path: string): DatabaseSync {
   const db = openSqlite(path, { readOnly: true });
   db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}`);
   return db;
+}
+
+/**
+ * Read a database without adding a file beside it. A read-only connection rebuilds a missing
+ * WAL index, so a WAL left without one by a crash is read from a private copy.
+ *
+ * A closing connection also leaves its WAL without an index, for a moment: the index goes
+ * first. So the pair is given time to settle before anything is copied, and a copy the other
+ * process pulled away is taken again.
+ */
+export function withDatabasePeek<T>(path: string, read: (db: DatabaseSync) => T): T {
+  assertInTestSandbox(path);
+  const file = realpathSync(path);
+  const loneWal = () => existsSync(file + "-wal") && !existsSync(file + "-shm");
+  for (let attempt = 1; ; attempt++) {
+    for (let waited = 0; loneWal() && waited < 100; waited += 10) sleepSync(10);
+    if (!loneWal()) return readPeek(file, read);
+    const dir = mkdtempSync(join(tmpdir(), "staple-peek-"));
+    try {
+      return peekWalCopy(file, join(dir, "peek.db"), read);
+    } catch (error) {
+      const moved = (error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof DatabaseMoved;
+      if (!moved || attempt === 5) throw error;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}
+
+/** Another process wrote to the file while it was being copied. */
+class DatabaseMoved extends StapleError {}
+
+/** Never publish this raw copy. It is only for inspecting a stamp or previewing a restore. */
+export function peekWalCopy<T>(path: string, temp: string, read: (db: DatabaseSync) => T): T {
+  const wal = path + "-wal";
+  const before = [path, wal].map(file => statSync(file, { bigint: true }));
+  copyFileSync(path, temp, constants.COPYFILE_FICLONE);
+  copyFileSync(wal, temp + "-wal", constants.COPYFILE_FICLONE);
+  for (const [i, file] of [path, wal].entries()) {
+    const after = statSync(file, { bigint: true });
+    if (before[i]!.ino !== after.ino || before[i]!.mtimeNs !== after.mtimeNs) {
+      throw new DatabaseMoved("conflict", `${path} changed while reading it. Retry after other writers finish.`);
+    }
+  }
+  return readPeek(temp, read);
+}
+
+function readPeek<T>(path: string, read: (db: DatabaseSync) => T): T {
+  const db = openSqlitePeek(path);
+  try {
+    db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}`);
+    return read(db);
+  } finally { db.close(); }
 }
 
 /**

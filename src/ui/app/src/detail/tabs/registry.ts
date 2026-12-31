@@ -69,7 +69,7 @@ import { IdeaConnectionsTab } from "./IdeaConnectionsTab";
 import { IdeaAgentViewTab } from "./IdeaAgentViewTab";
 import { PlanTimeTab } from "./PlanTimeTab";
 import { MapTab, hasScopedMap } from "./MapTab";
-import { isIdeaDetail, planRecordOf } from "../plan-record";
+import { horizonPlanOf, isIdeaDetail, planRecordOf } from "../plan-record";
 import { lazyNamed } from "@/lib/lazy";
 import { milestoneDisclosure } from "../record/milestone-model";
 
@@ -83,7 +83,7 @@ import { milestoneDisclosure } from "../record/milestone-model";
 const task = (detail: Parameters<NonNullable<TabDefinition["available"]>>[0]) => !isIdeaDetail(detail);
 
 /**
- * A feature (an idea or an epic) or a milestone that is not a horizon: what has a Map, while the
+ * A feature (an idea or an epic) or a milestone: what has a Map, while the
  * unified workflow is on. Off, no detail has one and the strip is what it always was.
  */
 const hasMap = (detail: IssueDetail, context: TabContext) =>
@@ -157,7 +157,7 @@ export function visibleTabs(detail: IssueDetail, context: TabContext = OFF): Tab
  * records it applies to; a tab of the page's own registers here the same way.
  *
  *   Feature:   Overview, Plan, Work, Map, Timeline, Activity, Documents, Files, For agents
- *   Milestone: Overview, Work, Map, Readiness (when it has streams, a tracked source or a
+ *   Milestone: Overview, Work, Features (on the roadmap), Map, Readiness (when it has streams, a tracked source or a
  *              verified-with edge), Activity, Documents, Files
  *
  * Map is the scoped graph (MapTab.tsx). A feature's Overview, Work and Timeline and a milestone's
@@ -187,6 +187,7 @@ const FeatureTimeline = lazyNamed(() => import("../record/FeatureTimeline"), "Fe
 // A milestone's Overview (its work in order and checkpoints; streams and sources when it has them),
 // Work (editable in order; grouped by stream when it has them) and Readiness (milestone/MilestoneTabs.tsx).
 const MilestoneOverviewTab = lazyNamed(() => import("../record/milestone/MilestoneTabs"), "MilestoneOverviewTab").Component;
+const MilestoneFeaturesTab = lazyNamed(() => import("../record/milestone/MilestoneTabs"), "MilestoneFeaturesTab").Component;
 const MilestoneWorkTab = lazyNamed(() => import("../record/milestone/MilestoneTabs"), "MilestoneWorkTab").Component;
 const MilestoneReadinessTab = lazyNamed(() => import("../record/milestone/MilestoneTabs"), "MilestoneReadinessTab").Component;
 
@@ -197,6 +198,7 @@ export const PAGE_TABS: readonly PageTabDefinition[] = [
   { id: "plan", label: "Plan", from: "plan", records: ["feature", "idea"], available: (detail) => planRecordOf(detail) !== null },
   { id: "work", label: "Work", component: FeatureWork, records: ["feature", "idea"] },
   { id: "work", label: "Work", component: MilestoneWorkTab, records: ["milestone"], count: (detail) => (detail.milestonePlan?.members.length ?? 0) + (detail.milestonePlan?.references?.length ?? 0) || null },
+  { id: "features", label: "Features", component: MilestoneFeaturesTab, records: ["milestone"], available: (detail) => horizonPlanOf(detail) !== null },
   { id: "map", label: "Map", from: "map", records: ["feature", "idea", "milestone"] },
   { id: "readiness", label: "Readiness", component: MilestoneReadinessTab, records: ["milestone"], available: milestoneReadiness },
   { id: "timeline", label: "Timeline", component: FeatureTimeline, records: ["feature", "idea"] },
@@ -223,6 +225,7 @@ export const PAGE_TAB_OF_DRAWER: Readonly<Record<string, string>> = {
   "idea-agent": "idea-agent",
   // The page's own, asked by the page's own blocks (Overview's "more in Work", "Open map").
   work: "work",
+  features: "features",
   timeline: "timeline",
 };
 

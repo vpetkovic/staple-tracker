@@ -659,7 +659,7 @@ export function MoreSheetBody({
         features={features}
         onOpenFeature={(feature) => {
           onClose();
-          openRecordPage(session, feature.workspace, feature.ref);
+          openRecordPage(session, feature.workspace, feature.ref, { crumb: { noun: "Features", title: feature.title } });
         }}
         onOpenRun={(target) => {
           onClose();

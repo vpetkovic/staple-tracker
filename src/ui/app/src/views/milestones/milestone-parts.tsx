@@ -31,7 +31,7 @@ import { cancelledSentence, dueText, nextSentence, progressSegments, progressSen
 import { isFinishedMilestone, milestoneRisk } from "./milestones-model";
 import type { MemberWriteFailure } from "./useMilestoneWork";
 
-type SummaryRow = Pick<MilestoneListRow, "milestone" | "progress" | "next">;
+type SummaryRow = Pick<MilestoneListRow, "milestone" | "progress" | "next" | "roadmap">;
 
 /*
  * Each carries `min-h-0`: the base layer's touch floor (theme-tokens.css) would otherwise draw
@@ -86,7 +86,7 @@ export function MilestoneBar({ row, effective, size = "sm", className }: { row: 
   return (
     <div className={cn("flex min-w-0 items-center gap-2", className)} data-milestone-bar="">
       <div className={cn("min-w-0 flex-1", size === "lg" && "[&_.staple-progress-bar]:h-2")}>
-        <ProgressStrip compact label={progressSentence(row.progress)} segments={progressSegments(row.progress, risk)} />
+        <ProgressStrip compact label={progressSentence(row.progress, row.roadmap ? "feature" : "idea")} segments={progressSegments(row.progress, risk)} />
       </div>
       {percent !== null ? <span className={cn("shrink-0 tabular-nums", size === "lg" ? "text-label font-semibold text-foreground" : "text-caption text-text-tertiary")}>{percent}%</span> : null}
     </div>
@@ -134,12 +134,23 @@ export const FINISHED_LINE = "flex min-h-10 min-w-0 items-center gap-x-2.5 px-4 
 export const FINISHED_NAME = "min-w-0 truncate text-body font-medium text-text-secondary";
 
 /** The end of a finished milestone's line: what its work came to (from 760px), then when it was due or closed. */
-export function FinishedFacts({ row, now }: { row: Pick<MilestoneListRow, "milestone" | "progress">; now: Date }) {
+export function FinishedFacts({ row, now, onRoadmap }: { onRoadmap?: () => void; row: Pick<MilestoneListRow, "milestone" | "progress" | "roadmap">; now: Date }) {
   return (
     <>
-      <span className="ms-auto shrink-0 text-label text-text-tertiary @max-[760px]/ms:hidden">{progressSentence(row.progress)}</span>
+      {row.roadmap ? <RoadmapCue onClick={onRoadmap} /> : null}
+      <span className="ms-auto shrink-0 text-label text-text-tertiary @max-[760px]/ms:hidden">{progressSentence(row.progress, row.roadmap ? "feature" : "idea")}</span>
       <span className="shrink-0 text-label text-text-tertiary @max-[760px]/ms:ms-auto">{dueText(row.milestone, null, now)}</span>
     </>
+  );
+}
+
+export function RoadmapCue({ onClick, state }: { onClick?: () => void; state?: string }) {
+  if (!onClick) return <span className="shrink-0 text-caption text-text-tertiary">◇ On roadmap</span>;
+  return (
+    <button type="button" title="Show on Roadmap" onClick={onClick}
+      className="focus-ring relative inline-flex min-h-6 shrink-0 items-center rounded-full border px-2 text-caption font-medium text-text-secondary hover:border-border-strong hover:bg-surface-hover hover:text-foreground pointer-coarse:min-h-8">
+      {state ? `◇ On roadmap · ${state}` : "◇ On roadmap"}
+    </button>
   );
 }
 
@@ -160,7 +171,9 @@ export function QueuedMark({ position, className }: { position: number | null; c
 export function milestoneFacts(row: SummaryRow, effective: readonly EffectiveQueueRow[], now: Date): string {
   const { progress } = row;
   const tasks = `${progress.countable} ${progress.countable === 1 ? "task" : "tasks"}`;
-  const done = progress.countable === 0 ? "No tasks to count yet." : progress.complete ? `All ${tasks} finished.` : `${progress.counts.done} of ${tasks} finished.`;
+  const done = row.roadmap && (progress.planned || progress.delivered || progress.unsized)
+    ? progressSentence(progress, "feature")
+    : progress.countable === 0 ? "No tasks to count yet." : progress.complete ? `All ${tasks} finished.` : `${progress.counts.done} of ${tasks} finished.`;
   const risk = effective.length > 0 ? milestoneRisk(row, effective, now) : null;
   return [done, riskSentence(progress, risk), cancelledSentence(progress), nextSentence(row.next)].filter(Boolean).join(" ");
 }

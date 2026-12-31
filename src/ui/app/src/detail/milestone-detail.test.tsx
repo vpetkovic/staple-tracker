@@ -11,6 +11,7 @@ import type { EffectiveMilestone, IssueDetail } from "@/lib/types";
 import { fakeSession } from "@/views/fake-session";
 import { emptyFilters } from "@/lib/filters";
 import { criterion, goal, member, progress, view } from "@/views/milestones/fixtures";
+import { horizon, idea } from "@/views/plan/fixtures";
 import { effective } from "@/views/queue/fixtures";
 import { MilestoneMembers, MilestoneProgressSummary } from "./MilestoneParts";
 import { detail, issue } from "./detail-fixture";
@@ -49,9 +50,9 @@ function Content({ d, presentation }: { d: IssueDetail; presentation: DetailPres
   );
 }
 
-function render(d: IssueDetail, presentation: DetailPresentation = "drawer"): string {
+function render(d: IssueDetail, presentation: DetailPresentation = "drawer", unifiedWorkflow = false): string {
   return renderToStaticMarkup(
-    <SessionContext.Provider value={fakeSession()}>
+    <SessionContext.Provider value={fakeSession({ labs: { computer: { unifiedWorkflow }, workspaces: {} } })}>
       <Content d={d} presentation={presentation} />
     </SessionContext.Provider>,
   );
@@ -105,6 +106,47 @@ const PLAN = detail({
   milestonePlan: view({
     members: [member({ identifier: "STA-321", title: "Autopilot runs", kind: "epic" })],
   }),
+});
+
+const ROADMAP = {
+  ...PLAN,
+  horizonPlan: {
+    horizon: horizon(PLAN.issue.id, { identifier: PLAN.issue.identifier, actions: [
+      { id: "queue", who: "anyone", label: "Queue the horizon" },
+      { id: "run", who: "person", label: "Set how agents run it" },
+      { id: "date", who: "person", label: "Set the date" },
+    ] }),
+    ideas: [idea("1", { horizonId: PLAN.issue.id, title: "Password recovery" })],
+    horizons: [],
+  },
+} satisfies IssueDetail;
+
+describe("milestone drawer navigation", () => {
+  it("offers a single Open page primary and a Roadmap destination only where it applies", () => {
+    for (const item of [PLAN, ROADMAP]) {
+      const html = render(item, "drawer", true);
+      expect(html.match(/>Open page</g)).toHaveLength(1);
+      expect(html).not.toContain("Show in Milestones");
+      expect(html.includes("Show on Roadmap")).toBe(item === ROADMAP);
+    }
+  });
+
+  it("uses roadmap words and keeps derived status read-only", () => {
+    const html = render(ROADMAP, "drawer", true);
+    expect(html).toContain("On roadmap · Active");
+    expect(html).toContain("Queue the milestone");
+    expect(html).not.toContain("data-status-menu");
+    expect(html).not.toContain("Queue the horizon");
+  });
+
+  it("keeps the original destination and wording with the experiment off", () => {
+    const html = render(ROADMAP);
+    expect(html).toContain("Show in Milestones");
+    expect(html).toContain("Horizon · Active");
+    expect(html).toContain("Queue the horizon");
+    expect(html).not.toContain("Show on Roadmap");
+    expect(html).not.toContain("Open page");
+  });
 });
 
 describe("a milestone's own detail", () => {

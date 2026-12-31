@@ -626,7 +626,7 @@ function FeaturesRow({ entry, features }: { entry: NavItem; features: RailFeatur
       aria-current={current ? "true" : undefined}
       title={all ? `${item.title} · ${item.workspace}` : item.title}
       aria-label={[item.title, `${item.percent}% done`, all ? item.workspace : null].filter(Boolean).join(", ")}
-      onClick={() => openRecordPage(session, item.workspace, item.ref)}
+      onClick={() => openRecordPage(session, item.workspace, item.ref, { crumb: { noun: "Features", title: item.title } })}
       className={className}
     >
       <LeadSlot mark={!all}>

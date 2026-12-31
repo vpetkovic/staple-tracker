@@ -61,6 +61,7 @@ describe("progress and risk sentences", () => {
     const horizon = { ...progress(78, 86), percent: 50, planned: 69, unsized: 0 };
     expect(progressSentence(horizon)).toBe("78 of 86 tasks finished, 69 planned in ideas with no tickets yet (50% of all work).");
     expect(progressSentence({ ...horizon, unsized: 2 })).toBe("78 of 86 tasks finished, 69 planned in ideas with no tickets yet (50% of all work). 2 ideas have no size yet.");
+    expect(progressSentence(horizon, "feature")).toBe("78 of 86 tasks finished, 69 planned in features with no tickets yet (50% of all work).");
     expect(progressSegments(horizon).find((segment) => segment.key === "planned")?.count).toBe(69);
     expect(progressSegments(progress(1, 4)).map((segment) => segment.key)).not.toContain("planned");
     // Every counted unit landed but an idea is unsized: the server's 100 is not complete, and the sentence says so.

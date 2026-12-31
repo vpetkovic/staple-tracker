@@ -446,14 +446,21 @@ export function saveViewPrefs(storage: Storage, prefs: ViewPrefs): void {
 }
 
 /** The label the control's trigger shows. */
-export function groupByLabel(groupBy: GroupBy): string {
+export function groupByLabel(groupBy: GroupBy, unifiedWorkflow = false): string {
+  if (unifiedWorkflow && groupBy === "horizon") return "Roadmap";
   return [...GROUP_BY_OPTIONS, ...UNIFIED_GROUP_BY_OPTIONS].find((option) => option.id === groupBy)?.label ?? "No grouping";
 }
 
 /** The Horizon axis is planning's, offered only where the workspace is set up for it, saved preferences included. */
 export function groupByOptions(planningEnabled: boolean, unifiedWorkflow = false) {
   const offered = GROUP_BY_OPTIONS.filter(option => option.id !== "horizon" || planningEnabled);
-  return unifiedWorkflow ? [...offered, ...UNIFIED_GROUP_BY_OPTIONS] : offered;
+  if (!unifiedWorkflow) return offered;
+  return [
+    ...offered.map(option => option.id === "horizon"
+      ? { ...option, label: groupByLabel(option.id, true), hint: "each milestone in Roadmap order, then work off the Roadmap" }
+      : option),
+    ...UNIFIED_GROUP_BY_OPTIONS,
+  ];
 }
 
 /**

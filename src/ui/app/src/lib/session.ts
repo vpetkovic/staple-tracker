@@ -294,6 +294,8 @@ export function pinSelection(current: Selection | null, loaded: { workspace: str
 export interface StapleSession {
   /** Effective workspace flag; absent and all-workspace scope default to off. */
   planningEnabled?: boolean;
+  /** Per-workspace settings for actions that can target another workspace. */
+  features?: Bootstrap["features"];
   /**
    * Every Labs experiment's effective value (`Bootstrap.labs`), refetched with the bootstrap on
    * `version`. Read through `lib/labs.ts`; absent reads every experiment as off.

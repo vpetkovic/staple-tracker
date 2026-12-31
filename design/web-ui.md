@@ -3075,7 +3075,7 @@ one. Tasks › Graph is the `graph` view written as `?view=tasks&lens=graph`
 | --- | --- |
 | `?view=graph[&graph=…][&issue=…]` | Rewritten in place to `?view=tasks&lens=graph`, the layout, ticket and filters kept; no extra history entry |
 | `?view=plan[&plan-lens=horizons]` | Features (on Roadmap); the address keeps `view=plan` |
-| `?view=milestones&focus=<horizon>` | Corrected once, after reading the record (`GET /api/issue`, a `horizonPlan`), to `?view=plan&plan-lens=horizons&focus=<horizon>`, replacing the entry so Back does not bounce. Only the address the page opened on is read |
+| `?view=milestones&focus=<horizon>` | Lands on the roadmap milestone in Milestones. **Show on Roadmap** opens its Features section |
 | `?view=milestones&focus=<milestone>` | Lands on the milestone, switching Open/Shipped to the lens that shows it |
 | `?view=tasks&project=<id>` | The Project filter, as before |
 | `?issue=I-APP-3` | The epic a promoted idea became, on one workspace or All workspaces (the alias resolves in the store, so it holds with the experiment off too); an idea never promoted opens itself |
@@ -3084,9 +3084,14 @@ one. Tasks › Graph is the `graph` view written as `?view=tasks&lens=graph`
 (`horizonsOf(…, { decoupled: true })`, `milestonesOf`): `◇ <horizon>` and a bordered
 signpost chip (`+N` for more). A row's place in its flow (`flow` on `/api/issues`) draws `FlowCue` last of the signals, one width at every stage and round of the flow, with no version. On a crowded row its stage's name goes first, then the horizon, milestone and labels narrow, and the title keeps 140px (`desktop-row.css`). A row without one has no element there and keeps its own widths.
 
+**Milestones.** Open groups plain and [roadmap milestones](milestones.md#in-the-unified-workflow)
+by date, with **No date** last. The name opens the record, and ⋯ → Open details opens its
+drawer. A roadmap milestone adds **Features** beside **Work** and a **Show on Roadmap** link.
+On Roadmap, **Open milestone** opens Overview and **Other work** opens Work.
+
 **Record page.** A feature's or milestone's page is the open ticket shown as a page,
 `?issue=<ref>&page=full&tab=<id>` (`lib/record-page.ts`, `detail/record/`). It renders
-inside the content card, always opens on Overview, keeps its tabs sticky under the top
+inside the content card, defaults to Overview, keeps its tabs sticky under the top
 bar, and draws its track, band and tabs from `detail/record/record-model.ts`. The
 tabs come from `PAGE_TABS` in `detail/tabs/registry.ts` and load lazily like the
 drawer's. A milestone's Streams, Sources, Readiness and lanes appear only when the data
@@ -3104,8 +3109,8 @@ the far node marks another workspace, and amber is kept for an edge behind its s
 Off, `root` is ignored.
 
 **Routes.** Every field and parameter added for the workflow is read only while it is
-on: `/api/plan` (`scope=all`, `summary=started`, plain epics as features with
-`plan: null`), `/api/milestones` (horizons left out), `/api/issues` (the two axes),
+on: `/api/plan` (`scope=all`, `summary=started`, direct work counts and plain epics
+with `plan: null`), `/api/milestones` (roadmap metadata), `/api/issues` (the two axes),
 `/api/graph` (`root`). `test/unified-workflow-flag.test.ts` pins their flag-off
 answers byte for byte.
 
@@ -3135,7 +3140,7 @@ Plan remembers its lens, drawer, scroll and the Horizons lens's folds per worksp
 the shell's existing URL and per-viewer preferences. Every storage access fails safe.
 
 Unscheduled is the absence of a horizon. Optional-date named horizons remain available
-in Plan, Tasks grouping, chip and filter; only dated horizons list in Milestones. Plain
+in Plan, Tasks grouping, chip and filter. Outside the unified workflow, only dated horizons list in Milestones. Plain
 milestones retain their existing listing behavior. The rules are in
 [plan.md](plan.md#unscheduled-and-optional-dates), and the synchronized upgrade of an earlier
 build's Later column in [plan.md](plan.md#upgrade-from-the-later-column). All of it shows once the

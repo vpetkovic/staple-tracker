@@ -59,8 +59,9 @@ import { dirname, join, parse as parsePath, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openSqlite } from "./sqlite.js";
 import { writeFileAtomic } from "../config/atomic.js";
-import { openDb } from "./db.js";
-import { migrateWorkspace, workspaceSchemaState } from "./schema.js";
+import { openDb, withDatabasePeek } from "./db.js";
+import { assertUpgradeAllowed } from "./migrations/runner.js";
+import { inspectWorkspaceSchema, migrateWorkspace, workspaceSchemaState } from "./schema.js";
 import { WorkspaceStore } from "./store.js";
 import { openWorkspace, readMeta } from "./open.js";
 import { Hub } from "./hub.js";
@@ -420,8 +421,7 @@ function backupDirFor(root: string, migrationId: string): string {
 
 function readIdentity(dbPath: string): { slug: string; prefix: string; schemaVersion: number } | null {
   if (!existsSync(dbPath)) return null;
-  const db = openDb(dbPath);
-  try {
+  return withDatabasePeek(dbPath, db => {
     const state = workspaceSchemaState(db);
     if (state.current > state.latest) {
       throw new StapleError(
@@ -435,9 +435,7 @@ function readIdentity(dbPath: string): { slug: string; prefix: string; schemaVer
     const prefix = readMeta(probe, "prefix");
     if (!slug || !prefix) return null;
     return { slug, prefix, schemaVersion: state.current };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 /** Read-only preview. Opens the source database but never writes to it. */
@@ -722,6 +720,10 @@ export function runMigration(root: string): MigrationResult {
   const resumed = plan.action === "resume";
   const existing = readJournal(root);
 
+  // An authorized legacy move upgrades its own temporary copy. Decide on
+  // the source before creating a journal, taking the barrier or snapshotting.
+  const source = existing?.sourcePath ?? plan.sourcePath;
+  if (existsSync(source)) assertUpgradeAllowed(inspectWorkspaceSchema(source), source);
   return existing ? resume(root, existing, resumed) : start(root, plan);
 }
 
@@ -1055,7 +1057,7 @@ function validateSnapshot(journal: MigrationJournal, source: DatabaseSync): void
     // open uses, so the installed target is never a shape only migration
     // produces. Throws StapleError("conflict") on a newer database — which is
     // why the source version was journalled before we got here.
-    migrateWorkspace(snap);
+    migrateWorkspace(snap, journal.snapshotPath);
 
     const probe = new WorkspaceStore(snap, "", "");
     const slug = readMeta(probe, "slug");

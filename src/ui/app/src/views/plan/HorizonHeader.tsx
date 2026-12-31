@@ -11,7 +11,7 @@
  * flags, counts and the date link below it scroll away with the content. Once content runs under
  * the stuck line it grows a hairline, as the drawer's stuck tab strip does.
  */
-import { CalendarPlus, ChevronDown, ChevronRight, ListPlus, MoreHorizontal, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { CalendarPlus, ChevronDown, ChevronRight, ListPlus, Milestone, MoreHorizontal, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -22,6 +22,9 @@ import type { HorizonData } from "@/lib/plan-types";
 import { cn } from "@/lib/utils";
 import { horizonActionItems, offers, type PlanItem } from "@/detail/plain-actions";
 import { RunSettingDialog, runSettingLabel } from "./RunSetting";
+import { openMilestoneIn } from "@/views/milestones/open-milestone";
+import { useOptionalSession } from "@/lib/session";
+import { stayedNotes } from "@/lib/plan-placement";
 import { canMove, kitMenu, liveRowsDeep, moveRows, rowContextOf, useRowDrop, type FeaturesKit, type Write } from "./plan-board";
 import { DateField, Flag, HorizonSummary, HorizonWhen, SegmentedBar } from "./plan-parts";
 import { PlanSection } from "./PlanSection";
@@ -30,7 +33,7 @@ import { horizonLine, inProgressOrder } from "./feature-row";
 import type { FeatureGroup } from "./plan-outline";
 import { horizonPhases, moveTargetHorizons, notScheduledBuckets, type SectionCounts } from "./roadmap-model";
 import { percentText } from "./plan-tree";
-import { useTouchReach } from "@/lib/unified-workflow";
+import { unifiedWorkflowOn, useTouchReach } from "@/lib/unified-workflow";
 
 /** Under 760px the header is two boxes, so a drop target's ring is drawn as one: open below the line, open above the block. */
 const RING_LINE = "@max-[760px]/plan:shadow-[inset_0_2px_0_0_var(--color-ring),inset_2px_0_0_0_var(--color-ring),inset_-2px_0_0_0_var(--color-ring)]";
@@ -259,6 +262,7 @@ function useStuck(sentinel: RefObject<HTMLElement | null>): boolean {
  * as typed, so the person can fix it; Escape or an unchanged name closes it.
  */
 export function RenameField({ horizon, write, onClose }: { horizon: Pick<HorizonData, "id" | "identifier" | "name">; write: Write; onClose: () => void }) {
+  const unified = unifiedWorkflowOn(useOptionalSession()?.labs);
   const [name, setName] = useState(horizon.name);
   const busy = useRef(false);
   const refused = useRef<string | null>(null);
@@ -301,7 +305,7 @@ export function RenameField({ horizon, write, onClose }: { horizon: Pick<Horizon
           if (busy.current || name.trim() === refused.current) return;
           void submit();
         }}
-        aria-label="Horizon name"
+        aria-label={unified ? "Milestone name" : "Horizon name"}
         className="h-8"
       />
     </form>
@@ -343,7 +347,8 @@ function horizonFacts(horizon: HorizonData, counts: SectionCounts) {
   if (horizon.needsYou > 0) risks.push({ id: "you", text: `${horizon.needsYou} need${horizon.needsYou === 1 ? "s" : ""} you`, tone: "you" });
   if (!horizon.shipped && horizon.lateCount > 0) risks.push({ id: "late", text: `${horizon.lateCount} overdue`, tone: "late" });
   if (!horizon.shipped && horizon.notStartedCount > 0) risks.push({ id: "start", text: `${horizon.notStartedCount} start overdue`, tone: "warn" });
-  return { line: horizonLine(counts, horizon.units), risks };
+  const noFeatures = counts.open === 0 && counts.shipped === 0;
+  return { line: noFeatures && horizon.memberCount > 0 ? "No features scheduled" : horizonLine(counts, horizon.units), risks };
 }
 
 const RISK_TONE = { you: "text-flag-you", late: "text-flag-late", warn: "text-flag-todo" } as const;
@@ -354,7 +359,7 @@ const FLAG_TONE = { you: "you", late: "late", warn: "notStarted" } as const;
  * the name (it opens the horizon), the date (it opens the editor, with Clear inside), the bar and
  * the server's percent, Reopened, the run setting only when one is set, Queue and ⋯; folded, up to
  * two risk flags. Line 2 scrolls away: its counts by phase (they open the breakdown), its risks,
- * and Finish horizon… once more has shipped than is open. Finishing narrows the section to what
+ * and Finish milestone… once more has shipped than is open. Finishing narrows the section to what
  * is left, with Move remaining to….
  */
 export function RoadmapHorizonSection({
@@ -381,6 +386,7 @@ export function RoadmapHorizonSection({
   const [removing, setRemoving] = useState(false);
   const [adding, setAdding] = useState(false);
   const [finishing, setFinishing] = useState(false);
+  const session = useOptionalSession();
   const reach = useTouchReach();
   const whole = useMemo(() => horizonPhases(kit.plan, horizon.id), [kit.plan, horizon.id]);
   const counts = useMemo<SectionCounts>(
@@ -395,7 +401,14 @@ export function RoadmapHorizonSection({
   );
   const phases = useMemo(() => (kit.shown === kit.plan ? whole : horizonPhases(kit.shown, horizon.id)), [kit.shown, kit.plan, whole, horizon.id]);
   const facts = useMemo(() => horizonFacts(horizon, counts), [horizon, counts]);
-  const items = horizonActionItems("", horizon);
+  const otherWork = horizon.otherWorkCount ?? 0;
+  const workLink = otherWork > 0 ? (
+    <button type="button" className="focus-ring min-h-0 rounded-sm text-text-secondary underline underline-offset-[3px] hover:text-foreground"
+      onClick={() => kit.onOpen(horizon.id, { tab: "work" })} data-plan-milestone-work={horizon.identifier}>
+      Other work · {otherWork} {otherWork === 1 ? "item" : "items"}
+    </button>
+  ) : null;
+  const items = horizonActionItems("", horizon, true);
   const queue = items.find((item) => item.id === "queue");
   const archive = items.find((item) => item.id === "archive");
   const remove = items.find((item) => item.id === "remove");
@@ -437,7 +450,8 @@ export function RoadmapHorizonSection({
       const archiveNow = now.actions.find((action) => action.id === "archive" && !action.disabledReason);
       kit.notify({
         key: `finished:${horizon.id}:${Date.now()}`,
-        text: `${horizon.name} is finished. ${(result.moved ?? []).length} moved to ${target === null ? "Not scheduled" : (kit.plan.horizons.find((candidate) => candidate.id === target)?.name ?? "the horizon")}.`,
+        text: `${horizon.name} is finished. ${(result.moved ?? []).length} moved to ${target === null ? "Not scheduled" : (kit.plan.horizons.find((candidate) => candidate.id === target)?.name ?? "the milestone")}.`,
+        detail: stayedNotes(result),
         actions: archiveNow ? [{ id: "archive", label: "Archive", run: () => { kit.notify(null); void kit.send("horizon-archive", { ref: horizon.id }); } }] : [],
       });
     }
@@ -451,8 +465,8 @@ export function RoadmapHorizonSection({
       title={title}
       onTitle={renaming ? undefined : () => kit.onOpen(horizon.id)}
       mark="horizon"
-      folded={folded}
-      onFold={onFold}
+      folded={folded && !finishing}
+      onFold={finishing ? null : onFold}
       stick={kit.stick}
       landed={landed}
       drop={mark}
@@ -478,6 +492,10 @@ export function RoadmapHorizonSection({
       }
       actions={
         <>
+          <Button variant="outline" size="sm" className="h-7 @max-[740px]/plan:hidden" onClick={() => kit.onOpen(horizon.id)} data-plan-open-milestone={horizon.identifier}>
+            <Milestone aria-hidden />
+            Open milestone
+          </Button>
           {horizon.runMode !== null && canRun ? (
             <button type="button" className="focus-ring hidden h-7 shrink-0 items-center rounded-md px-2 text-label text-text-secondary hover:bg-surface-hover hover:text-foreground @min-[1040px]/plan:inline-flex" onClick={() => setRunning(true)} data-plan-horizon-run={horizon.identifier}>
               {runSettingLabel(horizon.runMode)}
@@ -496,12 +514,15 @@ export function RoadmapHorizonSection({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-56" data-touch-reach={reach ? "" : undefined}>
-              <DropdownMenuItem onSelect={() => kit.onOpen(horizon.id)} data-plan-horizon-open={horizon.identifier}>Open</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => kit.onOpen(horizon.id)} data-plan-horizon-open={horizon.identifier}>Open milestone</DropdownMenuItem>
+              {session && <DropdownMenuItem onSelect={() => openMilestoneIn(session, kit.workspace ?? session.ws, horizon.identifier)}>
+                Show in Milestones
+              </DropdownMenuItem>}
               {canRename ? <DropdownMenuItem onSelect={() => setRenaming(true)} data-plan-horizon-action="rename">Rename</DropdownMenuItem> : null}
               {canDate ? <DropdownMenuItem onSelect={() => setDating(true)} data-plan-horizon-action="date">{horizon.date ? "Date" : "Add a date"}</DropdownMenuItem> : null}
               {canRun ? <DropdownMenuItem onSelect={() => setRunning(true)} data-plan-horizon-action="run">Agents…</DropdownMenuItem> : null}
               {isTarget ? <DropdownMenuItem onSelect={() => setAdding(true)} data-plan-horizon-action="add-features">Add features…</DropdownMenuItem> : null}
-              {finishable ? <DropdownMenuItem onSelect={() => setFinishing(true)} data-plan-horizon-action="finish">Finish horizon…</DropdownMenuItem> : null}
+              {finishable ? <DropdownMenuItem onSelect={() => setFinishing(true)} data-plan-horizon-action="finish">Finish milestone…</DropdownMenuItem> : null}
               {queue ? <HorizonMenuItem item={queue} identifier={horizon.identifier} onChoose={(call) => void kit.write(call.verb, call.body)} /> : null}
               {others.map((item) => (
                 <HorizonMenuItem key={item.id} item={item} identifier={horizon.identifier} onChoose={(call) => void kit.write(call.verb, call.body)} />
@@ -515,7 +536,7 @@ export function RoadmapHorizonSection({
                 <DropdownMenuItem disabled={Boolean(remove.disabledReason)} onSelect={() => setRemoving(true)} data-plan-horizon-remove={horizon.identifier} data-plan-horizon-action="remove" className={remove.disabledReason ? "flex-col items-start" : undefined}>
                   <span className="inline-flex items-center gap-2">
                     <Trash2 aria-hidden />
-                    Remove…
+                    Remove milestone…
                   </span>
                   {remove.disabledReason ? <span className="text-caption text-text-tertiary" data-plan-horizon-held="remove">{remove.disabledReason}</span> : null}
                 </DropdownMenuItem>
@@ -536,6 +557,7 @@ export function RoadmapHorizonSection({
               <Breakdown horizon={horizon} counts={counts} />
             </PopoverContent>
           </Popover>
+          {workLink}
           {facts.risks.map((risk) => (
             <span key={risk.id} className={RISK_TONE[risk.tone]} data-plan-horizon-risk={risk.id}>
               {risk.text}
@@ -543,7 +565,7 @@ export function RoadmapHorizonSection({
           ))}
           {finishable && counts.shipped > counts.open && !finishing ? (
             <button type="button" className="focus-ring min-h-0 rounded-sm font-medium text-text-secondary underline-offset-[3px] hover:text-foreground hover:underline" onClick={() => setFinishing(true)} data-plan-horizon-finish={horizon.identifier}>
-              Finish horizon…
+              Finish milestone…
             </button>
           ) : null}
           {horizon.reopened ? (
@@ -562,8 +584,9 @@ export function RoadmapHorizonSection({
       {finishing ? (
         <div className="flex flex-wrap items-center gap-2.5 border-b bg-[color-mix(in_oklab,var(--color-ring)_7%,var(--color-card))] py-2 pr-4 pl-[47px] text-label text-text-secondary @max-[740px]/plan:pl-3" data-plan-finish-strip={horizon.identifier}>
           <span>
-            Finish <b className="font-semibold text-foreground">{horizon.name}</b>: {remaining.length} left.
+            Finish <b className="font-semibold text-foreground">{horizon.name}</b> · {remaining.length} {remaining.length === 1 ? "feature" : "features"} left.
           </span>
+          {(horizon.openOtherWorkCount ?? 0) > 0 ? <span>Other open work stays on this milestone.</span> : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="sm" className="h-7" disabled={remaining.length === 0} data-plan-finish-move="">
@@ -587,7 +610,7 @@ export function RoadmapHorizonSection({
       ) : null}
       {phases.inProgress.length + phases.upNext.length + phases.exploring.length + phases.shipped.length === 0 ? (
         <p className="m-0 flex flex-wrap items-center gap-2.5 py-3.5 pr-4 pl-[47px] text-label text-text-tertiary @max-[740px]/plan:pl-3" data-plan-section-empty="">
-          {kit.filtering ? "Nothing here matches." : "Nothing scheduled here yet. Drag a feature in, use a row's menu, or add features."}
+          {kit.filtering ? "Nothing here matches." : horizon.memberCount > 0 ? "Add features to plan alongside this work." : "Nothing scheduled here yet. Drag a feature in, use a row's menu, or add features."}
           {kit.filtering || !isTarget ? null : (
             <button type="button" className="focus-ring min-h-0 rounded-sm font-medium text-text-secondary underline underline-offset-2 hover:text-foreground" onClick={() => setAdding(true)} data-plan-section-add="">
               Add features…
@@ -690,8 +713,8 @@ function RemoveHorizonDialog({ horizon, counts, archive, write, onClose }: { hor
       <DialogContent className="max-w-md" data-plan-remove-dialog={horizon.identifier}>
         <DialogTitle>Remove {horizon.name}?</DialogTitle>
         <DialogDescription>
-          {counts.open === 0 ? "No open feature is on it." : `${counts.open === 1 ? "1 feature loses" : `${counts.open} features lose`} this horizon and go${counts.open === 1 ? "es" : ""} to Not scheduled.`}{" "}
-          {counts.shipped > 0 ? `What shipped on it moves to Shipped without a horizon, in History. ` : ""}This cannot be undone.
+          {counts.open === 0 ? "No open feature is on it." : `${counts.open === 1 ? "1 feature loses" : `${counts.open} features lose`} this milestone and go${counts.open === 1 ? "es" : ""} to Not scheduled.`}{" "}
+          {counts.shipped > 0 ? `What shipped on it moves to Shipped without a milestone, in History. ` : ""}This cannot be undone.
         </DialogDescription>
         <div className="mt-2 flex flex-wrap justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
@@ -720,7 +743,7 @@ function AddFeaturesDialog({ kit, horizon, onClose }: { kit: FeaturesKit; horizo
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent className="max-w-lg" data-plan-add-features={horizon.identifier}>
         <DialogTitle>Add features to {horizon.name}</DialogTitle>
-        <DialogDescription>Open features with no horizon.</DialogDescription>
+        <DialogDescription>Open features off the Roadmap.</DialogDescription>
         <Input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search not scheduled…" aria-label="Search not scheduled" className="h-8" />
         <ul className="m-0 max-h-[50vh] list-none overflow-y-auto p-0" data-plan-add-features-list="">
           {rows.length === 0 ? <li className="py-3 text-label text-text-tertiary">Nothing to add.</li> : null}
