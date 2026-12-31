@@ -42,6 +42,7 @@ import { migration as m038 } from "./038-phase4-relation-scope.js";
 import { migration as m039 } from "./039-retraction.js";
 import { migration as m040 } from "./040-flows.js";
 import { migration as m041 } from "./041-horizon-archive.js";
+import { migration as m042 } from "./042-pages.js";
 
 /**
  * The workspace database — the per-repo (or global) task store.
@@ -103,12 +104,13 @@ import { migration as m041 } from "./041-horizon-archive.js";
  * 040 (flows) follows: `flows`, `flow_versions`, `flow_publications`, `flow_proposals`, `flow_stage_entries` and `flow_records`, the six flow
  * entities (protocol 7), and seven nullable `issues` columns, a ticket's place in its flow, that ride the `issue` entity as fields.
  * 041 (horizon archive) follows: one nullable `issues` column, set once the person archives a horizon, that rides the `issue` entity as a field, like 029's.
+ * 042 adds local workspace pages, their revision history, issue links and a rebuildable FTS5 index.
  */
 export const WORKSPACE_TARGET: MigrationTarget = {
   label: "workspace database",
   // `issues` has existed since version 1, so its absence means an empty file.
   sentinelTable: "issues",
-  migrations: [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024, m025, m026, m027, m028, m029, m030, m031, m032, m033, m034, m035, m036, m037, m038, m039, m040, m041],
+  migrations: [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024, m025, m026, m027, m028, m029, m030, m031, m032, m033, m034, m035, m036, m037, m038, m039, m040, m041, m042],
   consolidated: CONSOLIDATED_DDL,
 };
 

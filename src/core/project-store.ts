@@ -1,8 +1,8 @@
 /**
  * Projects in the store — the database half of design/web-ui.md "Projects".
  *
- * Owns the one table migration 009 added (`projects`) and the one column it put
- * on `issues` (`project_id`), and nothing else: an issue's title, status, parent,
+ * Owns projects and issue filing. Removing a project also unfiles its local
+ * pages in the same transaction. An issue's title, status, parent,
  * claim and gate stay exactly what `WorkspaceStore` gives any issue. Every rule
  * with a shape to it — the name, the kind, the source — is a pure function in
  * `projects.ts` and is pinned there. What lives here is the SQL, the events, and
@@ -268,6 +268,7 @@ export class ProjectStore {
         .prepare("SELECT id, identifier FROM issues WHERE project_id = ? ORDER BY identifier")
         .all(project.id) as Array<{ id: string; identifier: string }>;
       this.db.prepare("UPDATE issues SET project_id = NULL, updated_at = ? WHERE project_id = ?").run(now, project.id);
+      this.db.prepare("UPDATE pages SET project_id = NULL, updated_at = ? WHERE project_id = ?").run(now, project.id);
       this.db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
       for (const issue of filed) {
         this.emit(

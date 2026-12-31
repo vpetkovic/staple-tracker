@@ -89,6 +89,8 @@ it("exports live WAL commits, documents, an idea plan and both sizes of attachme
   store.db.exec("PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)");
   const issue = store.createIssue({ title: "Pick basil" });
   store.putDocument(issue.id, "recipe", "Fresh leaves\n");
+  const page = store.pages().putPage("herbs", "Coriander");
+  store.pages().linkPage(page.id, issue.id, { mode: "pinned" });
   const idea = store.plan().capture({ title: "More herbs", plan: READY_PLAN }, "gardener");
   const plan = store.plan().detail(idea.id).plan;
   const files = [Buffer.from([0, 255, 37]), Buffer.alloc(300_000, 42)].map((bytes) => ({
@@ -111,6 +113,8 @@ it("exports live WAL commits, documents, an idea plan and both sizes of attachme
   try {
     expect(restored.getIssue(issue.id).title).toBe(issue.title);
     expect(restored.getDocument(issue.id, "recipe").body).toBe("Fresh leaves\n");
+    expect(restored.pages().searchPages("coriander").pages).toMatchObject([{ id: page.id }]);
+    expect(restored.pages().listIssuePages(issue.id)).toMatchObject([{ pinnedRevisionId: page.revisionId }]);
     expect(restored.plan().detail(idea.id).plan).toEqual(plan);
     for (const file of files) expect(restored.readFile(file.id).bytes.equals(file.bytes)).toBe(true);
   } finally { restored.db.close(); }

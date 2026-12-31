@@ -157,6 +157,7 @@ import { VoidStore } from "./void-store.js";
 import { ExternalLinkStore } from "./integrations/link-store.js";
 import { LISTED_HORIZON } from "./plan-members.js";
 import { fallbackTarget, recordRemovalTarget, voidedTarget } from "./vocabulary-targets.js";
+import { PageStore } from "./page-store.js";
 import { ProjectStore } from "./project-store.js";
 import { QueueStore, pickupFeedback, type EffectiveQueueRow, type PickupFeedback } from "./queue-store.js";
 import { normalizePaths } from "./ticket-paths.js";
@@ -11215,6 +11216,12 @@ export class WorkspaceStore {
   /** The run service over this store: runs, their tickets and the stop rules. Built on first use. */
   runs(): RunStore {
     return (this.runStore ??= new RunStore(this));
+  }
+
+  private pageStore: PageStore | null = null;
+
+  pages(): PageStore {
+    return (this.pageStore ??= new PageStore(this));
   }
 
   // ---------- projects (migration 009) ----------

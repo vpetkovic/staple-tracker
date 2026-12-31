@@ -183,10 +183,10 @@ describe("a fresh repo-local `staple init`", () => {
       // 016-milestone-goals, to "17" by 017-derived-status, to "18" by
       // 018-attachments, to "19" by 019-instruction-documents, to "20" by 020-plan-fields and to
       // "21" by 021-plan-delivered, then "22" by 022-external-links, "23" by 023, "24" by
-      // 024-ticket-branch, "25" by 025-attempt-heartbeats "26" by 026-idea-numbers "27" by 027-plan-link-purpose, "28" by 028-plan-ticket-number "29" by 029-plan-explored, "30" by 030-plan-blockers "31" by 031-perf-indexes "32" by 032-pickup-hold, "33" by 033-gate-recall "34" by 034-coordination "35" by 035-stream-matches and "36" by 036-source-verdicts, then "37" by 037-phase3-scheduling-overlap-runs, "38" by 038-phase4-relation-scope "39" by 039-retraction, "40" by 040-flows and "41" by 041-horizon-archive; the TEXT
+      // 024-ticket-branch, "25" by 025-attempt-heartbeats "26" by 026-idea-numbers "27" by 027-plan-link-purpose, "28" by 028-plan-ticket-number "29" by 029-plan-explored, "30" by 030-plan-blockers "31" by 031-perf-indexes "32" by 032-pickup-hold, "33" by 033-gate-recall "34" by 034-coordination "35" by 035-stream-matches and "36" by 036-source-verdicts, then "37" by 037-phase3-scheduling-overlap-runs, "38" by 038-phase4-relation-scope "39" by 039-retraction, "40" by 040-flows and "41" by 041-horizon-archive, then "42" by 042-pages; the TEXT
       // typing is the characterization, the number
       // just tracks the migration list.
-      { key: "schema_version", value: "41" },
+      { key: "schema_version", value: "42" },
       { key: "settings_revision", value: "2" },
       { key: "slug", value: "metarepo" },
     ]);
@@ -255,6 +255,12 @@ describe("a fresh repo-local `staple init`", () => {
       // the (milestone_id, rank) uniqueness and the member-order index.
       "index:milestone_members_milestone_idx",
       "index:overlap_decisions_issue_idx",
+      "index:page_links_issue_idx",
+      "index:page_links_pin_idx",
+      "index:page_revisions_history_idx",
+      "index:pages_archived_idx",
+      "index:pages_project_idx",
+      "index:pages_updated_idx",
       "index:plan_links_issue_idx",
       // 020-plan-fields: the membership the plan derives, read in each milestone's order.
       "index:plan_members_milestone_idx",
@@ -304,6 +310,12 @@ describe("a fresh repo-local `staple init`", () => {
       "index:sqlite_autoindex_milestone_refs_1",
       "index:sqlite_autoindex_milestone_streams_1",
       "index:sqlite_autoindex_overlap_decisions_1",
+      "index:sqlite_autoindex_page_links_1",
+      "index:sqlite_autoindex_page_links_2",
+      "index:sqlite_autoindex_page_revisions_1",
+      "index:sqlite_autoindex_page_revisions_2",
+      "index:sqlite_autoindex_pages_1",
+      "index:sqlite_autoindex_pages_2",
       // 030-plan-blockers: one edge per (idea, blocker).
       "index:sqlite_autoindex_plan_blockers_1",
       // 020-plan-fields: one link per (idea, issue).
@@ -380,6 +392,15 @@ describe("a fresh repo-local `staple init`", () => {
       "table:milestone_refs",
       "table:milestone_streams",
       "table:overlap_decisions",
+      "table:page_links",
+      "table:page_revisions",
+      "table:pages",
+      "table:pages_fts",
+      "table:pages_fts_config",
+      "table:pages_fts_content",
+      "table:pages_fts_data",
+      "table:pages_fts_docsize",
+      "table:pages_fts_idx",
       "table:plan_blockers",
       "table:plan_links",
       // 020-plan-fields: machine-local, rebuilt from the plan after every write and pull.
@@ -613,9 +634,9 @@ describe("global workspaces", () => {
       { key: "milestone_status_rederived", value: "1" },
       { key: "next_issue_number", value: "3" },
       { key: "prefix", value: "SOL" },
-      // WORKSPACE_SCHEMA_VERSION — 41 since 041-horizon-archive. The hub beside it
+      // WORKSPACE_SCHEMA_VERSION — 42 since 042-pages. The hub beside it
       // is still 8; the two databases version independently.
-      { key: "schema_version", value: "41" },
+      { key: "schema_version", value: "42" },
       { key: "settings_revision", value: "2" },
       { key: "slug", value: "solo" },
     ]);

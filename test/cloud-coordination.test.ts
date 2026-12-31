@@ -442,6 +442,28 @@ it("retains default horizons used only by a reference or a foreign edge when joi
   expect(inventory(fresh, "milestone", next)).toMatchObject({ refs: [remote] });
 });
 
+it("keeps a local page pin on a default horizon when joining without syncing the page", async () => {
+  setup();
+  await fleet.machine("first").sync();
+  const offline = fleet.prepare("offline");
+  const { store } = openWorkspace(offline.dir + "/.staple/staple.db");
+  const now = String(store.db.prepare("SELECT id FROM issues WHERE plan_rank IS NOT NULL AND title = 'Now'").get()!.id);
+  const page = store.pages().putPage("guide", "Original");
+  const pin = store.pages().linkPage(page.id, now, { mode: "pinned" });
+  store.pages().putPage("guide", "Revised", { baseRevision: 1 });
+  store.db.close();
+
+  const joined = fleet.connect("offline", offline);
+  await joined.sync();
+  const fresh = fleet.machine("fresh");
+  await fresh.sync();
+  expect(joined.store.pages().listPageLinks(page.id)).toMatchObject([{
+    id: pin.id, issueId: now, pinnedRevisionId: page.revisionId, body: "Original", behind: 1,
+  }]);
+  expect(fresh.store.pages().listPages({ state: "all" }).pages).toEqual([]);
+  expect(fresh.store.pages().listIssuePages(now)).toEqual([]);
+});
+
 it("keeps a review recorded on a default horizon when joining", async () => {
   setup();
   await fleet.machine("first").sync();

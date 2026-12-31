@@ -125,11 +125,11 @@ describe("only a person turns it on", () => {
     try {
       await cliJson("labs", "on", UNIFIED_WORKFLOW, "--person");
       expect(configLabs()).toEqual({ unifiedWorkflow: true });
-      expect((await get("/api/bootstrap")).labs.computer).toEqual({ unifiedWorkflow: true });
+      expect((await get("/api/bootstrap")).labs.computer).toEqual({ pages: false, unifiedWorkflow: true });
       expect(unifiedWorkflowOn()).toBe(true);
       await cliJson("labs", "off", UNIFIED_WORKFLOW, "--person");
       expect(configLabs()).toEqual({ unifiedWorkflow: false });
-      expect((await get("/api/bootstrap")).labs.computer).toEqual({ unifiedWorkflow: false });
+      expect((await get("/api/bootstrap")).labs.computer).toEqual({ pages: false, unifiedWorkflow: false });
       expect(unifiedWorkflowOn()).toBe(false);
     } finally {
       await cliJson("labs", "reset", UNIFIED_WORKFLOW, "--person");
@@ -168,7 +168,7 @@ describe("off changes nothing", () => {
       await cliJson("labs", "on", UNIFIED_WORKFLOW, "--person");
       overrideLabsEnvForTests("unifiedWorkflow=off");
       expect(unifiedWorkflowOn()).toBe(false);
-      expect((await get("/api/bootstrap")).labs.computer).toEqual({ unifiedWorkflow: false });
+      expect((await get("/api/bootstrap")).labs.computer).toEqual({ pages: false, unifiedWorkflow: false });
       const forced = await surfaces();
       // The CLI and MCP children read their own environment; this process's server is the one forced.
       expect({ ...forced, cliMilestones: unset.cliMilestones, about: unset.about }).toEqual(unset);

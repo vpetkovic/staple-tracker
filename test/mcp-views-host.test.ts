@@ -133,6 +133,7 @@ describe("the views over MCP", () => {
       // An agent reads every experiment, off on a fresh computer, and never a missing key.
       labs: [
         { id: "unifiedWorkflow", scope: "computer", stage: "experimental", title: "Unified workflow", effective: false, source: "default", stored: null },
+        { id: "pages", scope: "computer", stage: "experimental", title: "Pages", effective: false, source: "default", stored: null },
         { id: "coordination", scope: "workspace", stage: "experimental", title: "Cross-workspace coordination", effective: false, source: "default", stored: null, ws: slug },
         { id: "retraction", scope: "workspace", stage: "experimental", title: "Retract mistaken output", effective: false, source: "default", stored: null, ws: slug },
       ],
