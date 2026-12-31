@@ -38,7 +38,9 @@ export async function printVersion(argv: readonly string[]): Promise<void> {
   }
 
   if (typeof __STAPLE_BUILD__ !== "undefined") {
-    console.log(JSON.stringify({ version, ...__STAPLE_BUILD__, installMode: isManagedBuild() ? "managed" : "npx" }));
+    // The launcher sets argv[1] to the selected entrypoint, including after a home move.
+    const managed = /[/\\]runtime[/\\]versions[/\\][^/\\]+[/\\]staple\.mjs$/.test(process.argv[1] ?? "");
+    console.log(JSON.stringify({ version, ...__STAPLE_BUILD__, installMode: managed ? "managed" : "npx" }));
   } else {
     const { WORKSPACE_LATEST_VERSION } = await import("../core/migrations/workspace/index.js");
     const { HUB_LATEST_VERSION } = await import("../core/migrations/hub/index.js");
