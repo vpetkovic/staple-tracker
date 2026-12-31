@@ -10,12 +10,12 @@ import { stapleHome } from "../config/home.js";
 import { privateMode, publish } from "./backup-file.js";
 import { createGuideFile, writeAgentsGuide } from "./agents-template.js";
 import { readConnection } from "./cloud/connection.js";
-import { openReadOnlyDb, tx } from "./db.js";
+import { openReadOnlyDb, peekWalCopy, tx, withDatabasePeek } from "./db.js";
 import { hostFingerprint } from "./host-id.js";
 import { firstFreePrefix, Hub } from "./hub.js";
 import { bindJournal } from "./journal.js";
 import { moveIdentifier, settleIdentifierMoves } from "./identifier-moves.js";
-import { assertNotNewer } from "./migrations/runner.js";
+import { assertNotNewer, assertUpgradeAllowed, canUpgradeSchema } from "./migrations/runner.js";
 import { snapshotPathFor } from "./open.js";
 import { currentDbPathFor, describeLayout, normalizePath } from "./path-migration.js";
 import {
@@ -24,7 +24,7 @@ import {
   REPOSITORY_MANIFEST_FORMAT, workspaceIdentityDir, writeOriginHost, writeStoredRepositoryId,
 } from "./repo-identity.js";
 import { migrateWorkspace, WORKSPACE_SCHEMA_VERSION, WORKSPACE_TARGET, workspaceSchemaState } from "./schema.js";
-import { openSqlite, openSqlitePeek } from "./sqlite.js";
+import { openSqlite } from "./sqlite.js";
 import { WorkspaceStore } from "./store.js";
 import { assertInTestSandbox } from "./test-sandbox.js";
 import { StapleError } from "./types.js";
@@ -54,31 +54,8 @@ function peek<T>(path: string, read: (db: DatabaseSync) => T): T {
   // Even a read-only WAL reader can create or rewrite shared memory after a crash.
   // Let SQLite rebuild it privately. Never publish these raw copies: the real safety
   // snapshot is taken through SQLite under the exclusive lock.
-  const wal = path + "-wal";
-  if (existsSync(wal)) {
-    return staged(tmpdir(), temp => {
-      const before = [path, wal].map(file => statSync(file, { bigint: true }));
-      copyFileSync(path, temp, constants.COPYFILE_FICLONE);
-      copyFileSync(wal, temp + "-wal", constants.COPYFILE_FICLONE);
-      for (const [i, file] of [path, wal].entries()) {
-        const after = statSync(file, { bigint: true });
-        if (before[i]!.ino !== after.ino || before[i]!.mtimeNs !== after.mtimeNs) {
-          throw new StapleError("conflict", `${path} changed while reading it. Retry after other writers finish.`);
-        }
-      }
-      return readPeek(temp, read);
-    });
-  }
-  return readPeek(path, read);
-}
-
-function readPeek<T>(path: string, read: (db: DatabaseSync) => T): T {
-  const db = openSqlitePeek(path);
-  try {
-    if (existsSync(path + "-wal")) db.exec("PRAGMA busy_timeout=5000");
-    return read(db);
-  }
-  finally { db.close(); }
+  if (existsSync(path + "-wal")) return staged(tmpdir(), temp => peekWalCopy(path, temp, read));
+  return withDatabasePeek(path, read);
 }
 
 // Match Hub.get, including its slug ordering when a slug is also a prefix.
@@ -346,7 +323,7 @@ function prepareReplacement(
   const db = openSqlite(temp);
   try {
     db.exec("PRAGMA journal_mode=DELETE; PRAGMA foreign_keys=ON");
-    migrateWorkspace(db);
+    migrateWorkspace(db, temp);
     tx(db, () => {
       // As in fork-id, discard cursors and sequence allocation (state), unsent/acknowledged
       // operations (outbox), deduplication (applied), server leases, devices and incoming
@@ -420,9 +397,14 @@ function recoverySelector(path: string, rows: Registration[], registered?: Regis
 function readCurrent(path: string, file: string, confirmed: boolean, selector: string): Contents {
   // A live WAL and shared-memory pair can be read consistently through SQLite
   // during writes. For a lone WAL, rebuild the missing index on a private copy.
-  const read = confirmed && existsSync(path + "-shm") ? readPeek : peek;
-  try { return read(path, db => inspect(db, path)); }
-  catch (error) {
+  const read = confirmed && canUpgradeSchema(path) ? withDatabasePeek : peek;
+  try {
+    return read(path, db => {
+      const contents = inspect(db, path);
+      if (confirmed) assertUpgradeAllowed(workspaceSchemaState(db), path);
+      return contents;
+    });
+  } catch (error) {
     if (error instanceof StapleError && error.code !== "validation") throw error;
     const code = (error as {errcode?: number}).errcode;
     if (!(error instanceof StapleError) && code !== 11 && code !== 26 && code !== 1) throw error;

@@ -1,7 +1,9 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { openSqlite } from "./sqlite.js";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { openSqlite, openSqlitePeek } from "./sqlite.js";
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { StapleError } from "./types.js";
 import { assertInTestSandbox } from "./test-sandbox.js";
 
 /**
@@ -86,6 +88,45 @@ export function openReadOnlyDb(path: string): DatabaseSync {
   const db = openSqlite(path, { readOnly: true });
   db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}`);
   return db;
+}
+
+/**
+ * Even a read-only connection can create a missing WAL index or write read
+ * marks to an existing one. Inspect privately when no trace may be left.
+ */
+export function withDatabasePeek<T>(path: string, read: (db: DatabaseSync) => T, privateWal = false): T {
+  assertInTestSandbox(path);
+  const file = realpathSync(path);
+  if (!existsSync(file + "-wal") || (!privateWal && existsSync(file + "-shm"))) return readPeek(file, read);
+  const dir = mkdtempSync(join(tmpdir(), "staple-peek-"));
+  try {
+    return peekWalCopy(file, join(dir, "peek.db"), read);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Never publish this raw copy. It is only for inspecting a stamp or previewing a restore. */
+export function peekWalCopy<T>(path: string, temp: string, read: (db: DatabaseSync) => T): T {
+  const wal = path + "-wal";
+  const before = [path, wal].map(file => statSync(file, { bigint: true }));
+  copyFileSync(path, temp, constants.COPYFILE_FICLONE);
+  copyFileSync(wal, temp + "-wal", constants.COPYFILE_FICLONE);
+  for (const [i, file] of [path, wal].entries()) {
+    const after = statSync(file, { bigint: true });
+    if (before[i]!.ino !== after.ino || before[i]!.mtimeNs !== after.mtimeNs) {
+      throw new StapleError("conflict", `${path} changed while reading it. Retry after other writers finish.`);
+    }
+  }
+  return readPeek(temp, read);
+}
+
+function readPeek<T>(path: string, read: (db: DatabaseSync) => T): T {
+  const db = openSqlitePeek(path);
+  try {
+    db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}`);
+    return read(db);
+  } finally { db.close(); }
 }
 
 /**

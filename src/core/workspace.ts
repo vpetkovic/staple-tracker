@@ -2,8 +2,7 @@ import { existsSync, rmSync, rmdirSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { basename, dirname, join, resolve } from "node:path";
 import { stapleHome } from "../config/home.js";
-import { openDb } from "./db.js";
-import { migrateWorkspace } from "./schema.js";
+import { migrateWorkspace, openForMigration, WORKSPACE_TARGET } from "./schema.js";
 import { WorkspaceStore } from "./store.js";
 import { Hub, isAbsentRow } from "./hub.js";
 import { type OpenedWorkspace, readMeta, writeMetaPairs } from "./open.js";
@@ -287,7 +286,7 @@ export function initWorkspace(options: {
       hub.assertRegistrable({ slug: claim.slug, prefix: claim.prefix, path: dbPath });
     }
     const made = created ? pathsCreatedBy(dbPath) : null;
-    const db = openDb(dbPath);
+    const db = openForMigration(dbPath, WORKSPACE_TARGET);
     let prefix: string | null;
     let storedSlug: string;
     let probe: WorkspaceStore;

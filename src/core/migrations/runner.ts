@@ -1,4 +1,8 @@
+import { realpathSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { isManagedBuild, runningBuild } from "../../package/version.js";
+import { assertInTestSandbox, TEST_SANDBOX_ENV } from "../test-sandbox.js";
 import { tx } from "../db.js";
 import { StapleError } from "../types.js";
 import {
@@ -82,6 +86,34 @@ export function assertNotNewer(state: SchemaState, target: MigrationTarget, path
   );
 }
 
+export const ALLOW_SCHEMA_UPGRADE = "STAPLE_ALLOW_SCHEMA_UPGRADE";
+
+/** Shared by the pre-write inspection and the runner, including its locked recheck. */
+export function canUpgradeSchema(path: string, allowed = process.env[ALLOW_SCHEMA_UPGRADE]): boolean {
+  if (process.env[TEST_SANDBOX_ENV]) {
+    assertInTestSandbox(path);
+    return true;
+  }
+  const { channel } = runningBuild();
+  if (channel === "stable" || channel === "nightly" || isManagedBuild()) return true;
+  if (!allowed || !isAbsolute(allowed)) return false;
+  try {
+    return realpathSync(allowed) === realpathSync(path);
+  } catch {
+    return false;
+  }
+}
+
+export function assertUpgradeAllowed(state: SchemaState, path: string, allowedCopy?: string): void {
+  if (state.detection === "empty" || state.current >= state.latest || canUpgradeSchema(path, allowedCopy)) return;
+  throw new StapleError(
+    "conflict",
+    `This unreleased build cannot upgrade ${path} from schema ${state.current} to ${state.latest}. ` +
+      "Use the installed staple or a scratch copy. To upgrade a scratch copy on purpose, " +
+      `set ${ALLOW_SCHEMA_UPGRADE} to the absolute path of that copy for this command only.`,
+  );
+}
+
 /** Best-effort filename for error messages; ":memory:" and temp dbs are fine. */
 export function databasePath(db: DatabaseSync): string {
   try {
@@ -161,16 +193,18 @@ function applyPending(db: DatabaseSync, target: MigrationTarget, from: number): 
  * (which is nearly all of them) from taking an exclusive lock just to discover
  * there is nothing to do.
  */
-export function runMigrations(db: DatabaseSync, target: MigrationTarget): void {
+export function runMigrations(db: DatabaseSync, target: MigrationTarget, allowedCopy?: string): void {
   const path = databasePath(db);
 
   const probe = describeSchema(db, target);
   assertNotNewer(probe, target, path);
+  assertUpgradeAllowed(probe, path, allowedCopy);
   if (probe.current === probe.latest) return;
 
   tx(db, () => {
     const state = describeSchema(db, target);
     assertNotNewer(state, target, path);
+    assertUpgradeAllowed(state, path, allowedCopy);
     if (state.current === state.latest) return; // lost the race; winner did it
 
     if (state.detection === "empty") {

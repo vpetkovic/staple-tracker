@@ -40,9 +40,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { openDb, tx } from "./db.js";
+import { tx } from "./db.js";
 import { hostFingerprint } from "./host-id.js";
-import { migrateHub } from "./schema.js";
+import { openHubDb } from "./schema.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError, nowIso } from "./types.js";
 
@@ -209,13 +209,7 @@ export class ThreadSelections {
 
   /** The selections of a staple home's hub, opened (and migrated) for this scope. */
   static openAt(home: string, scope: ThreadScope, now: () => string = nowIso): ThreadSelections {
-    const db = openDb(join(home, "hub.db"));
-    try {
-      migrateHub(db);
-    } catch (error) {
-      db.close();
-      throw error;
-    }
+    const db = openHubDb(join(home, "hub.db"));
     return new ThreadSelections(db, scope, now, true);
   }
 
