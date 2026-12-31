@@ -1,5 +1,6 @@
-import { Archive, Check, ChevronDown, ChevronRight, FileX2, Search, SearchX, X } from "lucide-react";
+import { Archive, Check, ChevronDown, ChevronRight, FileX2, NotebookText, Search, SearchX, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { pageNameError, suggestedPageName } from "../../../../../core/page-name";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { WorkspaceTile } from "@/components/workspaces/InspectPreview";
@@ -14,8 +15,10 @@ import { useIsDesk } from "@/lib/use-media";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { usePageIndex, type AuthHandler, type Matches, type PageIndex, type PageSummary } from "./data";
+import { postPage, usePageIndex, type AuthHandler, type Matches, type PageIndex, type PageSummary } from "./data";
 import { newPage } from "./dialog";
+import { LocalOnly } from "./LocalOnly";
+import { PageForm } from "./PageDialogs";
 import { PageReader } from "./PageReader";
 import "./pages.css";
 
@@ -59,15 +62,83 @@ export function PagesView({ onAuthError }: { onAuthError: AuthHandler }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [canCreate, desk, open]);
 
+  const sections = index.data;
+  const firstVisit = !open && !place.query && !index.error && sections && sections.length > 0 &&
+    sections.every(s => !s.pages.length && !s.archived.length && !s.retracted.length);
   return (
     <div ref={root} className="flex h-full min-h-0" data-pages="" data-touch-reach="">
-      <div hidden={!desk && !!open} className="h-full w-full min-w-0 md:w-[300px] md:shrink-0 md:border-r xl:w-[320px]">
-        {index.error ? <ErrorState error={index.error} /> : !index.data ? <LoadingState /> :
-          <Index key={session.ws} sections={index.data} open={open} onAuthError={onAuthError} />}
-      </div>
+      {firstVisit ? <FirstVisit key={session.ws} sections={sections} /> : (
+        <div hidden={!desk && !!open} className="h-full w-full min-w-0 md:w-[300px] md:shrink-0 md:border-r xl:w-[320px]">
+          {index.error ? <ErrorState error={index.error} /> : !sections ? <LoadingState /> :
+            <Index key={session.ws} sections={sections} open={open} onAuthError={onAuthError} />}
+        </div>
+      )}
       {open ? <div className="min-w-0 flex-1">
         <PageReader key={`${open.ws}:${open.name}`} target={open} onAuthError={onAuthError} />
       </div> : null}
+    </div>
+  );
+}
+
+function FirstVisit({ sections }: { sections: Section[] }) {
+  const picker = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File>();
+  const section = sections.find(s => s.suggestion);
+  const doc = section?.suggestion;
+  return (
+    <div className="flex min-w-0 flex-1 flex-col" data-pages-empty="">
+      <div className="empty-host min-h-0 flex-1 overflow-y-auto">
+        <EmptyState icon={NotebookText} title="No pages yet" action={<>
+          <EmptyStateAction variant="default" onClick={newPage}>New page</EmptyStateAction>
+          <EmptyStateAction onClick={() => picker.current?.click()}>Import a Markdown file</EmptyStateAction>
+          <input hidden type="file" ref={picker} accept=".md,.markdown,text/markdown" onChange={event => {
+            setFile(event.target.files?.[0]);
+            event.target.value = "";
+          }} />
+        </>} footer={section && doc ? <Suggestion key={`${section.ws}:${doc.identifier}:${doc.key}`} ws={section.ws} doc={doc} /> : null}>
+          A page holds what stays true while tickets come and go, like a pricing model, a runbook or how sign-in works.
+          You and your agents keep it current, and tickets link to it instead of repeating it.
+        </EmptyState>
+      </div>
+      {sections.some(s => s.synced) ? <LocalOnly /> : null}
+      {file && <PageForm initialFile={file} close={() => setFile(undefined)} />}
+    </div>
+  );
+}
+
+function Suggestion({ ws, doc }: { ws: string; doc: NonNullable<PageIndex["suggestion"]> }) {
+  const session = useSession();
+  const [state, setState] = useState<"idle" | "busy" | "name">("idle");
+  const [error, setError] = useState("");
+  const title = doc.title || doc.key;
+  const name = suggestedPageName(title);
+  const valid = !pageNameError(name, session.workspaces.find(w => w.slug === ws)?.prefix ?? "");
+  async function promote() {
+    if (!valid) return setState("name");
+    setState("busy");
+    try {
+      await postPage("promote", { ws, name, title, ref: doc.identifier, key: doc.key });
+      goPage({ open: { ws, name } });
+      void session.refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setState("idle");
+    }
+  }
+  return (
+    <div className="mt-6 text-left">
+      <p className="mb-2 text-label text-text-secondary">Or start from something a ticket already found out</p>
+      <div className="flex items-center gap-2.5 rounded-lg border px-3 py-2 max-sm:flex-col max-sm:items-start">
+        <span className="min-w-0 max-w-full flex-1 text-text-secondary">
+          <span className="block truncate text-body text-foreground">{title} on {doc.identifier}</span>
+          <span className="block truncate">{doc.issueTitle}</span>
+          {valid && <code className="block truncate">{ws}:{name}</code>}
+        </span>
+        <EmptyStateAction disabled={state === "busy"} onClick={() => void promote()}>Promote to page</EmptyStateAction>
+      </div>
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+      {state === "name" && <PageForm close={() => setState("idle")} onPromoted={open => goPage({ open })}
+        source={{ ws, ref: doc.identifier, key: doc.key, title }} />}
     </div>
   );
 }
@@ -96,7 +167,10 @@ function Index({ sections, open, onAuthError }: { sections: Section[]; open?: Pa
   const filtered = (field: "pages" | "archived" | "retracted") => scope.map(s => ({
     ws: s.ws, pages: s[field].filter(p => (!project || p.projectId === s.projectId) && (!tag || p.tags.includes(tag))),
   }));
-  const groups = (searching ? hits.data ?? [] : filtered("pages")).filter(s => s.pages.length);
+  // SQLite ranks lower scores first. Move whole sections, preserving each database’s result order.
+  const groups = searching
+    ? (hits.data ?? []).filter(s => s.pages.length).sort((a, b) => (a.bestScore ?? 0) - (b.bestScore ?? 0))
+    : filtered("pages").filter(s => s.pages.length);
   const count = groups.reduce((n, group) => n + group.pages.length, 0);
   const first = groups[0]?.pages[0];
   const docs = searching ? hits.data ?? [] : [];
@@ -170,10 +244,11 @@ function Index({ sections, open, onAuthError }: { sections: Section[]; open?: Pa
             <ul className="m-0 list-none p-0">{group.pages.map((row) => <Row key={row.id} page={row} ws={group.ws} open={open} />)}</ul>
           </section>
         ))}
-        <TicketMatches groups={docs} startOpen={!count} />
+        <TicketMatches key={query} groups={docs} startOpen={!count} />
         {fold("Archived", "archived")}
         {fold("Retracted", "retracted")}
       </div>
+      {sections.some(s => s.synced) ? <LocalOnly /> : null}
     </div>
   );
 }

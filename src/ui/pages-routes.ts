@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { stapleHome } from "../config/index.js";
+import { readConnection } from "../core/cloud/connection.js";
+import { readStoredRepositoryId } from "../core/repo-identity.js";
 import { taskPageMetadata } from "../core/page-context.js";
 import { pagesOn } from "../core/pages-flag.js";
 import type { WorkspaceStore } from "../core/store.js";
@@ -27,6 +30,18 @@ function revision(params: URLSearchParams, key: string): number {
   return Number(raw);
 }
 
+/** Read only local configuration. A broken connection file must not prevent reading local pages. */
+function synced(store: WorkspaceStore): boolean {
+  const id = readStoredRepositoryId(store.db);
+  if (!id) return false;
+  try {
+    const connection = readConnection(stapleHome(), id);
+    return connection !== null && !connection.removed;
+  } catch {
+    return false;
+  }
+}
+
 /** The UI server enforces auth, GET and the Labs gate before dispatch. */
 export function readPages(url: URL, resolve: (ws?: string) => { store: WorkspaceStore }) {
   const params = url.searchParams;
@@ -40,6 +55,8 @@ export function readPages(url: URL, resolve: (ws?: string) => { store: Workspace
     const used = new Set(all.map(page => page.projectId));
     return {
       ...list,
+      synced: synced(store),
+      suggestion: all.length ? null : pages.listPromotableDocuments(undefined, 1)[0] ?? null,
       pages: list.pages.filter(page => page.state === "active"),
       archived: list.pages.filter(page => page.state === "archived"),
       retracted: list.pages.filter(page => page.state === "retracted"),
@@ -48,7 +65,8 @@ export function readPages(url: URL, resolve: (ws?: string) => { store: Workspace
     };
   }
   if (url.pathname === "/api/pages/search") {
-    return pages.searchPages(params.get("q") ?? "", { project, tag, includeTicketDocs: params.get("includeTicketDocs") === "1" });
+    const matches = pages.searchPages(params.get("q") ?? "", { project, tag, includeTicketDocs: params.get("includeTicketDocs") === "1" });
+    return { ...matches, bestScore: matches.pages[0]?.score ?? null };
   }
 
   if (url.pathname === "/api/pages/get" || url.pathname === "/api/pages/diff") {
@@ -67,6 +85,7 @@ export function readPages(url: URL, resolve: (ws?: string) => { store: Workspace
       ? revisions.find(r => !r.retracted) : undefined;
     return {
       ...page,
+      synced: synced(store),
       inspection: previous ? { revision: previous.revision, body: pages.getPage(name, previous.revisionId).body } : undefined,
       project: page.projectId ? store.projects().get(page.projectId).name : null,
       links: pages.listPageLinks(name).map(({ body, missedRevisions, ...link }) => link),

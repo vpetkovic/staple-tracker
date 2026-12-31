@@ -169,6 +169,22 @@ source before writing. Inspect each bulk result, as one ticket can be
 refused while others succeed. See the [CLI examples](cli.md#verify-consumers)
 for evidence formats and result states.
 
+## Workspace Pages
+
+With the [Pages experiment](pages.md) enabled on this computer, `get_task`
+includes `pages` metadata for each link. It gives the name, title, state, link
+kind, revision number and UUID, latest revision, distance behind, change
+summary and estimated tokens. Even when document bodies are requested, page
+text requires a separate `get_page` call. For pinned work, pass the link's
+`revisionId` as `revision`.
+
+| Tool | What it does | CLI | Writes |
+|---|---|---|---|
+| `search_pages` | Search `query` or omit it for recent pages. Filter by `project` or `tag`, set `limit` (default 50), or add `include_ticket_docs` for separate matches with a query. | `staple page search`, `staple page ls` | no |
+| `get_page` | Read `name`, optionally at `revision` (number or UUID). Request `include_revisions` or `include_links` for history or linked work. | `staple page <name>` | no |
+| `put_page` | Write `name` and `body`, optionally with `title`, `tags`, `project` and `summary`. Updates require the latest `base_revision`. Read again on `revision_conflict`. | `staple page <name> --put` | yes |
+| `link_page` | Link `name` to `ref`. Set `mode` to `live` or `pinned` to change a link. Pins default to the latest unless you supply `revision`. Use `action: "unlink"` alone with the name and ref to remove it. | `staple page link`, `staple page unlink` | yes |
+
 ## Planning
 
 The idea and horizon tools (`list_ideas` through `convert_to_idea`) belong to

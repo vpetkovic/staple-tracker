@@ -16,6 +16,10 @@ Milestones. Where that experiment changes a page, this tour says so; with it off
 (the default) *Features* is *Plan*, *Graph* has a row of its own and your projects are
 under *Tasks*. The order is the same either way.
 
+Turn on **Pages** in **Settings → Labs** to keep [workspace references](pages.md)
+such as runbooks. Press **G** then **P** to open Pages. In **Documents**, link
+a page to the work or promote a ticket document. Pages stay on this computer.
+
 ## 1. Open it
 
 ```bash

@@ -412,8 +412,8 @@ export class PageStore {
     });
   }
 
-  listPromotableDocuments(issueRef?: string) {
-    return this.documents({ issueId: issueRef == null ? undefined : this.store.getIssue(issueRef).id });
+  listPromotableDocuments(issueRef?: string, limit?: number) {
+    return this.documents({ limit, issueId: issueRef == null ? undefined : this.store.getIssue(issueRef).id });
   }
 
   /** A separate fold of current ticket and idea documents. Nothing here enters the page index. */

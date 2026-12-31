@@ -19,7 +19,7 @@ it("renders real Markdown headings for a document outline", () => {
 });
 
 const page: PageDetail = {
-  headRevisionId: "r6", id: "id", name: "guide", title: "Guide", updatedAt: "2026-01-01", revisionAt: "2026-01-01",
+  synced: false, headRevisionId: "r6", id: "id", name: "guide", title: "Guide", updatedAt: "2026-01-01", revisionAt: "2026-01-01",
   project: "Sales", projectId: "p", state: "active", retractedReason: null, author: "Sam", tags: [],
   changeSummary: "Changed price", currentRevision: 6, revision: 6, body: "# Guide\r\n\r\n## Price", tokens: 20,
   links: [{ identifier: "EX-2", issueTitle: "Paid plans", status: "todo", kind: "task", mode: "pinned", revision: 2, behind: 4 }],
@@ -37,7 +37,7 @@ it("renders snippet spans as escaped text, with ticket results folded separately
   const hit = { ...page, snippet: [{ text: "<b>", match: false }, { text: "Price", match: true }] };
   const html = render(<>
     <Row ws="acme" page={hit} />
-    <TicketMatches groups={[{ ws: "acme", pages: [], ticketDocuments: [{ key: "notes", title: "Private notes", issueTitle: "Paid plans", identifier: "EX-2" }] }]} startOpen={false} />
+    <TicketMatches groups={[{ ws: "acme", pages: [], bestScore: null, ticketDocuments: [{ key: "notes", title: "Private notes", issueTitle: "Paid plans", identifier: "EX-2" }] }]} startOpen={false} />
   </>);
   expect(html).toMatch(/&lt;b&gt;<mark[^>]+>Price<\/mark>/);
   expect(html).toMatch(/aria-expanded="false"[^>]*data-pages-fold="In ticket documents"/);

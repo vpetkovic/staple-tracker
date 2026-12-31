@@ -1,6 +1,6 @@
 import { FileUp } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
-import { pageNameError } from "../../../../../core/page-name";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { pageNameError, suggestedPageName } from "../../../../../core/page-name";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -11,7 +11,9 @@ import { useBackToClose } from "@/lib/back-to-close";
 import { goPage, visitPages } from "@/lib/pages-place";
 import { currentWorkspace, useSession } from "@/lib/session";
 import { postPage, usePagesRead, type AuthHandler, type PageDetail, type PageIndex } from "./data";
+import { LocalOnly } from "./LocalOnly";
 import type { PageDialog } from "./dialog";
+import "./pages.css";
 
 type Existing = Exclude<PageDialog, { kind: "new" }>;
 type Close = { close: () => void };
@@ -29,7 +31,7 @@ export function PageModal({ title, says, close, children }: Close & { title: str
   useBackToClose(true, close);
   return (
     <Dialog open onOpenChange={open => { if (!open) close(); }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[520px]" data-touch-reach="">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[520px]" data-touch-reach="" data-page-dialog="">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{says}</DialogDescription>
@@ -81,7 +83,9 @@ function Form({ title, says, close, children, action, disabled, submit }: Close 
 
 const SELECT = "h-9 min-h-0 w-full rounded-md border border-input bg-field px-2.5 text-base focus-ring md:text-body";
 
-export function PageForm({ close, existing, source }: Close & {
+export function PageForm({ close, existing, source, initialFile, onPromoted }: Close & {
+  initialFile?: File;
+  onPromoted?: (target: { ws: string; name: string }) => void;
   existing?: Existing;
   source?: { ws: string; ref: string; key: string; title: string; projectId?: string | null };
 }) {
@@ -100,7 +104,7 @@ export function PageForm({ close, existing, source }: Close & {
   const picker = useRef<HTMLInputElement>(null);
   const projects = session.projects.data?.filter(p => p.workspace === ws) ?? [];
   const index = usePagesRead<PageIndex>("", { ws }, () => {}, !!page || !ws).data;
-  const slug = page?.name ?? name ?? title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 80).replace(/^-|-$/g, "");
+  const slug = page?.name ?? name ?? suggestedPageName(title);
   const taken = !page && index && [...index.pages, ...index.archived, ...index.retracted].find(p => p.name === slug);
   const error = taken ? `${ws} already has a page called ${slug} (${taken.state}).`
     : page || (!title && name === undefined) ? null : pageNameError(slug, session.workspaces.find(w => w.slug === ws)?.prefix ?? "");
@@ -126,6 +130,10 @@ export function PageForm({ close, existing, source }: Close & {
       setReading(false);
     }
   }
+  // A file selected on first visit goes through the same validation as a drop in this dialog.
+  useEffect(() => {
+    if (initialFile) void pick(initialFile);
+  }, [initialFile]);
   // Compare against the dialog's snapshot, not the latest poll. Other writers
   // may have updated fields the person never touched.
   const tagList = tags.split(",").map(tag => tag.trim()).filter(Boolean);
@@ -139,6 +147,7 @@ export function PageForm({ close, existing, source }: Close & {
     const target = { name: slug, ws };
     if (source) {
       await postPage("promote", { ...target, ...details, ref: source.ref, key: source.key });
+      onPromoted?.(target);
       return;
     }
     if (page) {
@@ -153,6 +162,7 @@ export function PageForm({ close, existing, source }: Close & {
     <Form title={source ? "Promote to page" : page ? "Page details" : "New page"} close={close} submit={submit}
       says={source ? "Copy this document into a linked page. The original and its history stay here." : page ? "The name stays the same so references keep working." : "For what stays true after the ticket is done. Findings and plans of one ticket belong on that ticket."}
       action={source ? "Promote" : page ? "Save" : file ? "Create page" : "Create and write"} disabled={!ws || !title.trim() || !!error || reading || !Object.keys(details).length}>
+      {index?.synced ? <LocalOnly /> : null}
       {!initial ? (
         <div className="grid gap-1.5">
           <Label htmlFor="page-workspace">Workspace</Label>

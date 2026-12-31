@@ -16,7 +16,15 @@ export interface PageSummary {
   retractedReason: string | null;
   snippet?: { text: string; match: boolean }[];
 }
+interface TicketDocument {
+  identifier: string;
+  key: string;
+  title: string | null;
+  issueTitle: string;
+}
 export interface PageIndex {
+  synced: boolean;
+  suggestion: TicketDocument | null;
   pages: PageSummary[];
   archived: PageSummary[];
   retracted: PageSummary[];
@@ -25,9 +33,11 @@ export interface PageIndex {
 }
 export interface Matches {
   pages: PageSummary[];
-  ticketDocuments: { identifier: string; key: string; title: string | null; issueTitle: string }[];
+  bestScore: number | null;
+  ticketDocuments: TicketDocument[];
 }
 export interface PageDetail extends PageSummary {
+  synced: boolean;
   author: string | null;
   project: string | null;
   headRevisionId: string;

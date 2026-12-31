@@ -3,6 +3,10 @@ const reserved = new Set([
   "history", "revisions", "archive", "unarchive", "revert", "retract", "restore", "rm", "delete", "help",
 ]);
 
+export function suggestedPageName(title: string): string {
+  return title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 80).replace(/^-|-$/g, "");
+}
+
 export function pageNameError(name: string, prefix: string): string | null {
   if (typeof name !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/.test(name)) {
     return "Use 1–80 lowercase letters or digits, with hyphens only between them.";
