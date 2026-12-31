@@ -11,7 +11,7 @@ import { fakeSession } from "@/views/fake-session";
 import { PageDiff } from "./PageHistory";
 import { Reader } from "./PageReader";
 import { Row, TicketMatches } from "./PagesView";
-import type { PageDetail } from "./data";
+import { pageDetails, type PageDetail } from "./data";
 
 it("renders real Markdown headings for a document outline", () => {
   const html = renderToStaticMarkup(<Markdown text={"# One\n## Two\n### Three"} />);
@@ -136,4 +136,11 @@ it.each([null, "", "  "])("identifies later revisions with an empty summary (%j)
   const html = render(<Row ws="acme" page={{ ...page, changeSummary }} />);
   expect(html).toContain("Revision 6");
   expect(html).not.toContain("First revision");
+});
+
+it("leaves untouched metadata out of an edit even after reselecting the same tags", () => {
+  const snapshot = { ...page, tags: ["team", "sales"] };
+  expect(pageDetails(snapshot, "New title", "p", ["team", "sales"])).toEqual({ title: "New title" });
+  expect(pageDetails(snapshot, "Guide", "", [])).toEqual({ projectId: null, tags: [] });
+  expect(pageDetails(snapshot, "Guide", "p", ["team", "pricing"])).toEqual({ tags: ["team", "pricing"] });
 });

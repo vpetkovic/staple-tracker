@@ -74,6 +74,7 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
     }
     const other = initWorkspace({ global: true, slug: "other" }).store;
     try {
+      other.createIssue({ title: "Other workspace work" });
       other.pages().putPage("notes", "Unfiled", { tags: ["internal"] });
       regional = other.createIssue({ title: "Regional checklist" }).identifier;
       other.putDocument(regional, "notes", "Regional guidance");
@@ -121,6 +122,10 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
     await visit("view=tasks", async page => {
       await page.locator("[data-nav-item]").first().waitFor();
       expect(await page.locator('[data-nav-item="view:pages"]').count()).toBe(0);
+      await page.locator("[data-create-menu-trigger]").click();
+      await page.locator("[data-create-item=task]").waitFor();
+      expect(await page.locator("[data-create-item=page]").count()).toBe(0);
+      await page.keyboard.press("Escape");
       await page.keyboard.press("g");
       await page.keyboard.press("p");
       await page.keyboard.press("Control+k");
@@ -297,6 +302,11 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
   it("keeps the index, reader and older revision notice inside a 390px phone", async () => {
     await visit("view=pages", async page => {
       const search = page.locator("[data-pages-search]");
+      await page.locator("[data-bar-new-task]").waitFor();
+      await page.locator("[data-pages-index] [data-new-page]").tap();
+      await page.locator("#page-title").waitFor();
+      expect(await page.getByRole("dialog").evaluate(el => [el.clientWidth, el.scrollWidth])).toEqual([390, 390]);
+      await button(page, "Cancel").tap();
       expect(await search.evaluate(el => getComputedStyle(el).fontSize)).toBe("16px");
       for (const label of ["Project", "Tag"]) {
         const trigger = page.locator(`[data-pages-filter="${label}"]`);
@@ -618,10 +628,21 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
     await page.getByRole("menuitem", { name }).click();
   }
 
-  it("keeps C for tasks, opens New page from the bar and palette and imports the original Markdown", async () => {
+  it.each(["pages,unifiedWorkflow=off", "pages,unifiedWorkflow"])("opens New page from the New task menu with %s", async flags => {
+    await visit("view=pages&open=guide", async page => {
+      await page.locator("[data-top-new-task]").click();
+      await page.locator("[data-create-dialog]").waitFor();
+      await page.keyboard.press("Escape");
+      await button(page, "More to create").click();
+      await page.locator("[data-create-item=page]").getByText("New page").click();
+      await page.locator("#page-title").waitFor();
+    }, flags);
+  });
+
+  it("keeps C for tasks, opens New page from the index and palette and imports the original Markdown", async () => {
     await visit("view=pages&open=guide", async page => {
       await page.locator("[data-page-edit]").waitFor();
-      expect(await page.locator("[data-top-new-task]").count()).toBe(0);
+      expect(await page.locator("[data-top-new-task]").count()).toBe(1);
       await page.keyboard.press("c");
       await page.locator("[data-create-dialog]").waitFor();
       await page.keyboard.press("Escape");
@@ -647,11 +668,21 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
     });
   });
 
+  async function choose(page: Page, id: string, name: string) {
+    await page.locator(`#${id}[data-slot=select-trigger]`).click();
+    await page.getByRole("option", { name, exact: true }).click();
+  }
+
   it("creates with N, previews and saves, edits details and links a pinned task", async () => {
     await visit("view=pages&open=guide", async page => {
       await page.locator("[data-page-edit]").waitFor();
       await page.keyboard.press("n");
       await page.locator("#page-title").fill("Billing policy");
+      await choose(page, "page-project", "Sales");
+      await page.locator("#page-tags[data-searchable-select]").click();
+      await page.locator("[data-select-option=sales]").click();
+      await page.keyboard.press("Escape");
+      await button(page, "Remove sales").waitFor();
       await button(page, "Create and write").click();
       const text = page.locator("[data-page-text]");
       expect(await text.inputValue()).toBe("# Billing policy\n\n");
@@ -665,19 +696,86 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
       await menu(page, "Edit details");
       expect(await page.locator("#page-name").isEditable()).toBe(false);
       await page.locator("#page-title").fill("Billing terms");
-      await page.locator("#page-tags").fill("policy, terms");
-      await page.locator("#page-project").selectOption({ label: "Sales" });
+      await choose(page, "page-project", "No project");
+      await button(page, "Remove sales").click();
+      await page.locator("#page-tags").click();
+      await page.locator("[data-select-option=sales]").waitFor();
+      await page.locator("[data-select-search]").fill("policy, terms");
+      await page.locator("[data-select-create]").click();
+      await page.keyboard.press("Escape");
+      await button(page, "Remove policy").waitFor();
+      await button(page, "Remove terms").waitFor();
       await button(page, "Save").click();
       await page.locator("[data-page-head]").getByText("Billing terms").waitFor();
       await page.locator("aside").getByText("policy, terms").waitFor();
       await button(page, "Link").click();
-      await page.getByLabel("Find work").fill("Paid plans");
-      await page.getByRole("dialog").getByText("Paid plans").click();
+      await page.locator("#page-work").click();
+      await page.getByPlaceholder("Search tasks…").fill("Paid plans");
+      await page.locator(`[data-select-option="${ref}"]`).click();
+      await page.keyboard.press("Escape");
       await page.getByRole("radio", { name: /Pinned to revision 2/ }).check();
       await page.getByRole("dialog").getByRole("button", { name: "Link", exact: true }).click();
       await page.locator("[data-linked-work]").getByText(/Pinned to r2/).waitFor();
       await button(page, `Unlink ${ref}`).click();
       await page.getByText("Nothing links here yet.").waitFor();
+    });
+  });
+
+  it("loads work on direct Pages entry, links multiple tasks and omits linked and foreign work", async () => {
+    await visit("view=pages&open=handbook&open-ws=acme", async page => {
+      await page.locator("[data-page=handbook]").waitFor();
+      const fetched = page.waitForResponse(response => new URL(response.url()).pathname === "/api/issues");
+      await button(page, "Link").click();
+      expect((await fetched).ok()).toBe(true);
+      await page.locator("#page-work").click();
+      await page.locator(`[data-select-option="${ref}"]`).getByText("Paid plans").click();
+      expect(await page.getByText("Other workspace work").count()).toBe(0);
+      await page.locator(`[data-select-option="${epic}"]`).click();
+      await page.keyboard.press("Escape");
+      for (const id of [ref, epic]) {
+        const chip = page.locator(`[data-select-chip="${id}"]`);
+        await chip.locator(".font-mono").getByText(id).waitFor();
+        await chip.locator(":scope > svg").waitFor();
+        await button(page, `Remove ${id}`).waitFor();
+      }
+      await page.getByRole("dialog").getByRole("button", { name: "Link", exact: true }).click();
+      for (const id of [ref, epic]) await page.locator(`[data-linked="${id}"]`).getByText(/Live/).waitFor();
+      await button(page, "Link").click();
+      await page.locator("#page-work").click();
+      await page.locator(`[data-select-option="${empty}"]`).waitFor();
+      for (const id of [ref, epic]) expect(await page.locator(`[data-select-option="${id}"]`).count()).toBe(0);
+      await page.locator("[data-select-search=page-work]").fill("Paid plans");
+      await page.getByText("no task matches").waitFor();
+    }, "pages", false, hub);
+  });
+
+  it("accepts pasted refs and retries only the links that have not been saved", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await put(page, "link-retry", "Project plan");
+      await page.locator('[data-page-row="link-retry"]').click();
+      await page.locator("[data-page=link-retry]").waitFor();
+      await button(page, "Link").click();
+      await page.locator("#page-work").click();
+      await page.locator(`[data-select-option="${ref}"]`).waitFor();
+      await page.getByPlaceholder("Search tasks…").evaluate((field, text) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", text);
+        field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+      }, `${ref}, ${epic}`);
+      await page.keyboard.press("Escape");
+      const writes: string[] = [];
+      await page.route("**/api/pages/link", route => {
+        writes.push(route.request().postDataJSON().ref);
+        return writes.length === 2 ? route.fulfill({ status: 503, json: { message: "Offline" } }) : route.continue();
+      });
+      const submit = page.getByRole("dialog").getByRole("button", { name: "Link", exact: true });
+      await submit.click();
+      await page.getByRole("alert").filter({ hasText: "Offline" }).waitFor();
+      expect(await button(page, `Remove ${ref}`).count()).toBe(0);
+      await button(page, `Remove ${epic}`).waitFor();
+      await submit.click();
+      await page.locator(`[data-linked="${epic}"]`).waitFor();
+      expect(writes).toEqual([ref, epic, epic]);
     });
   });
 
@@ -786,7 +884,7 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
       await page.keyboard.press("Control+k");
       await page.locator("[cmdk-input]").fill("new page");
       await page.getByRole("option", { name: "New page", exact: true }).click();
-      await page.locator("#page-workspace").selectOption("other");
+      await choose(page, "page-workspace", "other");
       await page.locator("#page-title").fill("Retired");
       await page.getByText(/already has a page called retired \(retracted\)/).waitFor();
       await page.locator("#page-title").fill("Team reminders");

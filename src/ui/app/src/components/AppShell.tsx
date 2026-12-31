@@ -87,7 +87,6 @@ import { NavRail } from "@/components/nav/NavRail";
 import { PhoneRunStatus } from "@/components/nav/RunChip";
 import { ViewTabBar } from "@/components/nav/ViewTabBar";
 import { useFlowsEditing } from "@/lib/flows-place";
-import { newPage } from "@/views/pages/dialog";
 import { goPage, usePagesPlace } from "@/lib/pages-place";
 import { FlowsWorkspaceMenu } from "./nav/FlowsWorkspaceMenu";
 import { WorkspaceSwitcher } from "@/components/nav/WorkspaceSwitcher";
@@ -167,6 +166,7 @@ export function TopBar({
   const session = useSessionNav();
   const controls = useViewControls();
   const unified = useUnifiedWorkflow();
+  const pages = session.labs?.computer.pages === true;
   // While the unified workflow is on, Plan is Features and the graph reads "Tasks › Graph" (lib/unified-views.ts).
   const page = pageTitle(session.view, unified);
   // ...and Tasks shows its lenses, List | Graph, as a control beside its name rather than a crumb.
@@ -279,13 +279,8 @@ export function TopBar({
         {editing ? <div data-top-bar-verbs-slot className="contents" /> : session.view === "workspaces" ? (
           // Workspaces' own verbs take New task's place; the first run (an empty list) draws none.
           listed !== null && listed.length > 0 ? <WorkspacesBarActions /> : null
-        ) : session.view === "pages" && session.labs?.computer.pages && canCreateTask(session) ? (
-          <Button data-new-page="" onClick={newPage} className="h-control-md gap-1.5 rounded-lg px-3 text-body" title="Write or import a page (N)">
-            <Plus aria-hidden className="size-4" />New page
-          </Button>
-        ) : !canCreateTask(session) ? null : unified ? (
-          // The unified workflow's split button: New task in one click, the caret for the rest.
-          <NewTaskSplitButton ideas={ideasOffered(session)} />
+        ) : !canCreateTask(session) ? null : unified || pages ? (
+          <NewTaskSplitButton ideas={ideasOffered(session)} pages={pages} unified={unified} />
         ) : (
         <Tooltip>
           <TooltipTrigger asChild>
@@ -400,7 +395,7 @@ function RecordTopBar({
           <span className="min-w-0 flex-1 truncate text-left max-lg:hidden">Find a task or command</span>
           <kbd className="shrink-0 max-lg:hidden rounded-md border bg-surface-raised px-1.5 font-sans text-caption leading-5 text-text-tertiary">{paletteKeys()}</kbd>
         </button>
-        {canCreateTask(session) ? <NewTaskSplitButton ideas={ideasOffered(session)} /> : null}
+        {canCreateTask(session) ? <NewTaskSplitButton ideas={ideasOffered(session)} pages={session.labs?.computer.pages === true} unified /> : null}
       </div>
     </header>
   );
@@ -573,9 +568,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <BarButton label="Search and commands" onClick={openCommandPalette} data-bar-search>
                 <Search aria-hidden />
               </BarButton>
-              {session.view === "pages" && session.labs?.computer.pages && canCreateTask(session) ? (
-                <BarButton label="New page" onClick={newPage} data-new-page=""><Plus aria-hidden /></BarButton>
-              ) : canCreateTask(session) ? (
+              {canCreateTask(session) ? (
                 <BarButton label="New task" onClick={() => openCreateIssue()} data-bar-new-task>
                   <SquarePen aria-hidden />
                 </BarButton>
