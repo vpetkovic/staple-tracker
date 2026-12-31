@@ -85,7 +85,6 @@ function Form({ title, says, close, children, action, disabled, submit }: Close 
   );
 }
 
-const SELECT = "h-9 min-h-0 w-full rounded-md border border-input bg-field px-2.5 text-base focus-ring md:text-body";
 const NO_PROJECT = "__none__";
 
 export function PageForm({ close, existing, source }: Close & {
@@ -231,23 +230,42 @@ export function LinkPageForm({ ws, issue, linked, onAuthError, close }: Close & 
       submit={async () => {
         await postPage("link", { ws, ref: issue, name, mode, revision: pinned ? pin : undefined });
       }}>
-      <label className="grid gap-1.5 text-label">Page
-        <select className={SELECT} value={name} onChange={e => { setName(e.target.value); setRevision(""); }}>
-          <option value="" disabled>{available?.length === 0 ? "No more pages to link" : "Choose a page"}</option>
-          {available?.map(page => <option key={page.name} value={page.name}>{page.title} · {page.name}</option>)}
-        </select>
-      </label>
-      <label className="grid gap-1.5 text-label">Link kind
-        <select className={SELECT} value={mode} onChange={e => setMode(e.target.value)}>
-          <option value="live">Live</option>
-          <option value="pinned">Pinned</option>
-        </select>
-      </label>
-      {pinned && name ? <label className="grid gap-1.5 text-label">Revision
-        <select className={SELECT} value={pin ?? ""} onChange={e => setRevision(e.target.value)}>
-          {revisions?.map(r => <option key={r.revisionId} value={r.revisionId}>r{r.revision}</option>)}
-        </select>
-      </label> : null}
+      <div className="grid min-w-0 gap-1.5">
+        <Label htmlFor="link-page">Page</Label>
+        <SearchableSelect id="link-page" name="link-page"
+          options={(available ?? []).map(page => ({ value: page.name, label: page.title, hint: page.name }))}
+          selected={name ? [name] : []} onChange={([next]) => { setName(next ?? ""); setRevision(""); }}
+          placeholder={available?.length === 0 ? "No more pages to link" : "Choose a page"}
+          actionLabel="Change page" searchPlaceholder="Search by title or name…"
+          emptyText={index.loading ? "Loading pages…" : "No matching pages"} />
+      </div>
+      <div className="grid gap-1.5">
+        <Label htmlFor="link-kind">Link kind</Label>
+        <Select value={mode} onValueChange={setMode}>
+          <SelectTrigger id="link-kind" className="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent position="popper" align="start">
+            <SelectItem value="live">Live</SelectItem>
+            <SelectItem value="pinned">Pinned</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      {pinned && name ? (
+        <div className="grid min-w-0 gap-1.5">
+          <Label htmlFor="link-revision">Revision</Label>
+          <Select value={pin ?? ""} onValueChange={setRevision} disabled={!revisions?.length}>
+            <SelectTrigger id="link-revision" className="w-full">
+              <SelectValue placeholder={history.loading ? "Loading revisions…" : "No revisions available"} />
+            </SelectTrigger>
+            <SelectContent position="popper" align="start">
+              {revisions?.map(r => (
+                <SelectItem key={r.revisionId} value={r.revisionId}>
+                  r{r.revision}{r.changeSummary?.trim() ? ` · ${r.changeSummary.trim()}` : ""}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
       {error && <p role="alert" className="text-label text-destructive">{error.message}</p>}
     </Form>
   );

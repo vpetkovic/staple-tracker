@@ -562,10 +562,25 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
       const chip = page.locator("[data-page-chip=rates]");
       for (const pinned of [true, false]) {
         await button(page, "Link a page").click();
-        await page.getByRole("combobox", { name: "Page", exact: true }).selectOption("rates");
+        const picker = page.locator("[data-searchable-select=link-page]");
+        await picker.click();
+        await page.locator("[data-select-search=link-page]").fill(pinned ? "pricing" : "rates");
+        const option = page.locator("[data-select-option=rates]");
+        await option.getByText("Pricing model").waitFor();
+        expect(await page.locator("[data-select-option=guide]").count()).toBe(0);
+        await option.getByText("rates", { exact: true }).click();
+        await button(page, "Remove rates").waitFor();
+        expect(await picker.innerText()).toBe("Change page");
+        expect(await page.locator("#link-kind").innerText()).toBe("Live");
         if (pinned) {
-          await page.getByLabel("Link kind").selectOption("pinned");
-          await page.getByRole("combobox", { name: "Revision", exact: true }).selectOption({ label: "r2" });
+          await choose(page, "link-kind", "Pinned");
+          const revision = page.locator("#link-revision[data-slot=select-trigger]");
+          await revision.getByText("r4 · Raise monthly rate").waitFor();
+          await revision.click();
+          await page.getByRole("option", { name: "r3 · Adjust annual discount" }).waitFor();
+          await page.getByRole("option", { name: "r2", exact: true }).click();
+        } else {
+          expect(await page.locator("#link-revision").count()).toBe(0);
         }
         await button(page, "Link").click();
         await chip.click();
