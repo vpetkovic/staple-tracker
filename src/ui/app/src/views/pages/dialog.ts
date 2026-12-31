@@ -1,6 +1,14 @@
 import type { PageDetail } from "./data";
 
-export type PageDialog = { kind: "new" } | ({
+export interface PageSource {
+  ws: string;
+  ref: string;
+  key: string;
+  title: string;
+  projectId?: string | null;
+}
+
+export type PageDialog = { kind: "new"; initialFile?: File; source?: PageSource } | ({
   ws: string;
   page: PageDetail;
 } & ({ kind: "details" | "link" | "retract" | "restore" } | { kind: "revert"; revision: number }));

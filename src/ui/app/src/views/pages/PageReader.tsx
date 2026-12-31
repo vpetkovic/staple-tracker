@@ -1,6 +1,8 @@
 import { Archive, ArrowLeft, FileX2, History, Lightbulb, PencilLine, Plus, Unlink, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { EmptyState, EmptyStateAction } from "@/components/plain/States";
+import { ApiError } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
 import { DetailNotice, PersonChip, RelativeTime } from "@/detail/parts";
@@ -14,6 +16,7 @@ import { useSession } from "@/lib/session";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { postPage, readingText, usePagesRead, type AuthHandler, type PageDetail } from "./data";
 import { openPageDialog } from "./dialog";
+import { LocalOnly } from "./LocalOnly";
 import { PageEditor } from "./PageEditor";
 import { PageMenu } from "./PageMenu";
 import { PageHistory } from "./PageHistory";
@@ -25,8 +28,21 @@ const BEHIND = "text-[var(--plain-tight-fg)]";
 
 export function PageReader({ target, onAuthError }: { target: PageRef; onAuthError: AuthHandler }) {
   const { rev, mode } = usePagesPlace();
-  const read = usePagesRead<PageDetail>("get", { ...target, rev, reader: 1 }, onAuthError);
-  if (read.error && !(mode === "edit" && read.data)) return <ErrorState error={read.error} />;
+  const { workspaces } = useSession();
+  const unavailable = !!target.ws && !workspaces.some(w => w.slug === target.ws);
+  const read = usePagesRead<PageDetail>("get", { ...target, rev, reader: 1 }, onAuthError, unavailable);
+  const editing = mode === "edit" && read.data;
+  const missing = unavailable || (read.error instanceof ApiError && read.error.code === "not_found" && !rev);
+  if (missing && !editing) {
+    return (
+      <div className="empty-host h-full overflow-y-auto">
+        <EmptyState kind="missing" title="Page not found" action={<EmptyStateAction onClick={() => goPage({ open: undefined })}>Back to Pages</EmptyStateAction>}>
+          It may belong to a workspace that is not on this computer.
+        </EmptyState>
+      </div>
+    );
+  }
+  if (read.error && !editing) return <ErrorState error={read.error} />;
   if (!read.data) return <LoadingState />;
   return <Reader page={read.data} ws={target.ws} onAuthError={onAuthError} />;
 }
@@ -79,7 +95,7 @@ export function Reader({ page, ws, onAuthError }: { page: PageDetail; ws: string
               <span className="inline-flex items-center gap-1.5 @min-[52rem]/page:hidden">
                 <Dot />
                 <button type="button" className="relative min-h-0 rounded-sm text-text-secondary underline decoration-border-strong underline-offset-2 hover:text-foreground focus-ring" onClick={() => linkedRef.current?.scrollIntoView({ block: "start", behavior: "smooth" })}>
-                  {links.length} linked{late ? <span className={BEHIND}>, {late} behind</span> : null}
+                  {links.length} linked{late ? <>, <span className={`${BEHIND} pl-0.5`}>{late} behind</span></> : null}
                 </button>
               </span>
             ) : null}
@@ -209,6 +225,7 @@ function Details({ page }: { page: PageDetail }) {
         {fact("Tags", page.tags.length ? page.tags.join(", ") : none)}
         {fact("Agents", <span title="Estimate based on 4 characters per token">About {page.tokens.toLocaleString("en-US")} tokens to read, only when they ask</span>)}
       </dl>
+      {page.synced ? <LocalOnly /> : null}
     </section>
   );
 }

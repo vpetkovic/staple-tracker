@@ -27,7 +27,7 @@ export function PageMenu({ page, ws, archive, notify }: { page: PageDetail; ws: 
           <MoreHorizontal aria-hidden className="size-4" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-52 [&_[role=menuitem]]:text-body">
+      <DropdownMenuContent align="end" className="min-w-52 [&_[role=menuitem]]:text-body max-md:[&_[role=menuitem]]:min-h-11">
         <DropdownMenuItem onSelect={() => void copy()}><Copy aria-hidden />Copy reference</DropdownMenuItem>
         {page.body ? <DropdownMenuItem onSelect={download}><Download aria-hidden />Download Markdown</DropdownMenuItem> : null}
         {!retracted ? <DropdownMenuItem onSelect={() => openPageDialog({ kind: "details", page, ws })}><SlidersHorizontal aria-hidden />Edit details…</DropdownMenuItem> : null}

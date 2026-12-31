@@ -16,6 +16,10 @@ Milestones. Where that experiment changes a page, this tour says so; with it off
 (the default) *Features* is *Plan*, *Graph* has a row of its own and your projects are
 under *Tasks*. The order is the same either way.
 
+Turn on **Pages** in **Settings → Labs** to keep [workspace references](pages.md)
+such as runbooks. Press **G** then **P** to open Pages. In **Documents**, link
+a page to the work or promote a ticket document. Pages stay on this computer.
+
 ## 1. Open it
 
 ```bash
@@ -88,7 +92,9 @@ icons. This browser remembers your choice for each of the two sizes.
 
 The **top bar** names the page, and the workspace too while the rail is icons.
 It shows the sync state if the workspace uses [cloud sync](cloud-sync.md), and
-holds the search field and **New task**.
+holds the search field and **New task**. With [Pages](pages.md) enabled, choose
+**New page** from the **New task** dropdown or the command palette. On **Pages**,
+use **New page** in the index toolbar or press **N**.
 
 | Keys | Does |
 | --- | --- |

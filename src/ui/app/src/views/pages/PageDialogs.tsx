@@ -1,6 +1,6 @@
 import { FileUp } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
-import { pageNameError } from "../../../../../core/page-name";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { pageNameError, suggestedPageName } from "../../../../../core/page-name";
 import { PHONE_SHEET_CLASS } from "@/components/CreateIssueDialog";
 import { splitLabels, splitRefs } from "@/components/createIssueForm";
 import { Button } from "@/components/ui/button";
@@ -17,14 +17,17 @@ import { projectsForWorkspace } from "@/lib/projects";
 import { currentWorkspace, useSession } from "@/lib/session";
 import { useResource } from "@/lib/useStaple";
 import { pageDetails, postPage, usePagesRead, type AuthHandler, type PageDetail, type PageIndex } from "./data";
-import type { PageDialog } from "./dialog";
+import { LocalOnly } from "./LocalOnly";
+import type { PageDialog, PageSource } from "./dialog";
+import "./pages.css";
 
 type Existing = Exclude<PageDialog, { kind: "new" }>;
 type Close = { close: () => void };
 
 export function PageDialogContent({ dialog, close }: Close & { dialog: PageDialog }) {
   switch (dialog.kind) {
-    case "new": return <PageForm close={close} />;
+    case "new": return <PageForm close={close} initialFile={dialog.initialFile} source={dialog.source}
+      onPromoted={open => goPage({ open })} />;
     case "details": return <PageForm close={close} existing={dialog} />;
     case "link": return <LinkForm close={close} {...dialog} />;
     default: return <ReasonForm close={close} request={dialog} />;
@@ -35,7 +38,7 @@ export function PageModal({ title, says, close, children }: Close & { title: str
   useBackToClose(true, close);
   return (
     <Dialog open onOpenChange={open => { if (!open) close(); }}>
-      <DialogContent className={`md:max-h-[90dvh] overflow-y-auto md:max-w-[520px] max-md:content-start ${PHONE_SHEET_CLASS}`} data-touch-reach="">
+      <DialogContent className={`md:max-h-[90dvh] overflow-y-auto md:max-w-[520px] max-md:content-start ${PHONE_SHEET_CLASS}`} data-touch-reach="" data-page-dialog="">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{says}</DialogDescription>
@@ -87,9 +90,11 @@ function Form({ title, says, close, children, action, disabled, submit }: Close 
 
 const NO_PROJECT = "__none__";
 
-export function PageForm({ close, existing, source }: Close & {
+export function PageForm({ close, existing, source, initialFile, onPromoted }: Close & {
+  initialFile?: File;
+  onPromoted?: (target: { ws: string; name: string }) => void;
   existing?: Existing;
-  source?: { ws: string; ref: string; key: string; title: string; projectId?: string | null };
+  source?: PageSource;
 }) {
   const session = useSession();
   const page = existing?.page;
@@ -105,7 +110,7 @@ export function PageForm({ close, existing, source }: Close & {
   const picker = useRef<HTMLInputElement>(null);
   const projects = projectsForWorkspace(session.projects.data ?? [], ws);
   const index = usePagesRead<PageIndex>("", { ws }, () => {}, !ws).data;
-  const slug = page?.name ?? name ?? title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 80).replace(/^-|-$/g, "");
+  const slug = page?.name ?? name ?? suggestedPageName(title);
   const taken = !page && index && [...index.pages, ...index.archived, ...index.retracted].find(p => p.name === slug);
   const error = taken ? `${ws} already has a page called ${slug} (${taken.state}).`
     : page || (!title && name === undefined) ? null : pageNameError(slug, session.workspaces.find(w => w.slug === ws)?.prefix ?? "");
@@ -131,11 +136,16 @@ export function PageForm({ close, existing, source }: Close & {
       setReading(false);
     }
   }
+  // A file selected on first visit goes through the same validation as a drop in this dialog.
+  useEffect(() => {
+    if (initialFile) void pick(initialFile);
+  }, [initialFile]);
   const details = pageDetails(page, title, project, tags);
   async function submit() {
     const target = { name: slug, ws };
     if (source) {
       await postPage("promote", { ...target, ...details, ref: source.ref, key: source.key });
+      onPromoted?.(target);
       return;
     }
     if (page) {
@@ -150,6 +160,7 @@ export function PageForm({ close, existing, source }: Close & {
     <Form title={source ? "Promote to page" : page ? "Page details" : "New page"} close={close} submit={submit}
       says={source ? "Copy this document into a linked page. The original and its history stay here." : page ? "The name stays the same so references keep working." : "For what stays true after the ticket is done. Findings and plans of one ticket belong on that ticket."}
       action={source ? "Promote" : page ? "Save" : file ? "Create page" : "Create and write"} disabled={!ws || !title.trim() || !!error || reading || !Object.keys(details).length}>
+      {index?.synced ? <LocalOnly /> : null}
       {!initial ? (
         <div className="grid gap-1.5">
           <Label htmlFor="page-workspace">Workspace</Label>

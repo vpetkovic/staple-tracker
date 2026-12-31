@@ -390,6 +390,33 @@ while yours voided it, both stand until you decide: the ticket stays in sight,
 `staple doctor` names it, and no agent is handed it. Once you decide for the void, release
 the claim (`staple release APP-12`) and it leaves every list.
 
+## Workspace Pages
+
+A person enables [Pages](pages.md) with `staple labs on pages --person`.
+Select a workspace with `--ws`. A revision can be a number or a revision UUID.
+
+| Command | What it does |
+|---|---|
+| `staple page ls [--project P] [--tag T]` | List active pages. Use `--archived`, `--retracted` or `--all` for other states. |
+| `staple page search <query> [--project P] [--tag T] [--limit N]` | Search active pages. Add `--include-ticket-docs` for separate document matches. |
+| `staple page <name>` | Read the latest revision. Use `--revision R` for one revision or `--revisions` for history. |
+| `staple page <name> --put <file> [--base R] [--summary S]` | Create from Markdown (`-` reads stdin). Supply the current `--base` for an update. |
+| `staple page <name> --details [--title T] [--project P] [--tag T]...` | Change metadata without revising the text. Use `--project none` to unfile. Title, project and tags also work on creation and promotion. |
+| `staple page link <name> <ref> [--pin [R]]` | New links are live. Pin the latest revision with `--pin` or a specific one with `--pin R`. Repeating a link preserves its pin. |
+| `staple page unlink <name> <ref>` | Remove the link. Link again without a pin to follow the latest. |
+| `staple page promote <ref> <key> --name <name>` | Copy a ticket or idea document into a new page and link it live. |
+
+These commands require a person with a configured `humanName`. Use `--base R`
+on revert, retract or restore to guard against an intervening edit.
+
+```text
+staple page <name> --revert R --reason <text> --person
+staple page <name> --archive --person
+staple page <name> --unarchive --person
+staple page <name> --retract --reason <text> --person
+staple page <name> --restore [--reason <text>] --person
+```
+
 ## Planning
 
 ### Epics and dependencies

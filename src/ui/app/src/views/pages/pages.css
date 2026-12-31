@@ -8,8 +8,13 @@
 }
 
 @media (pointer: coarse), (width < 48rem) {
-  [data-pages] :is(button, select) { min-height: 44px; min-width: 44px; }
+  :is([data-pages], [data-page-dialog]) :is(button, select, input:not([type=radio]), textarea) { min-height: 44px; min-width: 44px; }
   [data-pages] :is([data-pages-filter], select) { height: 44px; }
   [data-pages] span:has(> [data-pages-filter]), [data-pages] span:has(> select) { height: 44px; }
-  [data-pages-search] { font-size: 16px; padding-right: 48px; }
+  :is([data-pages], [data-page-dialog]) :is(input, textarea, select) { font-size: 16px; }
+  /* The shared pickers render their lists outside the dialog. */
+  body:has([data-page-dialog]) :is([data-slot=select-item], [data-select-list] [role=option]) { min-height: 44px; }
+  body:has([data-page-dialog]) [data-select-list] { min-width: min(24rem, 100vw - 1rem); }
+  body:has([data-page-dialog]) [data-select-list] :is([data-slot=command-input-wrapper], input) { height: 44px; }
+  [data-pages-search] { padding-right: 48px; }
 }

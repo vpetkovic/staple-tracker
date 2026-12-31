@@ -824,6 +824,12 @@ person turns one on or off**, in Settings → Labs or with
   Name the experiment and the exact enable path from \`detail.enable\`, for example
   \`staple labs on exampleFlag --ws ${slug} --person\`, or Settings → Labs.
 
+When \`labs.pages\` is on, \`get_task\` lists linked pages and their token costs.
+Fetch only what you need with \`get_page\`, passing the link's \`revisionId\` as
+\`revision\` for a pin. Use \`search_pages\` to find a reference and \`link_page\`
+to link it live or pinned. For updates, give \`put_page\` the current
+\`base_revision\`. Pages stay on this computer even when tickets sync.
+
 The person may turn on the web UI's **unified workflow** (\`unifiedWorkflow\`, on their
 computer). It changes only how their web UI is organised: there, *Features* are ideas
 and epics (an epic created directly reads *No plan*), *Milestones* are milestones that

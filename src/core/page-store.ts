@@ -412,14 +412,14 @@ export class PageStore {
     });
   }
 
-  listPromotableDocuments(issueRef?: string) {
-    return this.documents({ issueId: issueRef == null ? undefined : this.store.getIssue(issueRef).id });
+  listPromotableDocuments(issueRef?: string, limit?: number) {
+    return this.documents({ limit, issueId: issueRef == null ? undefined : this.store.getIssue(issueRef).id });
   }
 
   /** A separate fold of current ticket and idea documents. Nothing here enters the page index. */
   private documents(options: { issueId?: string; terms?: string[]; project?: string; limit?: number }) {
     const project = this.projectId(options.project);
-    const rows = stmt(this.db, `SELECT d.issue_id AS issueId, i.identifier, i.title AS issueTitle, d.key,
+    const rows = stmt(this.db, `SELECT d.issue_id AS issueId, i.identifier, i.title AS issueTitle, i.project_id AS projectId, d.key,
       NULLIF(d.title, '') AS title, d.current_revision AS revision, r.body, p.name, p.title AS pageTitle
       FROM documents d JOIN issues i ON i.id = d.issue_id
       JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
@@ -434,7 +434,7 @@ export class PageStore {
     for (const row of rows) {
       if (results.length === options.limit) break;
       const { body, name, pageTitle, ...doc } = row as {
-        issueId: string; identifier: string; issueTitle: string; key: string; title: string | null; revision: number;
+        issueId: string; identifier: string; issueTitle: string; projectId: string | null; key: string; title: string | null; revision: number;
         body: string; name: string | null; pageTitle: string | null;
       };
       if (options.terms) {
