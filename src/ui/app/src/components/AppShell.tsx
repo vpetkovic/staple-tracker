@@ -568,11 +568,13 @@ export function AppShell({ children }: { children: ReactNode }) {
               <BarButton label="Search and commands" onClick={openCommandPalette} data-bar-search>
                 <Search aria-hidden />
               </BarButton>
-              {canCreateTask(session) ? (
+              {!canCreateTask(session) ? null : session.labs?.computer.pages ? (
+                <NewTaskSplitButton phone ideas={ideasOffered(session)} pages unified={unified} />
+              ) : (
                 <BarButton label="New task" onClick={() => openCreateIssue()} data-bar-new-task>
                   <SquarePen aria-hidden />
                 </BarButton>
-              ) : null}
+              )}
             </div>
 
             <RecoveryStrip />

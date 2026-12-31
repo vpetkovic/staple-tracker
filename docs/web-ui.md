@@ -92,7 +92,9 @@ icons. This browser remembers your choice for each of the two sizes.
 
 The **top bar** names the page, and the workspace too while the rail is icons.
 It shows the sync state if the workspace uses [cloud sync](cloud-sync.md), and
-holds the search field and **New task**.
+holds the search field and **New task**. With [Pages](pages.md) enabled, choose
+**New page** from the **New task** dropdown or the command palette. On **Pages**,
+use **New page** in the index toolbar or press **N**.
 
 | Keys | Does |
 | --- | --- |

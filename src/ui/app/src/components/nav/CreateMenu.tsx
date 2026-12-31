@@ -18,7 +18,7 @@ function ItemGlyph({ id }: { id: CreateItemId }) {
 }
 
 /** The split button: New task, and the caret that opens the create menu. */
-export function NewTaskSplitButton(scope: CreateScope) {
+export function NewTaskSplitButton({ phone, ...scope }: CreateScope & { phone?: boolean }) {
   const [open, setOpen] = useState(false);
   const items = createItemsFor(scope);
   const onTaskKey = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -28,15 +28,16 @@ export function NewTaskSplitButton(scope: CreateScope) {
     }
   };
   return (
-    <div role="group" aria-label="Create" data-create-split className="relative flex h-control-md shrink-0 items-stretch rounded-lg bg-primary text-primary-foreground shadow-xs">
+    <div role="group" aria-label="Create" data-create-split className="relative flex h-control-md max-md:h-11 shrink-0 items-stretch rounded-lg bg-primary text-primary-foreground shadow-xs">
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
-            data-top-new-task
+            data-top-new-task={phone ? undefined : true}
+            data-bar-new-task={phone}
             aria-keyshortcuts="C"
             onClick={() => openCreateIssue()}
             onKeyDown={onTaskKey}
-            className="relative h-control-md gap-1.5 rounded-l-lg rounded-r-none px-3 text-body shadow-none pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']"
+            className="relative h-full gap-1.5 rounded-l-lg rounded-r-none px-3 text-body shadow-none pointer-coarse:min-h-0 md:pointer-coarse:before:absolute md:pointer-coarse:before:-inset-y-1.5 md:pointer-coarse:before:inset-x-0 md:pointer-coarse:before:content-['']"
           >
             <Plus aria-hidden className="size-4" />
             New task
@@ -56,10 +57,10 @@ export function NewTaskSplitButton(scope: CreateScope) {
                 data-create-menu-trigger
                 aria-label="More to create"
                 className={cn(
-                  "relative h-control-md w-7 rounded-l-none rounded-r-lg px-0 shadow-none",
-                  // 28px drawn; under a finger its 44px reaches right, into the bar's padding, and
+                  "relative h-full w-7 max-md:w-11 rounded-l-none rounded-r-lg px-0 shadow-none",
+                  // On a desk, 28px drawn; under a finger its 44px reaches right, into the bar's padding, and
                   // never over New task beside it.
-                  "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:left-0 pointer-coarse:before:-right-4 pointer-coarse:before:content-['']",
+                  "pointer-coarse:min-h-0 md:pointer-coarse:before:absolute md:pointer-coarse:before:-inset-y-1.5 md:pointer-coarse:before:left-0 md:pointer-coarse:before:-right-4 md:pointer-coarse:before:content-['']",
                 )}
               >
                 <ChevronDown aria-hidden className="size-3.5" />

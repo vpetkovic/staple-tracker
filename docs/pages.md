@@ -20,9 +20,12 @@ hides the view, links, commands and tools. Turning it back on restores access.
 ## Start a page
 
 Open **Pages** from the rail, **More** on a phone, or the command palette
-(**⌘K** or **Ctrl+K**). Press **G** then **P** to go there directly. Choose
-**New page** (**N**) to write Markdown or import a `.md` or `.markdown` file.
-**C** still creates a task.
+(**⌘K** or **Ctrl+K**). Press **G** then **P** to go there directly.
+
+**New task** stays in the top bar. Choose **New page** from its dropdown or
+from the command palette. On **Pages**, you can also use
+**New page** in the index toolbar or press **N**. Write Markdown from scratch or
+import a `.md` or `.markdown` file. **C** still creates a task.
 
 Give the page a title and check the suggested name before saving. The name
 (`pricing-model`) is unique within the workspace and stays fixed. Use 1–80

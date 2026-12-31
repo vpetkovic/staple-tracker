@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Browser, Page } from "playwright-core";
+import type { Browser, Locator, Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { updateConfig } from "../src/config/file.js";
 import { writeConnection } from "../src/core/cloud/connection.js";
@@ -33,6 +33,7 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
           auto: false, backup: false, protocol: 4,
         });
         const pages = store.pages();
+        if (slug === "imports" || slug === "promotions") store.projects().create({ name: "Editorial" }, "Mira");
         if (slug === "compact") {
           pages.putPage("rates", "Approved fees", { title: "Pricing" });
         } else if (slug === "promotions" || slug === "steady") {
@@ -104,7 +105,7 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
 
   async function checkPhone(page: Page) {
     await checkWidth(page);
-    const controls = page.locator(":is([data-pages],[data-page-dialog]) :is(button,input,select,textarea):visible, [role=menuitem]:visible");
+    const controls = page.locator(":is([data-pages],[data-page-dialog],[data-create-split]) :is(button,input,select,textarea):visible, [role=menuitem]:visible, [role=option]:visible, [data-select-search]:visible");
     expect(await controls.count()).toBeGreaterThan(0);
     expect(await controls.evaluateAll(items => items.flatMap(el => {
       const { width, height } = el.getBoundingClientRect();
@@ -115,6 +116,42 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
   }
 
   for (const theme of ["light", "dark"] as const) {
+    it.each([390, 900, 1280, 1440, 1920])(`opens New page from the New task menu and Pages toolbar in ${theme} at %i px`, async width => {
+      await visit("view=pages&ws=", async page => {
+        const press = (control: Locator) => width === 390 ? control.tap() : control.click();
+        const check = () => width === 390 ? checkPhone(page) : checkWidth(page);
+        const toolbar = page.locator("[data-pages-index] [data-new-page]");
+        await toolbar.waitFor();
+        const split = page.locator("[data-create-split]");
+        expect(await split.getByRole("button", { name: "New task" }).isVisible()).toBe(true);
+        await check();
+        await press(split.getByRole("button", { name: "More to create" }));
+        const item = page.locator("[data-create-item=page]");
+        await item.waitFor();
+        await check();
+        await press(item);
+        const workspace = page.locator("#page-workspace[data-slot=select-trigger]");
+        await press(workspace);
+        const lumen = page.getByRole("option", { name: "lumen", exact: true });
+        await lumen.waitFor();
+        await check();
+        await press(lumen);
+        await page.getByRole("dialog").getByText(local).waitFor();
+        await press(page.locator("#page-tags"));
+        const tag = page.locator("[data-select-option=sales]");
+        await tag.waitFor();
+        await check();
+        await press(tag);
+        await page.keyboard.press("Escape");
+        await page.getByRole("button", { name: "Remove sales" }).waitFor();
+        await check();
+        await press(page.getByRole("button", { name: "Cancel" }));
+        await press(toolbar);
+        await workspace.waitFor();
+        await check();
+      }, width, theme);
+    });
+
     it.each([390, 900, 1280, 1440, 1920])(`fits the ${theme} reader at %i px with legible text and responsive linked work`, async width => {
       await visit(reader, async page => {
         const article = page.locator("[data-page=pricing-model]");
@@ -271,6 +308,12 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
       }
       const title = page.locator("#page-title");
       await title.fill("Keep this draft");
+      await page.locator("#page-project[data-slot=select-trigger]").click();
+      await page.getByRole("option", { name: "Editorial" }).click();
+      await page.locator("#page-tags[data-searchable-select]").click();
+      await page.locator("[data-select-search]").fill("reviewed");
+      await page.locator("[data-select-create]").click();
+      await page.keyboard.press("Escape");
       const { store } = resolveWorkspace({ ws });
       try {
         store.pages().putPage("background", "Another writer");
@@ -282,6 +325,8 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
       expect(await title.inputValue()).toBe("Keep this draft");
       await page.getByRole("button", { name: ws === "imports" ? "Create page" : "Promote", exact: true }).click();
       await page.locator("[data-page=keep-this-draft]").waitFor();
+      await page.locator("aside").getByText("Editorial", { exact: true }).waitFor();
+      await page.locator("aside").getByText("reviewed", { exact: true }).waitFor();
       expect(await page.locator(".staple-page-prose").innerText()).toBe(ws === "imports" ? "Notes" : "Original workflow");
     });
   });

@@ -214,9 +214,12 @@ With the experiment on, these keys are added to the ones on the [tour](web-ui.md
 | Cmd+Enter / Ctrl+Enter | Open the page of the feature or milestone that is open or focused |
 | `d` | Show or hide the Details panel on a record page |
 
-**New task** is a split button: a click (or `c`) still makes a task, and its caret
-opens a menu for a new task, epic, idea or milestone, each with a line about when to
-use it, and the keys for a task, an epic and an idea.
+Click **New task** in the top bar or press `c` to create a task. The arrow beside
+**New task** opens a menu for a new task, epic, idea or milestone. Each entry
+explains when to use it and shows its shortcut if it has one.
+
+With [Pages](pages.md) enabled, the menu and the command palette also offer
+**New page**. On **Pages**, use **New page** in the index toolbar or press `n`.
 
 ## Old addresses keep working
 
