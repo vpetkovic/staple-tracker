@@ -732,8 +732,10 @@ export function planActionItems(ws: string, record: { id: string; actions: reado
 }
 
 /** The one-click actions a horizon's state offers: queue it, or remove it while it holds no open work. */
-export function horizonActionItems(ws: string, horizon: { id: string; actions: readonly OfferedPlanAction[] }): PlanItem[] {
-  return itemsOf(ws, horizon.id, horizon.actions, HORIZON_ONE_CLICK);
+export function horizonActionItems(ws: string, horizon: { id: string; actions: readonly OfferedPlanAction[] }, unified = false): PlanItem[] {
+  const items = itemsOf(ws, horizon.id, horizon.actions, HORIZON_ONE_CLICK);
+  if (!unified) return items;
+  return items.map(item => ({ ...item, label: item.label.replace(/\bhorizon\b/g, "milestone") }));
 }
 
 /** The order the drawer picks its one primary plan action in: the step forward the state offers. */

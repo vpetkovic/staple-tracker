@@ -13,8 +13,8 @@ feature or a milestone gets one page that follows it from idea to shipped.
 
 - Tasks are the work.
 - A feature is work with a story, from an idea to shipped.
-- A milestone is a promise: a date, work from anywhere, and what must be true.
-- A horizon says when.
+- A milestone gathers work around a goal, with an optional date. A milestone on the
+  Roadmap also groups the features you plan to ship together.
 
 It changes the web UI on this computer. The CLI, the MCP tools, what agents read and
 every ticket, idea, epic, milestone and horizon stay as they are, with one addition: a
@@ -44,10 +44,9 @@ Only a person turns it on or off. An agent reads it (`staple labs --json`, or
 `show_about`'s `labs`) and is refused if it tries. `STAPLE_LABS=unifiedWorkflow`
 forces it for one process while you develop staple; it is never saved.
 
-**Turning it off** brings back the rail, pages and drawer you had before, at once. The experiment stores nothing of its own, so nothing is lost. The one thing
-you can only do while it is on is schedule an epic with no plan on a horizon (see
-[Features](#features-ideas-roadmap-and-timeline)); that epic stays on its horizon
-after you turn it off.
+**Turning it off** brings back the rail, pages and drawer you had before. Your
+milestones keep their dates, work and place on the plan. An epic you scheduled
+without a plan stays on its horizon.
 
 ## What the words mean
 
@@ -58,11 +57,11 @@ the commands you script and the tools an agent calls keep working as they did.
 | --- | --- | --- |
 | **Task** | A ticket: a task, a bug or a chore | `staple new`, `create_task` |
 | **Feature** | An idea (`I-APP-3`), or an epic: one an idea was promoted to, or one created directly (its Stage reads *no plan* to a screen reader and in its tooltip) | `staple idea …`, `staple new --kind epic` |
-| **Milestone** | A milestone: a date, work from any epic and a goal | `staple milestone …` |
-| **Horizon** | When work is planned (Now, Next or your own); shown on Features › Roadmap, never on Milestones | `staple plan show`, `staple idea set <ref> --horizon H --person` |
+| **Milestone** | A goal, work from any epic and an optional date | `staple milestone …` |
+| **Roadmap milestone** | A milestone that groups features on the Roadmap (Now, Next or your own). The CLI and MCP call it a horizon | `staple plan show`, `staple idea set <ref> --horizon H --person` |
 
-A task can be on a horizon and in a milestone at once. Its row shows both: the horizon
-as `◇ Now` and the milestone as a bordered signpost chip.
+A task can belong to a roadmap milestone and a plain milestone at once. Its row
+shows the roadmap milestone as `◇ Now` and the plain one as a bordered signpost chip.
 
 ## The rail
 
@@ -96,10 +95,10 @@ Sort, Done, search and selection. Two things are added:
 - **List | Graph** beside the page name (in the header on a phone). Both lenses share
   one set of filters, the rows you checked and the open ticket. Each lens is its own
   address, so Back, Forward and a reload return to it.
-- **Two cues on a row:** its horizon (`◇ Now`) and its milestone (a bordered signpost
-  chip, with `+1` when it is in more than one). Click the horizon to open Features ›
-  Roadmap on that horizon, and the chip to open the milestone's page. On a phone both
-  share one slot, and a tap names each.
+- **Two cues on a row** show the roadmap milestone (`◇ Now`) and the plain milestone
+  (a bordered signpost chip, with `+1` when there are more). Click the diamond to
+  open Features › Roadmap and the chip to open the plain milestone’s page. On a phone
+  both share one slot, and a tap names each.
 
 *Show on map*, in a ticket's `⋯` menu, opens Tasks › Graph with that ticket open and in
 view.
@@ -123,24 +122,27 @@ page name: **Ideas**, **Roadmap** (Plan's Horizons) and **Timeline**.
   word), **Progress**, **Next** (one signal: who is on it, what waits on you, what is
   overdue, then its activity) and **Dates**. An epic with no plan draws its first three
   steps as one dashed span and reads *Not started* until work under it begins, then
-  *Started*. Each open horizon is a section with its features by phase (In progress,
+  *Started*. Each open roadmap milestone is a section with its features by phase (In progress,
   Up next, Exploring) and its shipped ones behind one *N shipped features* line that
-  opens them below it. **Not scheduled** follows the horizons with its first rows and
+  opens them below it. **Not scheduled** follows the milestones with its first rows and
   *View all*.
-- **Finished horizons leave the Roadmap.** One line says how many there are, with
-  **Archive all** and **View in History**. A horizon's ⋯ offers **Finish horizon…**
-  once something on it has shipped: move what is left to another horizon in one go.
-  **History** (`← Roadmap / History`) lists finished, archived and unused horizons and
-  features shipped without a horizon. **All not scheduled** (`← Roadmap / Not
-  scheduled`) adds filters, a sort, checkboxes (or `x`) and **Move to horizon…**. Both
+- Choose **Open milestone** in a section's ⋯ menu for the full record. **Other work**
+  opens the Work tab and counts direct members outside the feature rows.
+- **Finished milestones leave the Roadmap.** One line says how many there are, with
+  **Archive all** and **View in History**. Once some features have shipped, choose
+  **Finish milestone…** to move the remaining features together. Work you added
+  directly stays on the milestone.
+  **History** (`← Roadmap / History`) lists finished, archived and unused milestones and
+  features shipped without a milestone. **All not scheduled** (`← Roadmap / Not
+  scheduled`) adds filters, a sort, checkboxes (or `x`) and **Move to milestone…**. Both
   are addresses of their own (`plan-sub=history`, `plan-sub=not-scheduled`), so Back
   returns to the Roadmap where you were.
 - **Moves say what they did.** Moving a feature from its ⋯ (or `m`), by dragging it, or
   in bulk leaves a one-line notice with **Undo**, which puts each feature back on the
-  horizon it was on. A refusal is listed by name.
+  milestone it was on. The notice names work that stayed behind and any refusals.
 - **On All workspaces** it shows every workspace's features on one page, a section per
   workspace, on all three lenses. You no longer have to pick a workspace first.
-- **An epic with no plan** can be put on a horizon by a person: its *Horizon* property
+- **An epic with no plan** can be put on a horizon by a person: its *Roadmap* property
   in the app, or `staple idea set <epic> --horizon <horizon> --person`. Its tasks then
   carry that horizon's `◇` and count toward its progress. Agents are refused.
 
@@ -152,9 +154,17 @@ How ideas are captured, shaped, scheduled and scaffolded is unchanged; see
 ![The Milestones page with its Open and Shipped lenses: Public beta with its progress, goal and work in order, and Billing audit below](../site/static/img/screens/unified-milestones-light.webp)
 
 Milestones has **Open** and **Shipped** lenses beside the page name and remembers the
-one you chose. It lists milestones only: horizons are on Features › Roadmap. On All
-workspaces it is sectioned by workspace. A milestone's section works as it did
-([Milestones and goals](milestones.md)); its name opens its page.
+one you chose. **Open** lists plain and roadmap milestones together, dated first.
+Under **No date** you’ll find undated roadmap milestones with features, work, a
+queue position or goal criteria. Empty undated placeholders stay on the Roadmap.
+**Shipped** includes finished roadmap milestones even after you archive them.
+Unused archives stay in History. On All workspaces the list is grouped by workspace.
+
+Tick **On the Roadmap** when creating a milestone to schedule features on it.
+Click its name to open its page, or choose **Open details** from ⋯ for the drawer.
+Roadmap milestones offer **Show on Roadmap** and a **Features** tab on their page.
+In **Work**, rows marked **From plan** follow the feature. You can reorder and
+remove the work you added directly. See [Milestones and goals](milestones.md).
 
 ## A feature's or a milestone's page
 
@@ -228,7 +238,7 @@ the experiment on:
 | `?view=graph` (with its layout, open ticket and filters) | Tasks › Graph, `?view=tasks&lens=graph`, with the same layout, ticket and filters |
 | `?view=plan` | Features (its address keeps `view=plan`) |
 | `?view=plan&plan-lens=horizons` | Features › Roadmap |
-| `?view=milestones&focus=<horizon>` | Features › Roadmap, landed on that horizon |
+| `?view=milestones&focus=<horizon>` | Milestones, landed on that roadmap milestone |
 | `?view=milestones&focus=<milestone>` | Milestones, landed on that milestone |
 | `?view=tasks&project=<id>` | Tasks narrowed to that project, as before |
 | `?issue=I-APP-3` | The epic the idea became, once it is promoted (with the experiment off too) |

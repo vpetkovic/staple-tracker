@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 import { AttentionContext } from "@/lib/attention";
-import { openRecordPage, resetRecordPageForTests, setRecordPageCrumb } from "@/lib/record-page";
+import { openRecordPage, recordPageState, resetRecordPageForTests, setRecordPageCrumb } from "@/lib/record-page";
 import { SessionContext, type StapleSession } from "@/lib/session";
 import { StartedFeaturesContext, type RailFeatures } from "@/lib/started-features";
 import { fakeSession } from "@/views/fake-session";
@@ -45,6 +45,17 @@ function featurePage(ref = "APP-9") {
 afterEach(() => resetRecordPageForTests());
 
 describe("the rail on a record page, unified workflow on", () => {
+  it("binds the feature and marks its row before the selection replaces an open milestone", () => {
+    openRecordPage({ open: () => {} }, "acme", "APP-20", { crumb: { noun: "Milestones", title: "Beta" } });
+    const open = () => {
+      expect(recordPageState()).toMatchObject({ record: { workspace: "acme", ref: "APP-12" }, crumb: { title: "Search" } });
+      const html = render(<NavRail mode="full" />, { view: "milestones" });
+      expect(current(html)).toEqual(["view:plan"]);
+      expect(html).toContain('data-nav-feature="APP-12" aria-current="true"');
+    };
+    openRecordPage({ open }, "acme", "APP-12", { crumb: { noun: "Features", title: "Search" } });
+  });
+
   it("marks Features while a feature's page is open over Queue, and the feature's sub-row", () => {
     featurePage();
     const markup = render(<NavRail mode="full" />, { view: "queue" });

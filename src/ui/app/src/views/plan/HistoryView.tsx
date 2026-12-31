@@ -1,7 +1,7 @@
 /**
- * HISTORY (`← Roadmap / History`): what is done with. Finished horizons (shipped, waiting to be
- * archived), Archived horizons by quarter, Unused horizons (archived holding nothing), and
- * features Shipped without a horizon. Every one is a `PlanSection`, and each horizon inside one is
+ * HISTORY (`← Roadmap / History`): what is done with. Finished milestones (shipped, waiting to be
+ * archived), Archived horizons by quarter, Unused milestones (archived holding nothing), and
+ * features Shipped without a milestone. Every one is a `PlanSection`, and each horizon inside one is
  * a nested `PlanSection` with its features as `PlanTree` rows on the same full-width grid as the
  * Roadmap's. Its own search (horizon names and numbers, feature titles and numbers) unfolds what
  * it finds; Collapse all folds every section. Folds are remembered (`historyFoldKey`).
@@ -28,7 +28,7 @@ import { SubViewBar } from "./NotScheduledView";
 import { newestShippedFirst } from "./feature-row";
 import { horizonCounts, roadmapHorizons, shippedWithoutHorizon, unifiedSection, liftOpenFromShipped, type UnifiedRow } from "./roadmap-model";
 
-/** How many features Shipped without a horizon shows before Show more. */
+/** How many features Shipped without a milestone shows before Show more. */
 export const HISTORY_ROWS = 12;
 
 /** "Q3 2026": the quarter a horizon finished in (its shipped day, else its date). */
@@ -109,13 +109,13 @@ export function HistoryView({ kit, onBack, embedded, landing = null }: { kit: Fe
   const body = (
     <>
 
-        {nothing ? <p className="m-0 px-gutter py-6 text-label text-text-tertiary" data-plan-history-empty="">{searching ? "Nothing in History matches." : "Nothing in History yet. Finished horizons and work shipped without one land here."}</p> : null}
+        {nothing ? <p className="m-0 px-gutter py-6 text-label text-text-tertiary" data-plan-history-empty="">{searching ? "Nothing in History matches." : "Nothing in History yet. Finished milestones and work shipped without one land here."}</p> : null}
         {finished.length > 0
           ? section(
               "finished",
-              "Finished horizons",
+              "Finished milestones",
               finished.length,
-              "horizon",
+              "milestone",
               finished.map((horizon) => horizonSection(horizon, "finished")),
               all.refs.length > 0 ? (
                 <Button variant="ghost" size="sm" className="h-7" onClick={() => void archiveHorizons(kit, all.refs)} title={all.held ?? undefined} data-plan-archive-all={all.refs.length}>
@@ -128,9 +128,9 @@ export function HistoryView({ kit, onBack, embedded, landing = null }: { kit: Fe
         {archived.length > 0
           ? section(
               "archived",
-              "Archived horizons",
+              "Archived milestones",
               archived.length,
-              "horizon",
+              "milestone",
               byQuarter(archived).map(({ quarter, horizons }) => (
                 <div key={quarter} data-plan-history-quarter={quarter}>
                   <div className="flex min-h-[30px] items-center border-b bg-surface-sunken pr-4 pl-[22px] text-label font-semibold text-foreground @max-[740px]/plan:pl-3">{quarter}</div>
@@ -139,18 +139,18 @@ export function HistoryView({ kit, onBack, embedded, landing = null }: { kit: Fe
               )),
             )
           : null}
-        {unused.length > 0 ? section("unused", "Unused horizons", unused.length, "horizon", unused.map((horizon) => horizonSection(horizon, "unused"))) : null}
+        {unused.length > 0 ? section("unused", "Unused milestones", unused.length, "milestone", unused.map((horizon) => horizonSection(horizon, "unused"))) : null}
         {alone.length > 0
           ? section(
               "shipped-without-horizon",
-              "Shipped without a horizon",
+              "Shipped without a milestone",
               alone.length,
               "feature",
               <>
                 <PlanTree
                   track
                   groups={[{ key: "alone", label: null, rows: alone.slice(0, more * HISTORY_ROWS), settled: true }]}
-                  label="Shipped without a horizon"
+                  label="Shipped without a milestone"
                   onOpen={kit.onOpen}
                   onOpenFeature={kit.onOpenFeature}
                   onOpenPage={kit.onOpenPage}
@@ -180,10 +180,10 @@ export function HistoryView({ kit, onBack, embedded, landing = null }: { kit: Fe
         onCollapse={() => kit.onFold(Object.fromEntries(keys.map((key) => [key, anyOpen])))}
         query={query}
         onQuery={setQuery}
-        placeholder="Filter archived horizons & shipped features…"
+        placeholder="Filter archived milestones & shipped features…"
       />
       <div className="min-h-0 flex-1 overflow-y-auto pb-10" data-plan-scroll-key="sub-history">
-        <FeatureColumns first="Horizon or feature" />
+        <FeatureColumns first="Milestone or feature" />
         {body}
       </div>
     </div>
@@ -197,7 +197,7 @@ function HistoryHorizon({ kit, horizon, kind, query, folded, onFold, landed = fa
   const counts = horizonCounts(kit.plan, horizon.id);
   const all = horizonRows(kit.plan, horizon.id);
   const rows = query && !nameMatch(horizon, query) ? all.filter((row) => matchRow(row, query)) : all;
-  const items = horizonActionItems("", horizon);
+  const items = horizonActionItems("", horizon, true);
   const primary = items.find((item) => item.id === (kind === "finished" ? "archive" : "unarchive"));
   const features = counts.open + counts.shipped;
   const when = horizon.shippedAt ? dayLabel(horizon.shippedAt.slice(0, 10), false) : kind === "unused" ? "Never used" : horizon.date ? dayLabel(horizon.date, false) : "";
@@ -238,7 +238,7 @@ function HistoryHorizon({ kit, horizon, kind, query, folded, onFold, landed = fa
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" data-touch-reach={reach ? "" : undefined}>
-              <DropdownMenuItem onSelect={() => kit.onOpen(horizon.id)}>Open</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => kit.onOpen(horizon.id)}>Open milestone</DropdownMenuItem>
               {offers(horizon, "rename") ? <DropdownMenuItem onSelect={() => setRenaming(true)}>Rename</DropdownMenuItem> : null}
               {items
                 .filter((item) => item.id !== "queue" && item.id !== "run" && item.id !== primary?.id)

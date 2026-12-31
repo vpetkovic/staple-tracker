@@ -470,8 +470,11 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
   const rowsForKinds = session.issues.data;
   const openPageOf = useCallback(
     (workspace: string, identifier: string, kind: string | null) => {
-      const known = kind ?? rowsForKinds?.find((row) => row.workspace === workspace && row.issue.identifier === identifier)?.issue.kind ?? null;
-      if (known !== null && hasRecordPage(known)) openRecordPage(session, workspace, identifier);
+      const issue = rowsForKinds?.find(row => row.workspace === workspace && row.issue.identifier === identifier)?.issue;
+      const known = kind ?? issue?.kind;
+      if (known && hasRecordPage(known)) openRecordPage(session, workspace, identifier, {
+        crumb: issue ? { noun: known === "milestone" ? "Milestones" : "Features", title: issue.title } : null,
+      });
       else session.open(workspace, identifier);
     },
     [rowsForKinds, session],
@@ -817,7 +820,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
                    * header tabs and the palette's "Go to …" commands use; the row knows only
                    * that it has somewhere to send a click.
                    */
-                  onOpenMilestone={(identifier, workspace, horizon) => openMilestoneMarker(session, workspace, identifier, horizon)}
+                  onOpenMilestone={(identifier, workspace, horizon) => openMilestoneMarker(session, workspace, identifier, horizon, milestoneTitles.get(identifier))}
                   /*
                    * The `⋯` menu, built per row. Passed as a BUILDER rather than as data so the
                    * grid never has to know what a menu is — see `TaskRowLine.actionsMenu`.

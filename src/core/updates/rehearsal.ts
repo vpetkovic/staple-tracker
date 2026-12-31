@@ -2,8 +2,11 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { stagingDir } from "../../install/types.js";
-import { openDb, openReadOnlyDb } from "../db.js";
-import { hubSchemaState, migrateHub, migrateWorkspace, workspaceSchemaState } from "../schema.js";
+import { openReadOnlyDb } from "../db.js";
+import { ALLOW_SCHEMA_UPGRADE } from "../migrations/runner.js";
+import {
+  HUB_TARGET, WORKSPACE_TARGET, hubSchemaState, migrateHub, migrateWorkspace, openForMigration, workspaceSchemaState,
+} from "../schema.js";
 import { assertInTestSandbox } from "../test-sandbox.js";
 import { StapleError } from "../types.js";
 
@@ -21,7 +24,7 @@ export function migrateCheck(path: string, hub: boolean) {
   if (!statSync(path, { throwIfNoEntry: false })?.isFile()) {
     throw new StapleError("validation", "migrate-check requires an existing database file.");
   }
-  const db = openDb(path);
+  const db = openForMigration(path, hub ? HUB_TARGET : WORKSPACE_TARGET);
   try {
     const inspect = hub ? hubSchemaState : workspaceSchemaState;
     const fromSchema = inspect(db).current;
@@ -62,6 +65,7 @@ export function rehearseMigrations(options: {
       const args = [options.stagedEntrypoint, "migrate-check", "--db", copy, "--json"];
       if (delta.kind === "hub") args.push("--hub");
       const result = spawnSync(process.execPath, args, {
+        env: { ...process.env, [ALLOW_SCHEMA_UPGRADE]: copy },
         timeout: options.timeoutMs ?? 120_000, killSignal: "SIGKILL", encoding: "utf8", cwd: root,
       });
       let report;

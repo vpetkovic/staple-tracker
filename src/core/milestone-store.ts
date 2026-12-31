@@ -90,6 +90,7 @@ import {
   type CriterionMark,
 } from "./milestone-goal.js";
 import { COMPARE_MAX_REFS } from "./plan-rollup.js";
+import type { RoadmapMilestone } from "./plan-store.js";
 import type { PlanStep } from "./plan-steps.js";
 import { heldMarks, writeCriterionMark } from "./milestone-marks.js";
 import { withPlannedUnits } from "./plan-accounting.js";
@@ -122,6 +123,8 @@ export interface MilestoneSummary {
 
 /** One ordered member, as every surface prints it. */
 export interface MilestoneMemberRow {
+  /** Unified page only. A manual actor can also be called "plan". */
+  origin?: "manual" | "plan";
   /** The member's issue id: what a write names it by, whatever number it holds. */
   issueId: string;
   identifier: string;
@@ -279,7 +282,29 @@ export interface EffectiveMilestone {
 }
 
 /** A `milestone ls` row: the view without its members, plus how many there are. */
-export type MilestoneListRow = Omit<MilestoneView, "members" | "goal"> & { memberCount: number };
+export type MilestoneListRow = Omit<MilestoneView, "members" | "goal"> & {
+  memberCount: number;
+  /** Only on a unified list. Null for plain milestones. */
+  roadmap?: RoadmapMilestone | null;
+};
+
+interface MilestoneListOptions {
+  all?: boolean;
+  /** Default: dated horizons. False: no listed horizons. Unified: delivery horizons. */
+  horizons?: boolean | "unified";
+}
+
+export function compareMilestones(a: Pick<MilestoneListRow, "milestone" | "roadmap">, b: Pick<MilestoneListRow, "milestone" | "roadmap">): number {
+  const nullsLast = (a: number | string | null, b: number | string | null): number => {
+    if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  };
+  const number = (identifier: string): number => parseIdentifier(identifier)?.number ?? 0;
+  return nullsLast(a.milestone.planPosition, b.milestone.planPosition) ||
+    nullsLast(a.milestone.targetDate, b.milestone.targetDate) ||
+    nullsLast(a.roadmap?.rank ?? null, b.roadmap?.rank ?? null) ||
+    number(a.milestone.identifier) - number(b.milestone.identifier);
+}
 
 /** Where a member goes: before/after another member, at a 1-based position, or (none) appended. */
 export interface MemberPosition {
@@ -329,6 +354,7 @@ interface MetaRow {
 }
 
 interface MemberRow {
+  origin: "manual" | "plan";
   issue_id: string;
   milestone_id: string;
   rank: number;
@@ -358,7 +384,7 @@ interface TreeIndex {
 }
 
 const META_COLUMNS = "issue_id, target_date, start_date, members_revision, updated_at";
-const memberSelect = (db: DatabaseSync): string => `SELECT m.issue_id, m.milestone_id, m.rank, m.added_by, m.added_at, m.note,
+const memberSelect = (db: DatabaseSync): string => `SELECT 'manual' AS origin, m.issue_id, m.milestone_id, m.rank, m.added_by, m.added_at, m.note,
                               i.identifier, i.title, i.kind, i.status, i.parent_id, ${voidedSql(db, "i")} AS hidden
                          FROM milestone_members m JOIN issues i ON i.id = m.issue_id`;
 
@@ -441,7 +467,7 @@ const referencePicks = z.array(z.object({
 }).strict()).min(1).max(100);
 
 export class MilestoneStore {
-  constructor(private readonly store: WorkspaceStore) {}
+  constructor(private readonly store: WorkspaceStore, private readonly options: { memberOrigins?: boolean } = {}) {}
 
   private get db(): DatabaseSync {
     return this.store.db;
@@ -539,7 +565,7 @@ export class MilestoneStore {
    * voided member (added on another device while this one voided it) is in `memberRows` and in no view.
    */
   private viewRows(milestoneId: string): MemberRow[] {
-    const derived = this.store.stmt(`SELECT p.issue_id, p.milestone_id, 1000000000 + p.position AS rank, 'plan' AS added_by, '' AS added_at, NULL AS note,
+    const derived = this.store.stmt(`SELECT 'plan' AS origin, p.issue_id, p.milestone_id, 1000000000 + p.position AS rank, 'plan' AS added_by, '' AS added_at, NULL AS note,
                 i.identifier, i.title, i.kind, i.status, i.parent_id, 0 AS hidden
            FROM plan_members p JOIN issues i ON i.id = p.issue_id
           WHERE p.milestone_id = ? AND ${visibleSql(this.db, "i")} AND p.issue_id NOT IN (SELECT issue_id FROM milestone_members)
@@ -557,6 +583,14 @@ export class MilestoneStore {
     return this.db.prepare(`${memberSelect(this.db)} WHERE m.issue_id = ?`).get(issueId) as unknown as
       | MemberRow
       | undefined;
+  }
+
+  /** Called only after ruling out a manual membership here. */
+  private refusePlanMember(milestone: Issue, issue: Issue): void {
+    if (!this.options.memberOrigins || this.effectiveMembershipOf(issue.id)?.milestone_id !== milestone.id) return;
+    throw new StapleError("validation", `${issue.identifier} comes from the plan. Change its placement on the Roadmap.`, {
+      identifier: issue.identifier, milestone: milestone.identifier,
+    });
   }
 
   private positionOf(milestoneId: string, issueId: string): number {
@@ -945,6 +979,7 @@ export class MilestoneStore {
         rank: row.rank,
         parent,
         nestedUnder: nestedUnder === null ? null : (identifierOf.get(nestedUnder) ?? null),
+        ...(this.options.memberOrigins ? { origin: row.origin } : {}),
         addedBy: row.added_by,
         addedAt: row.added_at,
         note: row.note,
@@ -1016,54 +1051,42 @@ export class MilestoneStore {
     return this.store.readScope(() => this.view(this.requireMilestone(ref, false).id, readers));
   }
 
-  /**
-   * Every milestone, open ones unless `all`, sorted by plan position (null last —
-   * an unqueued milestone follows every queued one), then target date (null
-   * last), then identifier. With planning on, a horizon is listed only when it has a date, and
-   * `horizons: false` leaves out every horizon the plan lists, dated or not.
-   */
-  list(options: { all?: boolean; horizons?: boolean } = {}): MilestoneListRow[] {
+  /** Open milestones unless `all`. Only the unified page opts into delivery horizons. */
+  list(options: MilestoneListOptions = {}): MilestoneListRow[] {
     this.assertKindConfigured();
     return this.store.readScope(() => this.listInScope(options));
   }
 
   /** Select snapshot owners without constructing a queue and forecast before the Git read. */
-  listedIds(options: { all?: boolean; horizons?: boolean }): string[] {
+  listedIds(options: MilestoneListOptions): string[] {
     return this.store.readScope(() => this.listedRows(options).map(row => row.id));
   }
 
-  private listedRows(options: { all?: boolean; horizons?: boolean }) {
+  private listedRows(options: MilestoneListOptions): Array<{ id: string; roadmap?: RoadmapMilestone | null }> {
     const planningOn = this.store.planningOn();
-    const rows = this.store.stmt(`SELECT id, status FROM issues WHERE kind = ? AND
+    const unified = options.horizons === "unified";
+    const rows = this.store.stmt(`SELECT id, status, plan_rank FROM issues WHERE kind = ? AND
         (? = 0 OR plan_rank IS NULL OR EXISTS (SELECT 1 FROM milestone_meta m WHERE m.issue_id = issues.id AND m.target_date IS NOT NULL))`)
-      .all(MILESTONE_KIND, planningOn ? 1 : 0) as Array<{ id: string; status: string }>;
+      .all(MILESTONE_KIND, planningOn && !unified ? 1 : 0) as Array<{ id: string; status: string; plan_rank: number | null }>;
     const horizonIds = options.horizons === false && planningOn ? this.store.plan().horizonIds() : null;
-    return rows.filter((row) => (options.all === true || !this.store.isResolvedStatus(row.status)) && !horizonIds?.has(row.id));
+    const delivery = unified && planningOn ? this.store.plan().deliveryHorizons() : null;
+    return rows.filter(row => (options.all === true || !this.store.isResolvedStatus(row.status)) &&
+      !horizonIds?.has(row.id) && (!delivery || row.plan_rank === null || delivery.has(row.id)))
+      .map(row => unified ? { id: row.id, roadmap: delivery?.get(row.id) ?? null } : { id: row.id });
   }
 
-  private listInScope(options: { all?: boolean; horizons?: boolean }): MilestoneListRow[] {
+  private listInScope(options: MilestoneListOptions): MilestoneListRow[] {
     const listed = this.listedRows(options);
     // One resolver read for the whole list, not one per milestone.
     const facts = this.queueFacts();
     // Each milestone's walk once, then one forecast read for every open leaf of every one.
-    const bases = listed.map((row) => this.baseView(row.id, facts, { members: false }));
+    const bases = listed.map(({ id, roadmap }) => ({ ...this.baseView(id, facts, { members: false }), roadmap }));
     const forecasts = this.store.remainingForecasts([...new Set(bases.flatMap((b) => b.openIds))]);
-    const views = bases
-      .map(({ base, openIds, memberCount }) => {
-        const { members: _members, ...rest } = { ...base, remaining: this.remainingOf(openIds, forecasts) };
-        return { ...rest, memberCount };
-      });
-    const nullsLast = (a: number | string | null, b: number | string | null): number => {
-      if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
-      return a < b ? -1 : a > b ? 1 : 0;
-    };
-    const number = (identifier: string): number => parseIdentifier(identifier)?.number ?? 0;
-    return views.sort(
-      (a, b) =>
-        nullsLast(a.milestone.planPosition, b.milestone.planPosition) ||
-        nullsLast(a.milestone.targetDate, b.milestone.targetDate) ||
-        number(a.milestone.identifier) - number(b.milestone.identifier),
-    );
+    const views = bases.map(({ base, openIds, memberCount, roadmap }) => {
+      const { members: _members, ...rest } = { ...base, remaining: this.remainingOf(openIds, forecasts) };
+      return { ...rest, memberCount, ...(roadmap !== undefined ? { roadmap } : {}) };
+    });
+    return views.sort(compareMilestones);
   }
 
   /** `milestoneOf` with the names a detail view prints; see `EffectiveMilestone`. */
@@ -1668,6 +1691,7 @@ export class MilestoneStore {
       const member = this.requireIssue(ref, true, { voided: true });
       const current = this.membershipOf(member.id);
       if (current === undefined || current.milestone_id !== milestone.id) {
+        this.refusePlanMember(milestone, member);
         throw new StapleError("not_found", `${member.identifier} is not a member of ${milestone.identifier}.`, {
           identifier: member.identifier,
           milestone: milestone.identifier,
@@ -1952,6 +1976,7 @@ export class MilestoneStore {
       const seen = new Set<string>();
       for (const issue of given) {
         if (!configured.has(issue.id)) {
+          this.refusePlanMember(milestone, issue);
           throw new StapleError("validation", `${issue.identifier} is not a member of ${milestone.identifier}.`, {
             identifier: issue.identifier,
             milestone: milestone.identifier,

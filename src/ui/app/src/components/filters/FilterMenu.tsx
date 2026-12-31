@@ -51,7 +51,8 @@ import {
   findFilterDimension,
   type FilterContext,
 } from "@/lib/filter-dimensions";
-import { toggleValue } from "@/lib/filters";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
+import { NO_HORIZON, toggleValue } from "@/lib/filters";
 import type { FilterState } from "@/lib/filters";
 import type { IssueRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -145,7 +146,9 @@ export function FilterMenuBody({
   // `?? null` collapses "no page chosen" and "a page naming a dimension this build does
   // not have" into one state — the picker. An `openAt` from a chip written by a newer
   // build lands there rather than rendering an empty menu with no way out.
-  const planningEnabled = useOptionalSession()?.planningEnabled === true;
+  const session = useOptionalSession();
+  const planningEnabled = session?.planningEnabled === true;
+  const unified = unifiedWorkflowOn(session?.labs);
   const dimension = page === null || (page === "horizon" && !planningEnabled) ? null : (findFilterDimension(page) ?? null);
   // Counted over every row on the page: once per page shown and per change of the rows, not per render.
   const options = useMemo(
@@ -166,12 +169,12 @@ export function FilterMenuBody({
                   return (
                     <CommandItem
                       key={entry.id}
-                      value={dimensionWords(entry.id, entry.label)}
+                      value={dimensionWords(entry.id, entry.label, unified)}
                       onSelect={() => onPage(entry.id)}
                       data-filter-dimension={entry.id}
                       className="max-md:min-h-11"
                     >
-                      <span className="flex-1">{dimensionWords(entry.id, entry.label)}</span>
+                      <span className="flex-1">{dimensionWords(entry.id, entry.label, unified)}</span>
                       {/* The count of what is ALREADY on, so re-opening the menu tells
                           you where you have been. Silent when nothing is selected. */}
                       {selected > 0 ? (
@@ -192,7 +195,7 @@ export function FilterMenuBody({
                 nothing behind it to go back to, and an arrow that navigates somewhere the
                 user never was is a trapdoor. */}
             {pinned ? (
-              <div className="border-b px-2.5 py-2 text-[13px] font-medium">{dimensionWords(dimension.id, dimension.label)}</div>
+              <div className="border-b px-2.5 py-2 text-[13px] font-medium">{dimensionWords(dimension.id, dimension.label, unified)}</div>
             ) : (
               <button
                 type="button"
@@ -204,7 +207,7 @@ export function FilterMenuBody({
                 )}
               >
                 <ChevronLeft className="size-3.5" aria-hidden />
-                {dimensionWords(dimension.id, dimension.label)}
+                {dimensionWords(dimension.id, dimension.label, unified)}
               </button>
             )}
             <CommandInput placeholder="Search…" />
@@ -212,11 +215,12 @@ export function FilterMenuBody({
               <CommandEmpty>nothing to filter by</CommandEmpty>
               <CommandGroup>
                 {options.map((option) => {
+                  const label = unified && dimension.id === "horizon" && option.value === NO_HORIZON ? "Off the Roadmap" : option.label;
                   const checked = (state.dims[dimension.id] ?? []).includes(option.value);
                   return (
                     <CommandItem
                       key={option.value}
-                      value={option.label}
+                      value={label}
                       onSelect={() => onChange(toggleValue(state, dimension.id, option.value))}
                       data-filter-option={option.value}
                       data-checked={checked ? "" : undefined}
@@ -239,7 +243,7 @@ export function FilterMenuBody({
                       >
                         {checked ? <Check className="size-2.5" strokeWidth={3} /> : null}
                       </span>
-                      <span className="flex-1 truncate">{option.label}</span>
+                      <span className="flex-1 truncate">{label}</span>
                       <span className="font-mono text-[11px] text-text-tertiary tabular-nums">
                         {option.count}
                       </span>

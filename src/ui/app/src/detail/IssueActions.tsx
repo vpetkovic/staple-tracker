@@ -283,7 +283,8 @@ export function SheetActions({
   onRequestApproval: () => void;
 }) {
   const idea = isIdeaDetail(detail) ? planRecordOf(detail)!.idea : null;
-  const plan = opensPlan(detail) && !isActiveGate(detail.gate);
+  const unified = unifiedWorkflowOn(useOptionalSession()?.labs);
+  const plan = opensPlan(detail, unified) && (unified || !isActiveGate(detail.gate));
   const reason = !idea && !plan ? primaryItem(contextOf(detail, controller))?.disabledReason ?? null : null;
   return (
     <div data-detail-actionbar="" className="staple-detail-actionbar flex shrink-0 flex-col gap-2 border-t bg-card px-4 pt-2.5">
@@ -293,11 +294,11 @@ export function SheetActions({
           {reason}
         </p>
       ) : null}
-      <div className="flex items-center justify-end gap-2" data-dock-controls="">
+      <div className={cn("flex items-center justify-end gap-2", unified && detail.horizonPlan && "flex-wrap")} data-dock-controls="">
         {idea ? (
           <PlanPrimary workspace={detail.workspace} idea={idea} controller={controller} size="lg" className={DOCK_PRIMARY} />
         ) : plan ? (
-          <OpenPlanAction workspace={detail.workspace} identifier={detail.issue.identifier} size="lg" className={DOCK_PRIMARY} />
+          <OpenPlanAction detail={detail} size="lg" className={DOCK_PRIMARY} />
         ) : (
           <PrimaryAction
             detail={detail}
@@ -372,7 +373,9 @@ export function OverflowMenu({
       onRequestApproval();
     },
   };
-  const listed = overflowEntries(overflowItems(contextOf(detail, controller)), controller.run, handlers);
+  // Roadmap milestones derive status from their work. Their plan actions handle closure.
+  const roadmap = unifiedWorkflowOn(session?.labs) && !!detail.horizonPlan;
+  const listed = roadmap ? [] : overflowEntries(overflowItems(contextOf(detail, controller)), controller.run, handlers);
   // The page shows Queue where Mark done would be: Mark done is listed here instead.
   const items = keepDone ? [...overflowEntries(displacedDone(contextOf(detail, controller)), controller.run, handlers), ...listed] : listed;
 
