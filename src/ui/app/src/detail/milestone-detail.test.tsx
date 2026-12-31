@@ -122,10 +122,10 @@ const ROADMAP = {
 } satisfies IssueDetail;
 
 describe("milestone drawer navigation", () => {
-  it("offers a single Open page primary and a Roadmap destination only where it applies", () => {
+  it("offers a single Open full view primary and a Roadmap destination only where it applies", () => {
     for (const item of [PLAN, ROADMAP]) {
       const html = render(item, "drawer", true);
-      expect(html.match(/>Open page</g)).toHaveLength(1);
+      expect(html.match(/>Open full view</g)).toHaveLength(1);
       expect(html).not.toContain("Show in Milestones");
       expect(html.includes("Show on Roadmap")).toBe(item === ROADMAP);
     }
@@ -145,7 +145,7 @@ describe("milestone drawer navigation", () => {
     expect(html).toContain("Horizon · Active");
     expect(html).toContain("Queue the horizon");
     expect(html).not.toContain("Show on Roadmap");
-    expect(html).not.toContain("Open page");
+    expect(html).not.toContain("Open full view");
   });
 });
 

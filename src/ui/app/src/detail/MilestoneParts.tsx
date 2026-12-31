@@ -145,12 +145,12 @@ export function OpenPlanAction({
           data-primary="open-page"
           data-detail-open-page=""
           aria-keyshortcuts="Meta+Enter Control+Enter"
-          title="Open page (Ctrl or Cmd+Enter)"
+          title="Open full view (Ctrl or Cmd+Enter)"
           onClick={() => openPageFromDrawer(undefined, { noun: "Milestones", title: detail.issue.title, workspace, refs: [identifier] }, session.selection ?? undefined)}
           className={cn("gap-1.5", className, size === "lg" && "min-w-28")}
         >
           <Maximize2 aria-hidden className="size-4" />
-          Open page
+          Open full view
         </Button>
         {!compact && horizonPlanOf(detail) && <ShowOnRoadmap detail={detail} />}
       </>
