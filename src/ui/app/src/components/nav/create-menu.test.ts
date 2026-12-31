@@ -21,9 +21,18 @@ describe("the create menu's items", () => {
     expect(CREATE_ITEMS.map((item) => item.request)).toEqual([{}, { kind: "epic" }, { idea: true }, { kind: "milestone" }]);
   });
 
+  it("offers New page independently of unified workflow and planning", () => {
+    const ids = (unified: boolean, pages: boolean, ideas = true) =>
+      createItemsFor({ unified, pages, ideas }).map(item => item.id);
+    expect(ids(false, false)).toEqual(["task"]);
+    expect(ids(false, true)).toEqual(["task", "page"]);
+    expect(ids(true, true)).toEqual(["task", "epic", "idea", "milestone", "page"]);
+    expect(ids(true, true, false)).toEqual(["task", "epic", "milestone", "page"]);
+  });
+
   it("leave out New idea where the page's workspace has planning off", () => {
-    expect(createItemsFor({ ideas: false }).map((item) => item.id)).toEqual(["task", "epic", "milestone"]);
-    expect(createItemsFor({ ideas: true }).map((item) => item.id)).toEqual(["task", "epic", "idea", "milestone"]);
+    expect(createItemsFor({ ideas: false, pages: false, unified: true }).map((item) => item.id)).toEqual(["task", "epic", "milestone"]);
+    expect(createItemsFor({ ideas: true, pages: false, unified: true }).map((item) => item.id)).toEqual(["task", "epic", "idea", "milestone"]);
     expect(ideasOffered({ mode: "workspace", ws: "", planningEnabled: false })).toBe(false);
     expect(ideasOffered({ mode: "workspace", ws: "", planningEnabled: true })).toBe(true);
     // All workspaces captures into the workspace the dialog asks for.

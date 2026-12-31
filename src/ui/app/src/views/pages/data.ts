@@ -64,6 +64,16 @@ export function usePageIndex(auth: AuthHandler, wait = false) {
   }))), [scope, session.version], auth, scope, wait, { stable: true });
 }
 
+// Compare with the dialog's snapshot so a poll cannot turn another writer's edits into ours.
+export function pageDetails(page: PageDetail | undefined, title: string, project: string, tags: string[]) {
+  const projectId = project || null;
+  return {
+    ...(!page || title.trim() !== page.title ? { title: title.trim() } : {}),
+    ...(!page || projectId !== page.projectId ? { projectId } : {}),
+    ...(!page || tags.length !== page.tags.length || tags.some((tag, i) => tag !== page.tags[i]) ? { tags } : {}),
+  };
+}
+
 export function postPage<T = unknown>(action: "" | "details" | "archive" | "unarchive" | "link" | "unlink" | "retract" | "restore" | "revert", data: { ws: string; name: string } & Record<string, unknown>) {
   return apiRequest<T>(action ? `/api/pages/${action}` : "/api/pages", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...data, actor: personActor() }),
