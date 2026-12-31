@@ -12,7 +12,7 @@ import { goPage, visitPages } from "@/lib/pages-place";
 import { currentWorkspace, useSession } from "@/lib/session";
 import { postPage, usePagesRead, type AuthHandler, type PageDetail, type PageIndex } from "./data";
 import { LocalOnly } from "./LocalOnly";
-import type { PageDialog } from "./dialog";
+import type { PageDialog, PageSource } from "./dialog";
 import "./pages.css";
 
 type Existing = Exclude<PageDialog, { kind: "new" }>;
@@ -20,7 +20,8 @@ type Close = { close: () => void };
 
 export function PageDialogContent({ dialog, close }: Close & { dialog: PageDialog }) {
   switch (dialog.kind) {
-    case "new": return <PageForm close={close} />;
+    case "new": return <PageForm close={close} initialFile={dialog.initialFile} source={dialog.source}
+      onPromoted={open => goPage({ open })} />;
     case "details": return <PageForm close={close} existing={dialog} />;
     case "link": return <LinkForm close={close} {...dialog} />;
     default: return <ReasonForm close={close} request={dialog} />;
@@ -87,7 +88,7 @@ export function PageForm({ close, existing, source, initialFile, onPromoted }: C
   initialFile?: File;
   onPromoted?: (target: { ws: string; name: string }) => void;
   existing?: Existing;
-  source?: { ws: string; ref: string; key: string; title: string; projectId?: string | null };
+  source?: PageSource;
 }) {
   const session = useSession();
   const page = existing?.page;

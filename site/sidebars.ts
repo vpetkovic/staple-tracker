@@ -42,7 +42,7 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'The web UI',
       collapsible: false,
-      items: ['web-ui', 'unified-workflow', 'pages', 'analytics', 'budget-and-estimates'],
+      items: ['web-ui', 'pages', 'unified-workflow', 'analytics', 'budget-and-estimates'],
     },
     {
       type: 'category',

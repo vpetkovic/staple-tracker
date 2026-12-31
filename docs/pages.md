@@ -41,8 +41,11 @@ page. Worklogs, briefs and evidence files cannot be promoted.
 
 Press **/** to search, use the arrow keys to move through matches and press
 **Enter** to open one. Filter by project or tag. **All workspaces** groups
-results by workspace, starting with the strongest match. Each workspace ranks
-its own pages. **In ticket documents** opens automatically when only ticket
+results by workspace. Each workspace ranks its own pages. The top result
+determines where its workspace appears. Matches for all words in the name or
+title come first, followed by partial name or title matches and tag matches,
+then matches in the change summary or body. The search score breaks ties.
+**In ticket documents** opens automatically when only ticket
 documents match. **Clear search** returns to the index.
 
 **Read** (**1**) shows the text alongside **Linked work** and **Details**.

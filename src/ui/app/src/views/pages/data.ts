@@ -21,6 +21,7 @@ interface TicketDocument {
   key: string;
   title: string | null;
   issueTitle: string;
+  projectId: string | null;
 }
 export interface PageIndex {
   synced: boolean;
@@ -33,6 +34,7 @@ export interface PageIndex {
 }
 export interface Matches {
   pages: PageSummary[];
+  bestTier: number;
   bestScore: number | null;
   ticketDocuments: TicketDocument[];
 }

@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { updateConfig } from "../src/config/file.js";
 import { writeConnection } from "../src/core/cloud/connection.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
-import { initWorkspace } from "../src/core/workspace.js";
+import { initWorkspace, resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
@@ -24,7 +24,7 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
     home = mkdtempSync(join(tmpdir(), "pages-matrix-"));
     vi.stubEnv("STAPLE_HOME", home);
     updateConfig(home, { humanName: "Mira", labs: { pages: true, unifiedWorkflow: true } });
-    for (const slug of ["atlas", "lumen", "studio", "retired", "drafts"]) {
+    for (const slug of ["atlas", "lumen", "studio", "retired", "drafts", "compact", "imports", "promotions", "steady"]) {
       const { store } = initWorkspace({ global: true, slug });
       try {
         if (slug === "studio" || slug === "lumen") writeConnection(home, {
@@ -33,7 +33,12 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
           auto: false, backup: false, protocol: 4,
         });
         const pages = store.pages();
-        if (slug === "retired") {
+        if (slug === "compact") {
+          pages.putPage("rates", "Approved fees", { title: "Pricing" });
+        } else if (slug === "promotions" || slug === "steady") {
+          const ticket = store.createIssue({ title: "Document our workflow" });
+          store.putDocument(ticket.id, slug === "promotions" ? "search" : "workflow", "Original workflow");
+        } else if (slug === "retired") {
           pages.putPage("old", "No longer used.");
           pages.archivePage("old", { person: { via: "test" } });
           pages.putPage("wrong", "Incorrect.");
@@ -43,12 +48,14 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
           store.putDocument(ticket.id, "search", "Search flow");
         } else if (slug === "studio") {
           const ticket = store.createIssue({ title: "Prepare the first release" });
+          const project = store.projects().create({ name: "Delivery" }, "Mira");
+          store.projects().assign(ticket.id, project.id, "Mira");
           store.putDocument(ticket.id, "checklist", "Verify the signed build.");
           store.putDocument(ticket.id, "brief", "Private brief");
         } else if (slug === "atlas") {
           pages.putPage("launch", "Review the release plan and pricing before launch.", { title: "Launch checklist" });
-          pages.putPage("handoff", "Publish the approved pricing.", { title: "Sales handoff" });
-        } else {
+          for (let i = 1; i <= 8; i++) pages.putPage(`guide-${i}`, "Publish the approved release notes.");
+        } else if (slug === "lumen") {
           const ticket = store.createIssue({ title: "Update checkout" });
           store.putDocument(ticket.id, "research", "Pricing interviews with retailers");
           const body = "# Pricing model\n\n## Monthly plans\n\nThe displayed price includes support.\n\n| Plan | Price | Margin |\n| --- | --- | --- |\n| Business | $18 | 65% |";
@@ -171,6 +178,27 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
     });
   }
 
+  it("shows the index without a selected page when the hub has both populated and empty workspaces", async () => {
+    await visit("view=pages&ws=", async page => {
+      await page.locator("[data-page-row=rates]").waitFor();
+      expect(new URL(page.url()).searchParams.has("open")).toBe(false);
+      expect(await page.locator("[data-pages-empty]").count()).toBe(0);
+    }, 390);
+  });
+
+  it("ranks a one-page Pricing title above a passing body mention in a nine-page workspace", async () => {
+    await visit("view=pages&ws=", async page => {
+      // Within the title tier, the stronger local score must put lumen before compact.
+      const rows = (slug: string) => page.locator(`[data-pages-list] section[aria-label="${slug}"] [data-page-row]`);
+      await rows("compact").first().waitFor();
+      expect(await rows("compact").count()).toBe(1);
+      expect(await rows("atlas").count()).toBe(9);
+      await page.locator("[data-pages-search]").fill("pricing");
+      await rows("atlas").locator("mark").waitFor();
+      expect(await page.locator("[data-pages-list] h2").allTextContents()).toEqual(["lumen", "compact", "atlas"]);
+    });
+  });
+
   it("orders whole search sections by their best hit, opens a result and auto-expands document-only matches", async () => {
     await visit(reader, async page => {
       const switchTo = async (slug: string) => {
@@ -179,12 +207,12 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
       };
       await switchTo("");
       const headings = page.locator("[data-pages-list] h2");
-      await expect.poll(() => headings.allTextContents()).toEqual(["atlas", "lumen"]);
+      await expect.poll(() => headings.allTextContents()).toEqual(["atlas", "compact", "lumen"]);
       const search = page.locator("[data-pages-search]");
       await search.fill("pricing");
-      await expect.poll(() => headings.allTextContents()).toEqual(["lumen", "atlas"]);
+      await expect.poll(() => headings.allTextContents()).toEqual(["lumen", "compact", "atlas"]);
       expect(await page.locator('[data-pages-fold="In ticket documents"]').getAttribute("aria-expanded")).toBe("false");
-      expect(await page.locator('[aria-label="atlas"] [data-page-row]').count()).toBe(2);
+      expect(await page.locator('[aria-label="atlas"] [data-page-row]').count()).toBe(1);
       await page.locator("[data-page-row=launch]").click();
       await page.locator("[data-page=launch]").waitFor();
       await search.press("Enter");
@@ -197,7 +225,7 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
       await page.locator("[data-pages-list]").getByText("Update checkout", { exact: true }).waitFor();
       expect(await page.locator('[data-pages-fold="In ticket documents"]').getAttribute("aria-expanded")).toBe("true");
       await page.locator("[data-empty-state]").getByText("Clear search").click();
-      await expect.poll(() => headings.allTextContents()).toEqual(["atlas", "lumen"]);
+      await expect.poll(() => headings.allTextContents()).toEqual(["atlas", "compact", "lumen"]);
       await switchTo("atlas");
       await page.locator("[data-page]").waitFor();
       await expect.poll(() => new URL(page.url()).searchParams.get("open-ws")).toBe("atlas");
@@ -211,16 +239,78 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
   it.each(["lumen", "absent"])("explains a missing page from %s", async ws => {
     await visit(`view=pages&open=missing&open-ws=${ws}`, async page => {
       await page.getByText("It may belong to a workspace that is not on this computer.").waitFor();
+      const centered = await page.locator('[data-empty-state="missing"]').evaluate(el => {
+        const box = el.getBoundingClientRect();
+        const parent = el.parentElement!.getBoundingClientRect();
+        return Math.abs(box.top - parent.top - (parent.bottom - box.bottom)) < 1;
+      });
+      expect(centered).toBe(true);
     });
   });
 
   it("keeps archived and retracted pages reachable even with nothing active", async () => {
     await visit("ws=retired&view=pages", async page => {
+      await page.locator("[data-pages-search]").fill("   ");
+      await page.locator("[data-empty-state]").getByText("No pages", { exact: true }).waitFor();
       await page.locator("[data-pages-fold=Archived]").click();
       await page.locator("[data-page-row=old]").waitFor();
       await page.locator("[data-pages-fold=Retracted]").click();
       await page.locator("[data-page-row=wrong]").waitFor();
       expect(await page.locator("[data-pages-empty]").count()).toBe(0);
+    });
+  });
+
+  it.each(["imports", "promotions"])("preserves the %s dialog draft when another writer creates the first page", async ws => {
+    await visit(`ws=${ws}&view=pages`, async page => {
+      const empty = page.locator("[data-pages-empty]");
+      if (ws === "imports") {
+        await empty.locator("input[type=file]").setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Notes") });
+        await expect.poll(() => page.locator("#page-title").inputValue()).toBe("Notes");
+      } else {
+        await empty.getByText("Promote to page").click();
+      }
+      const title = page.locator("#page-title");
+      await title.fill("Keep this draft");
+      const { store } = resolveWorkspace({ ws });
+      try {
+        store.pages().putPage("background", "Another writer");
+      } finally {
+        store.db.close();
+      }
+      await page.locator("[data-page-row=background]").waitFor({ state: "attached" });
+      expect(await title.isVisible()).toBe(true);
+      expect(await title.inputValue()).toBe("Keep this draft");
+      await page.getByRole("button", { name: ws === "imports" ? "Create page" : "Promote", exact: true }).click();
+      await page.locator("[data-page=keep-this-draft]").waitFor();
+      expect(await page.locator(".staple-page-prose").innerText()).toBe(ws === "imports" ? "Notes" : "Original workflow");
+    });
+  });
+
+  it("keeps the first suggestion through a document write and reports a failed one-click promotion", async () => {
+    await visit("ws=steady&view=pages", async page => {
+      const empty = page.locator("[data-pages-empty]");
+      await empty.getByText("Document our workflow").waitFor();
+      const refreshed = page.waitForResponse(async response => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/pages" && url.searchParams.get("ws") === "steady" &&
+          (await response.json()).suggestion?.key === "replacement";
+      });
+      const { store } = resolveWorkspace({ ws: "steady" });
+      try {
+        const ticket = store.createIssue({ title: "Newer ticket" });
+        store.putDocument(ticket.id, "replacement", "Another document");
+      } finally {
+        store.db.close();
+      }
+      await refreshed;
+      await page.route("**/api/pages/promote", route => route.fulfill({ status: 409, json: { message: "Page name already in use" } }), { times: 1 });
+      const promote = empty.getByText("Promote to page");
+      await promote.click();
+      expect(await empty.getByRole("alert").innerText()).toBe("Page name already in use");
+      expect(await empty.innerText()).toContain("Document our workflow");
+      await promote.click();
+      await page.locator("[data-page=workflow]").waitFor();
+      expect(await page.locator(".staple-page-prose").innerText()).toBe("Original workflow");
     });
   });
 
@@ -255,6 +345,7 @@ describe.skipIf(!!browserSkipReason("ui-pages-matrix"))("Pages across workspaces
       await page.locator("[data-linked-work]").getByText("Prepare the first release").waitFor();
       await page.locator("[data-pages-index]").getByText(local).waitFor();
       await page.locator("aside").getByText(local).waitFor();
+      expect(await page.locator("aside").innerText()).toContain("Delivery");
     });
   });
 

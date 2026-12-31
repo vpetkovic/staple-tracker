@@ -3,6 +3,7 @@ import { stapleHome } from "../config/index.js";
 import { readConnection } from "../core/cloud/connection.js";
 import { readStoredRepositoryId } from "../core/repo-identity.js";
 import { taskPageMetadata } from "../core/page-context.js";
+import { searchTerms } from "../core/pages.js";
 import { pagesOn } from "../core/pages-flag.js";
 import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
@@ -42,6 +43,20 @@ function synced(store: WorkspaceStore): boolean {
   }
 }
 
+/** A small database can give even a title hit almost no BM25 weight. Compare
+ * the fields matched by the local winner before using its score to break ties. */
+function matchTier(query: string, hit: { name: string; title: string; tags: string[] } | undefined): number {
+  if (!hit) return 0;
+  const words = (text: string) => searchTerms(text.normalize("NFD").replace(/\p{M}/gu, ""));
+  const terms = words(query);
+  const matches = (tokens: string[]) => (term: string) =>
+    [...term].length < 2 ? tokens.includes(term) : tokens.some(token => token.startsWith(term));
+  const inHeading = matches(words(`${hit.name} ${hit.title}`));
+  if (terms.every(inHeading)) return 3;
+  if (terms.some(inHeading) || terms.some(matches(words(hit.tags.join(" "))))) return 2;
+  return 1;
+}
+
 /** The UI server enforces auth, GET and the Labs gate before dispatch. */
 export function readPages(url: URL, resolve: (ws?: string) => { store: WorkspaceStore }) {
   const params = url.searchParams;
@@ -65,8 +80,10 @@ export function readPages(url: URL, resolve: (ws?: string) => { store: Workspace
     };
   }
   if (url.pathname === "/api/pages/search") {
-    const matches = pages.searchPages(params.get("q") ?? "", { project, tag, includeTicketDocs: params.get("includeTicketDocs") === "1" });
-    return { ...matches, bestScore: matches.pages[0]?.score ?? null };
+    const query = params.get("q") ?? "";
+    const matches = pages.searchPages(query, { project, tag, includeTicketDocs: params.get("includeTicketDocs") === "1" });
+    const first = matches.pages[0];
+    return { ...matches, bestTier: matchTier(query, first), bestScore: first?.score ?? null };
   }
 
   if (url.pathname === "/api/pages/get" || url.pathname === "/api/pages/diff") {

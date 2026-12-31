@@ -35,9 +35,11 @@ export function PageReader({ target, onAuthError }: { target: PageRef; onAuthErr
   const missing = unavailable || (read.error instanceof ApiError && read.error.code === "not_found" && !rev);
   if (missing && !editing) {
     return (
-      <EmptyState kind="missing" title="Page not found" action={<EmptyStateAction onClick={() => goPage({ open: undefined })}>Back to Pages</EmptyStateAction>}>
-        It may belong to a workspace that is not on this computer.
-      </EmptyState>
+      <div className="empty-host h-full overflow-y-auto">
+        <EmptyState kind="missing" title="Page not found" action={<EmptyStateAction onClick={() => goPage({ open: undefined })}>Back to Pages</EmptyStateAction>}>
+          It may belong to a workspace that is not on this computer.
+        </EmptyState>
+      </div>
     );
   }
   if (read.error && !editing) return <ErrorState error={read.error} />;
@@ -93,7 +95,7 @@ export function Reader({ page, ws, onAuthError }: { page: PageDetail; ws: string
               <span className="inline-flex items-center gap-1.5 @min-[52rem]/page:hidden">
                 <Dot />
                 <button type="button" className="relative min-h-0 rounded-sm text-text-secondary underline decoration-border-strong underline-offset-2 hover:text-foreground focus-ring" onClick={() => linkedRef.current?.scrollIntoView({ block: "start", behavior: "smooth" })}>
-                  {links.length} linked{late ? <span className={BEHIND}>, {late} behind</span> : null}
+                  {links.length} linked{late ? <>, <span className={`${BEHIND} pl-0.5`}>{late} behind</span></> : null}
                 </button>
               </span>
             ) : null}

@@ -37,7 +37,7 @@ it("renders snippet spans as escaped text, with ticket results folded separately
   const hit = { ...page, snippet: [{ text: "<b>", match: false }, { text: "Price", match: true }] };
   const html = render(<>
     <Row ws="acme" page={hit} />
-    <TicketMatches groups={[{ ws: "acme", pages: [], bestScore: null, ticketDocuments: [{ key: "notes", title: "Private notes", issueTitle: "Paid plans", identifier: "EX-2" }] }]} startOpen={false} />
+    <TicketMatches groups={[{ ws: "acme", pages: [], bestTier: 0, bestScore: null, ticketDocuments: [{ key: "notes", projectId: null, title: "Private notes", issueTitle: "Paid plans", identifier: "EX-2" }] }]} startOpen={false} />
   </>);
   expect(html).toMatch(/&lt;b&gt;<mark[^>]+>Price<\/mark>/);
   expect(html).toMatch(/aria-expanded="false"[^>]*data-pages-fold="In ticket documents"/);

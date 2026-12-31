@@ -1,11 +1,11 @@
 import { updateConfig } from "../src/config/file.js";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { writeConnection } from "../src/core/cloud/connection.js";
+import { connectionPath, markRemoved, writeConnection } from "../src/core/cloud/connection.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { SurfaceAutoSync } from "../src/core/cloud/auto-triggers.js";
 import { overrideLabsEnvForTests } from "../src/core/labs-registry.js";
@@ -15,6 +15,7 @@ import { startUiServer, type UiHandle } from "../src/ui/server.js";
 const home = mkdtempSync(join(tmpdir(), "pages-http-"));
 let server: UiHandle;
 let origin: string;
+let repositoryId: string;
 let ticket: string;
 let dropped: string;
 
@@ -28,8 +29,9 @@ beforeAll(async () => {
   other.db.close();
   const { store } = initWorkspace({ global: true, slug: "test" });
   try {
+    repositoryId = readStoredRepositoryId(store.db)!;
     writeConnection(home, {
-      schemaVersion: 1, repositoryId: readStoredRepositoryId(store.db)!, endpoint: "https://sync.invalid",
+      schemaVersion: 1, repositoryId, endpoint: "https://sync.invalid",
       deviceId: "test", label: "test", credentialMechanism: "file", connectedAt: new Date().toISOString(),
       auto: false, backup: false, protocol: 4,
     });
@@ -96,6 +98,26 @@ it("suggests only eligible metadata in an empty workspace and reads connection s
   expect((await get("?ws=test&tag=absent")).body).toMatchObject({ synced: true, suggestion: null });
   expect((await get("/get?ws=test&name=guide")).body.synced).toBe(true);
 });
+
+it.each(["removed", "corrupt"])("keeps local pages readable with a %s connection", async state => {
+  const path = connectionPath(home, repositoryId);
+  const original = readFileSync(path);
+  try {
+    if (state === "removed") expect(markRemoved(home, repositoryId, "Owner")).toBe(true);
+    else writeFileSync(path, "{");
+    expect(await get("?ws=test")).toMatchObject({ status: 200, body: { synced: false, pages: [{ name: "guide" }] } });
+    expect(await get("/get?ws=test&name=guide")).toMatchObject({ status: 200, body: { synced: false, name: "guide" } });
+  } finally {
+    writeFileSync(path, original);
+  }
+});
+
+it.each([["gui", 3], ["cost", 2], ["guide margin", 2], ["margin", 1], ["absent", 0]] as const)(
+  "classifies the top workspace hit for %s", async (query, tier) => {
+    const { body } = await get("/search?ws=test&q=" + encodeURIComponent(query));
+    expect(body.bestTier).toBe(tier);
+  },
+);
 
 it("serves marked text and an opt-in ticket fold without document bodies", async () => {
   const path = "/search?ws=test&q=margin";
