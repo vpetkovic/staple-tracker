@@ -155,6 +155,13 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
   overlaps: { kind: "silent", why: "live shared files: nothing here shares one", ask: () => ["overlaps", "--json"] },
   instructions: { kind: "silent", why: "the instructions that reach a ticket: a mistake is above none here", ask: () => ["instructions", right.ticket, "--json"] },
   "run status": { kind: "silent", why: "no run is live", ask: () => ["run", "status", "--json"] },
+  page: [
+    { kind: "silent", why: "only the page text and details", ask: () => ["page", "guide", "--json"] },
+    { kind: "reads", ask: () => ["page", "guide", "--revisions"] },
+    { kind: "reads", ask: () => ["page", "guide", "--revisions", "--json"] },
+  ],
+  "page ls": { kind: "silent", why: "workspace pages alone", ask: () => ["page", "ls", "--json"] },
+  "page search": { kind: "reads", ask: () => ["page", "search", MARK, "--include-ticket-docs", "--json"] },
   doc: [
     { kind: "silent", why: OWN, ask: () => ["doc", right.ticket, "notes"] },
     { kind: "silent", why: OWN, ask: () => ["doc", right.ticket, "wrong", "--revisions", "--json"] },
@@ -178,6 +185,7 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
 const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
   // Asked with nothing to write, each of these refuses or writes: the second test runs them so.
   writes: [
+    ...verbs("page link|unlink|promote"),
     ...["create", "new", "checkout", "start", "done", "cancel", "update", "status", "estimate", "release", "checkpoint", "gate", "approve", "request-changes", "block", "blocked-by", "move", "verify", "link", "comment", "void restore", "migrate"],
     ...verbs("attempt pause|resume|milestone|heartbeat|interrupt|open|end|reconstruct", "verdict withdraw", "source set|bump|reconcile", "contract agree|revoke", "relate set|scope", "overlap defer|proceed", "attention dismiss", "comment retract|restore"),
     ...verbs("milestone new|set|criterion|add|rm|mv|reorder", "milestone checkpoint add|rm|relink", "milestone stream add|mv|rm", "queue add|rm|mv|reorder|prune", "horizon new|set|mv|archive|unarchive|rm"),
@@ -222,6 +230,7 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
   "integrations.ts": { commands: ["integrations"] },
   "labs.ts": { commands: ["labs"] },
   "milestone.ts": { commands: ["milestone"] },
+  "page.ts": { commands: ["page"] },
   "plan.ts": { commands: ["plan", "idea", "horizon"] },
   "plugins-update.ts": { commands: ["plugins"], not: ["unchanged", "restored", "updated", "node", "github"] },
   "plugins-watch.ts": { commands: ["plugins"], not: ["held", "unapproved", "started", "stopped", "active", "inactive", "replay", "delivered", "failed", "paused"] },
@@ -281,6 +290,8 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
   overlaps: { kind: "silent", why: "live shared files: nothing here shares one", ask: () => ({}) },
   check_flow_gate: { kind: "silent", why: "the coordination checks of one ticket", ask: () => ({ ref: right.ticket }) },
   list_comments: { kind: "silent", why: OWN, ask: () => ({ ref: right.ticket }) },
+  get_page: { kind: "reads", ask: () => ({ name: "guide", include_links: true, include_revisions: true }) },
+  search_pages: { kind: "reads", ask: () => ({ query: MARK, include_ticket_docs: true }) },
   get_document: { kind: "silent", why: OWN, ask: () => ({ ref: right.ticket, key: "notes" }) },
   list_document_revisions: { kind: "silent", why: OWN, ask: () => ({ ref: right.ticket, key: "notes" }) },
   list_files: { kind: "silent", why: OWN, ask: () => ({ ref: right.ticket }) },
@@ -301,6 +312,7 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
 };
 const TOOLS_ELSEWHERE: Record<string, readonly string[]> = {
   "writes, each answering about the record it wrote": [
+    "put_page", "link_page",
     ...["create_task", "update_task", "set_estimate", "set_branch", "checkpoint", "checkout_task", "release_task", "record_attempt_event", "gate_task", "approve_task", "request_changes", "add_comment", "retract_comment", "mark_criterion", "put_document", "revert_document", "retract_document", "attach_file", "export_file", "remove_file", "set_blocked_by"],
     ...["link_tasks", "relate", "cross_link", "cross_unlink", "verify_source", "answer_source", "reconcile_reviews", "overlap_decide", "dismiss_attention", "conflict_resolve"],
     ...["create_milestone", "update_milestone", "mark_milestone_criterion", "add_milestone_member", "remove_milestone_member", "move_milestone_member", "reorder_milestone_members", "enqueue_task", "dequeue_task", "move_queue_entry", "reorder_queue", "prune_queue"],
@@ -549,7 +561,7 @@ beforeAll(async () => {
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
   for (const slug of [WS, OTHER]) expect((await runCliAsync(["init", "--global", slug], { STAPLE_HOME: home })).status).toBe(0);
-  updateConfig(home, { humanName: VP });
+  updateConfig(home, { humanName: VP, labs: { pages: true } });
   // Routes of the graph and the milestone picker answer only while these are on.
   expect((await runCliAsync(["labs", "on", "unifiedWorkflow", "--person"], { STAPLE_HOME: home })).status).toBe(0);
   store = resolveWorkspace({ ws: WS }).store;
@@ -557,6 +569,7 @@ beforeAll(async () => {
   store.setSetting("labs.retraction", true, VP, PERSON.person);
   store.setSetting("labs.coordination", true, VP, PERSON.person);
 
+  store.pages().putPage("guide", "A guide");
   const plan = store.plan();
   const horizon = plan.view().horizons[0]!;
   const parent = store.createIssue({ title: "Parent", kind: "epic", estimatedSeconds: 7200 });
@@ -633,6 +646,7 @@ function makeMistakes(): void {
   const sparked = wrongIdea("sparked idea", { sparkedBy: right.ticket, parent: right.idea });
   mistakes = { ticket, epic, child, idea, subIdea, planned, finding, sparked };
 
+  store.pages().linkPage("guide", ticket.id, { mode: "pinned", author: CONTRACT_AGENT });
   store.addComment(ticket.id, `${MARK} comment`, CONTRACT_AGENT);
   store.putDocument(ticket.id, "notes", `${MARK} notes`, { author: CONTRACT_AGENT });
   store.attachFile(ticket.id, { filename: "wrong.txt", bytes: Buffer.from(MARK), author: CONTRACT_AGENT });

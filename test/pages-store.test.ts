@@ -393,6 +393,7 @@ describe("linked work", () => {
     pages.putPage("guide", "Last", { baseRevision: 1 });
     store.db.prepare("UPDATE issues SET voided_at = 'now' WHERE id = ?").run(issue.id);
     expect(pages.listPageLinks("guide")).toMatchObject([{ behind: 1 }]);
+    expect(pages.listRevisions("guide")[1]?.pinnedBy).toMatchObject([{ id: issue.id }]);
     expect(pages.searchPages("margin", { includeTicketDocs: true }).ticketDocuments)
       .toMatchObject([{ issueId: issue.id, title: null }]);
   });
@@ -406,7 +407,14 @@ describe("linked work", () => {
     if (status === "shipped") store.addStatus({ id: status, category: "done" });
     if (status === "voided") store.db.exec("UPDATE issues SET voided_at = 'now', status = 'cancelled'");
     else store.db.prepare("UPDATE issues SET status = ? WHERE id = ?").run(status, issue.id);
-    expect(pages.listPageLinks("guide")).toMatchObject([{ behind: 0, missedRevisions: [] }]);
+    expect(pages.listIssuePages(issue.identifier)).toMatchObject([{ behind: 0, missedRevisions: [] }]);
+    if (status === "voided") {
+      expect(pages.listPageLinks("guide")).toEqual([]);
+      expect(pages.listRevisions("guide")[1]?.pinnedBy).toEqual([]);
+    } else {
+      expect(pages.listPageLinks("guide")).toMatchObject([{ behind: 0, missedRevisions: [] }]);
+      expect(pages.listRevisions("guide")[1]?.pinnedBy).toMatchObject([{ id: issue.id }]);
+    }
   });
 
   it("resolves an idea number and a milestone and refuses another page's revision", () => {

@@ -59,6 +59,10 @@ export interface FeatureOffDetail {
  */
 const gatedBy: Record<GateSurface, Record<string, string>> = {
   mcp: {
+    search_pages: "pages",
+    get_page: "pages",
+    put_page: "pages",
+    link_page: "pages",
     link_tasks: "coordination",
     relate: "coordination",
     retract_comment: "retraction",
@@ -74,7 +78,7 @@ const gatedBy: Record<GateSurface, Record<string, string>> = {
     void_from_view: "retraction",
     restore_from_view: "retraction",
   },
-  cli: { void: "retraction", retract: "retraction" },
+  cli: { page: "pages", void: "retraction", retract: "retraction" },
   http: {
     "/api/void": "retraction",
     "/api/void/preview": "retraction",

@@ -127,7 +127,7 @@ try {
   // Recording what came of a stage adds record_flow_outcome: 132.
   // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 134.
   // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 136.
-  assert(tools.tools.length === 143, `tools/list exposes ${tools.tools.length} tools`);
+  assert(tools.tools.length === 147, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -136,7 +136,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 55 &&
+    readOnly.length === 57 &&
       [
         "integration_read",
         "inbox",
@@ -144,6 +144,8 @@ try {
         "get_task",
         "explain_blockers",
         "list_comments",
+        "search_pages",
+        "get_page",
         "get_document",
         "list_document_revisions",
         "list_files",
@@ -219,7 +221,7 @@ try {
         "flow_read",
         "list_plugins", "get_plugin", "plugin_doctor", "run_plugin_read_command",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 55 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 57 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1033,7 +1035,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 143,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 147,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1090,7 +1092,7 @@ try {
   // Recording what came of a stage adds record_flow_outcome, 120.
   // Undoing a scaffold adds unscaffold_idea and unscaffold_from_view, 122.
   // Taking an actor's work back adds retract_actor and retract_actor_from_view, 124.
-  assert(wsTargetable.length === 131, `131 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  assert(wsTargetable.length === 135, `135 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1340,6 +1342,7 @@ try {
         // Shared operations expose the optional actor on their common command schema.
         "integration_read",
         "integration_write",
+        "link_page",
         "link_tasks",
         // A criterion's verdict names who judged it, on a milestone and on any other issue.
         "mark_criterion",
@@ -1351,6 +1354,7 @@ try {
         "pause_run",
         "prune_queue",
         "put_document",
+        "put_page",
         "reconcile_reviews",
         // Execution attempts: a report on an attempt is a write and is attributed like one.
         "record_attempt_event",
