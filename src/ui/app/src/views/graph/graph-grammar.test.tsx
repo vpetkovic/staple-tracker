@@ -346,12 +346,12 @@ describe("the drawer's Map lens", () => {
     expect(visibleTabs(detail)).toEqual(visibleTabs(detail, { unified: false }));
   });
 
-  it("is never on a task's strip, nor a horizon's", () => {
+  it("gives a roadmap milestone a Connections map and keeps it off a task", () => {
     const horizon = of("milestone", { horizonPlan: { horizon: {}, ideas: [], horizons: [] } });
-    for (const detail of [of("task"), horizon]) {
-      expect(hasScopedMap(detail)).toBe(false);
-      expect(ids(detail, true)).not.toContain("map");
-    }
+    expect(hasScopedMap(horizon)).toBe(true);
+    expect(resolveTabIntent(visibleTabs(horizon, { unified: true }), "map")).toEqual({ tabId: "relations", lens: "map" });
+    expect(hasScopedMap(of("task"))).toBe(false);
+    expect(ids(of("task"), true)).not.toContain("map");
     // A task's strip is the same either way.
     expect(ids(of("task"), true)).toEqual(ids(of("task"), false));
   });

@@ -24,6 +24,7 @@ import { NarrowWatches } from "@/components/relate/WatchesEditor";
 import { useBackToClose } from "@/lib/back-to-close";
 import { labEnabled } from "@/lib/labs";
 import { useMembersCache } from "@/lib/members";
+import { unifiedWorkflowOn, useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useSession } from "@/lib/session";
 import type { IssueDetail, UiMode } from "@/lib/types";
 import { ExternalPropertySummary } from "@/integrations/ExternalPropertySummary";
@@ -35,7 +36,7 @@ import { PersonChip, RelativeTime } from "./parts";
 import { cn } from "./parts/cn";
 import { isIdeaDetail, planRecordOf } from "./plan-record";
 import { dayLabel } from "@/views/plan/plan-model";
-import { detailFacts, type DetailFact } from "./properties";
+import { detailFacts, PRIORITY_WORDS, type DetailFact } from "./properties";
 import { ProvenanceChips, hasProvenance } from "./Provenance";
 
 export type PropertyLayout = "grid" | "rail" | "sheet";
@@ -139,6 +140,8 @@ function WorkRows({ detail, form, refresh }: { detail: IssueDetail; form: Proper
   const plan = planOf(detail);
   // A shared workspace's members make the assignee a picker; without them it stays a fact.
   const session = useSession();
+  const unified = unifiedWorkflowOn(session.labs);
+  const roadmap = unified && !!detail.horizonPlan;
   const members = useMembersCache(workspace, session.version, ignoreMembersAuthError);
   const estimate = issue.estimatedSeconds ?? detail.timing?.estimatedSeconds ?? null;
 
@@ -147,13 +150,13 @@ function WorkRows({ detail, form, refresh }: { detail: IssueDetail; form: Proper
       {form !== "panel" ? (
         <>
           <PropertyRow label="Kind">
-            <InlineKind {...editor} />
+            {roadmap ? "Milestone" : <InlineKind {...editor} />}
           </PropertyRow>
           <PropertyRow label="Priority">
-            <InlinePriority {...editor} />
+            {roadmap ? PRIORITY_WORDS[issue.priority] : <InlinePriority {...editor} />}
           </PropertyRow>
           <PropertyRow label="Assignee">
-            {members ? (
+            {members && !roadmap ? (
               <InlineAssignee {...editor} members={members} />
             ) : issue.assignee ? (
               <PersonChip name={issue.assignee} kind={issue.assignee === issue.checkoutAgent ? "agent" : "human"} />
@@ -172,7 +175,7 @@ function WorkRows({ detail, form, refresh }: { detail: IssueDetail; form: Proper
         <InlineProject {...editor} />
       </PropertyRow>
       {detail.epicHorizon ? (
-        <PropertyRow label="Horizon">
+        <PropertyRow label={unified ? "Roadmap" : "Horizon"}>
           <InlineHorizon {...editor} epic={detail.epicHorizon} />
         </PropertyRow>
       ) : null}
@@ -195,12 +198,12 @@ function WorkRows({ detail, form, refresh }: { detail: IssueDetail; form: Proper
         </PropertyRow>
       ) : null}
       <PropertyRow label="Paths" span={Boolean(issue.paths?.length)}>
-        <InlinePaths key={issue.id} {...editor} />
+        {roadmap ? issue.paths?.join(", ") || <EmptyValue>None</EmptyValue> : <InlinePaths key={issue.id} {...editor} />}
       </PropertyRow>
       {plan ? (
         <>
           <PropertyRow label="Due">
-            <MilestoneDue plan={plan} workspace={detail.workspace} />
+            <MilestoneDue detail={detail} />
           </PropertyRow>
           {plan.milestone.startDate ? (
             <PropertyRow label="Starts">
@@ -212,7 +215,7 @@ function WorkRows({ detail, form, refresh }: { detail: IssueDetail; form: Proper
         <PropertyRow label="Estimate">{estimate !== null ? <span>{spokenDuration(estimate)}</span> : <EmptyValue>No estimate</EmptyValue>}</PropertyRow>
       )}
       <PropertyRow label="Labels">
-        <InlineLabels {...editor} />
+        {roadmap ? issue.labels.join(", ") || <EmptyValue>None</EmptyValue> : <InlineLabels {...editor} />}
       </PropertyRow>
       {issue.startedAt ? (
         <PropertyRow label="Started">
@@ -320,11 +323,12 @@ function UsesValue({ uses, detail }: { uses: NonNullable<IssueDetail["uses"]>; d
 }
 
 function IdeaRows({ detail }: { detail: IssueDetail }) {
+  const unified = useUnifiedWorkflow();
   const record = planRecordOf(detail)!;
   const { idea } = record;
   return (
     <>
-      <PropertyRow label="Horizon">{record.horizon ? <span>◇ {record.horizon.name}</span> : <EmptyValue>Not scheduled</EmptyValue>}</PropertyRow>
+      <PropertyRow label={unified ? "Roadmap" : "Horizon"}>{record.horizon ? <span>◇ {record.horizon.name}</span> : <EmptyValue>Not scheduled</EmptyValue>}</PropertyRow>
       <PropertyRow label="Part of">{record.parent ? <span className="min-w-0 truncate">{record.parent.title}</span> : <EmptyValue>Top level</EmptyValue>}</PropertyRow>
       <PropertyRow label="Planned">
         {idea.planned.start || idea.planned.target ? (

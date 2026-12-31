@@ -24,6 +24,9 @@
  */
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { SessionContext } from "@/lib/session";
+import { fakeSession } from "@/views/fake-session";
+import { groupByLabel, groupByOptions } from "@/lib/view-prefs";
 import { buildFilterContext, type FilterContext } from "@/lib/filter-dimensions";
 import { emptyFilters, type FilterState } from "@/lib/filters";
 import type { Issue, IssueRow } from "@/lib/types";
@@ -217,4 +220,18 @@ describe("the empty page explains itself", () => {
     expect(markup).toContain('data-filter-explanation="narrowed"');
     expect(markup).toContain("Pickup state");
   });
+});
+
+it("uses Roadmap for the horizon filter and grouping without changing stored keys", () => {
+  const draw = (unifiedWorkflow: boolean) => renderToStaticMarkup(
+    <SessionContext.Provider value={fakeSession({ planningEnabled: true, labs: { computer: { unifiedWorkflow }, workspaces: {} } })}>
+      <FilterMenuBody rows={rows} state={emptyFilters()} context={context} onChange={noop} page={null} onPage={noop} />
+    </SessionContext.Provider>,
+  );
+  for (const unified of [true, false]) {
+    const label = unified ? "Roadmap" : "Horizon";
+    expect(draw(unified)).toContain(`>${label}<`);
+    expect(groupByOptions(true, unified).find(option => option.id === "horizon")?.label).toBe(label);
+    expect(groupByLabel("horizon", unified)).toBe(label);
+  }
 });

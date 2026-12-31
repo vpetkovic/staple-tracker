@@ -19,7 +19,7 @@
  * facts scroll away under it, and the due date and the queue chip move to the facts as text;
  * Add work is in `⋯`, its popover anchored to the stuck `⋯`.
  */
-import { ArrowUpRight, CalendarDays, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ListMinus, ListPlus, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
+import { ArrowUpRight, CalendarDays, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ListMinus, ListPlus, Map, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ActionRefusal, GateSection } from "@/detail/IssueActions";
 import { HorizonPlanTree } from "@/detail/PlanActions";
+import { MilestoneFeatures } from "./MilestoneFeatures";
 import { dequeueTask, enqueueTask, type AuthError } from "@/lib/api";
 import { useBackToClose } from "@/lib/back-to-close";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
@@ -47,6 +48,7 @@ import {
   MilestoneGlyph,
   PacePill,
   QueuedMark,
+  RoadmapCue,
   StatusSubmenu,
   TAP_28,
   TAP_TEXT,
@@ -150,12 +152,13 @@ export function NarrowPercent({ percent }: { percent: number | null }) {
  * The header's second and third lines: the bar with its percent and the flags, then (under 760px
  * of the page) the due date in words and the queue chip as text, then the facts sentence.
  */
-export function HeaderFacts({ row, effective, now, goal, narrow, due }: { row: Pick<MilestoneListRow, "milestone" | "progress" | "next">; effective: readonly EffectiveQueueRow[]; now: Date; goal?: MilestoneView["goal"]; narrow: boolean; due: ReactNode }) {
+export function HeaderFacts({ row, effective, now, goal, narrow, due, onRoadmap }: { onRoadmap?: () => void; row: Pick<MilestoneListRow, "milestone" | "progress" | "next" | "roadmap">; effective: readonly EffectiveQueueRow[]; now: Date; goal?: MilestoneView["goal"]; narrow: boolean; due: ReactNode }) {
   const { milestone } = row;
   return (
     <>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <MilestoneBar row={row} effective={effective} size="lg" className="min-w-[120px] flex-[0_1_340px] @max-[760px]/ms:flex-[1_1_100%] @max-[760px]/ms:[&>span]:hidden" />
+        {row.roadmap ? <RoadmapCue onClick={onRoadmap} /> : null}
         <MilestoneFlags row={row} effective={effective} now={now} goal={goal} />
       </div>
       {narrow ? (
@@ -201,7 +204,7 @@ export function OpenSection({
   const [asking, setAsking] = useState(false);
   const [writing, setWriting] = useState(false);
   const reading = !folded || asking || writing || milestone.status === "awaiting_approval";
-  const work = useMilestoneWork(workspace, reading ? milestone.identifier : null, onAuthError, { startFolded: true, milestoneId: milestone.id });
+  const work = useMilestoneWork(workspace, reading ? milestone.identifier : null, onAuthError, { startFolded: true, milestoneId: milestone.id, roadmap: !!row.roadmap });
   const inFlight = work.busy || work.due.busy || (work.decision?.controller.busy ?? false);
   if (inFlight !== writing) setWriting(inFlight);
   const queue = useSectionQueue(workspace, milestone.id, queueRevision);
@@ -216,6 +219,7 @@ export function OpenSection({
       narrow={narrow}
       landed={landed}
       queue={queue}
+      onAuthError={onAuthError}
       onAsking={setAsking}
       sectionRef={sectionRef}
     />
@@ -233,6 +237,7 @@ export function SectionView({
   narrow,
   landed = false,
   queue,
+  onAuthError,
   onAsking,
   sectionRef,
 }: {
@@ -245,6 +250,7 @@ export function SectionView({
   narrow: boolean;
   landed?: boolean;
   queue: SectionQueue;
+  onAuthError?: (error: AuthError) => void;
   /** Its `⋯` menu, or the approval form the menu opened, is open (true) or closed again. */
   onAsking?: (asking: boolean) => void;
   sectionRef?: (element: HTMLElement | null) => void;
@@ -264,7 +270,7 @@ export function SectionView({
   const menuButton = useRef<HTMLButtonElement>(null);
   const anchor = useMemo(() => menuAnchor(menuButton), []);
   // The view once read is fresher than the list row; until then the row is the header.
-  const summary = work.view ?? row;
+  const summary = work.view ? { ...work.view, roadmap: row.roadmap } : row;
   const { milestone, progress } = summary;
   const now = work.now;
   const state = shownState(milestone, now);
@@ -286,6 +292,8 @@ export function SectionView({
     />
   );
   const queued = milestone.planPosition !== null;
+  const queueReason = row.roadmap?.queueDisabledReason;
+  const onRoadmap = unified && row.roadmap ? () => openInPlan(session, workspace, milestone) : undefined;
   const finished = isFinishedMilestone(milestone.state);
   const addWork = finished ? null : (
     <Popover open={addOpen} onOpenChange={setAddOpen}>
@@ -337,7 +345,7 @@ export function SectionView({
               type="button"
               className="focus-ring block min-h-0 max-w-full truncate rounded-sm text-left underline-offset-2 hover:underline @max-[760px]/ms:-my-[5px] @max-[760px]/ms:py-[5px]"
               title={unified ? "Open page" : "Open details"}
-              onClick={() => unified ? openRecordPage(session, workspace, milestone.identifier) : work.onOpen("", milestone.identifier)}
+              onClick={() => unified ? openRecordPage(session, workspace, milestone.identifier, { crumb: { noun: "Milestones", title: milestone.title } }) : work.onOpen("", milestone.identifier)}
               onKeyDown={(event) => clickOnPageKey(event, unified)}
               data-milestone-open={milestone.identifier}
             >
@@ -349,11 +357,23 @@ export function SectionView({
             <NarrowPercent percent={progress.percent} />
             {narrow ? addWork : null}
             <span className="contents @max-[760px]/ms:hidden">
+              {onRoadmap && <Button variant="outline" size="sm" className="h-7 min-h-0" onClick={onRoadmap}>
+                <Map aria-hidden />
+                Roadmap
+              </Button>}
               {narrow ? null : addWork}
               {queued ? (
                 <QueuedMark position={milestone.planPosition} />
               ) : (
-                <Button variant="outline" size="sm" className="h-7 min-h-0" disabled={queue.busy || !queue.onQueue} onClick={queue.onQueue} data-milestone-queue={milestone.identifier}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className={cn("h-7 min-h-0", queueReason && "disabled:pointer-events-auto")}
+                  title={queueReason}
+                  disabled={queue.busy || !queue.onQueue || Boolean(queueReason)}
+                  onClick={queue.onQueue}
+                  data-milestone-queue={milestone.identifier}
+                >
                   <ListPlus aria-hidden />
                   Queue
                 </Button>
@@ -363,6 +383,8 @@ export function SectionView({
               title={milestone.title}
               identifier={milestone.identifier}
               status={milestone.status}
+              roadmap={row.roadmap}
+              onRoadmap={onRoadmap}
               decision={decision}
               folded={folded}
               queued={queued}
@@ -379,7 +401,7 @@ export function SectionView({
           </div>
         </div>
         <div className="mt-1.5 @max-[760px]/ms:mt-0 @max-[760px]/ms:border-b @max-[760px]/ms:bg-card @max-[760px]/ms:px-3 @max-[760px]/ms:pb-2.5">
-          <HeaderFacts row={summary} effective={effective} now={now} goal={work.view?.goal} narrow={narrow} due={due} />
+          <HeaderFacts onRoadmap={onRoadmap} row={summary} effective={effective} now={now} goal={work.view?.goal} narrow={narrow} due={due} />
         </div>
       </header>
       {queue.refusal ? <GuardRefusal refusal={queue.refusal} onDismiss={queue.onDismiss} className="mx-4 my-2 @max-[760px]/ms:mx-3" /> : null}
@@ -390,7 +412,7 @@ export function SectionView({
         </div>
       ) : null}
       {/* Unfolded, a write's failure is at the top of the work; folded, it is here. */}
-      {folded ? <WorkFailure work={work} className="mx-4 my-2 @max-[760px]/ms:mx-3" /> : <SectionBody work={work} workspace={workspace} row={row} />}
+      {folded ? <WorkFailure work={work} className="mx-4 my-2 @max-[760px]/ms:mx-3" /> : <SectionBody work={work} workspace={workspace} row={row} onAuthError={onAuthError} />}
     </section>
   );
 }
@@ -449,6 +471,7 @@ function SectionMenu({
 
 interface SectionMenuItemsProps {
   status: string;
+  roadmap?: MilestoneListRow["roadmap"];
   decision: MilestoneWork["decision"];
   folded: boolean;
   queued: boolean;
@@ -456,6 +479,7 @@ interface SectionMenuItemsProps {
   /** Add work is offered here (a phone's open milestone, `sectionAddable`). */
   addable: boolean;
   onOpenDetails: () => void;
+  onRoadmap?: () => void;
   onChangeDue: () => void;
   onRequestApproval: () => void;
   onAddWork: () => void;
@@ -465,14 +489,18 @@ interface SectionMenuItemsProps {
 }
 
 /** The header menu's items. */
-export function SectionMenuItems({ status, decision, folded, queued, queue, addable, onOpenDetails, onChangeDue, onRequestApproval, onAddWork, onFold, handOver = (next) => next }: SectionMenuItemsProps) {
+export function SectionMenuItems({ status, roadmap, decision, folded, queued, queue, addable, onOpenDetails, onRoadmap, onChangeDue, onRequestApproval, onAddWork, onFold, handOver = (next) => next }: SectionMenuItemsProps) {
   return (
     <>
       <DropdownMenuItem data-menu-item="open" onSelect={onOpenDetails}>
         <ArrowUpRight aria-hidden />
         Open details
       </DropdownMenuItem>
-      <StatusSubmenu decision={decision} status={status} onRequestApproval={handOver(onRequestApproval)} />
+      {onRoadmap && <DropdownMenuItem data-menu-item="roadmap" onSelect={onRoadmap}>
+        <Map aria-hidden />
+        Show on Roadmap
+      </DropdownMenuItem>}
+      {roadmap ? null : <StatusSubmenu decision={decision} status={status} onRequestApproval={handOver(onRequestApproval)} />}
       <DropdownMenuItem data-menu-item="due" onSelect={handOver(onChangeDue)}>
         <CalendarDays aria-hidden />
         Change due date
@@ -489,9 +517,16 @@ export function SectionMenuItems({ status, decision, folded, queued, queue, adda
           Remove from the queue
         </DropdownMenuItem>
       ) : (
-        <DropdownMenuItem data-menu-item="queue" disabled={queue.busy || !queue.onQueue} onSelect={queue.onQueue}>
+        <DropdownMenuItem
+          data-menu-item="queue"
+          title={roadmap?.queueDisabledReason}
+          disabled={queue.busy || !queue.onQueue || Boolean(roadmap?.queueDisabledReason)}
+          onSelect={queue.onQueue}
+        >
           <ListPlus aria-hidden />
-          Queue
+          {roadmap?.queueDisabledReason ? (
+            <span>Queue<span className="block text-label">{roadmap.queueDisabledReason}</span></span>
+          ) : "Queue"}
         </DropdownMenuItem>
       )}
       <DropdownMenuSeparator />
@@ -526,7 +561,7 @@ function OpenInPlanLink({ workspace, horizon }: { workspace: string; horizon: { 
       className="focus-ring relative shrink-0 rounded-sm text-label text-text-secondary underline-offset-2 hover:underline @max-[760px]/ms:before:absolute @max-[760px]/ms:before:-inset-y-2 @max-[760px]/ms:before:-inset-x-1 @max-[760px]/ms:before:content-['']"
       data-milestone-open-plan={horizon.identifier}
     >
-      Open in Plan
+      {unifiedWorkflowOn(session.labs) ? "View on Roadmap" : "Open in Plan"}
     </a>
   );
 }
@@ -551,7 +586,7 @@ function FoldLine({ open, onToggle, children, end, ...data }: { open: boolean; o
 }
 
 /** Under a header: the Goal line, the Plan line for a horizon, then the work. */
-export function SectionBody({ work, workspace, row, defaultGoalOpen, defaultPlanOpen = false }: { work: MilestoneWork; workspace: string; row: MilestoneListRow; defaultGoalOpen?: boolean; defaultPlanOpen?: boolean }) {
+export function SectionBody({ work, workspace, row, onAuthError = () => {}, defaultGoalOpen, defaultPlanOpen = false }: { onAuthError?: (error: AuthError) => void; work: MilestoneWork; workspace: string; row: MilestoneListRow; defaultGoalOpen?: boolean; defaultPlanOpen?: boolean }) {
   const [goalOpen, setGoalOpen] = useState(defaultGoalOpen ?? goalStartsOpen(row));
   const [planOpen, setPlanOpen] = useState(defaultPlanOpen);
   if (work.error) {
@@ -568,7 +603,8 @@ export function SectionBody({ work, workspace, row, defaultGoalOpen, defaultPlan
   if (!work.view) return <p className="m-0 py-3 pr-4 pl-[42px] text-label text-text-tertiary @max-[760px]/ms:px-3" data-milestone-loading="">Loading…</p>;
   const { view, now } = work;
   const plan = work.decision?.detail.horizonPlan ?? null;
-  const ideas = plan ? plan.ideas.filter((idea) => idea.horizonId === plan.horizon.id).length : 0;
+  const count = row.roadmap?.featureCount ?? (plan ? plan.ideas.filter((idea) => idea.horizonId === plan.horizon.id).length : 0);
+  const noun = row.roadmap ? "feature" : "idea";
   return (
     <>
       <FoldLine open={goalOpen} onToggle={() => setGoalOpen(!goalOpen)} data-milestone-goal-line={view.milestone.identifier}>
@@ -582,20 +618,24 @@ export function SectionBody({ work, workspace, row, defaultGoalOpen, defaultPlan
           <GoalBody view={view} workspace={workspace} now={now} className="max-w-[880px]" />
         </div>
       ) : null}
-      {plan ? (
+      {row.roadmap || plan ? (
         <>
           <FoldLine
             open={planOpen}
             onToggle={() => setPlanOpen(!planOpen)}
             data-milestone-plan-line={view.milestone.identifier}
-            end={<OpenInPlanLink workspace={workspace} horizon={plan.horizon} />}
+            end={<OpenInPlanLink workspace={workspace} horizon={view.milestone} />}
           >
-            <span className="ml-1.5 font-medium text-foreground">Plan</span>
+            <span className="ml-1.5 font-medium text-foreground">{row.roadmap ? "Features" : "Plan"}</span>
             <span className="text-text-secondary">
-              {ideas} {ideas === 1 ? "idea" : "ideas"}
+              {count} {noun}{count === 1 ? "" : "s"}
             </span>
           </FoldLine>
-          {planOpen ? <HorizonPlanTree workspace={workspace} horizon={plan.horizon} ideas={plan.ideas} horizons={plan.horizons} className="border-b" /> : null}
+          {planOpen && row.roadmap ? (
+            <MilestoneFeatures workspace={workspace} id={view.milestone.id} name={view.milestone.title} onAuthError={onAuthError} />
+          ) : planOpen && plan ? (
+            <HorizonPlanTree workspace={workspace} horizon={plan.horizon} ideas={plan.ideas} horizons={plan.horizons} className="border-b" />
+          ) : null}
         </>
       ) : null}
       <WorkTree work={work} />
@@ -618,13 +658,13 @@ export function FinishedLine({ row, workspace, onAuthError, open, onToggle }: { 
           type="button"
           // A 32px tap under 760px, as the open section's name: padding inside the box (a `::before` would be clipped by the truncation), taken back by a negative margin.
           className={cn("focus-ring min-h-0 rounded-sm text-left underline-offset-2 hover:underline @max-[760px]/ms:-my-1.5 @max-[760px]/ms:py-1.5", FINISHED_NAME)}
-          onClick={() => unified ? openRecordPage(session, workspace, milestone.identifier) : session.open(workspace, milestone.identifier)}
+          onClick={() => unified ? openRecordPage(session, workspace, milestone.identifier, { crumb: { noun: "Milestones", title: milestone.title } }) : session.open(workspace, milestone.identifier)}
           onKeyDown={(event) => clickOnPageKey(event, unified)}
           data-milestone-open={milestone.identifier}
         >
           {milestone.title}
         </button>
-        <FinishedFacts row={row} now={now} />
+        <FinishedFacts row={row} now={now} onRoadmap={unified && row.roadmap ? () => openInPlan(session, workspace, milestone) : undefined} />
       </div>
       {open ? <FinishedBody row={row} workspace={workspace} onAuthError={onAuthError} /> : null}
     </section>
@@ -635,7 +675,7 @@ function FinishedBody({ row, workspace, onAuthError }: { row: MilestoneListRow; 
   const work = useMilestoneWork(workspace, row.milestone.identifier, onAuthError, { showAll: true, startFolded: true, milestoneId: row.milestone.id });
   return (
     <div className="border-t">
-      <SectionBody work={work} workspace={workspace} row={row} />
+      <SectionBody work={work} workspace={workspace} row={row} onAuthError={onAuthError} />
     </div>
   );
 }

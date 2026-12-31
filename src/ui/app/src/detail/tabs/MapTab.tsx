@@ -36,7 +36,7 @@ import "@/styles/graph.css";
 
 export function hasScopedMap(detail: TabProps["detail"]) {
   return isIdeaDetail(detail) || detail.issue.kind === "epic" || planRecordOf(detail) !== null ||
-    (detail.issue.kind === "milestone" && !detail.horizonPlan);
+    detail.issue.kind === "milestone";
 }
 
 /** The drawer retains the lens per ticket. An explicit link to a section always opens the list first. */

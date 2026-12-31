@@ -27,7 +27,7 @@ export async function archiveHorizons(kit: Pick<FeaturesKit, "send" | "notify" |
   const nameOf = new Map(kit.plan.horizons.map((horizon) => [horizon.id, horizon.name]));
   kit.notify({
     key: `archived:${Date.now()}`,
-    text: done.length === 1 ? `Archived ${nameOf.get(done[0]!) ?? "the horizon"}.` : `Archived ${done.length} horizons.`,
+    text: done.length === 1 ? `Archived ${nameOf.get(done[0]!) ?? "the milestone"}.` : `Archived ${done.length} milestones.`,
     actions: [{ id: "history", label: "View in History", run: () => { kit.notify(null); kit.onSub("history"); } }],
     detail: (result.refused ?? []).map((refusal) => `${nameOf.get(refusal.ref) ?? refusal.ref}: ${refusal.message}`),
   });
@@ -52,7 +52,7 @@ export function FinishedLine({ kit, finished, history, any = history > 0 }: { ki
     <div className={line} data-plan-finished-line="">
       <ShippedCheck label="" className="size-3.5 shrink-0 [&_svg]:size-2.5" />
       <span data-plan-finished-count={finished.length}>
-        {finished.length} finished horizon{finished.length === 1 ? "" : "s"}
+        {finished.length} finished milestone{finished.length === 1 ? "" : "s"}
       </span>
       <button type="button" className={link} disabled={all.refs.length === 0} title={all.held ?? undefined} onClick={() => void archiveHorizons(kit, all.refs)} data-plan-archive-all={all.refs.length}>
         <Archive aria-hidden className="size-3.5" />

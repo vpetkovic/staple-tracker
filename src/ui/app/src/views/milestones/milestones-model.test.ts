@@ -232,3 +232,23 @@ describe("movedOrder", () => {
     expect(movedOrder(members, 1, 1)).toBeNull();
   });
 });
+
+it("orders equal dates by Roadmap rank, with plain milestones after ranked ones", () => {
+  const ranked = (identifier: string, rank: number | null) => ({
+    ...listRow({ milestone: { identifier, targetDate: null } }),
+    roadmap: rank === null ? null : { rank, archived: false, reopened: false, ideaCount: 0, featureCount: 1 },
+  });
+  expect(sortMilestones([ranked("APP-1", null), ranked("APP-2", 4), ranked("APP-3", 2)]).map(row => row.milestone.identifier))
+    .toEqual(["APP-3", "APP-2", "APP-1"]);
+});
+
+it("moves only manual members, using manual positions even across a plan member", () => {
+  const members = [
+    member({ identifier: "APP-1", origin: "manual", addedBy: "plan" }),
+    member({ identifier: "APP-2", origin: "plan", addedBy: "person" }),
+    member({ identifier: "APP-3" }),
+  ];
+  expect(memberListRows(view({ members }), [], "acme").map(row => row.memberIndex)).toEqual([0, -1, 1]);
+  expect(movedOrder(members, 1, 0)).toEqual(["APP-3", "APP-1"]);
+  expect(movedOrder(members, 1, 2)).toBeNull();
+});

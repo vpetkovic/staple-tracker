@@ -2,11 +2,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import { issue } from "@/components/task-list/fixtures";
-import { action } from "@/lib/api";
+import { planOf } from "@/views/plan/fixtures";
+import { action, planWrite } from "@/lib/api";
 import { useIssueActions } from "./use-issue-actions";
-import { useUpdate } from "./use-property-update";
+import { usePlanWrite } from "./plan-record";
+import { useHorizonSchedule, useUpdate } from "./use-property-update";
 
-vi.mock("@/lib/api", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api")>(), action: vi.fn() }));
+vi.mock("@/lib/api", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/api")>(), action: vi.fn(), planWrite: vi.fn() }));
 
 beforeEach(() => { vi.mocked(action).mockReset(); });
 
@@ -47,4 +49,28 @@ it.each(["run", "edit"] as const)("%s unlocks on refusal without waiting for a r
   await expect(send()).resolves.toBe(false);
   expect(action).toHaveBeenCalledTimes(2);
   expect(refresh).not.toHaveBeenCalled();
+});
+
+it.each(["epic", "idea"] as const)("reports pinned work to the %s Roadmap editor and clears it on a clean move", async kind => {
+  const refresh = vi.fn();
+  const notice = vi.fn();
+  let move!: (horizon: string) => Promise<unknown>;
+  function Panel() {
+    const epic = useHorizonSchedule(issue({ id: "a" }), "app", refresh, notice);
+    const idea = usePlanWrite("app", refresh, notice);
+    move = kind === "epic" ? epic.schedule : horizon => idea.write("update", { ref: "a", horizon });
+    return null;
+  }
+  renderToStaticMarkup(createElement(Panel));
+  const answer = { plan: planOf(), idea: null };
+  vi.mocked(planWrite).mockResolvedValueOnce({
+    ...answer,
+    stayedOnMilestone: [{ identifier: "APP-7", title: "Docs", milestoneIdentifier: "APP-1", milestoneTitle: "Now" }],
+  }).mockResolvedValueOnce(answer);
+  await move("next");
+  expect(planWrite).toHaveBeenLastCalledWith(kind === "epic" ? "epic-horizon" : "update", expect.objectContaining({ ref: "a", horizon: "next" }));
+  expect(notice).toHaveBeenLastCalledWith("APP-7 stayed on Now (added directly).");
+  await move("later");
+  expect(notice).toHaveBeenLastCalledWith("");
+  expect(refresh).toHaveBeenCalledTimes(2);
 });

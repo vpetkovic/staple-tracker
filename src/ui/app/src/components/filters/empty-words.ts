@@ -38,7 +38,7 @@ const plural = (count: number) => `${count} ${count === 1 ? "task" : "tasks"}`;
 function phraseOf(state: FilterState, context: FilterContext, id: string): string {
   const phrases = activeFilterChips(state, context)
     .filter((chip) => chip.dimension === id)
-    .map((chip) => chipPhrase(chip));
+    .map((chip) => chipPhrase(chip, context.horizons !== undefined));
   return phrases.join(" or ");
 }
 
