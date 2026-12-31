@@ -1,39 +1,26 @@
-/**
- * NEW TASK, WITH A CARET — the top bar's one filled control while the unified workflow is on.
- *
- * The left part creates a task in one click, as New task always did (and `C` still does). The
- * caret ("More to create") opens a menu that teaches the model: four things a person can start,
- * each with the line that says when to use it and its key.
- *
- *   New task       One piece of work                                   C
- *   New epic       A feature you start now. No plan needed             E
- *   New idea       A feature to think through first                    I
- *   New milestone  A date, work from anywhere, and what must be true
- *
- * Rejected: a "New" button that always opens a menu, because the common case would cost two
- * clicks. The menu also opens on Alt+Down from New task, and inside it the letter an item shows
- * (C, E, I, and M for milestone) moves to it (Radix's typeahead). With the experiment off the bar draws the plain New task button instead.
- */
-import { ChevronDown, Lightbulb, Plus } from "lucide-react";
+/** New task stays one click away. The caret and Alt+Down open the other creation actions. */
+import { BookOpen, ChevronDown, Lightbulb, Plus } from "lucide-react";
 import { useState, type KeyboardEvent } from "react";
 import { KindGlyph } from "@/components/task-list/KindGlyph";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MILESTONE_KIND } from "@/detail/plain-actions";
-import { createItemsFor, type CreateItemId } from "@/lib/create-items";
+import { createItemsFor, type CreateItemId, type CreateScope } from "@/lib/create-items";
 import { openCreateIssue } from "@/lib/shell-events";
 import { cn } from "@/lib/utils";
+import { newPage } from "@/views/pages/dialog";
 
 function ItemGlyph({ id }: { id: CreateItemId }) {
+  if (id === "page") return <BookOpen aria-hidden className="size-4 text-text-secondary" />;
   if (id === "idea") return <Lightbulb aria-hidden className="size-4 text-text-secondary" />;
   return <KindGlyph kind={id === "milestone" ? MILESTONE_KIND : id} size={16} labelled={false} />;
 }
 
 /** The split button: New task, and the caret that opens the create menu. */
-export function NewTaskSplitButton({ ideas }: { ideas: boolean }) {
+export function NewTaskSplitButton(scope: CreateScope) {
   const [open, setOpen] = useState(false);
-  const items = createItemsFor({ ideas });
+  const items = createItemsFor(scope);
   const onTaskKey = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.altKey && event.key === "ArrowDown") {
       event.preventDefault();
@@ -90,7 +77,7 @@ export function NewTaskSplitButton({ ideas }: { ideas: boolean }) {
               data-create-item={item.id}
               // A letter inside the open menu is the key the item shows (C, E, I), and M for milestone.
               textValue={(item.key ?? item.label.replace(/^New /, "")).toLowerCase()}
-              onSelect={() => openCreateIssue(item.request)}
+              onSelect={() => item.id === "page" ? newPage() : openCreateIssue(item.request)}
               aria-keyshortcuts={item.key ?? undefined}
               className="items-start gap-2 px-2 py-2"
             >

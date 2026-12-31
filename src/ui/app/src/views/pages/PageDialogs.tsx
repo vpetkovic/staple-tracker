@@ -1,16 +1,22 @@
 import { FileUp } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { pageNameError, suggestedPageName } from "../../../../../core/page-name";
+import { PHONE_SHEET_CLASS } from "@/components/CreateIssueDialog";
+import { splitLabels, splitRefs } from "@/components/createIssueForm";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SearchableSelect, type SelectOption } from "@/components/ui/searchable-select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { ApiError } from "@/lib/api";
+import { ApiError, getIssues } from "@/lib/api";
 import { useBackToClose } from "@/lib/back-to-close";
 import { goPage, visitPages } from "@/lib/pages-place";
+import { projectsForWorkspace } from "@/lib/projects";
 import { currentWorkspace, useSession } from "@/lib/session";
-import { postPage, usePagesRead, type AuthHandler, type PageDetail, type PageIndex } from "./data";
+import { useResource } from "@/lib/useStaple";
+import { pageDetails, postPage, usePagesRead, type AuthHandler, type PageDetail, type PageIndex } from "./data";
 import { LocalOnly } from "./LocalOnly";
 import type { PageDialog, PageSource } from "./dialog";
 import "./pages.css";
@@ -32,7 +38,7 @@ export function PageModal({ title, says, close, children }: Close & { title: str
   useBackToClose(true, close);
   return (
     <Dialog open onOpenChange={open => { if (!open) close(); }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[520px]" data-touch-reach="" data-page-dialog="">
+      <DialogContent className={`md:max-h-[90dvh] overflow-y-auto md:max-w-[520px] max-md:content-start ${PHONE_SHEET_CLASS}`} data-touch-reach="" data-page-dialog="">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{says}</DialogDescription>
@@ -82,7 +88,7 @@ function Form({ title, says, close, children, action, disabled, submit }: Close 
   );
 }
 
-const SELECT = "h-9 min-h-0 w-full rounded-md border border-input bg-field px-2.5 text-base focus-ring md:text-body";
+const NO_PROJECT = "__none__";
 
 export function PageForm({ close, existing, source, initialFile, onPromoted }: Close & {
   initialFile?: File;
@@ -97,14 +103,13 @@ export function PageForm({ close, existing, source, initialFile, onPromoted }: C
   const [title, setTitle] = useState(source?.title ?? page?.title ?? "");
   const [name, setName] = useState<string>();
   const [project, setProject] = useState(source?.projectId ?? page?.projectId ?? "");
-  const initialTags = page?.tags.join(", ") ?? "";
-  const [tags, setTags] = useState(initialTags);
+  const [tags, setTags] = useState(page?.tags ?? []);
   const [file, setFile] = useState<{ name: string; body: string }>();
   const [reading, setReading] = useState(false);
   const [fileError, setFileError] = useState("");
   const picker = useRef<HTMLInputElement>(null);
-  const projects = session.projects.data?.filter(p => p.workspace === ws) ?? [];
-  const index = usePagesRead<PageIndex>("", { ws }, () => {}, !!page || !ws).data;
+  const projects = projectsForWorkspace(session.projects.data ?? [], ws);
+  const index = usePagesRead<PageIndex>("", { ws }, () => {}, !ws).data;
   const slug = page?.name ?? name ?? suggestedPageName(title);
   const taken = !page && index && [...index.pages, ...index.archived, ...index.retracted].find(p => p.name === slug);
   const error = taken ? `${ws} already has a page called ${slug} (${taken.state}).`
@@ -135,15 +140,7 @@ export function PageForm({ close, existing, source, initialFile, onPromoted }: C
   useEffect(() => {
     if (initialFile) void pick(initialFile);
   }, [initialFile]);
-  // Compare against the dialog's snapshot, not the latest poll. Other writers
-  // may have updated fields the person never touched.
-  const tagList = tags.split(",").map(tag => tag.trim()).filter(Boolean);
-  const tagsChanged = tags !== initialTags && tagList.join(", ") !== initialTags;
-  const details = {
-    ...(!page || title.trim() !== page.title ? { title: title.trim() } : {}),
-    ...(!page || (project || null) !== page.projectId ? { projectId: project || null } : {}),
-    ...(!page || tagsChanged ? { tags: tagList } : {}),
-  };
+  const details = pageDetails(page, title, project, tags);
   async function submit() {
     const target = { name: slug, ws };
     if (source) {
@@ -167,10 +164,14 @@ export function PageForm({ close, existing, source, initialFile, onPromoted }: C
       {!initial ? (
         <div className="grid gap-1.5">
           <Label htmlFor="page-workspace">Workspace</Label>
-          <select id="page-workspace" className={SELECT} value={ws} onChange={e => { setWs(e.target.value); setProject(""); }}>
-            <option value="" disabled>Choose where it belongs</option>
-            {session.workspaces.map(w => <option key={w.slug}>{w.slug}</option>)}
-          </select>
+          <Select value={ws} onValueChange={next => { setWs(next); setProject(""); }}>
+            <SelectTrigger id="page-workspace" className="w-full">
+              <SelectValue placeholder="Choose where it belongs" />
+            </SelectTrigger>
+            <SelectContent position="popper" align="start">
+              {session.workspaces.map(w => <SelectItem key={w.slug} value={w.slug}>{w.slug}</SelectItem>)}
+            </SelectContent>
+          </Select>
         </div>
       ) : null}
       <div className="grid gap-1.5">
@@ -185,17 +186,24 @@ export function PageForm({ close, existing, source, initialFile, onPromoted }: C
           {error ?? "How you and agents ask for it. It cannot change later."}
         </p>
       </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="grid gap-1.5">
+      <div className="grid items-start gap-4 sm:grid-cols-2">
+        <div className="grid min-w-0 gap-1.5">
           <Label htmlFor="page-project">Project</Label>
-          <select id="page-project" className={SELECT} value={project} onChange={e => { setFileError(""); setProject(e.target.value); }}>
-            <option value="">No project</option>
-            {projects.map(({ project: p }) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
+          <Select value={project || NO_PROJECT} disabled={!ws}
+            onValueChange={value => { setFileError(""); setProject(value === NO_PROJECT ? "" : value); }}>
+            <SelectTrigger id="page-project" className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent position="popper" align="start">
+              <SelectItem value={NO_PROJECT}>No project</SelectItem>
+              {projects.map(({ project: p }) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
         </div>
-        <div className="grid gap-1.5">
+        <div className="grid min-w-0 gap-1.5">
           <Label htmlFor="page-tags">Tags</Label>
-          <Input id="page-tags" value={tags} onChange={e => { setFileError(""); setTags(e.target.value); }} placeholder="decision, pricing" />
+          <SearchableSelect id="page-tags" name="page-tags" multiple onCreate={splitLabels}
+            options={(index?.tags ?? []).map(tag => ({ value: tag, label: tag }))}
+            selected={tags} onChange={next => { setFileError(""); setTags(next); }}
+            placeholder="No tags" actionLabel="Add another tag" searchPlaceholder="Search or create a tag…" emptyText="no tag matches" />
         </div>
       </div>
       {!page && !source ? (
@@ -233,52 +241,82 @@ export function LinkPageForm({ ws, issue, linked, onAuthError, close }: Close & 
       submit={async () => {
         await postPage("link", { ws, ref: issue, name, mode, revision: pinned ? pin : undefined });
       }}>
-      <label className="grid gap-1.5 text-label">Page
-        <select className={SELECT} value={name} onChange={e => { setName(e.target.value); setRevision(""); }}>
-          <option value="" disabled>{available?.length === 0 ? "No more pages to link" : "Choose a page"}</option>
-          {available?.map(page => <option key={page.name} value={page.name}>{page.title} · {page.name}</option>)}
-        </select>
-      </label>
-      <label className="grid gap-1.5 text-label">Link kind
-        <select className={SELECT} value={mode} onChange={e => setMode(e.target.value)}>
-          <option value="live">Live</option>
-          <option value="pinned">Pinned</option>
-        </select>
-      </label>
-      {pinned && name ? <label className="grid gap-1.5 text-label">Revision
-        <select className={SELECT} value={pin ?? ""} onChange={e => setRevision(e.target.value)}>
-          {revisions?.map(r => <option key={r.revisionId} value={r.revisionId}>r{r.revision}</option>)}
-        </select>
-      </label> : null}
+      <div className="grid min-w-0 gap-1.5">
+        <Label htmlFor="link-page">Page</Label>
+        <SearchableSelect id="link-page" name="link-page"
+          options={(available ?? []).map(page => ({ value: page.name, label: page.title, hint: page.name }))}
+          selected={name ? [name] : []} onChange={([next]) => { setName(next ?? ""); setRevision(""); }}
+          placeholder={available?.length === 0 ? "No more pages to link" : "Choose a page"}
+          actionLabel="Change page" searchPlaceholder="Search by title or name…"
+          emptyText={index.loading ? "Loading pages…" : "No matching pages"} />
+      </div>
+      <div className="grid gap-1.5">
+        <Label htmlFor="link-kind">Link kind</Label>
+        <Select value={mode} onValueChange={setMode}>
+          <SelectTrigger id="link-kind" className="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent position="popper" align="start">
+            <SelectItem value="live">Live</SelectItem>
+            <SelectItem value="pinned">Pinned</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      {pinned && name ? (
+        <div className="grid min-w-0 gap-1.5">
+          <Label htmlFor="link-revision">Revision</Label>
+          <Select value={pin ?? ""} onValueChange={setRevision} disabled={!revisions?.length}>
+            <SelectTrigger id="link-revision" className="w-full">
+              <SelectValue placeholder={history.loading ? "Loading revisions…" : "No revisions available"} />
+            </SelectTrigger>
+            <SelectContent position="popper" align="start">
+              {revisions?.map(r => (
+                <SelectItem key={r.revisionId} value={r.revisionId}>
+                  r{r.revision}{r.changeSummary?.trim() ? ` · ${r.changeSummary.trim()}` : ""}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
       {error && <p role="alert" className="text-label text-destructive">{error.message}</p>}
     </Form>
   );
 }
 
 function LinkForm({ ws, page, close }: Close & { ws: string; page: PageDetail }) {
-  const { issues } = useSession();
-  const [query, setQuery] = useState("");
-  const [chosen, setChosen] = useState("");
+  const session = useSession();
+  // Pages can open directly, before the session has loaded a task list.
+  const issues = useResource(signal => getIssues({}, signal), [session.version], () => {});
+  const [chosen, setChosen] = useState<string[]>([]);
   const [pin, setPin] = useState(false);
-  const linked = new Set(page.links.map(link => link.identifier));
-  const words = query.toLowerCase().split(/\s+/);
-  const options = issues.data?.filter(({ workspace, issue }) => workspace === ws && !linked.has(issue.identifier)
-    && words.every(word => `${issue.title} ${issue.identifier}`.toLowerCase().includes(word)));
+  const [linked, setLinked] = useState(() => new Set(page.links.map(link => link.identifier)));
+  const options: SelectOption[] = (issues.data ?? [])
+    .filter(({ workspace, issue }) => workspace === ws && !linked.has(issue.identifier))
+    .map(({ issue }) => ({ value: issue.identifier, label: issue.identifier, hint: issue.title, status: issue.status }));
+
   async function submit() {
-    await postPage("link", { ws, name: page.name, ref: chosen, mode: pin ? "pinned" : "live", revision: pin ? page.headRevisionId : undefined });
+    const saved = new Set(linked);
+    try {
+      for (const ref of chosen) {
+        await postPage("link", { ws, name: page.name, ref, mode: pin ? "pinned" : "live", revision: pin ? page.headRevisionId : undefined });
+        saved.add(ref);
+      }
+    } catch (error) {
+      // Each link commits independently. A retry should only submit unfinished work.
+      setLinked(saved);
+      setChosen(chosen.filter(ref => !saved.has(ref)));
+      void session.refresh();
+      throw error;
+    }
   }
   return (
     <Form title={`Link ${page.title} to work`} says="Its agents are told the page exists, its revision and its size. They read it when they need it."
-      close={close} action="Link" disabled={!options?.some(row => row.issue.identifier === chosen)} submit={submit}>
-      <Input autoFocus value={query} onChange={e => { setQuery(e.target.value); setChosen(""); }} placeholder="Find a task, feature or milestone" aria-label="Find work" />
-      <div className="h-[212px] overflow-y-auto rounded-lg border p-1">
-        {!options?.length ? <p className="px-2 py-3 text-body text-text-secondary">{issues.error?.message ?? (query ? "Nothing matches." : "No work to link.")}</p> : null}
-        {options?.map(({ issue }) => (
-          <button key={issue.id} type="button" onClick={() => setChosen(issue.identifier)} aria-pressed={chosen === issue.identifier}
-            className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-body focus-ring-inset hover:bg-surface-hover aria-pressed:bg-surface-selected">
-            <span className="flex-1 truncate">{issue.title}</span><span className="text-label text-text-tertiary">{issue.identifier}</span>
-          </button>
-        ))}
+      close={close} action="Link" disabled={!chosen.length} submit={submit}>
+      <div className="grid gap-1.5">
+        <Label htmlFor="page-work">Find work</Label>
+        <SearchableSelect id="page-work" name="page-work" options={options} selected={chosen} onChange={setChosen}
+          multiple expandPaste={splitRefs} mono placeholder="Find a task, feature or milestone" actionLabel="Add another"
+          searchPlaceholder="Search tasks…" emptyText={issues.loading ? "Loading tasks…" : "no task matches"} />
+        {issues.error ? <p role="alert" className="text-label text-destructive">{issues.error.message}</p> : null}
       </div>
       <div className="grid gap-2 sm:grid-cols-2">
         {[false, true].map(value => (

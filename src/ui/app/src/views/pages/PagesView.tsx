@@ -1,4 +1,4 @@
-import { Archive, Check, ChevronDown, ChevronRight, FileX2, NotebookText, Search, SearchX, X } from "lucide-react";
+import { Archive, Check, ChevronDown, ChevronRight, FileX2, NotebookText, Plus, Search, SearchX, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { pageNameError, suggestedPageName } from "../../../../../core/page-name";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -144,6 +144,7 @@ function Suggestion({ ws, doc }: { ws: string; doc: NonNullable<PageIndex["sugge
 function Index({ sections, open, onAuthError }: { sections: Section[]; open?: PageRef; onAuthError: AuthHandler }) {
   const session = useSession();
   const all = isAllWorkspaces(session);
+  const canCreate = canCreateTask(session);
   const query = usePagesPlace().query ?? "";
   const setPagesQuery = (query: string) => goPage({ query });
   const [project, setProject] = useState<string | null>(null);
@@ -214,11 +215,19 @@ function Index({ sections, open, onAuthError }: { sections: Section[]; open?: Pa
             <button type="button" aria-label="Clear search" onClick={() => setPagesQuery("")} className="absolute top-1/2 right-1 flex size-6 min-h-0 -translate-y-1/2 items-center justify-center rounded-md text-text-tertiary hover:text-foreground focus-ring-inset"><X aria-hidden className="size-3.5" /></button>
           ) : null}
         </div>
-        {projects.length > 0 || tags.length > 0 ? (
+        {canCreate || projects.length > 0 || tags.length > 0 ? (
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {projects.length > 0 ? <Pill label="Project" value={project} options={projects} onChange={setProject} /> : null}
             {tags.length > 0 ? <Pill label="Tag" value={tag} options={tags} onChange={setTag} /> : null}
-            <span role="status" className="ml-auto text-label text-text-tertiary tabular-nums">{searching ? `${count} ${count === 1 ? "match" : "matches"}` : count}</span>
+            <div className="ml-auto flex items-center gap-2">
+              <span role="status" className="text-label text-text-tertiary tabular-nums">{searching ? `${count} ${count === 1 ? "match" : "matches"}` : count}</span>
+              {canCreate ? (
+                <button type="button" data-new-page="" onClick={newPage} aria-keyshortcuts="N" title="Write or import a page (N)"
+                  className="inline-flex h-7 min-h-0 items-center gap-1 rounded-md px-1.5 text-label font-medium text-text-secondary focus-ring hover:bg-surface-hover hover:text-foreground">
+                  <Plus aria-hidden className="size-3.5" />New page
+                </button>
+              ) : null}
+            </div>
           </div>
         ) : null}
       </div>
