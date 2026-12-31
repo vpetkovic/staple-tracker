@@ -275,7 +275,7 @@ export function RoadmapSections({ kit, visit = NO_VISIT, landed = null, hideEmpt
   }, [kit.plan]);
   const searching = kit.text.trim() !== "";
   // A filter shows each horizon holding a match, or whose name it is (then all of it).
-  const open = groups.open.filter((horizon) => (!kit.filtering || nameHolds(horizon, kit.text) || sectionHolds(kit.shown, horizon.id)) && (!hideEmpty || sectionHolds(kit.plan, horizon.id)));
+  const open = groups.open.filter((horizon) => (!kit.filtering || nameHolds(horizon, kit.text) || sectionHolds(kit.shown, horizon.id)) && (!hideEmpty || horizon.memberCount > 0 || sectionHolds(kit.plan, horizon.id)));
   const finished = kit.filtering ? groups.finished.filter((horizon) => nameHolds(horizon, kit.text) || sectionHolds(kit.shown, horizon.id)) : groups.finished;
   return (
     <>
@@ -297,7 +297,7 @@ export function RoadmapSections({ kit, visit = NO_VISIT, landed = null, hideEmpt
           />
         );
       })}
-      {groups.open.length === 0 && !kit.filtering && !hideEmpty ? <p className="m-0 border-b px-gutter py-3.5 text-label text-text-tertiary" data-plan-roadmap-none="">No open horizon. Make one with New › Horizon.</p> : null}
+      {groups.open.length === 0 && !kit.filtering && !hideEmpty ? <p className="m-0 border-b px-gutter py-3.5 text-label text-text-tertiary" data-plan-roadmap-none="">No open milestone. Make one with New › Milestone.</p> : null}
       <NotScheduledPreview kit={kit} />
       {searching ? <InHistory kit={kit} /> : null}
       <FinishedLine kit={kit} finished={finished} history={archived} any={history > 0} />

@@ -45,7 +45,7 @@ import { FeaturesLensControl } from "./FeaturesLensControl";
 import { IdeasBoard } from "./IdeasLens";
 import { PlanTimeline } from "./PlanTimeline";
 import { FeatureColumns } from "./PlanTree";
-import { roadmapFinds, usePlanSub, type FeaturesKit, type PlanSub, type Send, type Write } from "./plan-board";
+import { notifyPlacement, planOpener, roadmapFinds, usePlanSub, type FeaturesKit, type PlanSub, type Send, type Write } from "./plan-board";
 import { focusPlan, focusing } from "./plan-focus";
 import { inIdeasLens, lensHolds, type Lens } from "./plan-model";
 import { hasRememberedLens, loadPlanMemory, readPlanLens, savePlanMemory, withPlanLens } from "./plan-memory";
@@ -128,6 +128,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
         setRefusal(null);
         try {
           const result = await planWrite(verb, { ws, actor: personActor() ?? "ui", ...body });
+          if (verb !== "bulk-schedule") notifyPlacement(result, setNotice);
           // The fresh read follows the refresh, as every other view's does.
           session.refresh();
           return result;
@@ -154,7 +155,6 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
     writeFor,
     sendFor,
     open: (workspace, ref) => session.open(workspace, ref),
-    openPage: (workspace, ref) => openRecordPage(session, workspace, ref),
     selection: session.selection,
     folds,
     onFold: (workspace, changes) => setFolds((current) => ({ ...current, [workspace]: { ...(current[workspace] ?? {}), ...changes } })),
@@ -169,7 +169,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
   return (
     <div className="@container/plan relative flex h-full min-h-0 flex-col" data-plan-view={ALL_WORKSPACES} data-plan-all="" data-touch-reach="">
       {subView ? (
-        <SubViewBar title={subView === "history" ? "History" : "Not scheduled"} onBack={() => openSub(null)} collapse={false} query={subQuery} onQuery={setSubQuery} placeholder={subView === "history" ? "Filter archived horizons & shipped features…" : "Search not scheduled…"} />
+        <SubViewBar title={subView === "history" ? "History" : "Not scheduled"} onBack={() => openSub(null)} collapse={false} query={subQuery} onQuery={setSubQuery} placeholder={subView === "history" ? "Filter archived milestones & shipped features…" : "Search not scheduled…"} />
       ) : phoneSlot ? (
         // A phone: the lens and the filter beside the page name (as Milestones' do), no line under it; an open filter takes the name's row over.
         // Under 352px they do not both fit beside the name: the lens fills a line of its own under it, as a single workspace's does with no pill.
@@ -206,7 +206,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
         resource.error ? <ErrorState error={resource.error} /> : <AllSkeleton />
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto pb-16" data-plan-board data-plan-lens-on={lens}>
-          {lens === "horizons" && data.workspaces.length > 0 ? <FeatureColumns first={subView === "history" ? "Horizon or feature" : "Feature"} /> : null}
+          {lens === "horizons" && data.workspaces.length > 0 ? <FeatureColumns first={subView === "history" ? "Milestone or feature" : "Feature"} /> : null}
           {data.workspaces.length === 0 ? (
             <EmptyState kind="empty" title="No workspaces yet" data-plan-all-none="" />
           ) : (
@@ -229,7 +229,6 @@ interface SectionContext {
   writeFor: (ws: string) => Write;
   sendFor: (ws: string) => Send;
   open: (workspace: string, ref: string) => void;
-  openPage: (workspace: string, ref: string) => void;
   selection: { workspace: string; ref: string; id?: string } | null;
   folds: Record<string, Record<string, boolean>>;
   onFold: (workspace: string, changes: Record<string, boolean>) => void;
@@ -295,11 +294,7 @@ function WorkspaceSection({ section, context }: { section: Section; context: Sec
   // The drawer's open record, as a row knows it: an idea by its id, a plain epic by its ticket number.
   const selectedIdea = selected ? (plan.ideas.find((idea) => idea.id === selected.ref || idea.id === selected.id || idea.identifier === selected.ref || namesIdeaNumber(idea, selected.ref))?.id ?? null) : null;
   const selectedFeature = selected ? ((plan.features ?? []).find((feature) => feature.identifier === selected.ref || feature.id === selected.id)?.id ?? null) : null;
-  const openIdea = (id: string) => {
-    const idea = plan.ideas.find((candidate) => candidate.id === id);
-    const horizon = plan.horizons.find((candidate) => candidate.id === id);
-    context.open(workspace, idea?.identifier ?? idea?.number ?? horizon?.identifier ?? id);
-  };
+  const openIdea = planOpener(context, workspace, plan, true);
   const openFeature = (feature: PlainEpicFeatureData) => context.open(workspace, feature.identifier);
   // This workspace's own kit: its writes, its move targets, its folds; nothing reaches another workspace.
   const kit: FeaturesKit = {
@@ -310,7 +305,7 @@ function WorkspaceSection({ section, context }: { section: Section; context: Sec
     notify: context.notify,
     onOpen: openIdea,
     onOpenFeature: openFeature,
-    onOpenPage: (row) => context.openPage(workspace, row.item.kind === "idea" ? (row.item.idea.identifier ?? row.item.idea.number ?? row.item.idea.id) : row.item.feature.identifier),
+    onOpenPage: (row) => openRecordPage(context, workspace, row.ref ?? row.id, { crumb: { noun: "Features", title: row.title } }),
     filtering: context.filtering,
     text: context.text,
     selected: selectedIdea ?? selectedFeature,
@@ -328,7 +323,7 @@ function WorkspaceSection({ section, context }: { section: Section; context: Sec
   else if (context.lens === "horizons" && context.sub === "history") body = <HistoryView kit={kit} onBack={() => context.onSub(null)} embedded={{ query: context.subQuery }} />;
   else if (context.lens === "horizons" && context.sub === "not-scheduled") body = <NotScheduledView kit={kit} onBack={() => context.onSub(null)} embedded={{ query: context.subQuery }} />;
   // On Ideas a workspace with nothing yet still gets Raw's capture field: that is where its first feature starts.
-  else if (!hasFeatures(plan) && !(context.lens === "ideas" && !context.filtering)) body = <Quiet data-plan-workspace-empty="">No features yet</Quiet>;
+  else if (!hasFeatures(plan) && !(context.lens === "horizons" && plan.horizons.some(horizon => horizon.memberCount > 0)) && !(context.lens === "ideas" && !context.filtering)) body = <Quiet data-plan-workspace-empty="">No features yet</Quiet>;
   // The Roadmap's search also finds horizons by name and what History holds, as on one workspace.
   else if (context.filtering && !lensHolds(context.lens, shown) && !(context.lens === "horizons" && roadmapFinds(plan, context.text))) body = <Quiet data-plan-workspace-nothing="">Nothing here matches.</Quiet>;
   else if (context.lens === "horizons") body = <WorkspaceRoadmap kit={kit} context={context} />;
@@ -362,7 +357,7 @@ function WorkspaceSection({ section, context }: { section: Section; context: Sec
 
 /** One workspace's Roadmap: its horizons that hold something, Not scheduled, and its finished line. */
 function WorkspaceRoadmap({ kit, context }: { kit: FeaturesKit; context: SectionContext }) {
-  const horizons = kit.plan.horizons.filter((horizon) => sectionHolds(kit.plan, horizon.id));
+  const horizons = kit.plan.horizons.filter((horizon) => horizon.memberCount > 0 || sectionHolds(kit.plan, horizon.id));
   const unscheduled = sectionHolds(kit.plan, null);
   if (horizons.length === 0 && !unscheduled) {
     // What it holds is still being thought through: on Ideas, one click away.

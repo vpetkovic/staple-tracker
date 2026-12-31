@@ -9,53 +9,68 @@
  * ring, secondary text, what each comes after and its estimate. The page's own tab, loaded with
  * the page (tabs/registry.ts).
  */
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Milestone } from "lucide-react";
 import { useState } from "react";
 import { TaskList } from "@/components/task-list";
 import { TrackGlyph } from "@/components/plain/FeatureTrack";
 import { Button } from "@/components/ui/button";
-import { askRecordPage } from "@/lib/record-page";
+import { openRecordPage } from "@/lib/record-page";
 import { useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { LoadingState } from "@/views/ViewChrome";
 import { DetailCard } from "../parts";
 import type { TabProps } from "../tabs/registry";
 import { planRecordOf } from "../plan-record";
-import { stateGlyphModel } from "./record-model";
+import { featurePlacement, stateGlyphModel } from "./record-model";
 import { workSummary, type PlannedRow, type WorkSection } from "./feature-work-model";
 import { startScaffold, useFeatureWork } from "./use-feature-work";
 
 export function FeatureWork({ detail, workspace, onAuthError }: TabProps) {
   const work = useFeatureWork(detail, workspace, onAuthError);
   const session = useSession();
-  if (!work.graphSettled && work.sections.length === 0) return <LoadingState rows={4} />;
-  if (work.sections.length === 0) {
-    return (
-      <p className="m-0 text-body text-text-secondary" data-feature-work-empty="">
-        {planRecordOf(detail) ? "No work yet. Scaffold the plan, or add a task." : "No work yet. Add a task to it."}
-      </p>
-    );
-  }
+  const { horizon, milestone } = featurePlacement(detail);
+  const chip = (ref: string, title: string, roadmap = false) => (
+    <button type="button" aria-label={`Open milestone ${title}`} title={`Open milestone ${title}`}
+      className="focus-ring inline-flex min-h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md border px-2 font-medium hover:bg-surface-hover hover:text-foreground"
+      onClick={() => openRecordPage(session, detail.workspace, ref, { crumb: { noun: "Milestones", title } })}>
+      <Milestone aria-hidden className="size-3.5 shrink-0" />
+      <span className="truncate">{roadmap ? "◇ " : ""}{title}</span>
+    </button>
+  );
   return (
     <div className="flex flex-col gap-3" data-feature-work="">
-      <div className="flex items-center justify-end text-label text-text-secondary" data-feature-work-summary="">
-        {workSummary(work.sections)}
+      <div className="flex flex-wrap items-center gap-2 text-label text-text-secondary" data-feature-work-summary="">
+        {horizon && chip(horizon.ref, horizon.name, true)}
+        {milestone && chip(milestone.identifier, milestone.title)}
+        {!horizon && !milestone && <span>Not on a milestone</span>}
+        {horizon && (
+          <button type="button" className="focus-ring min-h-7 rounded-sm underline underline-offset-2 hover:text-foreground" onClick={() => {
+            session.close();
+            session.openHorizon(detail.workspace, horizon.ref);
+          }}>Show on Roadmap</button>
+        )}
+        {work.sections.length > 0 && <span className="ms-auto">{workSummary(work.sections)}</span>}
       </div>
-      <DetailCard padded={false} className="overflow-hidden">
-        {work.sections.map((section, index) => (
-          <Section
-            key={section.id}
-            section={section}
-            first={index === 0}
-            onOpen={session.open}
-            onOpenSub={(ref) => {
-              askRecordPage();
-              session.open(detail.workspace, ref);
-            }}
-            onScaffold={(target) => startScaffold(session, detail, target)}
-          />
-        ))}
-      </DetailCard>
+      {work.sections.length === 0 ? (
+        work.graphSettled ? (
+          <p className="m-0 text-body text-text-secondary" data-feature-work-empty="">
+            {planRecordOf(detail) ? "No work yet. Scaffold the plan, or add a task." : "No work yet. Add a task to it."}
+          </p>
+        ) : <LoadingState rows={4} />
+      ) : (
+        <DetailCard padded={false} className="overflow-hidden">
+          {work.sections.map((section, index) => (
+            <Section
+              key={section.id}
+              section={section}
+              first={index === 0}
+              onOpen={session.open}
+              onOpenSub={(ref, title) => openRecordPage(session, detail.workspace, ref, { crumb: { noun: "Features", title } })}
+              onScaffold={(target) => startScaffold(session, detail, target)}
+            />
+          ))}
+        </DetailCard>
+      )}
     </div>
   );
 }
@@ -70,7 +85,7 @@ function Section({
   section: WorkSection;
   first: boolean;
   onOpen: (workspace: string, ref: string) => void;
-  onOpenSub: (ref: string) => void;
+  onOpenSub: (ref: string, title: string) => void;
   onScaffold: (target: { ideaId: string; ref: string }) => void;
 }) {
   // A sub-feature with work open or planned starts open; one finished or not planned yet starts folded.
@@ -98,7 +113,7 @@ function Section({
         {sub ? <TrackGlyph model={stateGlyphModel(sub.state, sub.noPlan, section.standing)} /> : null}
         <h3 id={headingId} className="m-0 min-w-0 flex-[1_1_14rem] text-body font-semibold text-foreground">
           {sub ? (
-            <button type="button" onClick={() => onOpenSub(sub.ref)} className="focus-ring relative rounded-sm text-left hover:underline pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-3.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']">
+            <button type="button" onClick={() => onOpenSub(sub.ref, sub.title)} className="focus-ring relative rounded-sm text-left hover:underline pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-3.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']">
               {title}
             </button>
           ) : (

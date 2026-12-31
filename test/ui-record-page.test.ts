@@ -289,6 +289,60 @@ describe.skipIf(Boolean(reason))("the record page", () => {
     await close();
   });
 
+  it.each(["index", "page"])("marks the rail feature and breadcrumb from the first frame out of the Milestones %s", async source => {
+    setUnified(true);
+    const suffix = source === "page" ? `&issue=${refs.milestone}&page=full` : "";
+    const { page, errors, close } = await open(`/?ws=acme&view=milestones${suffix}`, WIDE);
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const feature = page.locator(`[data-nav-feature="${refs.plain}"]`);
+      await feature.waitFor({ timeout: 5000 });
+      if (source === "page") await page.locator('[data-record-page="milestone"]').waitFor();
+      await page.locator('[data-nav-item="view:milestones"][aria-current="page"]').waitFor();
+      // Hold the detail response so even a fast test machine paints the loading state.
+      await page.route(url => url.pathname === "/api/issue" && url.searchParams.get("ref") === refs.plain, async route => {
+        await waiting;
+        await route.continue();
+      });
+      const samples = await feature.evaluateHandle((button: HTMLElement) => {
+        const frames: boolean[] = [];
+        const sample = () => {
+          frames.push(
+            !!document.querySelector('[data-nav-item="view:plan"][aria-current="page"]') &&
+            !document.querySelector('[data-nav-item="view:milestones"][aria-current]') &&
+            button.getAttribute("aria-current") === "true" &&
+            document.querySelector("[data-record-crumb]")?.textContent === "Features" &&
+            document.querySelector("[data-record-title]")?.textContent === button.title &&
+            !document.querySelector('[data-record-page="milestone"], [data-detail-overlay]'),
+          );
+          if (!document.querySelector('[data-record-page="feature"]')) requestAnimationFrame(sample);
+        };
+        button.addEventListener("click", () => requestAnimationFrame(sample), { once: true });
+        return frames;
+      });
+      await feature.click();
+      await page.waitForFunction(frames => frames.length >= 3, samples, { timeout: 5000 });
+      expect(await page.locator('[data-record-page="feature"]').count()).toBe(0);
+      release();
+      await page.locator('[data-record-page="feature"]').waitFor();
+      expect(await samples.evaluate(frames => frames.indexOf(false))).toBe(-1);
+      expect(errors).toEqual([]);
+    } finally { release(); await close(); }
+  });
+
+  it("shows plain and unscheduled placement on a feature's Work tab", async () => {
+    setUnified(true);
+    const { page, close } = await open(`/?ws=acme&issue=${refs.plain}&page=full&tab=work`);
+    try {
+      const bar = page.locator("[data-feature-work-summary]");
+      await bar.getByRole("button", { name: "Open milestone Beta launch" }).click();
+      await waitForRecordUrl(page, refs.milestone!, "overview");
+      await page.goto(`${at(hub)}/?ws=acme&issue=${refs.tall}&page=full&tab=work&token=${hub.token}`);
+      await bar.getByText("Not on a milestone").waitFor();
+    } finally { await close(); }
+  });
+
   it("opens milestone titles directly and switches between page and drawer", async () => {
     setUnified(true);
     const { page, close } = await open("/?ws=acme&view=milestones");

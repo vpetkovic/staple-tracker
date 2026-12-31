@@ -51,7 +51,7 @@ import { useSession, type Selection } from "@/lib/session";
 import { openLinkExternal } from "@/lib/shell-events";
 import { statusCategory } from "@/lib/settings";
 import type { IssueDetail, UiMode } from "@/lib/types";
-import { unifiedWorkflowOn } from "@/lib/unified-workflow";
+import { unifiedWorkflowOn, useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { ErrorState } from "@/views/ViewChrome";
 import { CoordinationNotices } from "./CoordinationNotices";
 import { ReadinessStrip } from "./ReadinessStrip";
@@ -179,7 +179,7 @@ export function IssueDetailPanel({
             titleSentinelRef={sentinelRef}
             sheetLinks={sheet && (openPage || back) ? (
               <>
-                {openPage ? (
+                {openPage && !detail.milestonePlan ? (
                   <Button variant="ghost" size="icon" className="size-9 pointer-coarse:size-11" aria-label="Open full view" data-detail-open-page="" onClick={openPage}>
                     <Maximize2 aria-hidden className="size-4" />
                   </Button>
@@ -378,9 +378,9 @@ function DetailBar({
         <NavButton direction="prev" target={nav.prev} nav={nav} onNavigate={onNavigate} icon={<ChevronUp className="size-4" />} />
         <NavButton direction="next" target={nav.next} nav={nav} onNavigate={onNavigate} icon={<ChevronDown className="size-4" />} />
         <span aria-hidden className="mx-1 h-4 w-px bg-border" />
-        {/* A feature's or a milestone's drawer (unified workflow): its track, compact, beside Open full view. */}
+        {/* Milestones have Open full view on the status line. Features show it beside their compact track. */}
         {onOpenPage && detail && !condensed ? <CompactTrack detail={detail} /> : null}
-        {onOpenPage ? (
+        {onOpenPage && detail?.milestonePlan ? null : onOpenPage ? (
           <Button
             variant="outline"
             size="sm"
@@ -431,6 +431,7 @@ function CondensedTitle({
   onReview: () => void;
 }) {
   const idea = isIdeaDetail(detail) ? planRecordOf(detail) : null;
+  const unified = useUnifiedWorkflow();
   return (
     <div className="staple-detail-bar-condensed flex min-w-0 flex-1 items-center gap-2" data-detail-condensed="">
       {idea ? null : <StatusIcon status={detail.issue.status} className="size-4 shrink-0" />}
@@ -443,8 +444,8 @@ function CondensedTitle({
       <span className="shrink-0 [&_[data-action=primary]]:h-7 [&_[data-action=primary]]:px-2 [&_[data-action=primary]]:text-label [&_[data-plan-primary]]:h-7 [&_[data-plan-primary]]:px-2 [&_[data-plan-primary]]:text-label">
         {idea ? (
           <PlanPrimary workspace={detail.workspace} idea={idea.idea} controller={controller} />
-        ) : opensPlan(detail) ? (
-          <OpenPlanAction workspace={detail.workspace} identifier={detail.issue.identifier} />
+        ) : opensPlan(detail, unified) ? (
+          <OpenPlanAction detail={detail} compact />
         ) : (
           <PrimaryAction detail={detail} controller={controller} onReview={onReview} />
         )}
@@ -490,7 +491,7 @@ function Breadcrumb({
             title={hasNoNumber(ancestor) ? ancestor.title : `${ancestor.identifier} · ${ancestor.title}`}
             onClick={() => {
               // A feature above this one opens as its page (unified workflow), as a "Part of" link does everywhere.
-              if (unifiedWorkflowOn(session.labs) && hasRecordPage(ancestor.kind)) openRecordPage(session, detail!.workspace, ancestor.identifier);
+              if (unifiedWorkflowOn(session.labs) && hasRecordPage(ancestor.kind)) openRecordPage(session, detail!.workspace, ancestor.identifier, { crumb: { noun: ancestor.kind === "milestone" ? "Milestones" : "Features", title: ancestor.title } });
               else session.open(detail!.workspace, ancestor.identifier);
             }}
             className="focus-ring relative max-w-[13.75rem] min-w-0 truncate rounded-md px-1 py-0.5 text-text-secondary hover:bg-surface-hover hover:text-foreground pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-3 pointer-coarse:before:content-['']"
@@ -616,6 +617,8 @@ export function DetailContent({
   const { issue } = detail;
   const idea = isIdeaDetail(detail) ? planRecordOf(detail) : null;
   const horizon = horizonPlanOf(detail);
+  const unified = useUnifiedWorkflow();
+  const roadmap = unified && !!horizon;
   const layout = sheet ? "sheet" : expanded ? "page" : "drawer";
   // Properties: the drawer's panel is remembered per person; the phone's sheet opens on demand.
   const [panelOpen, setPanelOpen] = usePropertiesOpen();
@@ -635,7 +638,7 @@ export function DetailContent({
           {sheetLinks}
         </div>
       ) : null}
-      <InlineTitle issue={issue} workspace={detail.workspace} refresh={refresh} size={sheet ? "heading" : "display"} readOnly={issue.voided !== undefined || (idea ? !offers(idea.idea, "edit") : false)} />
+      <InlineTitle issue={issue} workspace={detail.workspace} refresh={refresh} size={sheet ? "heading" : "display"} readOnly={roadmap || issue.voided !== undefined || (idea ? !offers(idea.idea, "edit") : false)} />
       <div ref={titleSentinelRef} aria-hidden className="h-0" data-detail-title-sentinel="" />
       {statusLine}
       {/* The expanded page has the rail; everywhere else the facts line carries what is read. */}
@@ -697,9 +700,9 @@ export function DetailContent({
         {header(
           <StatusLine detail={detail} controller={controller} onRequestApproval={onRequestApproval} className={sheet ? "mt-2.5" : "mt-3"}>
             {sheet ? null : (
-              <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
+              <div className={cn("ml-auto flex shrink-0 items-center gap-1 pl-2", roadmap && "max-w-full flex-wrap")}>
                 {/* A milestone is a plan, not work: nobody starts it; its plan is edited on its page. */}
-                {opensPlan(detail) ? <OpenPlanAction workspace={detail.workspace} identifier={issue.identifier} /> : <PrimaryAction detail={detail} controller={controller} onReview={onReview} />}
+                {opensPlan(detail, unified) ? <OpenPlanAction detail={detail} /> : <PrimaryAction detail={detail} controller={controller} onReview={onReview} />}
                 <OverflowMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} />
               </div>
             )}
@@ -756,6 +759,7 @@ function StatusLine({
   children?: ReactNode;
 }) {
   const plan = planOf(detail);
+  const roadmap = useUnifiedWorkflow() && !!horizonPlanOf(detail);
   const ctx = contextOf(detail, controller);
   const queuedAncestor = detail.queuedBy ? detail.ancestors.find((a) => a.identifier === detail.queuedBy!.identifier) : undefined;
   const sentence = statusSentence(
@@ -774,9 +778,9 @@ function StatusLine({
   );
 
   return (
-    <div className={cn("flex min-w-0 items-center gap-x-3 gap-y-2 max-md:items-start", className)} data-status-line="">
+    <div className={cn("flex min-w-0 items-center gap-x-3 gap-y-2 max-md:items-start", roadmap && "flex-wrap [&>p]:basis-52", className)} data-status-line="">
       {/* Drawn at 28px everywhere and reached at 44px under a finger, never a 44px pill. */}
-      <StatusMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} className={STATUS_PILL_REACH} />
+      {!roadmap && <StatusMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} className={STATUS_PILL_REACH} />}
       <p
         data-status-sentence=""
         data-tone={sentence.tone}
@@ -895,10 +899,9 @@ function AssigneeFact({ detail, editor }: { detail: IssueDetail; editor: FactEdi
  */
 function ScheduleFact({ detail, editor }: { detail: IssueDetail; editor: FactEditor }) {
   const milestone = detail.milestone && detail.milestone.id !== detail.epicHorizon?.effective?.id ? detail.milestone : null;
-  const hasHorizon = Boolean(detail.epicHorizon && (detail.epicHorizon.horizon || detail.epicHorizon.effective));
   return (
     <>
-      {hasHorizon && detail.epicHorizon ? <InlineHorizon {...editor} epic={detail.epicHorizon} /> : null}
+      {detail.epicHorizon ? <InlineHorizon {...editor} epic={detail.epicHorizon} /> : null}
       {milestone ? <MilestoneFact title={milestone.title} identifier={milestone.identifier} workspace={detail.workspace} via={milestone.via?.title ?? null} /> : null}
     </>
   );
@@ -913,7 +916,7 @@ function MilestoneFact({ title, identifier, workspace, via }: { title: string; i
       verb="Open the milestone"
       data-detail-milestone={identifier}
       onClick={() => {
-        if (unifiedWorkflowOn(session.labs)) openRecordPage(session, workspace, identifier);
+        if (unifiedWorkflowOn(session.labs)) openRecordPage(session, workspace, identifier, { crumb: { noun: "Milestones", title } });
         else session.open(workspace, identifier);
       }}
     >
@@ -983,6 +986,7 @@ function PullRequestFact({ entries, count }: { entries: PullRequestEntry[]; coun
 /** A milestone's facts: what it is, when it is due, its priority and its pace. */
 function MilestoneFacts({ detail, editor }: { detail: IssueDetail; editor: FactEditor }) {
   const plan = planOf(detail)!;
+  const roadmap = useUnifiedWorkflow() && !!horizonPlanOf(detail);
   const pace = plan.goal?.pace ?? null;
   return (
     <>
@@ -992,9 +996,9 @@ function MilestoneFacts({ detail, editor }: { detail: IssueDetail; editor: FactE
       </FactText>
       <span className="inline-flex min-w-0 items-center px-1 text-body [&_button]:min-h-0" data-fact="due">
         <span className="sr-only">Due: </span>
-        <MilestoneDue plan={plan} workspace={detail.workspace} />
+        <MilestoneDue detail={detail} />
       </span>
-      <InlinePriority {...editor} />
+      {!roadmap && <InlinePriority {...editor} />}
       {pace && pace.verdict !== "no_target" ? (
         <FactItem property="Pace" value={PACE_WORDS[pace.verdict]} verb="Show the goal" onClick={() => openDetailTab("overview")}>
           {PACE_WORDS[pace.verdict]}
@@ -1006,6 +1010,7 @@ function MilestoneFacts({ detail, editor }: { detail: IssueDetail; editor: FactE
 
 /** An idea's facts: it is an idea, where it is scheduled, its planned window and its parent. Each opens Plan. */
 function IdeaFacts({ detail }: { detail: IssueDetail }) {
+  const unified = useUnifiedWorkflow();
   const record = planRecordOf(detail)!;
   const { idea } = record;
   const toPlan = () => openDetailTab("plan");
@@ -1019,7 +1024,7 @@ function IdeaFacts({ detail }: { detail: IssueDetail }) {
         Idea
       </FactText>
       {record.horizon ? (
-        <FactItem property="Horizon" value={record.horizon.name} verb="Show the plan" onClick={toPlan}>
+        <FactItem property={unified ? "Roadmap" : "Horizon"} value={record.horizon.name} verb="Show the plan" onClick={toPlan}>
           <span className="min-w-0 truncate">◇ {record.horizon.name}</span>
         </FactItem>
       ) : null}

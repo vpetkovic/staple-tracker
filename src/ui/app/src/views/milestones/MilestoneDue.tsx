@@ -4,20 +4,19 @@
  *
  * It says the date in words (`dueText`): the target the person set, else the projection from
  * the work still estimated in it, marked "(estimated)", else "No due date". Beside it a
- * calendar button opens a date field that sets the milestone's own target — the store's
- * `/api/milestone/update`, the same write as `staple milestone set --target` and MCP
- * `update_milestone`. A set target overrides the projection; clearing it falls back to the
+ * calendar button sets the target through the plan for roadmap milestones and through
+ * milestone update for plain ones. A set target overrides the projection; clearing it falls back to the
  * projection again. The projection itself is never stored.
  */
 import { CalendarDays } from "lucide-react";
-import { useCallback, useEffect, useState, type ComponentProps } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { personActor } from "@/detail/parts/person";
-import { updateMilestoneDates } from "@/lib/api";
+import { usePropertyWrite } from "@/detail/use-property-update";
+import { planWrite, updateMilestoneDates } from "@/lib/api";
 import { useBackToClose } from "@/lib/back-to-close";
-import { describeRefusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import type { MilestoneState } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -31,38 +30,18 @@ export interface DueMilestone {
 }
 
 /** The write, and what went wrong with the last one. `set(null)` clears the target. */
-export function useSetMilestoneTarget(workspace: string | undefined, milestoneId: string) {
+export function useSetMilestoneTarget(workspace: string | undefined, milestoneId: string, roadmap = false) {
   const session = useSession();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // A failed save belongs to the milestone it was for, and to that attempt: another milestone,
-  // or opening the field again, starts clean.
-  useEffect(() => setError(null), [workspace, milestoneId]);
-  const clear = useCallback(() => setError(null), []);
-  const set = useCallback(
-    async (targetDate: string | null): Promise<boolean> => {
-      // Never a write with no milestone named: the store would answer "No issue matches".
-      if (!milestoneId) {
-        setError("This milestone has not loaded yet. Try again in a moment.");
-        return false;
-      }
-      setBusy(true);
-      setError(null);
-      try {
-        // Signed by the person, as every detail write is (`detail/parts/person.ts`).
-        await updateMilestoneDates({ ws: workspace, ref: milestoneId, targetDate, actor: personActor() });
-        session.refresh();
-        return true;
-      } catch (caught) {
-        setError(describeRefusal(caught).message);
-        return false;
-      } finally {
-        setBusy(false);
-      }
-    },
-    [workspace, milestoneId, session],
-  );
-  return { set, busy, error, clear };
+  const { submit, busy, refusal, dismiss } = usePropertyWrite(session.refresh);
+  useEffect(dismiss, [workspace, milestoneId]);
+  const set = (targetDate: string | null) => submit(async () => {
+    if (!milestoneId) throw new Error("This milestone has not loaded yet. Try again in a moment.");
+    const actor = personActor();
+    const target = { ws: workspace, ref: milestoneId, ...(actor && { actor }) };
+    if (roadmap) await planWrite("horizon-update", { ...target, date: targetDate });
+    else await updateMilestoneDates({ ...target, targetDate });
+  });
+  return { set, busy, error: refusal?.message ?? null, clear: dismiss };
 }
 
 export function MilestoneDueControl({

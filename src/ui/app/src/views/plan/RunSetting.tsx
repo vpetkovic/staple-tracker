@@ -8,6 +8,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
+import { useOptionalSession } from "@/lib/session";
 import type { HorizonData } from "@/lib/plan-types";
 import { cn } from "@/lib/utils";
 import { RUN_MODES, RUN_MODE_IDS, type RunMode } from "../../../../../core/plan-lifecycle-table";
@@ -85,11 +87,12 @@ export function RunSettingForm({
 
 /** The run setting in its dialog. */
 export function RunSettingDialogView(props: Parameters<typeof RunSettingForm>[0]) {
+  const unified = unifiedWorkflowOn(useOptionalSession()?.labs);
   return (
     <Dialog open onOpenChange={(next) => (next ? undefined : props.onClose())}>
       <DialogContent className="w-[min(32rem,calc(100vw-2rem))]">
         <DialogTitle>How agents run {props.horizon.name}</DialogTitle>
-        <DialogDescription>A setting, not a start: agents read it whenever they pick this horizon&apos;s work up. Nothing runs from here.</DialogDescription>
+        <DialogDescription>{unified ? "Agents read this setting when they pick up work on this milestone. Saving it won’t start a run." : "A setting, not a start: agents read it whenever they pick this horizon's work up. Nothing runs from here."}</DialogDescription>
         <RunSettingForm {...props} />
       </DialogContent>
     </Dialog>

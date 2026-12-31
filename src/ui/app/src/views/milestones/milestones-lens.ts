@@ -1,7 +1,7 @@
 /**
  * THE MILESTONES INDEX'S LENSES (unified workflow): Open, the open milestones in plan order, and
- * Shipped, the finished and cancelled ones, the most recently closed first. Horizons are not
- * milestones there: `/api/milestones` leaves them out while the experiment is on.
+ * Shipped, the finished and cancelled ones, the most recently closed first. Both include the
+ * roadmap milestones returned by `/api/milestones` alongside plain milestones.
  *
  * The lens is remembered per browser under its own key. Off, there is no lens: the page is the
  * outline with its Finished shelf, as it always was.

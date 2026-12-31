@@ -12,7 +12,7 @@
  * "Handoff", "Gate" and "Pickup state" read as the questions they answer.
  */
 import type { FilterChip } from "@/lib/filters";
-import { UNASSIGNED } from "@/lib/filters";
+import { NO_HORIZON, UNASSIGNED } from "@/lib/filters";
 
 /** The menu heading for each dimension, as a plain question-shaped phrase. */
 const DIMENSION_WORDS: Record<string, string> = {
@@ -31,7 +31,8 @@ const DIMENSION_WORDS: Record<string, string> = {
   project: "Project",
 };
 
-export function dimensionWords(id: string, fallback: string): string {
+export function dimensionWords(id: string, fallback: string, unified = false): string {
+  if (unified && id === "horizon") return "Roadmap";
   return DIMENSION_WORDS[id] ?? fallback;
 }
 
@@ -58,7 +59,7 @@ const PICKUP_PHRASES: Record<string, string> = {
 };
 
 /** One active filter, as the phrase its chip shows. */
-export function chipPhrase(chip: Pick<FilterChip, "dimension" | "value" | "label">): string {
+export function chipPhrase(chip: Pick<FilterChip, "dimension" | "value" | "label">, unified = false): string {
   switch (chip.dimension) {
     case "status":
       return sentenceCase(chip.label);
@@ -75,6 +76,7 @@ export function chipPhrase(chip: Pick<FilterChip, "dimension" | "value" | "label
     case "milestone":
       return `In ${chip.label}`;
     case "horizon":
+      if (unified) return chip.value === NO_HORIZON ? "Off the Roadmap" : `Roadmap · ${chip.label}`;
       return chip.label === "No horizon" ? "On no horizon" : `On horizon ${chip.label}`;
     case "epic":
       return `Part of ${chip.label}`;

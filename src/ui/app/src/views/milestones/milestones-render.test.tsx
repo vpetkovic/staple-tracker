@@ -15,6 +15,7 @@ import { useIssueActions } from "@/detail/IssueActions";
 import { clearedMarkText } from "@/detail/MilestoneGoal";
 import { SessionContext, type StapleSession } from "@/lib/session";
 import type { EffectiveQueueRow, MilestoneListRow, MilestoneView } from "@/lib/types";
+import { horizon, idea } from "@/views/plan/fixtures";
 import { fakeSession } from "@/views/fake-session";
 import { effective } from "@/views/queue/fixtures";
 import { criterion, goal, listRow, member, progress, view, work } from "./fixtures";
@@ -427,15 +428,37 @@ describe("a section's work", () => {
     expect(inSession(<AddWorkForm busy={false} ready={false} exampleRef={null} failure={null} onAdd={noop} />)).toMatch(/type="submit"[^>]*disabled=""/);
   });
 
+  const items = (over: Partial<Parameters<typeof SectionMenuItems>[0]>) =>
+    inSession(
+      <Menu.Root open>
+        <Menu.Content forceMount>
+          <SectionMenuItems status="in_progress" decision={null} folded={false} queued={false} queue={idle} addable={false} onOpenDetails={noop} onChangeDue={noop} onRequestApproval={noop} onAddWork={noop} onFold={noop} {...over} />
+        </Menu.Content>
+      </Menu.Root>,
+    );
+
+  it("keeps Status for plain milestones only and respects Roadmap queue availability in both controls", () => {
+    const reason = "No open work to queue.";
+    const active = { rank: 1, archived: false, reopened: false, featureCount: 1, ideaCount: 1 };
+    const planned = { ...active, queueDisabledReason: reason };
+    const header = (roadmap: MilestoneListRow["roadmap"]) =>
+      section({ ...listRow(), roadmap }, work(null)).match(/<button[^>]*data-milestone-queue[^>]*>/)?.[0];
+    const queueItem = (roadmap: MilestoneListRow["roadmap"]) =>
+      items({ roadmap }).match(/<[^>]*data-menu-item="queue"[^>]*>/)?.[0];
+    for (const control of [header, queueItem]) {
+      expect(control(planned)).toContain('disabled=""');
+      expect(control(planned)).toContain(`title="${reason}"`);
+      expect(control(active)).not.toContain('disabled=""');
+      expect(control(null)).not.toContain('disabled=""');
+    }
+    expect(items({})).toContain('data-menu-item="status"');
+    expect(items({ roadmap: null })).toContain('data-menu-item="status"');
+    expect(items({ roadmap: active })).not.toContain('data-menu-item="status"');
+    expect(items({ roadmap: planned })).not.toContain('data-menu-item="status"');
+    expect(items({ roadmap: planned, queued: true })).toContain('data-menu-item="dequeue"');
+  });
+
   it("puts Add work in the section's menu under 760px", () => {
-    const items = (over: Partial<Parameters<typeof SectionMenuItems>[0]>) =>
-      inSession(
-        <Menu.Root open>
-          <Menu.Content forceMount>
-            <SectionMenuItems status="in_progress" decision={null} folded={false} queued={false} queue={idle} addable={false} onOpenDetails={noop} onChangeDue={noop} onRequestApproval={noop} onAddWork={noop} onFold={noop} {...over} />
-          </Menu.Content>
-        </Menu.Root>,
-      );
     expect(items({ addable: true })).toContain('data-menu-item="add"');
     expect(items({ addable: false })).not.toContain('data-menu-item="add"');
     // Only a phone's open milestone: the desk has the header's button, a finished one offers none.
@@ -593,4 +616,42 @@ describe("the outline", () => {
     expect(landingOf("STA-9", groups)).toEqual({ kind: "missing", identifier: "STA-9" });
     expect(landingOf(null, groups)).toBeNull();
   });
+});
+
+it("keeps a folded roadmap milestone navigable without loading its work", () => {
+  const row = { ...rowOf(data), roadmap: { rank: 1, archived: false, reopened: false, featureCount: 1, ideaCount: 1 } };
+  const header = <SectionView row={row} work={work(null)} workspace="staple" effective={[]} folded onFold={noop} narrow={false} queue={idle} />;
+  const html = inSession(header, { labs: { computer: { unifiedWorkflow: true }, workspaces: {} } });
+  expect(html).toContain('title="Show on Roadmap"');
+  expect(text(html)).toContain("Roadmap");
+  expect(html).not.toContain("data-milestone-members");
+  expect(inSession(header)).not.toContain('title="Show on Roadmap"');
+});
+
+it("names the planned work behind the percentage and leaves plan members out of the editable order", () => {
+  const mixed = view({
+    progress: { ...progress({ counts: { done: 272, ready: 18 }, percent: 85 }), planned: 28 },
+    members: [member({ identifier: "APP-1", origin: "plan" }), member({ identifier: "APP-2", origin: "manual", addedBy: "plan" })],
+  });
+  const html = section({ ...rowOf(mixed), roadmap: { rank: 1, archived: false, reopened: false, featureCount: 1, ideaCount: 1 } }, work(mixed));
+  expect(text(html)).toContain("272 of 290 tasks finished, 28 planned in features");
+  expect(text(html)).toContain("From plan");
+  const page = inSession(<WorkTree work={{ ...work(mixed), showDirect: true }} />);
+  expect(text(page)).toMatch(/APP-1 From plan.*APP-2 Direct/);
+  expect(text(html)).not.toContain("APP-2 Direct");
+  expect(html.match(/aria-posinset=/g)).toHaveLength(1);
+  expect(html).toMatch(/aria-posinset="1" aria-setsize="1"[^>]*data-member-row="APP-2"/);
+});
+
+it("counts all features on the Roadmap and keeps the classic Plan line about ideas", () => {
+  function Body({ unified }: { unified: boolean }) {
+    const controller = useIssueActions(noop);
+    const plan = { horizon: horizon("now", { identifier: data.milestone.identifier }), ideas: [idea("one")], horizons: [] };
+    const decision = { detail: detail({ horizonPlan: plan }), controller };
+    const roadmap = { rank: 1, archived: false, reopened: false, ideaCount: 1, featureCount: 2 };
+    return <SectionBody work={loaded({ decision })} workspace="staple" row={{ ...rowOf(data), ...(unified ? { roadmap } : {}) }} />;
+  }
+  const enabled = text(inSession(<Body unified />, { labs: { computer: { unifiedWorkflow: true }, workspaces: {} } }));
+  expect(enabled).toContain("Features 2 features View on Roadmap");
+  expect(text(inSession(<Body unified={false} />))).toContain("Plan 1 idea Open in Plan");
 });

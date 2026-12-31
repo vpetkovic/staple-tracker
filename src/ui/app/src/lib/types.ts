@@ -1933,6 +1933,10 @@ export type ActionPayload =
   | {
       type: "create";
       title: string;
+      /** Unified milestone creation via the person-steered roadmap. */
+      onRoadmap?: boolean;
+      targetDate?: string | null;
+      acceptanceCriteria?: string[];
       description?: string;
       priority?: IssuePriority;
       /**
@@ -2047,6 +2051,8 @@ export interface MilestoneProgress {
 }
 
 export interface MilestoneMemberRow {
+  /** Present in the unified workflow. Only manual rows may be reordered or removed. */
+  origin?: "manual" | "plan";
   /** The member's issue id: what a write names it by (`lib/write-ref.ts`). */
   issueId: string;
   identifier: string;
@@ -2274,9 +2280,19 @@ export interface MilestoneRemaining {
   forecastSeconds: number | null;
 }
 
+/** Hand-placed delivery work left behind after moving or unscheduling features. */
+export interface PlanMoveResult {
+  stayedOnMilestone?: Array<{ identifier: string; title: string; milestoneIdentifier: string; milestoneTitle: string }>;
+  moved?: string[];
+  unchanged?: string[];
+  refused?: Array<{ ref: string; message: string }>;
+}
+
 /** A `GET /api/milestones` row: the view without its members or goal, plus how many members there are. */
 export type MilestoneListRow = Omit<MilestoneView, "members" | "goal"> & {
   memberCount: number;
+  /** In unified lists, null for plain milestones. Absent in the legacy workflow. */
+  roadmap?: { rank: number; archived: boolean; reopened: boolean; ideaCount: number; featureCount: number; queueDisabledReason?: string } | null;
   /** Present only on a hub read with no workspace named: the workspace the row belongs to. */
   workspace?: string;
 };

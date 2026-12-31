@@ -80,7 +80,7 @@ import { readableDrawerRef } from "./drawer-history";
 import { useDetailFrame } from "./use-detail-frame";
 import "./detail.css";
 
-/** The kinds a record page shows (a horizon is a milestone too, and the panel corrects that once it loads). */
+/** The kinds a record page shows. */
 const RECORD_KINDS: ReadonlySet<string> = new Set(["idea", "epic", "milestone"]);
 
 /**
