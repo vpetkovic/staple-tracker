@@ -173,7 +173,7 @@ function useIssueAddress(session: StapleSession, host: Selection | null): void {
     nestedHost.current = null;
     if (closedHost) {
       if (openId) popOverlay(openId);
-      // Reconcile the host page's record and tab once history lands back on it (not when Open page promoted another record).
+      // Reconcile the host page's record and tab once history lands back on it (not when Open full view promoted another record).
       afterHistorySettles(() => {
         const current = live.current.selection;
         const ideaAliases = unifiedWorkflowOn(live.current.labs);

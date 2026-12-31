@@ -310,9 +310,10 @@ export class PageStore {
       i.identifier, i.title AS issueTitle, i.kind, i.status, p.name, p.title, p.current_revision AS currentRevision,
       p.head_revision_id AS headRevisionId, h.retracted_reason AS retractedReason,
       ${STATE} AS state,
-      r.id AS revisionId, r.revision, r.change_summary AS changeSummary,
+      r.id AS revisionId, r.revision, r.change_summary AS changeSummary, r.author, r.created_at AS revisionAt,
       CASE WHEN h.retracted = 0 AND r.retracted = 0 THEN r.body END AS body,
-      CASE WHEN l.pinned_revision_id IS NULL OR ${voidedSql(this.db, "i")} OR i.status IN ${this.store.resolvedSql()}
+      CASE WHEN l.pinned_revision_id IS NULL OR h.retracted = 1 OR i.plan_maturity = 'dropped'
+        OR ${voidedSql(this.db, "i")} OR i.status IN ${this.store.resolvedSql()}
         THEN 0 ELSE max(0, p.current_revision - r.revision) END AS behind
       FROM page_links l JOIN issues i ON i.id = l.issue_id
       JOIN pages p ON p.id = l.page_id JOIN page_revisions h ON h.id = p.head_revision_id
@@ -324,7 +325,8 @@ export class PageStore {
         id: string; pageId: string; issueId: string; pinnedRevisionId: string | null;
         identifier: string; issueTitle: string; kind: string; status: string; name: string; title: string;
         currentRevision: number; headRevisionId: string; retractedReason: string | null; state: PageState;
-        revisionId: string; revision: number; changeSummary: string | null; body: string | null; behind: number;
+        revisionId: string; revision: number; author: string | null; revisionAt: string;
+        changeSummary: string | null; body: string | null; behind: number;
       }>;
     return rows.map(row => {
       const missedRevisions = row.behind === 0 ? [] : stmt(this.db, `SELECT revision, change_summary AS changeSummary
@@ -373,6 +375,12 @@ export class PageStore {
 
   listIssuePages(issueRef: string) {
     return this.links("issue_id", this.store.getIssue(issueRef).id);
+  }
+
+  /** Promotion survives unlinking. Resolve the most recent copy first, as in document search. */
+  documentPromotions(issueId: string) {
+    return stmt(this.db, `SELECT source_document_key AS key, name, title FROM pages
+      WHERE source_issue_id = ? ORDER BY created_at DESC, id`).all(issueId) as Array<{ key: string; name: string; title: string }>;
   }
 
   listRevisions(ref: string) {

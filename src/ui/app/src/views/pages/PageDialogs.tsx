@@ -16,7 +16,7 @@ import { goPage, visitPages } from "@/lib/pages-place";
 import { projectsForWorkspace } from "@/lib/projects";
 import { currentWorkspace, useSession } from "@/lib/session";
 import { useResource } from "@/lib/useStaple";
-import { pageDetails, postPage, usePageIndex, type PageDetail } from "./data";
+import { pageDetails, postPage, usePagesRead, type AuthHandler, type PageDetail, type PageIndex } from "./data";
 import type { PageDialog } from "./dialog";
 
 type Existing = Exclude<PageDialog, { kind: "new" }>;
@@ -87,21 +87,24 @@ function Form({ title, says, close, children, action, disabled, submit }: Close 
 
 const NO_PROJECT = "__none__";
 
-function PageForm({ close, existing }: Close & { existing?: Existing }) {
+export function PageForm({ close, existing, source }: Close & {
+  existing?: Existing;
+  source?: { ws: string; ref: string; key: string; title: string; projectId?: string | null };
+}) {
   const session = useSession();
   const page = existing?.page;
-  const initial = existing?.ws ?? currentWorkspace(session)?.slug ?? (session.workspaces.length === 1 ? session.workspaces[0]?.slug : "");
+  const initial = source?.ws ?? existing?.ws ?? currentWorkspace(session)?.slug ?? (session.workspaces.length === 1 ? session.workspaces[0]?.slug : "");
   const [ws, setWs] = useState(initial ?? "");
-  const [title, setTitle] = useState(page?.title ?? "");
+  const [title, setTitle] = useState(source?.title ?? page?.title ?? "");
   const [name, setName] = useState<string>();
-  const [project, setProject] = useState(page?.projectId ?? "");
+  const [project, setProject] = useState(source?.projectId ?? page?.projectId ?? "");
   const [tags, setTags] = useState(page?.tags ?? []);
   const [file, setFile] = useState<{ name: string; body: string }>();
   const [reading, setReading] = useState(false);
   const [fileError, setFileError] = useState("");
   const picker = useRef<HTMLInputElement>(null);
   const projects = projectsForWorkspace(session.projects.data ?? [], ws);
-  const index = usePageIndex(() => {}).data?.find(section => section.ws === ws);
+  const index = usePagesRead<PageIndex>("", { ws }, () => {}, !ws).data;
   const slug = page?.name ?? name ?? title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 80).replace(/^-|-$/g, "");
   const taken = !page && index && [...index.pages, ...index.archived, ...index.retracted].find(p => p.name === slug);
   const error = taken ? `${ws} already has a page called ${slug} (${taken.state}).`
@@ -131,6 +134,10 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
   const details = pageDetails(page, title, project, tags);
   async function submit() {
     const target = { name: slug, ws };
+    if (source) {
+      await postPage("promote", { ...target, ...details, ref: source.ref, key: source.key });
+      return;
+    }
     if (page) {
       await postPage("details", { ...target, ...details });
       return;
@@ -140,9 +147,9 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
   }
 
   return (
-    <Form title={page ? "Page details" : "New page"} close={close} submit={submit}
-      says={page ? "The name stays the same so references keep working." : "For what stays true after the ticket is done. Findings and plans of one ticket belong on that ticket."}
-      action={page ? "Save" : file ? "Create page" : "Create and write"} disabled={!ws || !title.trim() || !!error || reading || !Object.keys(details).length}>
+    <Form title={source ? "Promote to page" : page ? "Page details" : "New page"} close={close} submit={submit}
+      says={source ? "Copy this document into a linked page. The original and its history stay here." : page ? "The name stays the same so references keep working." : "For what stays true after the ticket is done. Findings and plans of one ticket belong on that ticket."}
+      action={source ? "Promote" : page ? "Save" : file ? "Create page" : "Create and write"} disabled={!ws || !title.trim() || !!error || reading || !Object.keys(details).length}>
       {!initial ? (
         <div className="grid gap-1.5">
           <Label htmlFor="page-workspace">Workspace</Label>
@@ -188,7 +195,7 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
             placeholder="No tags" actionLabel="Add another tag" searchPlaceholder="Search or create a tag…" emptyText="no tag matches" />
         </div>
       </div>
-      {!page ? (
+      {!page && !source ? (
         <div>
           <input ref={picker} type="file" accept=".md,.markdown,text/markdown" hidden onChange={e => void pick(e.target.files?.[0])} />
           <button type="button" onClick={() => picker.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void pick(e.dataTransfer.files[0]); }}
@@ -200,6 +207,66 @@ function PageForm({ close, existing }: Close & { existing?: Existing }) {
           {fileError ? <p role="alert" className="text-label text-destructive">{fileError}</p> : null}
         </div>
       ) : null}
+    </Form>
+  );
+}
+
+export function LinkPageForm({ ws, issue, linked, onAuthError, close }: Close & {
+  ws: string; issue: string; linked: string[]; onAuthError: AuthHandler;
+}) {
+  const [name, setName] = useState("");
+  const [mode, setMode] = useState("live");
+  const [revision, setRevision] = useState("");
+  const index = usePagesRead<PageIndex>("", { ws }, onAuthError);
+  const available = index.data?.pages.filter(p => !linked.includes(p.name));
+  const pinned = mode === "pinned";
+  const history = usePagesRead<PageDetail>("get", { ws, name }, onAuthError, !name || !pinned);
+  const revisions = history.data?.revisions.filter(r => !r.retracted);
+  const pin = revision || revisions?.[0]?.revisionId;
+  const error = index.error ?? (pinned ? history.error : undefined);
+  return (
+    <Form title="Link a page" says="Live links follow the latest revision. A pin keeps the revision you choose."
+      action="Link" close={close} disabled={!available?.some(p => p.name === name) || (pinned && !revisions?.some(r => r.revisionId === pin))}
+      submit={async () => {
+        await postPage("link", { ws, ref: issue, name, mode, revision: pinned ? pin : undefined });
+      }}>
+      <div className="grid min-w-0 gap-1.5">
+        <Label htmlFor="link-page">Page</Label>
+        <SearchableSelect id="link-page" name="link-page"
+          options={(available ?? []).map(page => ({ value: page.name, label: page.title, hint: page.name }))}
+          selected={name ? [name] : []} onChange={([next]) => { setName(next ?? ""); setRevision(""); }}
+          placeholder={available?.length === 0 ? "No more pages to link" : "Choose a page"}
+          actionLabel="Change page" searchPlaceholder="Search by title or name…"
+          emptyText={index.loading ? "Loading pages…" : "No matching pages"} />
+      </div>
+      <div className="grid gap-1.5">
+        <Label htmlFor="link-kind">Link kind</Label>
+        <Select value={mode} onValueChange={setMode}>
+          <SelectTrigger id="link-kind" className="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent position="popper" align="start">
+            <SelectItem value="live">Live</SelectItem>
+            <SelectItem value="pinned">Pinned</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      {pinned && name ? (
+        <div className="grid min-w-0 gap-1.5">
+          <Label htmlFor="link-revision">Revision</Label>
+          <Select value={pin ?? ""} onValueChange={setRevision} disabled={!revisions?.length}>
+            <SelectTrigger id="link-revision" className="w-full">
+              <SelectValue placeholder={history.loading ? "Loading revisions…" : "No revisions available"} />
+            </SelectTrigger>
+            <SelectContent position="popper" align="start">
+              {revisions?.map(r => (
+                <SelectItem key={r.revisionId} value={r.revisionId}>
+                  r{r.revision}{r.changeSummary?.trim() ? ` · ${r.changeSummary.trim()}` : ""}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
+      {error && <p role="alert" className="text-label text-destructive">{error.message}</p>}
     </Form>
   );
 }

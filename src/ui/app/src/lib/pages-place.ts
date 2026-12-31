@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { openTabOnArrival } from "@/detail/tabs/open-tab";
-import { pushPage, replaceUrl, whenHistoryIsFree } from "./back-to-close";
+import { afterHistorySettles, pushPage, replaceUrl, whenHistoryIsFree } from "./back-to-close";
 import { leaving } from "./leave-guard";
 import { askRecordPage, bindRecordPage, forgetRecordPage } from "./record-page";
-import type { StapleSession, ViewName } from "./session";
+import type { Selection, StapleSession, ViewName } from "./session";
 import { PAGES_PARAMS, VIEW_SLUGS, viewFromSlug } from "./session-url";
 
 export interface PageOrigin {
@@ -11,7 +11,11 @@ export interface PageOrigin {
   ref: string;
   view: ViewName;
   full: boolean;
-  under?: string;
+  issue?: string;
+  host?: string;
+  hostWs?: string;
+  tab?: string;
+  selected?: string;
   title?: string;
 }
 export interface PageRef { ws: string; name: string }
@@ -37,13 +41,16 @@ export function readPagesPlace(search: string): PagesPlace {
     return Number.isSafeInteger(n) && n > 0 ? n : undefined;
   };
   const [originWs, ref] = p.get("back")?.split(":") ?? [];
+  const [under, tab] = p.get("back-under")?.split("/") ?? [];
   const history = p.get("mode") === "history";
   return {
     open: { ws, name }, query, mode: history ? "history" : "read",
     rev: history ? undefined : number("rev"), from: history ? number("from") : undefined, to: history ? number("to") : undefined,
     back: ref && originWs ? {
       ws: originWs, ref, view: viewFromSlug(p.get("back-view")) ?? "tree", full: p.get("back-full") === "1",
-      under: p.get("back-under") || undefined, title: p.get("back-title") || undefined,
+      issue: p.get("back-issue") || undefined, title: p.get("back-title") || undefined,
+      host: p.get("back-page") || under, hostWs: p.get("back-page-ws") || undefined,
+      tab: p.get("back-tab") || tab, selected: p.get("back-selected") || undefined,
     } : undefined,
   };
 }
@@ -57,7 +64,8 @@ export function withPagesPlace(href: string, place: PagesPlace): string {
     open: open?.name, "open-ws": open?.ws, mode: open ? savedMode : undefined, rev,
     from: mode === "history" ? from : undefined, to: mode === "history" ? to : undefined, "pages-q": query,
     back: back && `${back.ws}:${back.ref}`, "back-view": back ? VIEW_SLUGS[back.view] : undefined, "back-full": back?.full ? "1" : undefined,
-    "back-under": back?.under, "back-title": back?.title,
+    "back-under": undefined, "back-title": back?.title, "back-issue": back?.issue,
+    "back-page": back?.host, "back-page-ws": back?.hostWs, "back-tab": back?.tab, "back-selected": back?.selected,
   };
   for (const [key, value] of Object.entries(words)) {
     if (value) url.searchParams.set(key, String(value));
@@ -97,9 +105,10 @@ export function goPage(next: PagesPlace, push = "open" in next) {
 
 export function visitPages(session: Pick<StapleSession, "view" | "setView" | "close">, next: PagesPlace) {
   leaving(() => {
+    // A nested drawer must not fall back to its host while the shell closes it.
+    forgetRecordPage();
     if (session.view === "pages") {
       // A same-view command skips the shell's usual selection cleanup.
-      forgetRecordPage();
       session.close();
       goPage({ open: undefined, query: undefined, ...next });
     } else {
@@ -110,27 +119,30 @@ export function visitPages(session: Pick<StapleSession, "view" | "setView" | "cl
 }
 
 // The shell closes old selections when it navigates. Restore the requested record after that step.
-let returning: (() => void) | undefined;
+let returning: { view: ViewName; land: () => Selection } | undefined;
 export function returnToRecord(session: Pick<StapleSession, "open" | "setView">, origin: PageOrigin, pageId: string) {
   leaving(() => {
     const land = () => {
-      openTabOnArrival(origin.ref, "documents", `page:${pageId}`);
+      const issue = origin.issue ?? origin.ref;
+      openTabOnArrival(issue, "documents", origin.selected ?? `page:${pageId}`);
+      const host = origin.host && !origin.full ? { workspace: origin.hostWs ?? origin.ws, ref: origin.host } : null;
       if (origin.full) askRecordPage("documents");
-      else if (origin.under) {
-        const [ref, tab] = origin.under.split("/");
-        if (ref) {
-          askRecordPage(tab);
-          bindRecordPage({ workspace: origin.ws, ref });
-        }
+      else if (host) {
+        askRecordPage(origin.tab);
+        bindRecordPage(host);
       }
-      session.open(origin.ws, origin.ref);
+      session.open(origin.ws, issue);
+      return host ?? { workspace: origin.ws, ref: issue };
     };
     if (origin.view === "pages") {
       goPage({ back: undefined, mode: "read", rev: undefined, from: undefined, to: undefined });
       whenHistoryIsFree(land);
     } else {
-      returning = land;
-      session.setView(origin.view);
+      // The reader can render while the browser is still stepping past the old drawer.
+      afterHistorySettles(() => {
+        returning = { view: origin.view, land };
+        session.setView(origin.view);
+      });
     }
   });
 }
@@ -141,7 +153,7 @@ export function finishPagesNavigation(view: ViewName) {
     return;
   }
   setPagesPlace({});
-  const land = returning;
+  const target = returning;
   returning = undefined;
-  land?.();
+  if (target?.view === view) return target.land();
 }

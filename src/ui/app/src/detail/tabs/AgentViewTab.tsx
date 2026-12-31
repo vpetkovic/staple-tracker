@@ -12,7 +12,7 @@ import "./tabs.css";
 export const amount = (n: number, noun: string) => `${thousands(n)} ${noun}${n === 1 ? "" : "s"}`;
 
 const COLORS = ["bg-[var(--status-task-in_progress)]", "bg-[var(--status-task-in_review)]",
-  "bg-[var(--status-task-icon-done)]", "bg-text-tertiary", "bg-[var(--status-task-icon-todo)]"];
+  "bg-[var(--status-task-icon-done)]", "bg-text-tertiary", "bg-[var(--status-task-icon-todo)]", "bg-[var(--plain-tight-fg)]"];
 
 /** Shares come from the compact wire JSON. Keep every field, including metadata, in the total. */
 function SizeBreakdown({ slices, idea }: { slices: PayloadSlice[]; idea: boolean }) {
@@ -21,7 +21,7 @@ function SizeBreakdown({ slices, idea }: { slices: PayloadSlice[]; idea: boolean
     const label = ["blockedBy", "blocks", "crossBlockers", "ancestors", "children", "linked", "exploration", "parent", "horizon", "findings", "sparked"].includes(slice.key)
       ? "Connections" : idea
         ? ({ plan: "Plan", questions: "Questions", decisions: "Decisions" }[slice.key] ?? "Idea")
-        : ({ comments: "Comments", instructions: "Instructions", documents: "Documents" }[slice.key] ?? "Task");
+        : ({ comments: "Comments", instructions: "Instructions", documents: "Documents", pages: "Pages" }[slice.key] ?? "Task");
     groups.set(label, (groups.get(label) ?? 0) + slice.share);
   }
   const parts = [...groups].sort((a, b) => b[1] - a[1]);
@@ -128,6 +128,9 @@ export function CoordinationGuidance({ lines }: { lines: readonly string[] }) {
 export function AgentViewTab(props: TabProps) {
   const { withDocuments, setWithDocuments, copied, copy, stats, documentCost, error } = useAgentViewTab(props);
   const payload = stats?.payload;
+  const pages = payload?.pages;
+  const behind = pages?.filter(p => p.behind > 0 && p.state !== "retracted").length ?? 0;
+  const cost = pages?.reduce((sum, page) => sum + page.tokens, 0) ?? 0;
   const waiting = (payload?.blockedBy.length ?? 0) + (payload?.crossBlockers.length ?? 0);
   const holding = payload?.blocks.length ?? 0;
   const guidance = payload?.coordination?.guidanceLines ?? props.detail.coordination?.guidanceLines ?? [];
@@ -136,7 +139,12 @@ export function AgentViewTab(props: TabProps) {
       guidance={guidance.length ? <CoordinationGuidance lines={guidance} /> : null}
       carries={payload && <Stat label="Carries" value={amount(payload.comments.length, "comment")}
         note={amount(payload.documents.length, "document") + (withDocuments ? " with bodies" : " by name")} />}
-      connections={<Stat label="Connections" value={amount(waiting + holding, "task")} note={`Waits on ${waiting} · holds up ${holding}`} />}
+      connections={<>
+        <Stat label="Connections" value={amount(waiting + holding, "task")} note={`Waits on ${waiting} · holds up ${holding}`} />
+        {pages && <Stat label="Pages" value={amount(pages.length, "page")} note={behind
+          ? <span className="text-[var(--plain-tight-fg)]">{behind === 1 ? "1 pin is behind" : `${behind} pins are behind`}</span>
+          : "By name only"} />}
+      </>}
       controls={
         <button type="button" role="switch" aria-checked={withDocuments}
           onClick={() => { props.holdScroll?.(); setWithDocuments(!withDocuments); }}
@@ -148,8 +156,11 @@ export function AgentViewTab(props: TabProps) {
           Include document bodies
         </button>
       }
-      note={documentCost === undefined ? null : documentCost === 0 ? "This task has no document text to add."
-        : `Adds about ${amount(documentCost, "token")}. Agents get these only when they ask.`}
+      note={pages?.length || documentCost !== undefined ? <>
+        {pages?.length ? <div>The {pages.length === 1 ? "linked page is" : `${pages.length} linked pages are`} named here, not included. Reading {pages.length === 1 ? "it" : "them"} adds about {amount(cost, "token")}, and only when the agent calls get_page.</div> : null}
+        {documentCost === undefined ? null : documentCost === 0 ? "This task has no document text to add."
+          : `Adds about ${amount(documentCost, "token")}. Agents get these only when they ask.`}
+      </> : null}
     />
   );
 }

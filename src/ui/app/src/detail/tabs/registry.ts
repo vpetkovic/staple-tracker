@@ -89,6 +89,8 @@ const task = (detail: Parameters<NonNullable<TabDefinition["available"]>>[0]) =>
 const hasMap = (detail: IssueDetail, context: TabContext) =>
   context.unified && hasScopedMap(detail);
 
+const documentCount = (detail: IssueDetail) => detail.documents.length + (detail.pages?.length ?? 0) || null;
+
 /** What the External links tab lists: the ticket's own links and, on a parent, the pull requests only its descendants carry. */
 const externalLinkCount = (detail: IssueDetail) =>
   (detail.externalLinks?.length ?? 0) + (detail.subtreePullRequests ?? []).filter((pr) => !pr.own).length || null;
@@ -114,7 +116,7 @@ export const TABS: readonly TabDefinition[] = [
   { id: "plan", label: "Plan", component: PlanTab, available: (detail) => planRecordOf(detail) !== null },
   // Events load separately. The comment total is known even when the detail carries only the latest page.
   { id: "activity", label: "Activity", component: ActivityTab, count: d => (d.commentPage?.total ?? d.comments.length) || null },
-  { id: "documents", label: "Documents", component: DocumentsTab, count: d => d.documents.length || null },
+  { id: "documents", label: "Documents", component: DocumentsTab, count: documentCount },
   { id: "files", label: "Files", component: FilesTab, count: d => d.attachments.length || null },
   { id: "external-links", label: "External links", component: ExternalLinksTab, aliasOf: "relations", available: task, count: externalLinkCount },
   { id: "relations", label: "Connections", component: RelationsTab, available: task, count: relationCount },
@@ -201,7 +203,7 @@ export const PAGE_TABS: readonly PageTabDefinition[] = [
   { id: "readiness", label: "Readiness", component: MilestoneReadinessTab, records: ["milestone"], available: milestoneReadiness },
   { id: "timeline", label: "Timeline", component: FeatureTimeline, records: ["feature", "idea"] },
   { id: "activity", label: "Activity", from: "activity", records: ["feature", "idea", "milestone"] },
-  { id: "documents", label: "Documents", from: "documents", records: ["feature", "idea", "milestone"], count: (detail) => detail.documents.length || null },
+  { id: "documents", label: "Documents", from: "documents", records: ["feature", "idea", "milestone"], count: documentCount },
   { id: "files", label: "Files", from: "files", records: ["feature", "idea", "milestone"], count: (detail) => detail.attachments.length || null },
   { id: "external-links", label: "External links", from: "external-links", records: ["feature", "milestone"], available: (detail) => externalLinkCount(detail) !== null, count: externalLinkCount },
   { id: "agent", label: "For agents", from: "agent", records: ["feature"] },

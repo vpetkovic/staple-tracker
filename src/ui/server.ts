@@ -254,7 +254,8 @@ import { PROMOTED_KIND, hideDraftIdentifiers } from "../core/plan.js";
 import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type ScheduleReport, type PlainEpicFeature, type StartedFeature, type StartedFeatures, type VoidedEpic } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
-import { readPages, writePages, PAGE_ACTIONS } from "./pages-routes.js";
+import { taskPages } from "../core/page-context.js";
+import { issuePages, readPages, writePages, PAGE_ACTIONS } from "./pages-routes.js";
 import { LabsRunningValues, labsReport, noteLabsServed, writeLabFlag } from "../core/labs-report.js";
 import { STAPLE_RELEASE, findAllWorkspacesServer, readHomeUiToken, readServerRecords, type HealthReport, type RestartAnnouncement, type RestartReply, type RunningServer } from "./running-server.js";
 import { configuredHumanName } from "../mcp-view-actions.js";
@@ -2630,6 +2631,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     return {
       workspace: handle.slug,
       ...context,
+      ...issuePages(handle.store, context.issue.id),
       ...(shownProducer ? { producer: shownProducer } : {}),
       ...gates,
       ...(standing ?? {}),
@@ -6693,6 +6695,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           // by exactly nothing.
           return {
             ...context,
+            ...taskPages(handle.store, context.issue.id),
             ...handle.store.agentContextCoordination(context.issue, { openByPath }),
             claim: handle.store.claimActivity(context.issue.id),
             // Added here and in the get_task handler in src/mcp.ts in the same

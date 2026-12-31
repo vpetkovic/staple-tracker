@@ -159,7 +159,7 @@ export function tourStep(id: string, store: WorkspaceStore, refs: (TourRefs & {i
     ]},
     'tour-feature': {stage: 'tour-feature', changed: `${feature.identifier} opens as a page: its state, figures and Overview.`, messages: [
       {role: 'staple', text: `open → ${feature.identifier} · ${feature.title}\npage → Overview`},
-      {role: 'agent', text: 'A feature has one page from idea to shipped, and it always opens on Overview. The track shows where it is, the figures count its tasks, and the plan, decisions and next step are a tab away. In the app, a row opens the drawer first; Open page, or ⌘/Ctrl+Enter, opens this page.'},
+      {role: 'agent', text: 'A feature has one page from idea to shipped, and it always opens on Overview. The track shows where it is, the figures count its tasks, and the plan, decisions and next step are a tab away. In the app, a row opens the drawer first; Open full view, or ⌘/Ctrl+Enter, opens this page.'},
     ]},
     'tour-work': {stage: 'tour-work', changed: 'Work lists the feature’s live tasks and the planned sub-feature that is not tickets yet.', messages: [
       {role: 'agent', text: 'Work lists the live tasks, done, in progress and waiting, and below them the planned work that is not tickets yet: Sales tax on invoices is a sub-feature in the plan. When you shape it, Scaffold turns it into tasks under this feature.'},

@@ -34,7 +34,10 @@ export function useDocumentsTab({ detail, workspace }: TabProps) {
   const [{ documents }, update] = useTicketViewState(workspace, detail.issue.id);
   // An explicit arrival from Overview takes precedence over the last visit.
   const [arrival, setArrival] = useState(() => takePendingDocumentKey(detail.issue.identifier));
-  const key = shownDocumentKey(detail.documents.map(doc => doc.key), arrival ?? documents.selectedKey);
+  const selected = arrival ?? documents.selectedKey;
+  const page = detail.pages?.find(p => `page:${p.pageId}` === selected)
+    ?? (!detail.documents.length ? detail.pages?.[0] : undefined);
+  const key = page ? `page:${page.pageId}` : shownDocumentKey(detail.documents.map(doc => doc.key), selected);
   const mode = arrival ? "read" : documents.mode ?? "read";
   useEffect(() => {
     if (arrival || documents.selectedKey !== key) {
@@ -45,7 +48,7 @@ export function useDocumentsTab({ detail, workspace }: TabProps) {
 
   const selectKey = (selectedKey: string) => update({ documents: { selectedKey } });
   const setMode = (mode: "read" | "history") => update({ documents: { mode } });
-  return { key, mode, selectKey, setMode };
+  return { key, page, mode, selectKey, setMode };
 }
 
 /** Mounted per document so a deleted key cannot carry its revision, diff or armed restore into another. */

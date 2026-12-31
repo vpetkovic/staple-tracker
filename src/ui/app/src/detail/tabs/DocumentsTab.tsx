@@ -39,6 +39,7 @@ import { RetractedDocuments, TakeBackDialog, useCanTakeBack, type TakeBack } fro
 import { documentName, personKind } from "./document-names";
 import { Dot } from "./Dot";
 import { EvidenceDocument, evidencePartnerKey } from "./EvidenceDocument";
+import { LinkedPageView, PagesPicker, PromoteDocument } from "./LinkedPages";
 import type { TabProps } from "./registry";
 import { useDocument, useDocumentsTab } from "./use-documents-tab";
 import "./tabs.css";
@@ -172,12 +173,25 @@ export function DocumentsTab(props: TabProps) {
 
 function StandingDocuments({ canTakeBack, ...props }: TabProps & { canTakeBack: boolean }) {
   const view = useDocumentsTab(props);
+  const { detail } = props;
+  const select = (key: string) => {
+    if (view.key === key) return;
+    props.holdScroll?.();
+    view.selectKey(key);
+  };
+  const chips = detail.documents.length ? detail.documents.map(doc => (
+    <DocumentChip key={doc.key} name={documentName(doc.key, doc.title)} revision={doc.currentRevision}
+      instructions={doc.instructions} selected={doc.key === view.key} onSelect={() => select(doc.key)} />
+  )) : null;
+  const picker = detail.pages ? <PagesPicker tab={props} selected={view.page} select={select}>{chips}</PagesPicker>
+    : detail.documents.length > 1 ? <div role="group" aria-label="Documents" className="mb-[18px] flex flex-wrap gap-1.5">{chips}</div> : null;
   if (!view.key) {
     const cliRef = hasNoNumber(props.detail.issue)
       ? (planRecordOf(props.detail)?.idea.number ?? props.detail.issue.ideaNumber ?? null)
       : props.detail.issue.identifier;
     return (
       <DetailEmptyState
+        action={picker ?? undefined}
         form="block"
         icon={<FileText />}
         title="No documents yet"
@@ -189,12 +203,18 @@ function StandingDocuments({ canTakeBack, ...props }: TabProps & { canTakeBack: 
     );
   }
 
-  return <DocumentView key={`${props.workspace}:${props.detail.issue.id}:${view.key}`} tab={props} docKey={view.key} view={view} canTakeBack={canTakeBack} />;
+  return (
+    <div className="@container/docs w-full min-w-0" data-documents-tab="">
+      {picker}
+      {view.page ? <LinkedPageView key={view.page.pageId} tab={props} page={view.page} />
+        : <DocumentView key={`${props.workspace}:${detail.issue.id}:${view.key}`} tab={props} docKey={view.key} view={view} canTakeBack={canTakeBack} />}
+    </div>
+  );
 }
 
 function DocumentView({ tab, docKey: key, view, canTakeBack }: { tab: TabProps; docKey: string; view: ReturnType<typeof useDocumentsTab>; canTakeBack: boolean }) {
   const { detail, workspace, holdScroll } = tab;
-  const { mode, selectKey } = view;
+  const { mode } = view;
   // A switch of mode or document may make the tab shorter: hold the reader's place first.
   const setMode = (next: "read" | "history") => {
     if (next !== mode) holdScroll?.();
@@ -216,26 +236,7 @@ function DocumentView({ tab, docKey: key, view, canTakeBack }: { tab: TabProps; 
   const readRow = reading === null ? undefined : revisions.data?.find((rev) => rev.revision === reading);
 
   return (
-    <div className="@container/docs w-full min-w-0" data-documents-tab="">
-      {detail.documents.length > 1 ? (
-        <div role="group" aria-label="Documents" className="mb-[18px] flex flex-wrap gap-1.5">
-          {detail.documents.map((doc) => (
-            <DocumentChip
-              key={doc.key}
-              name={documentName(doc.key, doc.title)}
-              revision={doc.currentRevision}
-              instructions={doc.instructions}
-              selected={doc.key === key}
-              onSelect={() => {
-                if (doc.key === key) return;
-                holdScroll?.();
-                selectKey(doc.key);
-              }}
-            />
-          ))}
-        </div>
-      ) : null}
-
+    <>
       <header className="flex flex-wrap items-start gap-x-3 gap-y-2.5 border-b border-border pb-3" data-document-head="">
         <div className="min-w-0 flex-1 @max-[30rem]/docs:basis-full">
           <h3 className="m-0 truncate text-title font-semibold text-foreground">{name}</h3>
@@ -276,6 +277,8 @@ function DocumentView({ tab, docKey: key, view, canTakeBack }: { tab: TabProps; 
             </p>
           ) : null}
         </div>
+        {detail.pages && mode === "read" && reading === null && body.data && !body.data.evidence
+          ? <PromoteDocument tab={tab} docKey={key} title={name} /> : null}
         <div className="flex shrink-0 items-center gap-1.5 @max-[30rem]/docs:basis-full @max-[30rem]/docs:justify-between">
           <Segmented
             label="Document view"
@@ -393,7 +396,7 @@ function DocumentView({ tab, docKey: key, view, canTakeBack }: { tab: TabProps; 
                 No revisions yet.
               </DetailEmptyState>
             ) : (
-              <ul aria-label="Revisions" className="m-0 list-none overflow-hidden rounded-[10px] border border-border p-0" data-document-revisions="">
+              <ul aria-label="Revisions" className="list-none overflow-hidden rounded-[10px] border border-border p-0" data-document-revisions="">
                 {revisions.data.map((rev) => (
                   <RevisionRow
                     key={rev.revision}
@@ -456,7 +459,7 @@ function DocumentView({ tab, docKey: key, view, canTakeBack }: { tab: TabProps; 
           ) : null}
         </div>
       )}
-    </div>
+    </>
   );
 }
 

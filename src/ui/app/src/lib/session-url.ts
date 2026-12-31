@@ -75,7 +75,7 @@ export const GRAPH_PARAM = "graph";
 export const FLOWS_PARAMS = { workspace: "workspace", flow: "flow", stage: "stage", ticket: "ticket", proposal: "proposal", mode: "mode" } as const;
 
 /** The reader and its return address belong only to Pages. */
-export const PAGES_PARAMS = ["open", "open-ws", "rev", "mode", "from", "to", "back", "back-view", "back-full", "back-under", "back-title", "pages-q"] as const;
+export const PAGES_PARAMS = ["open", "open-ws", "rev", "mode", "from", "to", "back", "back-view", "back-full", "back-under", "back-title", "back-issue", "back-page", "back-page-ws", "back-tab", "back-selected", "pages-q"] as const;
 
 /** What Analytics says of itself (views/analytics/AnalyticsView.tsx, ReturnPage.tsx), beside its `lens`. */
 const ANALYTICS_PARAMS = ["workspace", "period", "from", "to", "role", "lens-flow", "lens-version"] as const;

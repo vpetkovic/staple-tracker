@@ -88,7 +88,7 @@ import { asksForGraphLens, filterScopeView, isTasksLensSwitch } from "@/lib/unif
 import { forgetCheckedRows } from "@/lib/tasks-lens-memory";
 import { railFeatures, StartedFeaturesContext } from "@/lib/started-features";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
-import { askRecordPage, forgetRecordPage, hasRecordPage, leaveRecordPage, notePageKey, recordBehindDrawer, recordPageState, takePageKey, withRecordPage } from "@/lib/record-page";
+import { askRecordPage, forgetRecordPage, hasRecordPage, leaveRecordPage, notePageKey, recordBehindDrawer, recordPageState, takePageKey, withRecordPage, withRecordPageState } from "@/lib/record-page";
 import { requestMapReveal } from "@/lib/map-reveal";
 import { DESK_QUERY } from "@/lib/use-media";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
@@ -127,6 +127,7 @@ import { linkWorkspace, withIssue } from "@/lib/issue-url";
 import {
   afterHistorySettles,
   leaveOverlays,
+  pushOverlayEntry,
   pushPage,
   replaceUrl,
   traversalKind,
@@ -1107,14 +1108,19 @@ export function App() {
         if (navigating) pushPage(href);
         else replaceUrl(href);
       }
-      if (navigating && (wasPages || shellState.view === "pages")) finishPagesNavigation(shellState.view);
+      if (navigating && (wasPages || shellState.view === "pages")) {
+        // Restore the record in this same history write. The detail adopts its address and
+        // can then push a nested drawer on top, without a timer leaving the list exposed.
+        const record = finishPagesNavigation(shellState.view);
+        if (record) pushOverlayEntry(withRecordPageState(withIssue(window.location.href, record, hubMode)));
+      }
       if (keptSelection) setSelection((current) => current ?? keptSelection);
     };
     // Going somewhere closes whatever is open on top first, so Back from the new page
     // returns to the old page and not to a stale overlay entry of it.
     if (navigating) leaveOverlays(write);
     else afterHistorySettles(write);
-  }, [startupResolved, graphLensAsked, shellState, planWorkspace, planningEnabled, shellOptions, unified]);
+  }, [startupResolved, graphLensAsked, shellState, planWorkspace, planningEnabled, shellOptions, unified, hubMode]);
 
   useEffect(() => {
     const onPop = () => {

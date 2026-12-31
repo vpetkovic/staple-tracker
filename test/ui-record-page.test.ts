@@ -5,8 +5,8 @@
  * app: `?issue=<ref>&page=full&tab=<id>` draws a feature's or a milestone's page inside the
  * content card with the rail still there: the crumb, the identifiers and chips, the five-rung
  * State track (a dashed "No plan" span on a plain epic) or the Checkpoint track, the labelled
- * band, sticky tabs that follow `tab=`, and the 296px Details panel behind D. The drawer's Open
- * page (and Cmd/Ctrl+Enter) widens to the page on the drawer's tab; Back, Escape and Back to
+ * band, sticky tabs that follow `tab=`, and the 296px Details panel behind D. The drawer's Open full
+ * view (and Cmd/Ctrl+Enter) opens the full view on Overview; Back, Escape and Back to
  * drawer return to it. An idea number opens the epic it became. With the experiment off, the
  * address's `page` is ignored and the drawer and its expanded mode are what they always were.
  *
@@ -137,7 +137,7 @@ describe.skipIf(Boolean(reason))("the record page", () => {
     await close();
   });
 
-  it("fills the active panel with Activity and Documents and measures only their prose", async () => {
+  it("fills the active panel with Activity and Documents and limits only Activity prose", async () => {
     setUnified(true);
     const { page, close } = await open(`/?ws=acme&issue=${refs.plain}&page=full&tab=activity`);
     try {
@@ -156,7 +156,9 @@ describe.skipIf(Boolean(reason))("the record page", () => {
             const edges = await panel.locator(wide).evaluateAll(els => els.map(el => el.getBoundingClientRect().right));
             expect(edges.length).toBeGreaterThanOrEqual(name === "Activity" ? 3 : 1);
             for (const edge of edges) expect(edge).toBeCloseTo(right, 0);
-            expect((await panel.locator(prose).boundingBox())!.width).toBeLessThanOrEqual(720);
+            const measured = (await panel.locator(prose).boundingBox())!.width;
+            if (name === "Activity") expect(measured).toBeLessThanOrEqual(720);
+            else expect(measured).toBeCloseTo((await panel.locator(wide).boundingBox())!.width, 0);
           }
         }
       }
@@ -477,7 +479,7 @@ describe.skipIf(Boolean(reason))("the record page", () => {
     expect(await page.locator(`${PAGE}[data-record-page="milestone"]`).count()).toBe(1);
     expect(await page.locator("[data-record-crumb]").textContent()).toBe("Milestones");
     expect((await page.locator("[data-top-bar] [data-record-title]").textContent())?.length).toBeGreaterThan(0);
-    // Promoting an epic from the milestone's nested drawer via Open page, then Forward → Back, keeps the epic page.
+    // Promoting an epic from the milestone's nested drawer via Open full view, then Forward → Back, keeps the epic page.
     await page.locator(`${PAGE} [data-milestone-overview-member="${refs.plain}"] button`).click();
     await waitForRecordUrl(page, refs.plain!, null);
     await drawer.locator("[data-detail-open-page]").click();
@@ -552,9 +554,11 @@ describe.skipIf(Boolean(reason))("the record page", () => {
     const drawer = page.locator("[data-detail-overlay]");
     await drawer.waitFor();
     expect(await drawer.getAttribute("data-mode")).toBe("drawer");
-    // The expand toggle is Open page for a feature.
+    // The expand toggle is Open full view for a feature.
     const openPage = drawer.locator("[data-detail-open-page]");
     await openPage.waitFor();
+    expect(await openPage.innerText()).toBe("Open full view");
+    expect(await drawer.getByRole("button", { name: "Open page", exact: true }).count()).toBe(0);
     expect(await drawer.locator('[aria-label="Expand to full screen"]').count()).toBe(0);
     // Whatever tab the drawer is on, the page opens on Overview (every page does).
     await drawer.getByRole("tab", { name: /Activity/ }).click();
@@ -715,7 +719,7 @@ describe.skipIf(Boolean(reason))("the record page", () => {
 });
 
 describe.skipIf(Boolean(reason))("the record page with the experiment off", () => {
-  it("ignores page=full: the drawer opens, with its expand toggle and no Open page, exactly as before", async () => {
+  it("ignores page=full: the drawer opens, with its expand toggle and no Open full view, exactly as before", async () => {
     setUnified(false);
     const { page, errors, close } = await open(`/?ws=acme&view=tasks&issue=${refs.plain}&page=full&tab=activity`);
     const drawer = page.locator("[data-detail-overlay]");

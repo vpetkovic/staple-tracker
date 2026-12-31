@@ -254,7 +254,7 @@ describe.skipIf(Boolean(reason))("the Milestones index", () => {
       await page.locator('[role=menu] [data-menu-item="open"]').click();
       const drawer = page.locator("[data-detail-overlay]");
       await drawer.getByRole("link", { name: "Show on Roadmap" }).waitFor();
-      await drawer.getByRole("button", { name: "Open page", exact: true }).click();
+      await drawer.getByRole("button", { name: "Open full view", exact: true }).click();
       await page.locator('[data-record-page="milestone"]').waitFor();
       await page.goBack();
       await page.locator(PAGE).waitFor({ state: "detached" });

@@ -1,7 +1,7 @@
 /**
  * THE TRACK IN ITS COMPACT FORM, for the drawer of a feature or a milestone (DESIGN-SPEC §6.3
  * "Drawer to page"): the five-bar glyph, the state and its figure on one line ("Started 4 of 11
- * tasks done"); for a milestone, its checkpoints met. Drawn only where the drawer offers Open page,
+ * tasks done"); for a milestone, its checkpoints met. Drawn only where the drawer offers Open full view,
  * which is only while the unified workflow is on.
  */
 import { Flag } from "lucide-react";

@@ -344,7 +344,7 @@ export function SectionView({
             <button
               type="button"
               className="focus-ring block min-h-0 max-w-full truncate rounded-sm text-left underline-offset-2 hover:underline @max-[760px]/ms:-my-[5px] @max-[760px]/ms:py-[5px]"
-              title={unified ? "Open page" : "Open details"}
+              title={unified ? "Open full view" : "Open details"}
               onClick={() => unified ? openRecordPage(session, workspace, milestone.identifier, { crumb: { noun: "Milestones", title: milestone.title } }) : work.onOpen("", milestone.identifier)}
               onKeyDown={(event) => clickOnPageKey(event, unified)}
               data-milestone-open={milestone.identifier}

@@ -437,7 +437,7 @@ voided epics with no idea behind them there too.
 To drop real work, cancel it instead ([Void a mistake](cli.md#void-a-mistake)).
 
 With the [unified workflow](unified-workflow.md#a-features-or-a-milestones-page)
-on, choose **Open page** (Cmd/Ctrl+Enter) on a feature or milestone. Its page
+on, choose **Open full view** (Cmd/Ctrl+Enter) on a feature or milestone. Its page
 opens on Overview and fills the content area with its track, figures and tabs.
 
 The open ticket is part of the address, so a link opens it directly:

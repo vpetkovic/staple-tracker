@@ -14,6 +14,7 @@ const home = mkdtempSync(join(tmpdir(), "pages-http-"));
 let server: UiHandle;
 let origin: string;
 let ticket: string;
+let dropped: string;
 
 beforeAll(async () => {
   vi.stubEnv("STAPLE_HOME", home);
@@ -28,13 +29,19 @@ beforeAll(async () => {
     const done = store.createIssue({ title: "Finished" }).identifier;
     store.putDocument(ticket, "notes", "Margin");
     store.putDocument(ticket, "worklog", "Progress");
-    pages.putPage("guide", "Draft", { projectId: project.id, tags: ["cost"] });
+    pages.putPage("guide", "Draft", { author: "Sam", projectId: project.id, tags: ["cost"] });
     for (const ref of [ticket, done]) pages.linkPage("guide", ref, { mode: "pinned" });
     store.updateIssue(done, { status: "done" }, "Sam");
     pages.putPage("guide", "<b>Margin</b>", { baseRevision: 1 });
-    pages.putPage("old", "Margin");
+    pages.putPage("old", "Draft");
+    dropped = store.plan().capture({ title: "Explore" }, "Sam", { person }).id;
+    pages.linkPage("old", dropped, { mode: "pinned" });
+    pages.putPage("old", "Margin", { baseRevision: 1, changeSummary: "Clarification" });
+    store.plan().update(dropped, { maturity: "dropped" }, "Sam", { person });
+    pages.linkPage("old", ticket);
     pages.archivePage("old", { person });
     pages.putPage("wrong", "Margin");
+    pages.linkPage("wrong", ticket, { mode: "pinned" });
     pages.retractPage("wrong", { person, author: "Pat", reason: "Wrong", baseRevision: 1 });
   } finally {
     store.db.close();
@@ -92,7 +99,7 @@ it("reads a revision, counts behind only for open work, and annotates pins", asy
 it("offers the last standing body for inspection only in the retracted page reader", async () => {
   const path = "/get?ws=test&name=wrong";
   const ordinary = (await get(path)).body;
-  expect(ordinary).toMatchObject({ body: "", tokens: 0 });
+  expect(ordinary).toMatchObject({ body: "", tokens: 0, links: [{ behind: 0 }] });
   expect(ordinary).not.toHaveProperty("inspection");
   expect((await get(path + "&reader=1")).body).toMatchObject({
     body: "", author: "Pat", retractedReason: "Wrong", inspection: { revision: 1, body: "Margin" },
@@ -210,4 +217,31 @@ it.each([
 ] as const)("names the invalid field for %s", async (path, input, field) => {
   const result = await post(path, { name: "guide", ...input });
   expect(result).toMatchObject({ status: 409, body: { code: "validation", message: expect.stringContaining(field) } });
+});
+
+it("adds resolved links and promotions only to the enabled issue reader", async () => {
+  const issue = async (ref = ticket) => {
+    const response = await fetch(new URL("/api/issue?ws=test&ref=" + ref, origin), { headers: { "x-staple-token": server.token } });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  overrideLabsEnvForTests("pages=off");
+  const off = await issue();
+  expect(off.issue.identifier).toBe(ticket);
+  expect(off).not.toHaveProperty("pages");
+  expect(off).not.toHaveProperty("promotions");
+  overrideLabsEnvForTests("pages");
+  expect((await post("/promote", { name: "margin-reference", title: "Margin reference", ref: ticket, key: "notes" })).status).toBe(200);
+  const detail = await issue();
+  expect(detail.pages).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "guide", revision: 1, revisionId: expect.any(String), body: "Draft", author: "Sam",
+      revisionAt: expect.any(String), latestRevision: 2, tokens: 2, behind: 1, missedRevisions: [{ revision: 2, changeSummary: null }] }),
+    expect.objectContaining({ name: "old", state: "archived", linkKind: "live", body: "Margin" }),
+  ]));
+  const withdrawn = detail.pages.find((p: { name: string }) => p.name === "wrong");
+  expect(withdrawn).toMatchObject({ state: "retracted", retractedReason: "Wrong", tokens: 0, behind: 0, missedRevisions: [] });
+  expect(withdrawn).not.toHaveProperty("body");
+  expect((await issue(dropped)).pages).toMatchObject([{ name: "old", revision: 1, latestRevision: 2, behind: 0, missedRevisions: [] }]);
+  expect((await get("/get?ws=test&name=old")).body.links).toContainEqual(expect.objectContaining({ issueId: dropped, behind: 0 }));
+  expect(detail.promotions).toContainEqual({ key: "notes", name: "margin-reference", title: "Margin reference" });
 });
