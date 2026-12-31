@@ -254,6 +254,7 @@ import { PROMOTED_KIND, hideDraftIdentifiers } from "../core/plan.js";
 import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type ScheduleReport, type PlainEpicFeature, type StartedFeature, type StartedFeatures, type VoidedEpic } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
+import { readPages } from "./pages-routes.js";
 import { LabsRunningValues, labsReport, noteLabsServed, writeLabFlag } from "../core/labs-report.js";
 import { STAPLE_RELEASE, findAllWorkspacesServer, readHomeUiToken, readServerRecords, type HealthReport, type RestartAnnouncement, type RestartReply, type RunningServer } from "./running-server.js";
 import { configuredHumanName } from "../mcp-view-actions.js";
@@ -6955,6 +6956,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           200,
           handle.store.listDocumentRevisions(url.searchParams.get("ref")!, url.searchParams.get("key")!),
         );
+        return;
+      }
+
+      if (url.pathname === "/api/pages" || url.pathname === "/api/pages/search"
+        || url.pathname === "/api/pages/get" || url.pathname === "/api/pages/diff") {
+        json(res, 200, readPages(url, handleFor));
         return;
       }
 

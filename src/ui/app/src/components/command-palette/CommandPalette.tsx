@@ -46,6 +46,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { SearchX } from "lucide-react";
+import { PagesInPalette } from "@/views/pages/PagesInPalette";
 import { EmptyState } from "@/components/plain/States";
 import { personActor } from "@/detail/parts/person";
 import { ApiError, action, getPlan, getSettings, planWrite, putSettings } from "@/lib/api";
@@ -699,6 +700,9 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 ) : null}
 
                 {groups.workspacesFirst ? null : workspaceGroup}
+                {open && !hiddenViews.has("pages") && query.trim() ? (
+                  <PagesInPalette query={query.trim()} onDone={close} />
+                ) : null}
 
                 {visibleIssues.length > 0 ? (
                   // `data-preset` so the stylesheet can reach these rows: they are `bare`,

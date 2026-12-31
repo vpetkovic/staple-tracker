@@ -57,7 +57,7 @@
  * They switch what the whole page is, and they control no `TabsContent` — App.tsx swaps
  * the view. `aria-current="page"` on a button is what this actually is.
  */
-import { ChevronRight, Monitor, PanelLeft, Plus, Search, SquarePen } from "lucide-react";
+import { ChevronLeft, ChevronRight, Monitor, PanelLeft, Plus, Search, SquarePen } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { CloudStrip } from "@/components/CloudStrip";
 import { JoinRequestWatcher } from "@/components/join/JoinRequestToast";
@@ -87,6 +87,7 @@ import { NavRail } from "@/components/nav/NavRail";
 import { PhoneRunStatus } from "@/components/nav/RunChip";
 import { ViewTabBar } from "@/components/nav/ViewTabBar";
 import { useFlowsEditing } from "@/lib/flows-place";
+import { goPage, usePagesPlace } from "@/lib/pages-place";
 import { FlowsWorkspaceMenu } from "./nav/FlowsWorkspaceMenu";
 import { WorkspaceSwitcher } from "@/components/nav/WorkspaceSwitcher";
 import { railKeyAction } from "@/components/nav/nav-model";
@@ -503,6 +504,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   // The unified workflow's record page, over the view (detail/record/RecordPageMount.tsx).
   const record = useRecordPage();
   const pageOpen = unified && record !== null;
+  const openPage = usePagesPlace().open;
+  const readingPage = session.view === "pages" && session.labs?.computer.pages === true && openPage;
   /*
     ONE CONTROLS LINE UNDER THE NAME (phone). Tasks' lenses (unified workflow) lead the quick-filter
     strip, with the list's Mine | All after them (portalled into the strip's slot by the list,
@@ -575,7 +578,14 @@ export function AppShell({ children }: { children: ReactNode }) {
             <RecoveryStrip />
 
             {/* ── the phone's content header: what the view is, and its controls ── */}
-            {pageOpen ? <RecordPhoneHeader record={record!} /> : (
+            {pageOpen ? <RecordPhoneHeader record={record!} /> : readingPage ? (
+              <header className="flex shrink-0 items-center gap-1 border-b py-1 pr-3 pl-1" data-pages-phone-header="">
+                <button type="button" aria-label="Back to Pages" onClick={() => goPage({ open: undefined }, false)} className="flex h-11 shrink-0 items-center gap-1 rounded-lg px-2 text-[15px] focus-ring">
+                  <ChevronLeft aria-hidden className="size-5" />Pages
+                </button>
+                <div id="pages-phone-title" className="min-w-0 flex-1" />
+              </header>
+            ) : (
             <header className="shrink-0 border-b">
               <div className={cn("relative flex min-h-13 items-center gap-1 pr-2 pl-4", phoneLenses && !lensesInStrip && "flex-wrap")}>
                 <div className="flex min-w-0 items-baseline gap-2">

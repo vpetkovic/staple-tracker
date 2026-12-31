@@ -68,12 +68,13 @@ describe("a view behind an experiment", () => {
     for (const take of undo) take();
   });
 
-  it("ships with no gated view, and a view part of Staple is open", () => {
+  it("gates Pages on this computer and leaves ordinary views open", () => {
     for (const take of undo) take();
     undo = [];
     expect(viewGateFlag("graph")).toBeUndefined();
     expect(viewGate(LABS, "graph", hub())).toEqual({ state: "open" });
-    expect(hiddenViews(LABS, hub("beta")).size).toBe(0);
+    expect([...hiddenViews(LABS, hub("beta"))]).toEqual(["pages"]);
+    expect(viewGate({ ...LABS, computer: { pages: true } }, "pages", hub()).state).toBe("on");
   });
 
   it("refuses a second gate on one view", () => {
@@ -123,13 +124,13 @@ describe("a view behind an experiment", () => {
 
   it("fails closed with no map: off, and left out of the navigation", () => {
     expect(viewGate(undefined, "graph", hub("alpha")).state).toBe("off");
-    expect([...hiddenViews(undefined, hub())].sort()).toEqual(["graph", "milestones"]);
+    expect([...hiddenViews(undefined, hub())].sort()).toEqual(["graph", "milestones", "pages"]);
   });
 
   it("is left out of the navigation only while off everywhere in scope", () => {
-    expect([...hiddenViews(LABS, hub("beta"))].sort()).toEqual(["graph", "milestones"]);
+    expect([...hiddenViews(LABS, hub("beta"))].sort()).toEqual(["graph", "milestones", "pages"]);
     // On in one workspace of All workspaces: listed.
-    expect([...hiddenViews(LABS, hub())]).toEqual(["milestones"]);
-    expect([...hiddenViews(LABS, hub("alpha"))]).toEqual(["milestones"]);
+    expect([...hiddenViews(LABS, hub())]).toEqual(["pages", "milestones"]);
+    expect([...hiddenViews(LABS, hub("alpha"))]).toEqual(["pages", "milestones"]);
   });
 });

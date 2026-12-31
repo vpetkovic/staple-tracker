@@ -24,18 +24,18 @@ const goTo = (unified = false) =>
 describe("a saved order", () => {
   it("is the rail's, the phone's tabs' and More's, and the palette's", () => {
     store("autopilot,graph,tree/flows,plan,milestones,queue");
-    expect(rail()).toEqual([["attention", "autopilot", "graph", "tree"], ["flows", "plan", "milestones", "queue"]]);
+    expect(rail()).toEqual([["attention", "autopilot", "graph", "pages", "tree"], ["flows", "plan", "milestones", "queue"]]);
     expect(phoneTabs()).toEqual(["attention", "autopilot", "graph", "tree"]);
-    expect(moreSheetViews().views).toEqual(["flows", "plan", "milestones", "queue"]);
-    expect(goTo().slice(0, 8)).toEqual(["attention", "autopilot", "graph", "tree", "flows", "plan", "milestones", "queue"]);
+    expect(moreSheetViews().views).toEqual(["pages", "flows", "plan", "milestones", "queue"]);
+    expect(goTo().slice(0, 9)).toEqual(["attention", "autopilot", "graph", "pages", "tree", "flows", "plan", "milestones", "queue"]);
   });
 
   it("leaves Graph out while it is a lens of Tasks, and has its place when the experiment goes off", () => {
     store("autopilot,graph,tree/flows,plan,milestones,queue");
-    expect(rail(true)).toEqual([["attention", "autopilot", "tree"], ["flows", "plan", "milestones", "queue"]]);
+    expect(rail(true)).toEqual([["attention", "autopilot", "pages", "tree"], ["flows", "plan", "milestones", "queue"]]);
     expect(phoneTabs(undefined, true)).toEqual(["attention", "autopilot", "tree", "flows"]);
-    expect(moreSheetViews(undefined, true).views).toEqual(["plan", "milestones", "queue"]);
-    expect(goTo(true).filter((view) => view !== "graph").slice(0, 7)).toEqual(["attention", "autopilot", "tree", "flows", "plan", "milestones", "queue"]);
+    expect(moreSheetViews(undefined, true).views).toEqual(["pages", "plan", "milestones", "queue"]);
+    expect(goTo(true).filter((view) => view !== "graph").slice(0, 8)).toEqual(["attention", "autopilot", "pages", "tree", "flows", "plan", "milestones", "queue"]);
   });
 
   it("gives the phone four tabs whatever the order, the experiment on or off, and loses no page", () => {
@@ -44,8 +44,9 @@ describe("a saved order", () => {
       for (const unified of [false, true]) {
         const tabs = phoneTabs(undefined, unified);
         expect(tabs).toHaveLength(4);
+        expect(tabs).not.toContain("pages");
         expect([...tabs, ...moreSheetViews(undefined, unified).views].sort()).toEqual(rail(unified).flat().sort());
-        expect(rail(unified).flat()).toHaveLength(unified ? 7 : 8);
+        expect(rail(unified).flat()).toHaveLength(unified ? 8 : 9);
       }
     }
   });

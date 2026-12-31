@@ -207,6 +207,15 @@ describe("page identity and history", () => {
 });
 
 describe("local search", () => {
+  it("prefixes words of at least two characters without interpreting user-supplied FTS syntax", () => {
+    const pages = store.pages();
+    pages.putPage("guide", "Business margin");
+    expect(pages.searchPages("mar").pages[0]?.matchedTerms).toEqual(["margin"]);
+    expect(pages.searchPages('bu "mar":*').pages).toHaveLength(1);
+    expect(pages.searchPages("m*").pages).toEqual([]);
+    expect(pages.searchPages("mar OR missing").pages).toEqual([]);
+  });
+
   it("ranks titles above body matches and returns text spans for literal, stemmed queries", () => {
     const pages = store.pages();
     pages.putPage("one", "Details", { title: "Running" });

@@ -72,6 +72,11 @@ export function searchTerms(query: string): string[] {
   return [...new Set(query.toLowerCase().normalize("NFC").match(/[\p{L}\p{N}]+/gu))];
 }
 
+/** Match prefixes of two or more characters. Only pass the words from searchTerms. */
+export function pageSearchMatch(terms: readonly string[]): string {
+  return terms.map(term => `"${term}"${[...term].length >= 2 ? "*" : ""}`).join(" AND ");
+}
+
 /** SQLite marks matched text with a per-query delimiter. Surfaces render these spans as text. */
 export function pageSnippet(marked: string, delimiter: string) {
   const snippet = marked.split(delimiter).map((text, i) => ({ text, match: i % 2 === 1 })).filter(span => span.text);

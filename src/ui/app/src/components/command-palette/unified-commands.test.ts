@@ -29,6 +29,7 @@ describe("Go to, with the unified workflow on", () => {
       "Go to Tasks",
       "Go to Features",
       "Go to Milestones",
+      "Go to Pages",
       "Go to Tasks › Graph",
       "Go to Features › Ideas",
       "Go to Features › Roadmap",

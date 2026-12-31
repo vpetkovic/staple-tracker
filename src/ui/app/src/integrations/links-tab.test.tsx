@@ -341,7 +341,7 @@ describe("an open link row", () => {
     const html = row(link(1, { kind: "issue", body: "## Summary\n\n- Line one\n- Line two" }), { open: true });
     expect(html).toMatch(/aria-expanded="true"/);
     // The description is the provider's markdown, read as markdown: no literal "##" or "- ".
-    expect(html).toMatch(/<p class="[^"]*font-semibold[^"]*">Summary<\/p>/);
+    expect(html).toMatch(/<h2 class="[^"]*font-semibold[^"]*">Summary<\/h2>/);
     expect(html).toMatch(/<li[^>]*><span[^>]*>Line one<\/span><\/li>/);
     expect(html).not.toContain("## Summary");
     expect(html).toMatch(/<button[^>]*role="switch"[^>]*aria-checked="false"/);

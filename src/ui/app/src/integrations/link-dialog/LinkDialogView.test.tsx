@@ -224,7 +224,7 @@ describe("link dialog refinements", () => {
     const one = hit("1");
     (one.item as { body: string }).body = "## Summary\n\n- First change";
     const html = render(state({}, [one]));
-    expect(html).toMatch(/<p class="[^"]*font-semibold[^"]*">Summary<\/p>/);
+    expect(html).toMatch(/<h2 class="[^"]*font-semibold[^"]*">Summary<\/h2>/);
     expect(html).not.toContain("## Summary");
   });
   it("says what to do about a source that failed, when the server knows", () => {

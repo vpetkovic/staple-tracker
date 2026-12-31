@@ -48,7 +48,7 @@ import "./documents-plan.css";
 const REACH = "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']";
 
 /** Read or History, drawn as one segmented control. */
-function Segmented<T extends string>({
+export function Segmented<T extends string>({
   value,
   options,
   onChange,
@@ -83,7 +83,7 @@ function Segmented<T extends string>({
 }
 
 /** Copies the body as written, Markdown and all; a check says it landed. */
-function CopyButton({ text }: { text: string | undefined }) {
+export function CopyButton({ text }: { text: string | undefined }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -461,7 +461,7 @@ function DocumentView({ tab, docKey: key, view, canTakeBack }: { tab: TabProps; 
 }
 
 /** "Revision [2] → [3]": the two pickers that choose what the diff compares, and Close. */
-function ComparePickers({
+export function ComparePickers({
   revisions,
   from,
   to,
@@ -526,18 +526,20 @@ export function RevisionRow({
   busy,
   canRestore,
   reverts = false,
+  extra,
 }: {
   rev: DocumentRevision;
   current: boolean;
   compared: boolean;
   onRead: () => void;
   onDiff: () => void;
-  onRestore: () => void;
-  restoring: boolean;
-  busy: boolean;
-  canRestore: boolean;
+  onRestore?: () => void;
+  restoring?: boolean;
+  busy?: boolean;
+  canRestore?: boolean;
   /** Going back asks for a reason: the button says Revert. */
   reverts?: boolean;
+  extra?: ReactNode;
 }) {
   return (
     <li
@@ -572,7 +574,7 @@ export function RevisionRow({
               Compare with previous
             </Button>
           ) : null}
-          {current || !canRestore || rev.retracted ? null : (
+          {current || !canRestore || !onRestore || rev.retracted ? null : (
             <Button
               size="sm"
               variant={restoring ? "default" : "ghost"}
@@ -592,6 +594,7 @@ export function RevisionRow({
         <RelativeTime iso={rev.createdAt} inSentence />
       </p>
       {rev.changeSummary ? <p className="m-0 mt-0.5 pl-6 text-label text-pretty text-text-secondary">{rev.changeSummary}</p> : null}
+      {extra}
     </li>
   );
 }

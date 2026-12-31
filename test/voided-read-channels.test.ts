@@ -334,6 +334,10 @@ const TOOLS_ELSEWHERE: Record<string, readonly string[]> = {
 // ---------------------------------------------------------------- the web server, by route
 
 const ROUTES: Record<string, Channel<string> | Array<Channel<string>>> = {
+  "/api/pages": { kind: "silent", why: "only page summaries and filters", ask: () => "" },
+  "/api/pages/diff": { kind: "silent", why: "only the two page bodies", ask: () => "name=guide&from=1&to=2" },
+  "/api/pages/get": { kind: "reads", ask: () => "name=guide" },
+  "/api/pages/search": { kind: "reads", ask: () => `q=${MARK}&includeTicketDocs=1` },
   "/api/issues": { kind: "reads", ask: () => "", voided: { ask: () => "voided=1", lists: TICKETS } },
   // With the unified workflow on, the epics no idea is behind are features too.
   "/api/plan": { kind: "reads", ask: () => "", voided: { ask: () => "voided=1", lists: [...IDEAS, "epic"], horizons: true } },
@@ -570,6 +574,7 @@ beforeAll(async () => {
   store.setSetting("labs.coordination", true, VP, PERSON.person);
 
   store.pages().putPage("guide", "A guide");
+  store.pages().putPage("guide", "Updated guide", { baseRevision: 1 });
   const plan = store.plan();
   const horizon = plan.view().horizons[0]!;
   const parent = store.createIssue({ title: "Parent", kind: "epic", estimatedSeconds: 7200 });
@@ -826,6 +831,10 @@ describe("every read channel", () => {
     const clean = await askAll();
     makeMistakes();
     const before = await askAll();
+    const pinned = { identifier: mistakes.ticket.ref };
+    expect(JSON.parse(before.get("http /api/pages/get")!)).toMatchObject({
+      links: [pinned], revisions: [{ pinnedBy: [pinned] }, { pinnedBy: [] }],
+    });
     // `reads` and `feed` really would have shown one, and `silent` is not a reader that was mistaken for one.
     const wrongly = channels().filter((channel) => (channel.kind === "silent") !== (named(before.get(channel.name)!).length === 0));
     expect(wrongly.map((channel) => `${channel.name} is ${channel.kind} and named ${named(before.get(channel.name)!).join(", ") || "nothing"}`)).toEqual([]);
@@ -886,5 +895,6 @@ describe("every read channel", () => {
 /** Channels whose figures the mistakes move, by name: were one compared by nothing, it would pass for nothing. */
 const COUNTED = [
   "cli timing quality", "cli milestone ls", "mcp show_about", "mcp show_queue", "mcp attention", "mcp timing_quality", "mcp hub_overview", "mcp list_milestones", "mcp compare_plans", "mcp list_horizons",
+  "http /api/pages/get", "http /api/pages/search",
   "http /api/hub/workspaces", "http /api/timing/quality", "http /api/analytics", "http /api/analytics/flows", "http /api/calibration", "http /api/milestones", "http /api/plan",
 ];

@@ -2,7 +2,7 @@ import { stmt, tx } from "./db.js";
 import { newId } from "./ids.js";
 import { parseEvidenceDocument } from "./legacy-evidence.js";
 import {
-  assertPageName, pageReason, pageSnippet, pageTags, pageTitle, pageTokens, requirePerson, searchTerms,
+  assertPageName, pageReason, pageSearchMatch, pageSnippet, pageTags, pageTitle, pageTokens, requirePerson, searchTerms,
   type PageDecision, type PageDetails, type PageState, type PageTakeBack, type PageWrite, type RevisionRef,
 } from "./pages.js";
 import type { WorkspaceStore } from "./store.js";
@@ -291,7 +291,7 @@ export class PageStore {
     const limit = options.limit ?? 50;
     if (!Number.isSafeInteger(limit) || limit < 0) throw new StapleError("validation", "Use a non-negative integer for the search limit.");
     const delimiter = newId();
-    const match = terms.map(term => `"${term}"`).join(" AND ");
+    const match = pageSearchMatch(terms);
     const rows = stmt(this.db, `SELECT ${SUMMARY},
       bm25(pages_fts, 0, 3.0, 4.0, 2.0, 1.5, 1.0) AS score,
       snippet(pages_fts, -1, ?, ?, '…', 24) AS marked

@@ -13,11 +13,11 @@ import { useIsDesk } from "./use-media";
  * (unified workflow) takes the header's place while it is open and the shell draws the header
  * again when it closes, so the content frame's own rows are watched too (nothing deeper).
  */
-export function usePhoneHeaderSlot(): HTMLElement | null {
+export function usePhoneHeaderSlot(selector = "[data-phone-header-slot]"): HTMLElement | null {
   const desk = useIsDesk();
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    const find = () => setSlot(document.querySelector<HTMLElement>("[data-phone-header-slot]"));
+    const find = () => setSlot(document.querySelector<HTMLElement>(selector));
     find();
     const shell = document.querySelector("[data-shell]");
     if (!shell || typeof MutationObserver === "undefined") return;
@@ -26,6 +26,6 @@ export function usePhoneHeaderSlot(): HTMLElement | null {
     const frame = document.querySelector("[data-content-frame]");
     if (frame) observer.observe(frame, { childList: true });
     return () => observer.disconnect();
-  }, [desk]);
+  }, [desk, selector]);
   return slot;
 }

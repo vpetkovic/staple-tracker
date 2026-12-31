@@ -208,11 +208,12 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
     const heading = /^(#{1,4})\s+(.*)$/.exec(line);
     if (heading?.[1] !== undefined && heading[2] !== undefined) {
       const level = heading[1].length;
+      const Heading = (["h1", "h2", "h3", "h4"] as const)[level - 1]!;
       const size = level <= 1 ? "text-base" : level === 2 ? "text-sm" : "text-[13px]";
       blocks.push(
-        <p key={`h-${key++}`} className={`mt-3 mb-1 font-semibold ${size}`}>
+        <Heading key={`h-${key++}`} className={`mt-3 mb-1 font-semibold ${size}`}>
           {inline(heading[2], `h-${key}`)}
-        </p>,
+        </Heading>,
       );
       continue;
     }

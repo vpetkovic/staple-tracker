@@ -98,8 +98,8 @@ describe("the phone's tab bar", () => {
     const remove = registerViewGate("plan", "fixture");
     try {
       expect(phoneTabs()).toEqual(["attention", "tree", "milestones", "graph"]);
-      expect(moreSheetViews().views).toEqual(["plan", "autopilot", "queue", "flows"]);
-      expect(moreSheetViews(new Set<ViewName>(["plan"])).views).toEqual(["autopilot", "queue", "flows"]);
+      expect(moreSheetViews().views).toEqual(["plan", "pages", "autopilot", "queue", "flows"]);
+      expect(moreSheetViews(new Set<ViewName>(["plan"])).views).toEqual(["pages", "autopilot", "queue", "flows"]);
       // Graph is a lens of Tasks while the unified workflow is on, so the next page takes the place.
       expect(phoneTabs(undefined, true)).toEqual(["attention", "tree", "milestones", "autopilot"]);
     } finally {
@@ -115,8 +115,8 @@ describe("the phone's tab bar", () => {
   });
 
   it("puts every other view in the More sheet in the rail's order, the machine's apart", () => {
-    expect(moreSheetViews()).toEqual({ views: ["graph", "autopilot", "queue", "flows"], machine: ["workspaces", "budget"], foot: ["analytics"] });
-    expect(moreSheetViews(undefined, true)).toEqual({ views: ["autopilot", "queue", "flows"], machine: ["workspaces", "budget"], foot: ["analytics"] });
+    expect(moreSheetViews()).toEqual({ views: ["graph", "pages", "autopilot", "queue", "flows"], machine: ["workspaces", "budget"], foot: ["analytics"] });
+    expect(moreSheetViews(undefined, true)).toEqual({ views: ["pages", "autopilot", "queue", "flows"], machine: ["workspaces", "budget"], foot: ["analytics"] });
     // A page for one workspace leaves Workspaces out (lib/labs.ts `hiddenViews` says so).
     expect(moreSheetViews(new Set<ViewName>(["workspaces"])).machine).toEqual(["budget"]);
   });

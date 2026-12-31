@@ -422,7 +422,7 @@ describe("KNOWN: logical errors this surface cannot project", () => {
     // runs core's SVG sanitiser over the body so the picker can store the
     // canonical document and never the raw one. `test/ui-glyph-sanitize.test.ts`
     // pins it.
-    const source = readFileSync(join(REPO_ROOT, "src/ui/server.ts"), "utf8");
+    const source = ["server.ts", "pages-routes.ts"].map(file => readFileSync(join(REPO_ROOT, "src/ui", file), "utf8")).join("\n");
     // R2c (STA-168) added a third way to spell a route: `/api/queue/*`'s verbs
     // live in a `Record<path, QueueVerb>` so the path -> verb mapping is stated
     // once rather than in a `switch` the method gate would then have to repeat.
@@ -946,6 +946,11 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       // Phase 3: files two live tickets both change (a read) and a person's Defer or Proceed on them.
       "/api/overlaps",
       "/api/overlaps/decide",
+      // Workspace Pages reads, gated on this computer. See pages-http.test.ts.
+      "/api/pages",
+      "/api/pages/diff",
+      "/api/pages/get",
+      "/api/pages/search",
       /**
        * The plan layer (design/plan.md): two reads that do not share the write family's prefix,
        * and the POST family `/api/plan/*`, the page writing as the person. Pinned in

@@ -1,12 +1,12 @@
-/** G-chords (DESIGN-SPEC §8): G then I, A, Q, T, F or M goes to a page. */
+/** G-chords (DESIGN-SPEC §8): G then I, A, Q, T, F, M or P goes to a page. */
 import { describe, expect, it } from "vitest";
 import { createGoChord, GO_CHORD_MS, GO_KEYS } from "./go-keys";
 
 const key = (k: string, over: Partial<KeyboardEvent> = {}) => ({ key: k, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over });
 
 describe("G-chords", () => {
-  it("go to Inbox, Autopilot, Queue, Tasks, Features and Milestones", () => {
-    const expected = { i: "attention", a: "autopilot", q: "queue", t: "tree", f: "plan", m: "milestones" };
+  it("go to Inbox, Autopilot, Queue, Tasks, Features, Milestones and Pages", () => {
+    const expected = { i: "attention", a: "autopilot", q: "queue", t: "tree", f: "plan", m: "milestones", p: "pages" };
     expect(GO_KEYS).toEqual(expected);
     for (const [letter, view] of Object.entries(expected)) {
       const chord = createGoChord();

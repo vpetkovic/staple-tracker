@@ -18,6 +18,8 @@ export interface LockedCopy {
 }
 
 function partOf(view: string, flag: Pick<LabFlagReport, "title"> | null): string {
+  // An experiment named for its view is that view, not a part of it.
+  if (flag?.title === view) return `${view} is an experiment`;
   return flag ? `${view} is part of ${flag.title}, an experiment` : `${view} is part of an experiment`;
 }
 

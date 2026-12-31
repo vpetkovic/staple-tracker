@@ -17,17 +17,18 @@ describe("the rail's groups", () => {
 
   it("leads with Inbox and the work, then what agents do, then the computer's pages", () => {
     expect(navGroups().map((group) => [group.id, group.label])).toEqual([["work", "Inbox and work"], ["agents", "Agents"], ["machine", "This computer"], ["foot", ""]]);
-    expect(labels(false)).toEqual([["Inbox", "Tasks", "Plan", "Milestones", "Graph"], ["Autopilot", "Queue", "Flows"], ["Workspaces", "Usage"], ["Analytics"]]);
+    expect(labels(false)).toEqual([["Inbox", "Tasks", "Plan", "Milestones", "Graph", "Pages"], ["Autopilot", "Queue", "Flows"], ["Workspaces", "Usage"], ["Analytics"]]);
   });
 
   it("moves no row while the unified workflow is on: Plan is Features in its place, and Graph is folded into Tasks", () => {
-    expect(labels(true)).toEqual([["Inbox", "Tasks", "Features", "Milestones"], ["Autopilot", "Queue", "Flows"], ["Workspaces", "Usage"], ["Analytics"]]);
+    expect(labels(true)).toEqual([["Inbox", "Tasks", "Features", "Milestones", "Pages"], ["Autopilot", "Queue", "Flows"], ["Workspaces", "Usage"], ["Analytics"]]);
   });
 
   it("wears an icon on every row, the workspaces' four tiles and Flows' own among them", () => {
     for (const group of navGroups()) for (const entry of group.items) expect(entry.icon).toBeTruthy();
     expect(rowOf("workspaces")?.icon.displayName).toBe("LayoutGrid");
     expect(rowOf("flows")).toMatchObject({ id: "view:flows", icon: { displayName: "Workflow" } });
+    expect(rowOf("pages")?.icon.displayName).toBe("NotebookText");
     // Flows is a workspace's page, not the computer's.
     expect(isMachineView("flows")).toBe(false);
   });
