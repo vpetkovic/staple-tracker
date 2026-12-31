@@ -91,20 +91,34 @@ export function openReadOnlyDb(path: string): DatabaseSync {
 }
 
 /**
- * Even a read-only connection can create a missing WAL index or write read
- * marks to an existing one. Inspect privately when no trace may be left.
+ * Read a database without adding a file beside it. A read-only connection rebuilds a missing
+ * WAL index, so a WAL left without one by a crash is read from a private copy.
+ *
+ * A closing connection also leaves its WAL without an index, for a moment: the index goes
+ * first. So the pair is given time to settle before anything is copied, and a copy the other
+ * process pulled away is taken again.
  */
-export function withDatabasePeek<T>(path: string, read: (db: DatabaseSync) => T, privateWal = false): T {
+export function withDatabasePeek<T>(path: string, read: (db: DatabaseSync) => T): T {
   assertInTestSandbox(path);
   const file = realpathSync(path);
-  if (!existsSync(file + "-wal") || (!privateWal && existsSync(file + "-shm"))) return readPeek(file, read);
-  const dir = mkdtempSync(join(tmpdir(), "staple-peek-"));
-  try {
-    return peekWalCopy(file, join(dir, "peek.db"), read);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  const loneWal = () => existsSync(file + "-wal") && !existsSync(file + "-shm");
+  for (let attempt = 1; ; attempt++) {
+    for (let waited = 0; loneWal() && waited < 100; waited += 10) sleepSync(10);
+    if (!loneWal()) return readPeek(file, read);
+    const dir = mkdtempSync(join(tmpdir(), "staple-peek-"));
+    try {
+      return peekWalCopy(file, join(dir, "peek.db"), read);
+    } catch (error) {
+      const moved = (error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof DatabaseMoved;
+      if (!moved || attempt === 5) throw error;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 }
+
+/** Another process wrote to the file while it was being copied. */
+class DatabaseMoved extends StapleError {}
 
 /** Never publish this raw copy. It is only for inspecting a stamp or previewing a restore. */
 export function peekWalCopy<T>(path: string, temp: string, read: (db: DatabaseSync) => T): T {
@@ -115,7 +129,7 @@ export function peekWalCopy<T>(path: string, temp: string, read: (db: DatabaseSy
   for (const [i, file] of [path, wal].entries()) {
     const after = statSync(file, { bigint: true });
     if (before[i]!.ino !== after.ino || before[i]!.mtimeNs !== after.mtimeNs) {
-      throw new StapleError("conflict", `${path} changed while reading it. Retry after other writers finish.`);
+      throw new DatabaseMoved("conflict", `${path} changed while reading it. Retry after other writers finish.`);
     }
   }
   return readPeek(temp, read);

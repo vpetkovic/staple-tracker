@@ -60,7 +60,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { openSqlite } from "./sqlite.js";
 import { writeFileAtomic } from "../config/atomic.js";
 import { openDb, withDatabasePeek } from "./db.js";
-import { assertUpgradeAllowed, canUpgradeSchema } from "./migrations/runner.js";
+import { assertUpgradeAllowed } from "./migrations/runner.js";
 import { inspectWorkspaceSchema, migrateWorkspace, workspaceSchemaState } from "./schema.js";
 import { WorkspaceStore } from "./store.js";
 import { openWorkspace, readMeta } from "./open.js";
@@ -435,7 +435,7 @@ function readIdentity(dbPath: string): { slug: string; prefix: string; schemaVer
     const prefix = readMeta(probe, "prefix");
     if (!slug || !prefix) return null;
     return { slug, prefix, schemaVersion: state.current };
-  }, !canUpgradeSchema(dbPath));
+  });
 }
 
 /** Read-only preview. Opens the source database but never writes to it. */

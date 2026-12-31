@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import { guardWrites, openDb, withDatabasePeek } from "./db.js";
+import { guardWrites, openDb, openReadOnlyDb, withDatabasePeek } from "./db.js";
 import { assertUpgradeAllowed, canUpgradeSchema, describeSchema, runMigrations } from "./migrations/runner.js";
 import type { MigrationTarget, SchemaState } from "./migrations/types.js";
 import { WORKSPACE_TARGET, WORKSPACE_LATEST_VERSION } from "./migrations/workspace/index.js";
@@ -102,13 +102,20 @@ export function hubSchemaState(db: DatabaseSync): SchemaState {
  * caller decides anything.
  */
 export function inspectWorkspaceSchema(dbPath: string): SchemaState {
-  return withDatabasePeek(dbPath, workspaceSchemaState, !canUpgradeSchema(dbPath));
+  // Only a build that may refuse has to leave no trace.
+  if (!canUpgradeSchema(dbPath)) return withDatabasePeek(dbPath, workspaceSchemaState);
+  const db = openReadOnlyDb(dbPath);
+  try {
+    return describeSchema(db, WORKSPACE_TARGET);
+  } finally {
+    db.close();
+  }
 }
 
 /** For opens outside openWorkspace, which also needs the inspection for its snapshot. */
 export function openForMigration(path: string, target: MigrationTarget): DatabaseSync {
   if (existsSync(path) && !canUpgradeSchema(path)) {
-    const state = withDatabasePeek(path, db => describeSchema(db, target), true);
+    const state = withDatabasePeek(path, db => describeSchema(db, target));
     assertUpgradeAllowed(state, path);
   }
   return openDb(path);

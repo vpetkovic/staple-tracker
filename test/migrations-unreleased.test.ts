@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -244,20 +244,44 @@ it("creates a fresh workspace and hub without an opt-in", () => {
   expect(rawMeta(join(env.STAPLE_HOME!, "hub.db"), "schema_version")).toBe(String(HUB_SCHEMA_VERSION));
 });
 
-it("does not even update WAL read marks while another connection is open", () => {
+it("leaves the database and its WAL alone while another connection is open", () => {
   const writer = new DatabaseSync(path);
   try {
     writer.exec("PRAGMA journal_mode=WAL; UPDATE meta SET value='4' WHERE key='schema_version'");
     const check = unchanged(path);
     const wal = readFileSync(path + "-wal");
-    const shm = readFileSync(path + "-shm");
     const run = node([...cli, "ls", "--db", path, "--json"]);
     check();
     expect(readFileSync(path + "-wal").equals(wal)).toBe(true);
-    expect(readFileSync(path + "-shm").equals(shm)).toBe(true);
     expect(JSON.parse(run.stderr)).toMatchObject({ code: "conflict", message: refusal(path, 4) });
   } finally {
     writer.close();
+  }
+});
+
+it.each(["released", "unreleased"])("inspects a workspace another process keeps opening and closing, in a %s build", async (build) => {
+  const file = writeCurrentWorkspace(join(root, "busy.db"));
+  // Closing removes the WAL index before the WAL, so a reader can meet a WAL without one.
+  const churn = `
+    const { DatabaseSync } = require("node:sqlite");
+    for (const end = Date.now() + 3000; Date.now() < end;) {
+      const db = new DatabaseSync(process.argv[1]);
+      db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; UPDATE meta SET value=value WHERE key='slug'");
+      db.close();
+    }`;
+  const inspect = `
+    import { inspectWorkspaceSchema } from ${JSON.stringify(pathToFileURL(join(REPO_ROOT, "src/core/schema.ts")).href)};
+    let reads = 0;
+    for (const end = Date.now() + 1500; Date.now() < end; reads++) inspectWorkspaceSchema(process.argv[1]);
+    console.log(reads);`;
+  const writer = spawn(process.execPath, ["-e", churn, file], { env, stdio: "ignore" });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const run = node(["--import", loader, "--input-type=module", "-e", inspect, file], build === "released" ? { STAPLE_TEST_SANDBOX: root } : {});
+    expect(run.stderr.replace(/^.*Warning.*\n/gm, "")).toBe("");
+    expect(Number(run.stdout)).toBeGreaterThan(50);
+  } finally {
+    writer.kill();
   }
 });
 
