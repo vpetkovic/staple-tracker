@@ -180,18 +180,15 @@ describe.skipIf(Boolean(reason))("old addresses with the unified workflow on", (
     await close();
   }, 60_000);
 
-  it("lands an old Milestones link to a horizon on Features › Roadmap, on that horizon", async () => {
+  it("lands a roadmap milestone on its own Milestones section and preserves Back", async () => {
     setUnified(true);
     const { page, errors, close } = await open(single, "/?ws=acme&view=inbox");
     const before = await page.evaluate(() => history.length);
     await page.goto(`${at(single)}/?ws=acme&view=milestones&focus=${refs.horizon}&token=${single.token}`);
-    await expect.poll(() => param(page, "view"), { timeout: 10_000 }).toBe("plan");
-    expect(param(page, "plan-lens")).toBe("horizons");
+    await page.locator(`[data-milestone-section="${refs.horizon}"][data-milestone-landed]`).waitFor({ timeout: 10_000 });
+    expect(param(page, "view")).toBe("milestones");
     expect(param(page, "focus")).toBe(refs.horizon);
-    await page.locator('[data-plan-bar] [data-lens="horizons"][data-state="active"]').waitFor({ timeout: 10_000 });
-    await page.locator("[data-plan-landed]").waitFor({ timeout: 10_000 });
-    expect(await current(page)).toBe("view:plan");
-    // A correction, not a step: one entry for the link, and Back leaves it for the page before.
+    expect(await current(page)).toBe("view:milestones");
     expect(await page.evaluate(() => history.length)).toBe(before + 1);
     await page.goBack();
     await expect.poll(() => param(page, "view"), { timeout: 10_000 }).toBe("inbox");

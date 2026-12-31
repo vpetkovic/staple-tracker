@@ -414,7 +414,7 @@ export function Timeline({ plan: whole, write, onOpen, selected, filtering = fal
     return (
       <div className="empty-host min-h-0 flex-1 overflow-y-auto">
         <EmptyState icon={viewIcon("plan")} title="Nothing on the timeline yet" data-plan-timeline-empty="">
-          Ideas appear here once they have a horizon or dates.
+          {roadmap ? "Features appear here once they have a milestone or dates." : "Ideas appear here once they have a horizon or dates."}
         </EmptyState>
       </div>
     );

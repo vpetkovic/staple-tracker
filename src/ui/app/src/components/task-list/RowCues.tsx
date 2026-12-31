@@ -33,6 +33,7 @@ import {
   MILESTONE_CUE_GLYPH,
   ROW_CUE_PRESENTATION,
   horizonCueLabel,
+  horizonCueTitle,
   milestoneChipLabel,
   milestoneCueSentence,
   rowCuePill,
@@ -234,7 +235,7 @@ export function HorizonCue({ cue, onOpen, glyph = false }: { cue: RowMilestoneCu
       className={glyph ? "staple-row-milestone" : "staple-row-horizon-cue"}
       data-testid="row-horizon-cue"
       data-horizon-chip={cue.identifier}
-      title={milestoneCueSentence(cue.identifier, cue.title, true)}
+      title={horizonCueTitle(cue)}
       aria-label={horizonCueLabel(cue)}
       onClick={(event) => {
         event.stopPropagation();

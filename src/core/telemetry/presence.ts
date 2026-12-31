@@ -26,9 +26,9 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openSqlite } from "../sqlite.js";
 import { stapleHome } from "../../config/home.js";
-import { openDb, tx } from "../db.js";
+import { tx } from "../db.js";
 import { journalFor, resolveDeviceId } from "../journal.js";
-import { migrateHub } from "../schema.js";
+import { openHubDb } from "../schema.js";
 import { EFFECTIVE_BINDING, openedHereBy } from "./attempt-records.js";
 import type { PresenceCounts } from "./attempts.js";
 import { assertInTestSandbox } from "../test-sandbox.js";
@@ -137,9 +137,8 @@ export function refreshWorkspacePresence(db: DatabaseSync, home: string = staple
     const path = hubPath(home);
     // A machine with no hub has no registry for the index to live beside.
     if (!existsSync(path)) return;
-    const hub = openDb(path);
+    const hub = openHubDb(path);
     try {
-      migrateHub(hub);
       const slug = hubSlugFor(hub, db);
       if (slug === null) return;
       writeRows(hub, slug, ownAttempts(db, journalFor(db).deviceIdentity()));
@@ -159,10 +158,9 @@ export function rebuildPresence(home: string = stapleHome()): number {
   const path = hubPath(home);
   if (!existsSync(path)) return 0;
   const device = resolveDeviceId();
-  const hub = openDb(path);
+  const hub = openHubDb(path);
   let read = 0;
   try {
-    migrateHub(hub);
     const workspaces = hub.prepare("SELECT slug, path FROM workspaces").all() as Array<{ slug: string; path: string }>;
     for (const workspace of workspaces) {
       if (!workspace.path || !existsSync(workspace.path)) {

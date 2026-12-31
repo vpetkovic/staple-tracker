@@ -21,7 +21,7 @@ import { TrackGlyph } from "@/components/plain/FeatureTrack";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/lib/markdown";
 import type { IdeaDetailData } from "@/lib/plan-types";
-import { askRecordPage } from "@/lib/record-page";
+import { openRecordPage } from "@/lib/record-page";
 import { useSession } from "@/lib/session";
 import { statusCategory } from "@/lib/settings";
 import type { FeatureProcess, IssueRow } from "@/lib/types";
@@ -48,10 +48,7 @@ export function FeatureOverview({ detail, workspace, onAuthError, refresh }: Tab
   const layout = overviewLayout(facts.state);
   const record = planRecordOf(detail);
   const subs = work.sections.filter((section) => section.sub !== null);
-  const openSub = (ref: string) => {
-    askRecordPage();
-    session.open(detail.workspace, ref);
-  };
+  const openSub = (ref: string, title: string) => openRecordPage(session, detail.workspace, ref, { crumb: { noun: "Features", title } });
 
   return (
     <div className="flex flex-col gap-6 md:gap-7" data-feature-overview={layout} data-feature-state={facts.state}>
@@ -144,7 +141,7 @@ function StartedOverview({
   live: IssueRow[];
   subs: WorkSection[];
   write: PlanWrite;
-  onOpenSub: (ref: string) => void;
+  onOpenSub: (ref: string, title: string) => void;
 }) {
   const session = useSession();
   const lists = startedLists(live, statusCategory, session.issues.data ?? []);
@@ -264,7 +261,7 @@ function WaitingRow({ blocker, first, onOpen }: { blocker: WaitingOn; first: boo
   );
 }
 
-function SubFeatureRows({ subs, onOpen }: { subs: WorkSection[]; onOpen: (ref: string) => void }) {
+function SubFeatureRows({ subs, onOpen }: { subs: WorkSection[]; onOpen: (ref: string, title: string) => void }) {
   return (
     <Card>
       <ul className="m-0 list-none p-0" aria-label="Sub-features">
@@ -274,7 +271,7 @@ function SubFeatureRows({ subs, onOpen }: { subs: WorkSection[]; onOpen: (ref: s
             <li key={section.id} className={cn(index > 0 && "border-t")} data-overview-sub-feature={sub.ref}>
               <button
                 type="button"
-                onClick={() => onOpen(sub.ref)}
+                onClick={() => onOpen(sub.ref, sub.title)}
                 className="focus-ring flex min-h-10 w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-left hover:bg-surface-hover"
               >
                 <TrackGlyph model={stateGlyphModel(sub.state, sub.noPlan, section.standing)} />

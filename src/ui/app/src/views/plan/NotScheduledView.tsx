@@ -4,7 +4,7 @@
  * progress and Shaped, five rows each, parents folded, and View all N. The full view
  * (`← Roadmap / Not scheduled`) adds Not started, Quiet and In a milestone (folded until opened),
  * the origin, milestone and research filters, the sort, its own search, 25 rows at a time, and
- * checkboxes (or `x`) that pick rows for one Move to horizon…, each refusal listed by name.
+ * checkboxes (or `x`) that pick rows for one Move to milestone…, each refusal listed by name.
  * N is always `totalOpen`: the open top-level features, the same on both.
  */
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronsDownUp, ChevronsUpDown, Search } from "lucide-react";
@@ -26,8 +26,8 @@ export const PAGE_ROWS = 25;
 
 type Bucket = "inProgress" | "shaped" | "notStarted" | "quiet" | "inMilestone";
 const BUCKETS: ReadonlyArray<{ id: Bucket; label: string; hint: string; folded: boolean }> = [
-  { id: "inProgress", label: "In progress", hint: "started, with no horizon", folded: false },
-  { id: "shaped", label: "Shaped", hint: "ready for a horizon", folded: false },
+  { id: "inProgress", label: "In progress", hint: "started, off the Roadmap", folded: false },
+  { id: "shaped", label: "Shaped", hint: "ready for the Roadmap", folded: false },
   { id: "notStarted", label: "Not started", hint: "epics with no work begun", folded: true },
   { id: "quiet", label: "Quiet", hint: "nothing moving for 30 days", folded: true },
   { id: "inMilestone", label: "In a milestone", hint: "already promised to one", folded: true },
@@ -81,7 +81,7 @@ export function NotScheduledPreview({ kit }: { kit: FeaturesKit }) {
       }
     >
       {whole.totalOpen === 0 ? (
-        <p className="m-0 py-3.5 pr-4 pl-[47px] text-label text-text-tertiary @max-[740px]/plan:pl-3">Nothing here. A shaped idea or an epic with no horizon lands here.</p>
+        <p className="m-0 py-3.5 pr-4 pl-[47px] text-label text-text-tertiary @max-[740px]/plan:pl-3">Nothing here. A shaped idea or an epic off the Roadmap lands here.</p>
       ) : (
         <>
           <PlanTree
@@ -279,7 +279,7 @@ export function NotScheduledView({ kit, onBack, embedded }: { kit: FeaturesKit; 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="sm" className="h-8" disabled={targets.length === 0} data-plan-bulk-move="">
-                Move to horizon…
+                Move to milestone…
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" data-touch-reach={reach ? "" : undefined}>
@@ -350,7 +350,7 @@ export function NotScheduledView({ kit, onBack, embedded }: { kit: FeaturesKit; 
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pb-16" data-plan-scroll-key="sub-not-scheduled">
         <FeatureColumns />
-        {buckets.totalOpen === 0 ? <p className="m-0 px-gutter py-6 text-label text-text-tertiary">Nothing here. Every open feature has a horizon.</p> : null}
+        {buckets.totalOpen === 0 ? <p className="m-0 px-gutter py-6 text-label text-text-tertiary">Nothing here. Every open feature is on the Roadmap.</p> : null}
         {sections}
       </div>
       {bulk}

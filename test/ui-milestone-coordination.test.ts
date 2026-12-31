@@ -90,13 +90,13 @@ it.each([true, false])("shares disclosure across list and detail without changin
       expect.objectContaining({ ref: other.identifier, outside: true }),
     ]));
     const detail = await get("milestone?ws=app&ref=" + goal.id);
-    expect(detail.members).toMatchObject([{ issueId: consumer.id }]);
+    expect(detail.members).toMatchObject([{ issueId: consumer.id, origin: "manual" }]);
     expect(detail.coordination).toEqual(row.coordination);
     expect((await get("issue?ws=app&ref=" + goal.id)).milestonePlan.coordination).toEqual(row.coordination);
     if (hub) expect(await get("milestones")).toContainEqual(expect.objectContaining({ workspace: "app", coordination: row.coordination }));
     expect(list.find((item: { milestone: { id: string } }) => item.milestone.id === simple.id)).toEqual(
-      app.milestones().list().find(item => item.milestone.id === simple.id));
-    expect(await get("milestone?ws=app&ref=" + simple.id)).toEqual(app.milestones().get(simple.id));
+      app.milestones().list({ horizons: "unified" }).find(item => item.milestone.id === simple.id));
+    expect(await get("milestone?ws=app&ref=" + simple.id)).toEqual(app.milestones({ memberOrigins: true }).get(simple.id));
   } finally { close(); }
 });
 

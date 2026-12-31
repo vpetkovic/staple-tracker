@@ -78,7 +78,7 @@ import {
 // O7b (STA-141): the closed category set and the categories the code writes into,
 // both served verbatim on /api/settings so the browser never hand-keeps a copy.
 import { REQUIRED_STATUS_CATEGORIES, STATUS_CATEGORIES, type StatusCategory } from "../core/types.js";
-import type { SettingOp, UpdateIssueInput, VocabularyOp, WorkspaceStore } from "../core/store.js";
+import type { CreateIssueInput, SettingOp, UpdateIssueInput, VocabularyOp, WorkspaceStore } from "../core/store.js";
 import type { QueueVerb } from "../core/queue-store.js";
 import { workspaceQueueSummary } from "../core/queue-summary.js";
 import type { QueuePolicy } from "../core/settings-registry.js";
@@ -88,6 +88,7 @@ import { coerceGlobalBrowserOps, settingDefinitionsFor, settingRegistryView, set
 import { contentDisposition, servedFileHeaders, sniffMediaType } from "../core/attachments.js";
 import { evidenceFilename, parseEvidenceDocument, summarizeEvidence } from "../core/legacy-evidence.js";
 import { sanitizeSvg } from "../core/svg-sanitize.js";
+import { compareMilestones } from "../core/milestone-store.js";
 import { MILESTONE_KIND, assertNotReservedActor } from "../core/milestones.js";
 import type { CriterionVerdict, RevisionSnapshot } from "../core/milestone-goal.js";
 import { readStoredRepositoryId } from "../core/repo-identity.js";
@@ -250,7 +251,7 @@ import { usagePollingStatus } from "../core/telemetry/polling/run.js";
 import { proxySourcesStatus, runProxyPollers, testProxyConnection } from "../core/telemetry/polling/cliproxy-run.js";
 import { deleteProxySource, hasProxyKey, saveProxySource } from "../core/telemetry/proxy-sources.js";
 import { PROMOTED_KIND, hideDraftIdentifiers } from "../core/plan.js";
-import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type PlainEpicFeature, type StartedFeature, type StartedFeatures, type VoidedEpic } from "../core/plan-store.js";
+import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type ScheduleReport, type PlainEpicFeature, type StartedFeature, type StartedFeatures, type VoidedEpic } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
 import { readPages, writePages, PAGE_ACTIONS } from "./pages-routes.js";
@@ -1152,7 +1153,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    * Workspaces page opening) or once {@link UNREADABLE_RETRY_MS} has passed, never on every
    * poll; {@link reconcile} forgets a record whose row left the list or now points elsewhere.
    */
-  const unreadable = new Map<string, { path: string; problem: string; at: number }>();
+  const unreadable = new Map<string, { path: string; problem: string; conflict?: StapleError; at: number }>();
   /**
    * The values this server runs with for experiments that apply at the next start: this
    * computer's now, each workspace's when this server opens it (`labs-report.ts`). A change
@@ -1403,8 +1404,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    */
   function milestoneDetail(handle: StoreHandle, ref: string) {
     const readers = milestoneReaders();
-    const view = handle.store.milestones().get(ref, readers);
-    if (!unifiedWorkflowOn()) return view;
+    const unified = unifiedWorkflowOn();
+    const view = handle.store.milestones({ memberOrigins: unified }).get(ref, readers);
+    if (!unified) return view;
     const { index, request } = milestoneRequest(handle.store, view.milestone.id, readers);
     return milestonePage(handle.store, view, index, standingFromMemory(handle.store, request, readers));
   }
@@ -1412,8 +1414,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
   /** Async milestone page read: gather once, read git revisions once, assemble the page once. */
   async function milestoneDetailRead(handle: StoreHandle, ref: string) {
     const readers = milestoneReaders();
-    const view = handle.store.milestones().get(ref, readers);
-    if (!unifiedWorkflowOn()) return view;
+    const unified = unifiedWorkflowOn();
+    const view = handle.store.milestones({ memberOrigins: unified }).get(ref, readers);
+    if (!unified) return view;
     const { index, request } = milestoneRequest(handle.store, view.milestone.id, readers);
     const standing = await readStanding(handle.store, request, readers)
       .catch(() => standingFromMemory(handle.store, request, readers));
@@ -1491,12 +1494,18 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       if (unreadable.delete(entry.slug)) stampRegistryVersion();
       return handle;
     } catch (error) {
-      const problem = error instanceof Error ? error.message : String(error);
       const known = unreadable.has(entry.slug);
-      unreadable.set(entry.slug, { path: entry.path, problem, at: Date.now() });
+      const problem = rememberProblem(entry, error);
       if (!known) stampRegistryVersion();
       return { problem };
     }
+  }
+
+  function rememberProblem(entry: WorkspaceEntry, error: unknown): string {
+    const problem = error instanceof Error ? error.message : String(error);
+    const conflict = error instanceof StapleError && error.code === "conflict" ? error : undefined;
+    unreadable.set(entry.slug, { path: entry.path, problem, conflict, at: Date.now() });
+    return problem;
   }
 
   /** One workspace's whole dependency graph, as `/api/graph` answers it off the hub. */
@@ -1558,7 +1567,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
       const handle = stores.get(slug);
       if (!handle) {
-        const problem = unreadable.get(slug)?.problem;
+        const failed = unreadable.get(slug);
+        if (failed?.conflict) throw failed.conflict;
+        const problem = failed?.problem;
         throw new StapleError("not_found", problem === undefined ? `No available workspace "${slug}"` : `Workspace "${slug}" cannot be opened: ${problem}`);
       }
       return handle;
@@ -1610,7 +1621,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             store = openWorkspace(entry.path).store;
           } catch (error) {
             // Its database will not open: the others still answer, and it is not retried at once.
-            unreadable.set(entry.slug, { path: entry.path, problem: error instanceof Error ? error.message : String(error), at: Date.now() });
+            rememberProblem(entry, error);
             return [];
           }
           unreadable.delete(entry.slug);
@@ -2850,7 +2861,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
 
   /** A workspace's plan with its plain epics as features, while planning is set up there; with `voided`, the voided ones (`voidedEpics`) instead. */
   function planWithFeatures(plan: PlanStore, voided = false): PlanView & { features?: PlainEpicFeature[]; voidedEpics?: VoidedEpic[] } {
-    const view = plan.view({ voided });
+    const view = plan.view({ voided, unified: true });
     if (!view.enabled) return view;
     return voided ? { ...view, features: [], voidedEpics: plan.voidedEpics() } : { ...view, features: plan.plainEpics() };
   }
@@ -7591,7 +7602,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
              * `actor` is the same `body.actor || "ui"` every other branch uses, so a
              * task created from the page is attributed rather than anonymous.
              */
-            const created = handle.store.createIssue({
+            const input: CreateIssueInput = {
               title: body.title as string,
               description: (body.description as string) || null,
               priority: (body.priority as IssuePriority) || undefined,
@@ -7620,7 +7631,15 @@ export function startUiServer(options: UiServerOptions): UiHandle {
               // store's `not_found`, in its own words, before an issue number is spent.
               project: (body.project as string) || null,
               createdBy: actor,
-            });
+            };
+            // The milestone, its date and its roadmap placement share createHorizon's transaction.
+            const onRoadmap = body.onRoadmap === true && input.kind === MILESTONE_KIND && unifiedWorkflowOn();
+            const created = onRoadmap
+              ? handle.store.getIssue(handle.store.plan().createHorizon({
+                  ...input, name: input.title, date: body.targetDate as string | null | undefined,
+                  acceptanceCriteria: stringList(body.acceptanceCriteria),
+                }, actor, { person: { via: "plan_view" } }).id)
+              : handle.store.createIssue(input);
 
             /**
              * Everything after the insert, in one try so one refusal reports one truth.
@@ -8106,6 +8125,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const ref = body.ref as string;
         const optional = <T>(key: string): T | undefined => (key in body ? (body[key] as T) : undefined);
         let idea: string | null = ref ?? null;
+        let placements: ScheduleReport = {};
         switch (url.pathname) {
           case "/api/plan/capture":
             idea = plan.capture(
@@ -8132,8 +8152,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
               person,
             ).idea.idea.id;
             break;
-          case "/api/plan/update":
-            plan.update(
+          case "/api/plan/update": {
+            const updated = plan.update(
               ref,
               {
                 title: optional<string>("title"),
@@ -8152,9 +8172,11 @@ export function startUiServer(options: UiServerOptions): UiHandle {
                 classified: optional<boolean>("classified"),
               },
               actor,
-              person,
+              { ...person, reportPlacements: unified },
             );
+            if (updated.stayedOnMilestone) placements = { stayedOnMilestone: updated.stayedOnMilestone };
             break;
+          }
           case "/api/plan/question":
             plan.addQuestion(ref, (body.text as string) ?? "", actor);
             break;
@@ -8241,8 +8263,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
               throw new StapleError("validation", "Moving needs horizonId: a horizon's id or identifier, or null to take them off.", { field: "horizonId" });
             }
             // A plain epic is scheduled on a horizon only in the unified workflow, as `epic-horizon` is: off, each is refused.
-            const { done, unchanged, refused } = plan.bulkSchedule((body.refs as unknown[]).map((one) => String(one)), body.horizonId, actor, { ...person, plainEpics: unified });
-            json(res, 200, { plan: planAnswer(), idea: null, moved: done, unchanged, refused });
+            const { done, unchanged, refused, ...report } = plan.bulkSchedule((body.refs as unknown[]).map((one) => String(one)), body.horizonId, actor, { ...person, plainEpics: unified, reportPlacements: unified });
+            json(res, 200, { plan: planAnswer(), idea: null, moved: done, unchanged, refused, ...report });
             return;
           }
           case "/api/plan/horizon-run":
@@ -8268,9 +8290,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
               return;
             }
             if (!("horizon" in body)) throw new StapleError("validation", "Scheduling an epic needs horizon: a horizon's id or identifier, or null to take it off.");
-            const epic = plan.scheduleEpic(ref, (body.horizon ?? null) as string | null, actor, person);
+            const { stayedOnMilestone, ...epic } = plan.scheduleEpic(ref, (body.horizon ?? null) as string | null, actor, { ...person, reportPlacements: true });
             // The whole plan with its plain epics, so the page's Roadmap keeps every feature it lists.
-            json(res, 200, { plan: planAnswer(), idea: null, epic });
+            json(res, 200, { plan: planAnswer(), idea: null, epic, stayedOnMilestone });
             return;
           }
           case "/api/plan/horizon-queue":
@@ -8282,19 +8304,16 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             json(res, 404, { error: "not found" });
             return;
         }
-        json(res, 200, { plan: planAnswer(), idea: idea ? plan.detail(idea) : null });
+        json(res, 200, { plan: planAnswer(), idea: idea ? plan.detail(idea) : null, ...placements });
         return;
       }
 
       if (url.pathname === "/api/milestones") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const all = url.searchParams.get("all") === "1";
-        /**
-         * In the unified workflow a horizon lives on Features, Roadmap only: the milestones list
-         * leaves out every horizon, dated or not, as `/api/issues` leaves them out of its rows.
-         * Off, it lists what it always did. Read once per request.
-         */
+        // One selection policy for both the standing snapshots and the delivered rows.
         const unified = unifiedWorkflowOn();
+        const selection = unified ? { all, horizons: "unified" as const } : { all };
         let index: ReturnType<typeof pageRelations> | undefined;
         let standing: Standing | undefined;
         const owners = (options.hub && !wanted ? allHandles() : [handleFor(wanted)])
@@ -8305,12 +8324,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           if (work.size) {
             const readers = milestoneReaders();
             index = pageRelations(owners[0]!.store, readers.openByPath, work, readers.borrowedHub);
-            const snapshots = owners.flatMap(h => milestoneSnapshots(h.store, h.store.milestones().listedIds({ all })));
+            const snapshots = owners.flatMap(h => milestoneSnapshots(h.store, h.store.milestones().listedIds(selection)));
             standing = await readStanding(owners[0]!.store, milestoneStandingRequest(index, work, snapshots), readers).catch(() => undefined);
           }
         }
         const listed = (h: StoreHandle) => {
-          const rows = h.store.milestones().list({ all, ...(unified ? { horizons: false } : {}) });
+          const rows = h.store.milestones().list(selection);
           if (!unified || !rows.length) return rows;
           const facts = index ??= pageRelations(h.store, coordinationReaders(),
             milestoneWork(options.hub && !wanted ? allHandles().map(handle => handle.store) : [h.store]));
@@ -8319,13 +8338,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         if (options.hub && !wanted) {
           // Every workspace, as /api/issues and /api/projects read them. One without the
           // milestone kind has no milestones: it contributes nothing rather than refusing the hub.
-          json(
-            res,
-            200,
-            allHandles()
-              .filter((h) => h.store.getKinds().some((kind) => kind.id === MILESTONE_KIND))
-              .flatMap((h) => listed(h).map((row) => ({ ...row, workspace: h.slug }))),
-          );
+          const rows = owners.flatMap(h => listed(h).map(row => ({ ...row, workspace: h.slug })));
+          json(res, 200, unified ? rows.sort(compareMilestones) : rows);
           return;
         }
         json(res, 200, listed(handleFor(wanted)));
@@ -8644,7 +8658,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       if (url.pathname.startsWith("/api/milestone/")) {
         const body = await readBody(req);
         const handle = handleFor((body.ws as string) ?? undefined);
-        const milestones = handle.store.milestones();
+        const milestones = handle.store.milestones({ memberOrigins: unifiedWorkflowOn() });
         if (body.reference !== undefined && typeof body.reference !== "boolean") {
           throw new StapleError("validation", "reference must be true or false.");
         }

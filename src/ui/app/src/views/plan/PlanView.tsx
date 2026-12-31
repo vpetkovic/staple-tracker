@@ -47,7 +47,7 @@ import { IdeasBoard, IdeasNothing } from "./IdeasLens";
 import { ImportForm, ImportIdea } from "./ImportIdea";
 import { PlanFilesDialog } from "./PlanFiles";
 import { PlanTimeline } from "./PlanTimeline";
-import { roadmapFinds, usePlanSub, type BoardProps, type FeaturesKit, type PlanSub, type Send, type Write } from "./plan-board";
+import { notifyPlacement, planOpener, roadmapFinds, usePlanSub, type BoardProps, type FeaturesKit, type PlanSub, type Send, type Write } from "./plan-board";
 import { focusCounts, focusing, focusPlan, type PlanFocus } from "./plan-focus";
 import { inIdeasLens, LENSES, lensHolds, type Lens } from "./plan-model";
 import { PlanSearch } from "./plan-search";
@@ -172,19 +172,24 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
-  // A link to a horizon that is History's (finished, archived or unused) lands there: History opens
-  // with its section and the horizon unfolded, and the horizon is scrolled to and marked.
+  // The plan may already be mounted behind a record, on Ideas or another sub-view.
+  // Reveal the requested milestone on Roadmap or in its unfolded History section.
   const landingPlan = written ?? resource.data;
   const landedOn = useRef<string | null>(null);
   useEffect(() => {
     const target = session.milestoneFocus;
+    if (!target) landedOn.current = null;
     if (!unified || !landingPlan?.enabled || !target || landedOn.current === target) return;
     const horizon = landingPlan.horizons.find((candidate) => candidate.identifier === target || candidate.id === target);
     if (!horizon) return;
     const groups = roadmapHorizons(landingPlan);
     const section = groups.finished.includes(horizon) ? "finished" : groups.archived.includes(horizon) ? "archived" : groups.unused.includes(horizon) ? "unused" : null;
-    if (section === null) return;
     landedOn.current = target;
+    if (section === null) {
+      if (lens !== "horizons") chooseLens("horizons");
+      if (sub) subNav.open(null, { replace: true });
+      return;
+    }
     const ids = landingPlan.horizons.map((candidate) => candidate.id);
     memory.current.folded = keepFolds(memory.current.folded, { [historyFoldKey(section)]: false, [historyFoldKey(horizon.id)]: false }, [NONE, ...ids, ...roadmapFoldKeys(ids)]);
     savePlanMemory(workspace, memory.current);
@@ -279,6 +284,7 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
       setRefusal(null);
       try {
         const result = await planWrite(verb, { ws, actor: personActor() ?? "ui", ...body });
+        if (unified && verb !== "bulk-schedule") notifyPlacement(result, setNotice);
         setWritten(result.plan);
         // The drawer and every other view read the same records: tell them it changed.
         session.refresh();
@@ -288,7 +294,7 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
         return null;
       }
     },
-    [ws, session],
+    [ws, session, unified],
   );
   const write: Write = useCallback(async (verb, body) => (await send(verb, body)) !== null, [send]);
   const [dragging, setDragging] = useState<UnifiedRow | null>(null);
@@ -300,12 +306,7 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
   if (!plan) return resource.error ? <ErrorState error={resource.error} /> : <PlanSkeleton lens={lens} unified={unified} />;
   if (!plan.enabled) return <PlanNotSetUp workspace={workspace} unified={unified} />;
 
-  // An idea opens by its idea number, a promoted one by its ticket number, both in the shared drawer; by its id only while unnumbered.
-  const open = (id: string) => {
-    const idea = plan.ideas.find((candidate) => candidate.id === id);
-    const horizon = plan.horizons.find((candidate) => candidate.id === id);
-    session.open(workspace, idea?.identifier ?? idea?.number ?? horizon?.identifier ?? id);
-  };
+  const open = planOpener(session, workspace, plan, unified);
   // A plain epic (Features › Roadmap) opens by its ticket number.
   const openFeature = (feature: PlainEpicFeatureData) => session.open(workspace, feature.identifier);
   const selected = session.selection && session.selection.workspace === workspace ? (plan.ideas.find((idea) => idea.id === session.selection!.ref || idea.identifier === session.selection!.ref || namesIdeaNumber(idea, session.selection!.ref))?.id ?? plainEpicSelected(plan, session.selection)) : null;
@@ -327,13 +328,14 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
   const kit: FeaturesKit | undefined = unified
     ? {
         plan,
+        workspace,
         shown: filteredPlan,
         send,
         write,
         notify: setNotice,
         onOpen: open,
         onOpenFeature: openFeature,
-        onOpenPage: (row) => openRecordPage(session, workspace, row.item.kind === "idea" ? (row.item.idea.identifier ?? row.item.idea.number ?? row.item.idea.id) : row.item.feature.identifier),
+        onOpenPage: (row) => openRecordPage(session, workspace, row.ref ?? row.id, { crumb: { noun: "Features", title: row.title } }),
         filtering,
         text,
         selected,
@@ -479,7 +481,7 @@ function PlanNotSetUp({ workspace, unified = false }: { workspace: string; unifi
             <>
               The plan sets itself up the next time the workspace is opened or synchronized: the{" "}
               <span className="font-mono">idea</span> and <span className="font-mono">milestone</span> kinds and two
-              horizons, Now and Next, which are milestones. A workspace whose issues already use the{" "}
+              {unified ? "roadmap milestones, Now and Next" : "horizons, Now and Next, which are milestones"}. A workspace whose issues already use the{" "}
               <span className="font-mono">idea</span> kind for other work keeps them as they are, and planning stays
               unavailable there.
             </>
@@ -833,7 +835,7 @@ function NewMenu({ onCapture, onViewIdeas, onNewHorizon, icon = false }: PlanBar
             {onNewHorizon ? (
               <button type="button" className={row} onClick={() => { setOpen(false); onNewHorizon(); }} data-plan-new-horizon-open="">
                 <span aria-hidden className="mx-1 size-[8px] shrink-0 rotate-45 border border-text-secondary" />
-                Horizon
+                Milestone
               </button>
             ) : null}
           </>

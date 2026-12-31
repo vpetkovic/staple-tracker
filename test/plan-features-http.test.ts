@@ -120,14 +120,17 @@ describe("with the unified workflow off", () => {
 });
 
 describe("with the unified workflow on", () => {
-  it("lists one workspace's plain epics as features with plan null and a derived state, leaving the rest unchanged", async () => {
+  it("adds plain epics and direct work counts to one workspace, leaving the rest unchanged", async () => {
     overrideLabsEnvForTests("unifiedWorkflow=off");
     const before = (await onHub("/api/plan?ws=acme")).body;
     overrideLabsEnvForTests("unifiedWorkflow=on");
     const { status, body } = await onHub("/api/plan?ws=acme");
     expect(status).toBe(200);
     const { features, ...rest } = body;
-    expect(sameDay(rest)).toEqual(sameDay(before));
+    expect(sameDay(rest)).toEqual({
+      ...sameDay(before),
+      horizons: before.horizons.map((horizon: object) => ({ ...horizon, otherWorkCount: 0, openOtherWorkCount: 0 })),
+    });
     expect(features.map((feature: { identifier: string; state: string; plan: null; percent: number }) => [feature.identifier, feature.state, feature.plan, feature.percent])).toEqual([
       [refs.checkout, "started", null, 50],
       [refs.shipped, "shipped", null, 100],
