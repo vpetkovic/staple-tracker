@@ -1,7 +1,8 @@
+import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import { guardWrites, openReadOnlyDb } from "./db.js";
-import { describeSchema, runMigrations } from "./migrations/runner.js";
-import type { SchemaState } from "./migrations/types.js";
+import { guardWrites, openDb, openReadOnlyDb, withDatabasePeek } from "./db.js";
+import { assertUpgradeAllowed, canUpgradeSchema, describeSchema, runMigrations } from "./migrations/runner.js";
+import type { MigrationTarget, SchemaState } from "./migrations/types.js";
 import { WORKSPACE_TARGET, WORKSPACE_LATEST_VERSION } from "./migrations/workspace/index.js";
 import { seedWorkspaceSettings } from "./migrations/workspace/004-workspace-settings.js";
 import { HUB_TARGET, HUB_LATEST_VERSION } from "./migrations/hub/index.js";
@@ -49,10 +50,12 @@ function guardHubWrites(db: DatabaseSync): void {
  * Safe to call on every open, including concurrently from several processes:
  * the runner serializes first-opens behind `BEGIN IMMEDIATE` and re-reads the
  * version under that lock. Throws `StapleError("conflict")` if the file was
- * written by a newer build.
+ * written by a newer build. A caller staging a private replacement for an
+ * already authorized destination can name that exact copy without changing
+ * the process environment shared by other workspaces.
  */
-export function migrateWorkspace(db: DatabaseSync): void {
-  runMigrations(db, WORKSPACE_TARGET);
+export function migrateWorkspace(db: DatabaseSync, allowedCopy?: string): void {
+  runMigrations(db, WORKSPACE_TARGET, allowedCopy);
   guardWorkspaceWrites(db);
   /**
    * The one thing `runMigrations` structurally cannot do (STA-140).
@@ -99,10 +102,32 @@ export function hubSchemaState(db: DatabaseSync): SchemaState {
  * caller decides anything.
  */
 export function inspectWorkspaceSchema(dbPath: string): SchemaState {
+  // Only a build that may refuse has to leave no trace.
+  if (!canUpgradeSchema(dbPath)) return withDatabasePeek(dbPath, workspaceSchemaState);
   const db = openReadOnlyDb(dbPath);
   try {
     return describeSchema(db, WORKSPACE_TARGET);
   } finally {
     db.close();
+  }
+}
+
+/** For opens outside openWorkspace, which also needs the inspection for its snapshot. */
+export function openForMigration(path: string, target: MigrationTarget): DatabaseSync {
+  if (existsSync(path) && !canUpgradeSchema(path)) {
+    const state = withDatabasePeek(path, db => describeSchema(db, target));
+    assertUpgradeAllowed(state, path);
+  }
+  return openDb(path);
+}
+
+export function openHubDb(path: string): DatabaseSync {
+  const db = openForMigration(path, HUB_TARGET);
+  try {
+    migrateHub(db);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
   }
 }

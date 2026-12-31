@@ -1152,7 +1152,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    * Workspaces page opening) or once {@link UNREADABLE_RETRY_MS} has passed, never on every
    * poll; {@link reconcile} forgets a record whose row left the list or now points elsewhere.
    */
-  const unreadable = new Map<string, { path: string; problem: string; at: number }>();
+  const unreadable = new Map<string, { path: string; problem: string; conflict?: StapleError; at: number }>();
   /**
    * The values this server runs with for experiments that apply at the next start: this
    * computer's now, each workspace's when this server opens it (`labs-report.ts`). A change
@@ -1493,12 +1493,18 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       if (unreadable.delete(entry.slug)) stampRegistryVersion();
       return handle;
     } catch (error) {
-      const problem = error instanceof Error ? error.message : String(error);
       const known = unreadable.has(entry.slug);
-      unreadable.set(entry.slug, { path: entry.path, problem, at: Date.now() });
+      const problem = rememberProblem(entry, error);
       if (!known) stampRegistryVersion();
       return { problem };
     }
+  }
+
+  function rememberProblem(entry: WorkspaceEntry, error: unknown): string {
+    const problem = error instanceof Error ? error.message : String(error);
+    const conflict = error instanceof StapleError && error.code === "conflict" ? error : undefined;
+    unreadable.set(entry.slug, { path: entry.path, problem, conflict, at: Date.now() });
+    return problem;
   }
 
   /** One workspace's whole dependency graph, as `/api/graph` answers it off the hub. */
@@ -1560,7 +1566,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
       const handle = stores.get(slug);
       if (!handle) {
-        const problem = unreadable.get(slug)?.problem;
+        const failed = unreadable.get(slug);
+        if (failed?.conflict) throw failed.conflict;
+        const problem = failed?.problem;
         throw new StapleError("not_found", problem === undefined ? `No available workspace "${slug}"` : `Workspace "${slug}" cannot be opened: ${problem}`);
       }
       return handle;
@@ -1612,7 +1620,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             store = openWorkspace(entry.path).store;
           } catch (error) {
             // Its database will not open: the others still answer, and it is not retried at once.
-            unreadable.set(entry.slug, { path: entry.path, problem: error instanceof Error ? error.message : String(error), at: Date.now() });
+            rememberProblem(entry, error);
             return [];
           }
           unreadable.delete(entry.slug);
