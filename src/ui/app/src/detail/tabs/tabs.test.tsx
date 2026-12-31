@@ -531,6 +531,13 @@ describe("Documents with workspace links", () => {
     missedRevisions: [{ revision: 3, changeSummary: "Adjusted the monthly price" }],
     revisionAt: "2026-05-01", author: "Sam", tokens: 8, body: "# Pricing\n\nUse the original rates.",
   };
+  it("spaces the link action above a single document and groups the picker for several", () => {
+    const doc = { issueId: "id-50", key: "plan", currentRevision: 1, title: null, updatedAt: "2026-05-01", instructions: false };
+    const single = render(DocumentsTab, detail({ pages: [], documents: [doc] }));
+    expect(single).toMatch(/<div class="mb-\[18px\] [^"]*"><button[^>]*>.*?Link a page<\/button><\/div>/);
+    const multiple = render(DocumentsTab, detail({ pages: [], documents: [doc, { ...doc, key: "notes" }] }));
+    expect(multiple).toContain('role="group" aria-label="Documents"');
+  });
   it("opens the held text by default on a page-only record", () => {
     const html = render(DocumentsTab, detail({ pages: [page] }));
     expect(html).toContain("Use the original rates.");

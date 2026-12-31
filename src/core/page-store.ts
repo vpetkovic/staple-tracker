@@ -312,7 +312,8 @@ export class PageStore {
       ${STATE} AS state,
       r.id AS revisionId, r.revision, r.change_summary AS changeSummary, r.author, r.created_at AS revisionAt,
       CASE WHEN h.retracted = 0 AND r.retracted = 0 THEN r.body END AS body,
-      CASE WHEN l.pinned_revision_id IS NULL OR ${voidedSql(this.db, "i")} OR i.status IN ${this.store.resolvedSql()}
+      CASE WHEN l.pinned_revision_id IS NULL OR h.retracted = 1 OR i.plan_maturity = 'dropped'
+        OR ${voidedSql(this.db, "i")} OR i.status IN ${this.store.resolvedSql()}
         THEN 0 ELSE max(0, p.current_revision - r.revision) END AS behind
       FROM page_links l JOIN issues i ON i.id = l.issue_id
       JOIN pages p ON p.id = l.page_id JOIN page_revisions h ON h.id = p.head_revision_id

@@ -10,7 +10,7 @@ import { ApiError } from "@/lib/api";
 import { useBackToClose } from "@/lib/back-to-close";
 import { goPage, visitPages } from "@/lib/pages-place";
 import { currentWorkspace, useSession } from "@/lib/session";
-import { postPage, usePageIndex, usePagesRead, type AuthHandler, type PageDetail, type PageIndex } from "./data";
+import { postPage, usePagesRead, type AuthHandler, type PageDetail, type PageIndex } from "./data";
 import type { PageDialog } from "./dialog";
 
 type Existing = Exclude<PageDialog, { kind: "new" }>;
@@ -99,7 +99,7 @@ export function PageForm({ close, existing, source }: Close & {
   const [fileError, setFileError] = useState("");
   const picker = useRef<HTMLInputElement>(null);
   const projects = session.projects.data?.filter(p => p.workspace === ws) ?? [];
-  const index = usePageIndex(() => {}, !!page).data?.find(section => section.ws === ws);
+  const index = usePagesRead<PageIndex>("", { ws }, () => {}, !!page || !ws).data;
   const slug = page?.name ?? name ?? title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 80).replace(/^-|-$/g, "");
   const taken = !page && index && [...index.pages, ...index.archived, ...index.retracted].find(p => p.name === slug);
   const error = taken ? `${ws} already has a page called ${slug} (${taken.state}).`

@@ -21,12 +21,13 @@ function useOpenPage({ workspace: ws, detail }: TabProps, selected: string) {
   const ref = hasNoNumber(issue) ? planRecordOf(detail)?.idea.number ?? issue.ideaNumber ?? issue.identifier : issue.identifier;
   return (name: string, at: Pick<PagesPlace, "rev" | "mode" | "from" | "to"> = {}) => {
     const record = recordPageState();
+    const host = recordBehindDrawer(session.selection);
+    const full = !!record && !host;
     visitPages(session, {
       open: { ws, name }, ...at,
       back: {
         ws, ref, issue: issue.identifier, title: issue.title, view: session.view, selected,
-        full: !!record && !recordBehindDrawer(session.selection),
-        host: record?.record?.ref, tab: record?.tab ?? "documents",
+        full, host: host?.ref, hostWs: host?.workspace, tab: full ? undefined : record?.tab ?? "documents",
       },
     });
   };
@@ -55,8 +56,9 @@ export function PagesPicker({ tab, selected, select, children }: {
       onAuthError={tab.onAuthError} close={() => setLinking(false)} />}
   </>;
   if (!links.length) {
-    if (detail.documents.length < 2) return link || null;
-    return <div className="mb-[18px] flex flex-wrap gap-1.5">{children}{link}</div>;
+    if (!detail.documents.length) return link || null;
+    if (detail.documents.length === 1) return link ? <div className="mb-[18px] flex flex-wrap gap-1.5">{link}</div> : null;
+    return <div role="group" aria-label="Documents" className="mb-[18px] flex flex-wrap gap-1.5">{children}{link}</div>;
   }
   return (
     <div className="mb-[18px] grid min-w-0 gap-2.5" data-ticket-pages="">

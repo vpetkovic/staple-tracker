@@ -79,6 +79,9 @@ beforeAll(async () => {
   pages.putPage("rates", "Sensitive rate sheet");
   pages.linkPage("rates", ref, { mode: "pinned" });
   pages.putPage("rates", "New rate sheet", { baseRevision: 1 });
+  pages.putPage("withdrawn", "Withdrawn rate sheet");
+  pages.linkPage("withdrawn", ref, { mode: "pinned" });
+  pages.retractPage("withdrawn", { baseRevision: 1, reason: "Incorrect", author: "Sam", person: { via: "test" } });
   const dbPath = ws.dbPath;
   ws.store.db.close();
 
@@ -225,7 +228,10 @@ it("matches get_task with STAPLE_LABS=pages, without ever including linked bodie
     for (const documents of [false, true]) {
       const payload = await http(documents);
       expect(payload).toEqual(await viaMcp(documents, client));
-      expect(payload.pages).toMatchObject([{ name: "rates", linkKind: "pinned", revision: 1, latestRevision: 2, behind: 1, tokens: 5 }]);
+      expect(payload.pages).toMatchObject([
+        { name: "rates", linkKind: "pinned", revision: 1, latestRevision: 2, behind: 1, tokens: 5 },
+        { name: "withdrawn", state: "retracted", linkKind: "pinned", revision: 1, latestRevision: 2, behind: 0, tokens: 0 },
+      ]);
       expect(JSON.stringify(payload)).not.toContain("rate sheet");
     }
   } finally {

@@ -158,7 +158,7 @@ workspaces it is sectioned by workspace. A milestone's section works as it did
 
 ## A feature's or a milestone's page
 
-A row still opens the drawer. The drawer of a feature or a milestone has **Open page**
+A row still opens the drawer. The drawer of a feature or a milestone has **Open full view**
 (or press Cmd+Enter, Ctrl+Enter elsewhere), and Cmd/Ctrl+Enter on a feature or
 milestone row in any list opens the page directly. So do the milestone chip, a *Part
 of* link, a rail feature row and a palette result.

@@ -19,6 +19,7 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
   let hub: UiHandle;
   let ref: string;
   let epic: string;
+  let regional: string;
   let pin: string;
   let done: string;
   let source: string;
@@ -74,6 +75,11 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
     const other = initWorkspace({ global: true, slug: "other" }).store;
     try {
       other.pages().putPage("notes", "Unfiled", { tags: ["internal"] });
+      regional = other.createIssue({ title: "Regional checklist" }).identifier;
+      other.putDocument(regional, "notes", "Regional guidance");
+      other.pages().linkPage("notes", regional);
+      other.pages().putPage("legacy", "Original guidance");
+      other.pages().archivePage("legacy", { person: { via: "test" } });
       other.pages().putPage("retired", "Older guidance");
       other.pages().putPage("retired", "Final guidance", { baseRevision: 1 });
       other.pages().retractPage("retired", { baseRevision: 2, author: "Pat", reason: "Superseded", person: { via: "test" } });
@@ -376,9 +382,9 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
     });
   });
 
-  it.each(["drawer", "full", "nested"])("opens Pages from the %s and restores the chosen link after reload", async kind => {
+  it.each(["drawer", "full", "nested", "nested without reload"])("opens Pages from the %s and restores the chosen link", async kind => {
     const full = kind === "full";
-    const nested = kind === "nested";
+    const nested = kind.startsWith("nested");
     await visit(`view=tasks&issue=${full || nested ? epic : ref}${full || nested ? "&page=full&tab=" + (full ? "documents" : "work") : ""}`, async page => {
       if (nested) await page.locator(`[data-feature-work] [data-identifier="${ref}"]`).click();
       if (!full) await drawerTab(page, "documents");
@@ -397,11 +403,12 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
       expect(await back.innerText()).toContain(full ? "Pricing" : "Paid plans");
       const origin = new URL(page.url()).searchParams;
       expect(origin.get("back-issue")).toBe(full ? epic : ref);
-      expect(origin.get("back-tab")).toBe(nested ? "work" : "documents");
+      expect(origin.get("back-tab")).toBe(full ? null : nested ? "work" : "documents");
       expect(origin.get("back-selected")).toMatch(/^page:/);
-      if (nested || full) expect(origin.get("back-page")).toBe(epic);
+      expect(origin.get("back-page")).toBe(nested ? epic : null);
       if (!full) expect(await page.locator(".staple-page-prose").innerText()).toContain("$14");
-      await page.reload();
+      if (kind === "nested without reload") await expect.poll(() => page.locator("[data-detail-overlay]").count()).toBe(0);
+      else await page.reload();
       await back.click();
       await prose.waitFor();
       expect(await scope.locator("[data-page-chip=guide]").getAttribute("aria-pressed")).toBe("true");
@@ -410,6 +417,69 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
       expect([...restored.keys()].some(key => key.startsWith("back"))).toBe(false);
       if (nested) await page.locator("[data-record-page] [role=tab][aria-selected=true]", { hasText: "Work" }).waitFor();
     }, "pages,unifiedWorkflow");
+  });
+
+  it("restores a drawer immediately when Back is pressed as soon as Pages renders", async () => {
+    await visit("view=tasks", async page => {
+      await page.locator(`[data-identifier="${pin}"]`).first().click();
+      await drawerTab(page, "documents");
+      await page.locator("[data-page-chip=rates]").click();
+      // Click in the first render and inspect the destination before another timer can repair it.
+      const returned = page.evaluate(() => new Promise<string | null>(resolve => {
+        const observer = new MutationObserver(() => {
+          const back = document.querySelector<HTMLButtonElement>("[data-page-return]");
+          if (!back) return;
+          observer.disconnect();
+          const push = history.pushState.bind(history);
+          history.pushState = (...args) => {
+            push(...args);
+            if (new URLSearchParams(location.search).get("view") !== "tasks") return;
+            history.pushState = push;
+            queueMicrotask(() => resolve(new URLSearchParams(location.search).get("issue")));
+          };
+          back.click();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      }));
+      await button(page, "Open in Pages").click();
+      expect(await returned).toBe(pin);
+      await page.locator("[data-detail-overlay][data-state=open] [data-ticket-page=rates]").waitFor();
+      await page.goBack();
+      await page.locator("[data-detail-overlay]").waitFor({ state: "detached" });
+      expect(new URL(page.url()).searchParams.get("view")).toBe("tasks");
+    }, "pages,unifiedWorkflow");
+  });
+
+  it("keeps the host feature in its own workspace when returning to a nested ticket", async () => {
+    await visit(`view=tasks&issue=${epic}&issue-ws=acme&page=full&tab=work`, async page => {
+      await page.locator("[data-feature-work]").waitFor();
+      await page.keyboard.press("Control+k");
+      await page.locator("[cmdk-input]").fill("Regional checklist");
+      await page.locator(`[cmdk-item][data-value="open:other:${regional}"]`).click();
+      await drawerTab(page, "documents");
+      await page.locator("[data-page-chip=notes]").click();
+      await button(page, "Open in Pages").click();
+      await page.locator("[data-page-return]").waitFor();
+      expect(new URL(page.url()).searchParams.get("back-page-ws")).toBe("acme");
+      await page.reload();
+      await page.locator("[data-page-return]").click();
+      await page.locator("[data-detail-overlay] [data-ticket-page=notes]").waitFor();
+      await page.locator(`[data-feature-work] [data-identifier="${ref}"]`).waitFor();
+      await page.keyboard.press("Escape");
+      await page.waitForURL(url => url.searchParams.get("issue") === epic && url.searchParams.get("issue-ws") === "acme" && url.searchParams.get("tab") === "work");
+    }, "pages,unifiedWorkflow", false, hub);
+  });
+
+  it("checks promote names in the ticket workspace across all page states", async () => {
+    await visit(`ws=acme&view=tasks&issue=${regional}&issue-ws=other`, async page => {
+      await drawerTab(page, "documents");
+      await button(page, "Promote to page").click();
+      for (const [name, state] of [["notes", "active"], ["legacy", "archived"], ["retired", "retracted"]] as const) {
+        await page.locator("#page-name").fill(name);
+        await page.getByText(`other already has a page called ${name} (${state}).`).waitFor();
+        expect(await button(page, "Promote").isDisabled()).toBe(true);
+      }
+    }, "pages", false, hub);
   });
 
   it.each([true, false])("fills the milestone tab with its own and linked text (Pages enabled %s)", async on => {

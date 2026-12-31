@@ -195,7 +195,8 @@ describe("page identity and history", () => {
     expect(() => pages.putPage("guide", "Replacement", { baseRevision: 4 })).toThrow(validation);
     expect(() => pages.updateDetails("guide", { title: "New" })).toThrow(validation);
     expect(() => pages.revertPage("guide", 1, { ...human, baseRevision: 4, reason: "Undo" })).toThrow(validation);
-    expect(pages.listIssuePages(issue.id)[0]).toMatchObject({ body: null, retractedReason: "Wrong" });
+    expect(pages.listIssuePages(issue.id)[0]).toMatchObject({ body: null, retractedReason: "Wrong", behind: 0, missedRevisions: [] });
+    expect(pages.listPageLinks("guide")).toMatchObject([{ behind: 0, missedRevisions: [] }]);
     pages.rebuildSearchIndex();
     expect(pages.searchPages("First").pages).toEqual([]);
     expect(pages.listPages({ state: "retracted" })).toMatchObject({ retractedCount: 1, pages: [{ name: "guide" }] });
@@ -405,6 +406,19 @@ describe("linked work", () => {
     expect(pages.listRevisions("guide")[1]?.pinnedBy).toMatchObject([{ id: issue.id }]);
     expect(pages.searchPages("margin", { includeTicketDocs: true }).ticketDocuments)
       .toMatchObject([{ issueId: issue.id, title: null }]);
+  });
+
+  it("stops reporting missed revisions when an idea is dropped", () => {
+    const pages = store.pages();
+    store.plan().upgradeRecords();
+    const idea = store.plan().capture({ title: "Research" }, "Sam", { person });
+    pages.putPage("guide", "First");
+    pages.linkPage("guide", idea.id, { mode: "pinned" });
+    pages.putPage("guide", "Last", { baseRevision: 1 });
+    expect(pages.listIssuePages(idea.id)).toMatchObject([{ behind: 1 }]);
+    store.plan().update(idea.id, { maturity: "dropped" }, "Sam", { person });
+    expect(pages.listIssuePages(idea.id)).toMatchObject([{ behind: 0, missedRevisions: [] }]);
+    expect(pages.listPageLinks("guide")).toMatchObject([{ behind: 0, missedRevisions: [] }]);
   });
 
   it.each(["done", "shipped", "cancelled", "voided"])("shows no missed work on a %s issue", status => {
