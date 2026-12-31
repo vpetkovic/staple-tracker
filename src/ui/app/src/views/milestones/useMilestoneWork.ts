@@ -22,6 +22,7 @@ import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import type { IssueDetail, IssueRow, MilestoneView as MilestoneViewData } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { idsOf, pinnedRef } from "@/lib/write-ref";
 import { projectedDue, type ProjectedDue } from "./milestone-plain";
 import { useSetMilestoneTarget } from "./MilestoneDue";
@@ -81,7 +82,7 @@ export function useMilestoneWork(
   workspace: string,
   ref: string | null,
   onAuthError: (error: AuthError) => void,
-  { showAll = false, startFolded = false, milestoneId = "" }: { showAll?: boolean; startFolded?: boolean; milestoneId?: string } = {},
+  { showAll = false, startFolded = false, milestoneId = "", roadmap = false }: { showAll?: boolean; startFolded?: boolean; milestoneId?: string; roadmap?: boolean } = {},
 ): MilestoneWork {
   const session = useSession();
   const [busy, setBusy] = useState(false);
@@ -118,7 +119,9 @@ export function useMilestoneWork(
   const view = written ?? loaded;
   const now = useMemo(() => new Date(), [view]);
   const projection = useMemo(() => (view ? projectedDue(view.remaining, now) : null), [view, now]);
-  const dueWrite = useSetMilestoneTarget(ws, view?.milestone.id ?? milestoneId);
+  // Folded sections have only the list row. In the record page the detail identifies the roadmap.
+  const onRoadmap = roadmap || (unifiedWorkflowOn(session.labs) && !!milestoneIssue?.horizonPlan);
+  const dueWrite = useSetMilestoneTarget(ws, view?.milestone.id ?? milestoneId, onRoadmap);
   // The Tasks list's own done gate and its fold, so "Done hidden" hides the same rows here.
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const onToggle = useCallback(
@@ -191,7 +194,7 @@ export function useMilestoneWork(
 
   const onRemove = useCallback(
     (identifier: string, reference = false) => {
-      if (!view) return;
+      if (!view || (!reference && view.members.some(member => member.identifier === identifier && member.origin === "plan"))) return;
       void write(() =>
         removeMilestoneMember({
           ws,

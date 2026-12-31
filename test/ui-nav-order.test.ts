@@ -184,7 +184,8 @@ describe("Settings › Navigation", () => {
       await page.getByPlaceholder(/./).last().fill("customize");
       await page.getByRole("option", { name: /Customize navigation/ }).click();
       await page.getByRole("heading", { name: "Navigation", exact: true }).waitFor();
-      expect(await listed(page)).toEqual(["flows", "tree", "/", ...order.slice(2)]);
+      // The heading is drawn before the list it names.
+      await expect.poll(() => listed(page)).toEqual(["flows", "tree", "/", ...order.slice(2)]);
     } finally {
       await close();
     }

@@ -6,7 +6,7 @@ import { openPageFromDrawer } from "@/lib/record-page";
 import { selectionTarget, useSession, type Selection } from "@/lib/session";
 import type { IssueDetail } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
-import { recordKindOf } from "./record/record-model";
+import { recordIdentifiers, recordKindOf, recordNoun } from "./record/record-model";
 import { useIssueActions } from "./use-issue-actions";
 import { useQueueAhead } from "./use-queue-ahead";
 
@@ -58,8 +58,11 @@ export function useIssueDetail(
   const openPage = useMemo(() => {
     if (!detail || recordKind === null) return null;
     // Every page opens on Overview (the epic's ruling), whichever tab the drawer was on.
-    return () => openPageFromDrawer();
-  }, [detail, recordKind]);
+    return () => openPageFromDrawer(undefined, {
+      noun: recordNoun(recordKind), title: detail.planRecord?.idea.title ?? detail.issue.title,
+      workspace: selection.workspace, refs: [...recordIdentifiers(detail), selection.ref],
+    }, selection);
+  }, [detail, recordKind, selection]);
   // Cmd or Ctrl+Enter, anywhere in the drawer but a field: the page. The drawer holds the focus
   // (Radix traps it), so a key on the window is a key in the drawer.
   useEffect(() => {

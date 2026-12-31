@@ -43,7 +43,7 @@ describe("finished horizons on the Roadmap", () => {
     const html = renderToStaticMarkup(<RoadmapBoard kit={kitOf(plan)} />);
     expect(html).not.toContain('data-plan-section="ACM-q3"');
     expect(html).not.toContain('data-plan-section="ACM-launch"');
-    expect(text(html)).toContain("2 finished horizons");
+    expect(text(html)).toContain("2 finished milestones");
     expect(text(html)).toContain("Archive 1 of 2");
     expect(text(html)).toContain(QUEUED);
     expect(html).toContain("data-plan-history-link");
@@ -107,6 +107,7 @@ describe("a new horizon's name", () => {
 describe("History", () => {
   it("is PlanSections with PlanTree rows: finished, archived by quarter, unused, and shipped without a horizon", () => {
     const html = renderToStaticMarkup(<HistoryView kit={kitOf(plan)} onBack={() => {}} />);
+    for (const title of ["Finished milestones", "Archived milestones", "Unused milestones", "Shipped without a milestone"]) expect(text(html)).toContain(title);
     expect([...html.matchAll(/data-plan-section="(history:[a-z-]+)"/g)].map((m) => m[1])).toEqual(["history:finished", "history:archived", "history:unused", "history:shipped-without-horizon"]);
     expect(html).toContain('data-plan-history-horizon="ACM-q3"');
     expect(html).toContain('data-plan-history-quarter="Q2 2026"');
@@ -148,6 +149,7 @@ describe("History", () => {
   it("with the flag off lists the archived horizons with today's idea rows, nothing else", () => {
     const html = renderToStaticMarkup(<LegacyHistory plan={plan} write={async () => true} onOpen={() => {}} onBack={() => {}} />);
     expect(html).toContain('data-plan-history-horizon="ACM-launch"');
+    expect(html).toContain("Filter archived horizons…");
     expect(html).not.toContain("history:finished");
     expect(html).not.toContain("data-plan-feature");
     expect(html).not.toContain("data-plan-features-tree");

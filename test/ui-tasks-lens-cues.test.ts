@@ -120,7 +120,7 @@ describe.skipIf(Boolean(reason))("Tasks with the unified workflow on", () => {
     const cue = rowOf(mid.page, "Card form").locator('[data-testid="row-horizon-cue"]');
     await cue.waitFor();
     expect((await cue.innerText()).trim()).toBe("◇");
-    expect(await cue.getAttribute("aria-label")).toBe("Horizon Beta");
+    expect(await cue.getAttribute("aria-label")).toBe("Roadmap milestone Beta");
     await mid.close();
 
     const phone = await open("/?view=tasks", PHONE);
@@ -129,7 +129,7 @@ describe.skipIf(Boolean(reason))("Tasks with the unified workflow on", () => {
     expect(await slot.count()).toBe(1);
     expect(await slot.getAttribute("data-milestone-indicator")).toMatch(/^ACM-\d+$/);
     expect(await slot.getAttribute("data-horizon-indicator")).toMatch(/^ACM-\d+$/);
-    expect(await slot.getAttribute("aria-label")).toBe("Horizon Beta; Milestone Spring launch — tap for the full name");
+    expect(await slot.getAttribute("aria-label")).toBe("Roadmap milestone Beta; Milestone Spring launch — tap for the full name");
     const tap = await slot.evaluate((el) => el.getBoundingClientRect().height);
     expect(tap).toBe(28);
     expect(phone.errors).toEqual([]);
@@ -161,9 +161,8 @@ describe.skipIf(Boolean(reason))("Tasks with the unified workflow on", () => {
     await page.getByText("Card form").first().click();
     await expect.poll(() => param(page, "issue")).toBe(ref.task);
     await page.keyboard.press("Control+k");
-    await page.keyboard.type("Tasks › Graph");
-    await page.waitForTimeout(300);
-    await page.keyboard.press("Enter");
+    await page.locator("[cmdk-input]").fill("Tasks › Graph");
+    await page.locator("[data-palette-list] [cmdk-item]").filter({ hasText: "Go to Tasks › Graph" }).click();
     await expect.poll(() => param(page, "lens")).toBe("graph");
     // The address names the ticket again a moment before its drawer is drawn, over a second on a busy
     // machine. Looked for in the drawer: the graph behind it has a heading of the same name.

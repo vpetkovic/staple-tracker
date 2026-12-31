@@ -12,7 +12,7 @@ import { AllWorkspacesOutline } from "./AllWorkspacesMilestones";
 import { listRow } from "./fixtures";
 import { loadMilestonesLens, MILESTONES_LENS_KEY, saveMilestonesLens } from "./milestones-lens";
 import { groupAllMilestones } from "./milestones-model";
-import { MilestonesOutline } from "./MilestonesOutline";
+import { landingOf, MilestonesOutline, outlineGroups } from "./MilestonesOutline";
 
 const NOW = new Date("2026-09-04T12:00:00.000Z");
 const rows = [
@@ -91,4 +91,21 @@ describe("the remembered lens", () => {
     expect(loadMilestonesLens({ getItem: () => { throw new Error("denied"); } })).toBe("open");
     expect(loadMilestonesLens(undefined)).toBe("open");
   });
+});
+
+it("groups undated open milestones after dated ones on both outlines, even when queued first", () => {
+  const undated = {
+    ...listRow({ milestone: { id: "m3", identifier: "APP-32", title: "Post-MVP", targetDate: null, planPosition: 1 } }),
+    roadmap: { rank: 1, archived: false, reopened: false, ideaCount: 1, featureCount: 2 },
+  };
+  const list = [undated, ...rows];
+  expect(landingOf("APP-32", outlineGroups(list))).toEqual({ kind: "open", identifier: "APP-32" });
+  const all = groupAllMilestones([{ workspace: "acme", ok: true, rows: list }]);
+  for (const html of [outline("open", list), inSession(<AllWorkspacesOutline all={all} onOpen={() => {}} lens="open" />)]) {
+    expect(html).toMatch(/Beta launch.*>No date<.*Post-MVP.*◇ On roadmap/);
+  }
+  expect(outline(null, list)).not.toContain(">No date<");
+  expect(outline("shipped", list)).not.toContain(">No date<");
+  const shipped = { ...rows[1]!, roadmap: { ...undated.roadmap, archived: true } };
+  expect(outline("shipped", [shipped])).toContain("◇ On roadmap");
 });

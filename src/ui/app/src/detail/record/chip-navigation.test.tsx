@@ -65,8 +65,8 @@ describe("a palette result", () => {
   const row = (kind: string): IssueRow => ({ workspace: "acme", issue: issue({ identifier: "APP-9", title: "Checkout flow", kind, status: "in_progress" }) }) as IssueRow;
 
   it("goes straight to a feature's or a milestone's page with the experiment on", () => {
-    expect(issueCommand(row("epic"), false, true).action).toEqual({ type: "open", workspace: "acme", ref: "APP-9", page: true });
-    expect(issueCommand(row("milestone"), false, true).action).toEqual({ type: "open", workspace: "acme", ref: "APP-9", page: true });
+    expect(issueCommand(row("epic"), false, true).action).toEqual({ type: "open", workspace: "acme", ref: "APP-9", page: { noun: "Features", title: "Checkout flow" } });
+    expect(issueCommand(row("milestone"), false, true).action).toEqual({ type: "open", workspace: "acme", ref: "APP-9", page: { noun: "Milestones", title: "Checkout flow" } });
   });
 
   it("opens a task as the drawer, and everything as the drawer with the experiment off", () => {

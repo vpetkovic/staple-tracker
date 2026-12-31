@@ -39,7 +39,17 @@ npm run dev:all                  # API on :4400 + hot-reloading UI on :4401
 npm run dev                      # build the UI + serve http://localhost:4400 (--hub)
 ```
 
-Handy alias while developing: `alias staple="npx tsx $(pwd)/src/cli.ts"`.
+Use the installed `staple` for real data. A scratch `STAPLE_HOME` alone
+still lets source builds find a workspace above the current directory or
+in a linked worktree’s main checkout. Point `--db` (or `STAPLE_DB` for MCP)
+at a disposable SQLite backup. Source and local package builds refuse
+schema upgrades by default. For a preview that needs to upgrade the copy,
+allow only its absolute path for that command.
+
+```bash
+STAPLE_HOME=/tmp/staple-preview STAPLE_ALLOW_SCHEMA_UPGRADE=/tmp/staple-preview/copy.db \
+  npx tsx src/cli.ts ls --db /tmp/staple-preview/copy.db
+```
 
 To point a harness at your checkout instead of the published package:
 

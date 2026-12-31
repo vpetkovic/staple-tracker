@@ -48,15 +48,16 @@ function nullsLast<T extends number | string>(a: T | null, b: T | null, compare:
 }
 
 /**
- * Plan order first, then target date, then identifier. Plan order is the human's explicit
+ * Plan order first, then target date, Roadmap rank when present, then identifier. Plan order is the human's explicit
  * sequence and beats a date the same way it does in the queue (design/queue.md); a date
  * explains urgency but never reorders a plan.
  */
-export function sortMilestones<T extends Pick<MilestoneListRow, "milestone">>(rows: readonly T[]): T[] {
+export function sortMilestones<T extends Pick<MilestoneListRow, "milestone" | "roadmap">>(rows: readonly T[]): T[] {
   return [...rows].sort(
     (a, b) =>
       nullsLast(a.milestone.planPosition, b.milestone.planPosition, (x, y) => x - y) ||
       nullsLast(a.milestone.targetDate, b.milestone.targetDate, (x, y) => x.localeCompare(y)) ||
+      nullsLast(a.roadmap?.rank ?? null, b.roadmap?.rank ?? null, (x, y) => x - y) ||
       byIdentifier(a.milestone.identifier, b.milestone.identifier),
   );
 }
@@ -159,7 +160,7 @@ export function milestoneRisk(
 export interface MemberListRow {
   row: TaskRow;
   role: "member" | "child";
-  /** For a member: its index among direct members, which the move buttons act on. */
+  /** For a member: its index in the manual order, or -1 for plan membership. */
   memberIndex: number;
   member: MilestoneMemberRow | null;
   /**
@@ -224,7 +225,7 @@ function issueFromMember(member: MilestoneMemberRow, parentId: string | null): I
 
 interface MemberForest {
   roots: PlacedNode[];
-  memberAt: Map<string, { member: MilestoneMemberRow; index: number }>;
+  memberAt: Map<string, { member: MilestoneMemberRow; index: number; manualIndex: number }>;
 }
 
 /**
@@ -245,7 +246,11 @@ function memberForest(view: MilestoneView, issues: readonly IssueRow[], workspac
   for (const list of childrenOf.values()) list.sort((a, b) => byIdentifier_(a, b));
 
   const memberIds = new Set(view.members.map((m) => m.identifier));
-  const memberAt = new Map(view.members.map((member, index) => [member.identifier, { member, index }]));
+  // Nesting follows the complete order. Only manual members have a position we can change.
+  let manualIndex = 0;
+  const memberAt = new Map(view.members.map((member, index) => [
+    member.identifier, { member, index, manualIndex: member.origin === "plan" ? -1 : manualIndex++ },
+  ]));
 
   // Every member is a node first, so a member nested under one listed after it still lands.
   const nodes = new Map<string, PlacedNode>();
@@ -329,7 +334,7 @@ export function memberListRows(
       const at = memberAt.get(node.row.issue.identifier);
       const first = children[0];
       if (at && first && !memberAt.has(first.row.issue.identifier) && !standsForOf.has(first.row.issue.id)) {
-        standsForOf.set(first.row.issue.id, { member: at.member, memberIndex: at.index });
+        standsForOf.set(first.row.issue.id, { member: at.member, memberIndex: at.manualIndex });
       }
       return children;
     });
@@ -349,7 +354,7 @@ export function memberListRows(
         breadcrumb: breadcrumbOf.get(nested.row.issue.id) ?? null,
       }),
       role: at ? "member" : "child",
-      memberIndex: at ? at.index : -1,
+      memberIndex: at?.manualIndex ?? -1,
       member: at ? at.member : null,
       standsFor: at ? null : (standsForOf.get(nested.row.issue.id) ?? null),
     };
@@ -363,13 +368,13 @@ function byIdentifier_(a: IssueRow, b: IssueRow): number {
 // ---------- reorder, as the keyboard does it ----------
 
 /**
- * The member order with one entry moved from `from` to `to`. Out-of-range is the caller's
+ * The manual member order with one entry moved from `from` to `to`. Out-of-range is the caller's
  * "already at the edge" and returns null rather than a no-op array, so a move that would
  * change nothing never becomes a write.
  */
 export function movedOrder(members: readonly MilestoneMemberRow[], from: number, to: number): string[] | null {
-  if (from < 0 || from >= members.length || to < 0 || to >= members.length || from === to) return null;
-  const order = members.map((m) => m.identifier);
+  const order = members.filter(member => member.origin !== "plan").map(member => member.identifier);
+  if (from < 0 || from >= order.length || to < 0 || to >= order.length || from === to) return null;
   const [moved] = order.splice(from, 1);
   order.splice(to, 0, moved!);
   return order;

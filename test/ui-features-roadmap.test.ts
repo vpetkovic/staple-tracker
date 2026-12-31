@@ -149,6 +149,26 @@ describe.skipIf(Boolean(reason))("Features › Roadmap in a browser", () => {
     }
   });
 
+  it("offers Open milestone without counting feature work again when finishing", async () => {
+    setUnified(true);
+    const { page, close } = await open("/?ws=acme&view=plan&plan-lens=horizons");
+    try {
+      const spring = section(page, "Spring");
+      await spring.locator("[data-plan-horizon-menu]").click();
+      expect(await page.locator("[data-plan-horizon-open]").innerText()).toBe("Open milestone");
+      await page.locator('[data-plan-horizon-action="finish"]').click();
+      const strip = spring.locator("[data-plan-finish-strip]");
+      await strip.waitFor();
+      expect(await spring.locator("[data-plan-milestone-work]").count()).toBe(0);
+      expect(await strip.innerText()).not.toContain("Other open work");
+      await strip.locator("[data-plan-finish-cancel]").click();
+      await spring.locator("[data-plan-horizon-menu]").click();
+      await page.locator("[data-plan-horizon-open]").click();
+      await page.locator('[data-record-page="milestone"]').waitFor();
+      expect(param(page, "tab")).toBe("overview");
+    } finally { await close(); }
+  });
+
   it("keeps a section's shipped line where it is and opens its rows below it", async () => {
     setUnified(true);
     const { page, close } = await open("/?ws=acme&view=plan&plan-lens=horizons");
@@ -363,13 +383,13 @@ describe.skipIf(Boolean(reason))("Features › Roadmap in a browser", () => {
     }
   });
 
-  it("archives the finished horizons Archive all counts, and History lists them", async () => {
+  it("archives the finished milestones Archive all counts, and History lists them", async () => {
     setUnified(true);
     const { page, close } = await open("/?ws=acme&view=plan&plan-lens=horizons");
     try {
       const line = page.locator("[data-plan-finished-line]");
       await line.waitFor();
-      expect(await line.innerText()).toContain("1 finished horizon");
+      expect(await line.innerText()).toContain("1 finished milestone");
       await page.locator("[data-plan-roadmap]").locator('section[aria-label="Autumn"]').count().then((count) => expect(count).toBe(0));
       await line.locator("[data-plan-archive-all]").click();
       await expect.poll(() => page.locator("[data-plan-notice-text]").innerText(), { timeout: 10_000 }).toBe("Archived Autumn.");

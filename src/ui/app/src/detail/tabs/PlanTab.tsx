@@ -40,11 +40,11 @@ import { Questions, WhereItStands } from "./PlanStanding";
 import { datedDecision, planSectionsOf, type PlanSectionEntry, type PlanSectionId } from "./plan-tab-model";
 import type { TabProps } from "./registry";
 import { useTabOverflow } from "./use-tab-overflow";
-import { useFieldText } from "@/lib/unified-workflow";
+import { useFieldText, useUnifiedWorkflow } from "@/lib/unified-workflow";
 
 export function PlanTab(props: TabProps) {
   const { workspace } = props;
-  const { record, plan, write, refusal, rootRef, stick, jump, scaffold } = usePlanTab(props);
+  const { record, plan, write, refusal, notice, rootRef, stick, jump, scaffold } = usePlanTab(props);
   if (!record) return null;
   const { idea } = record;
   // Started or shipped: the work in the tracker is what it is now, so it comes right under the properties.
@@ -55,6 +55,7 @@ export function PlanTab(props: TabProps) {
       <div className="min-w-0 space-y-3">
         <WhereItStands record={record} write={write} onJump={jump} scaffold={scaffold} />
         <Fields record={record} plan={plan} write={write} />
+        {notice ? <p role="status" className="text-body text-text-secondary">{notice}</p> : null}
       </div>
       {workFirst ? <Work record={record} write={write} /> : null}
       <SectionNav record={record} onJump={jump} />
@@ -289,14 +290,15 @@ function Fields({ record, plan, write }: { record: IdeaDetailData; plan: PlanDat
   const parents = (plan?.ideas ?? []).filter((other) => other.id !== idea.id && !below.has(other.id) && other.state !== "dropped" && !other.promoted);
   const started = idea.stage === "started" || idea.stage === "shipped";
   const horizon = plan?.horizons.find((h) => h.id === idea.horizonId) ?? record.horizon;
+  const scheduleLabel = useUnifiedWorkflow() ? "Roadmap" : "Horizon";
   const later = idea.state === "raw" ? "After it is explored" : null;
   const baseline = idea.baseline && (idea.baseline.start !== idea.planned.start || idea.baseline.target !== idea.planned.target) ? idea.baseline : null;
   return (
     <dl aria-label="Schedule" className="staple-plan-fields m-0 flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1 text-body" data-plan-fields>
-      <Field label="Horizon" id="horizon">
+      <Field label={scheduleLabel} id="horizon">
         {offers(idea, "schedule") && plan ? (
           <QuietSelect
-            aria-label="Horizon"
+            aria-label={scheduleLabel}
             value={idea.horizonId ?? ""}
             // An archived horizon takes no work (History's), unless it is the one this record is on.
             options={[{ value: "", label: "Not scheduled" }, ...plan.horizons.filter((option) => !option.archived || option.id === idea.horizonId).map((option) => ({ value: option.id, label: horizonWords(option) }))]}
@@ -523,13 +525,14 @@ function Work({ record, write }: { record: IdeaDetailData; write: PlanWrite }) {
 function Research({ record, write }: { record: IdeaDetailData; write: PlanWrite }) {
   const { idea } = record;
   const ref = idea.id;
+  const unified = useUnifiedWorkflow();
   const links = record.exploration ?? [];
   const unlinks = offers(idea, "unlink_research");
   const adds = offers(idea, "link_research");
   if (!adds && links.length === 0) return null;
   return (
     <Section label="Research and POCs" testId="research" hint={links.length > 0 ? String(links.length) : undefined}>
-      <p className="m-0 mb-2 text-label text-text-tertiary">Exploration work: it does not start the idea or count toward its progress or horizon.</p>
+      <p className="m-0 mb-2 text-label text-text-tertiary">{unified ? "Exploration work does not start the idea or count toward its progress or milestone." : "Exploration work: it does not start the idea or count toward its progress or horizon."}</p>
       <LinkRows links={links} onUnlink={unlinks ? (issue) => void write("unlink", { ref, issue }) : null} kind="research" />
       {adds ? (
         <AddLine

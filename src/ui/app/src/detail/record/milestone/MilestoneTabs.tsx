@@ -12,9 +12,11 @@
  *                          on the strip only when the milestone has streams, a tracked source or
  *                          a verified-with edge.
  *
- * What a part shows, and when, is `milestone-model.ts`. Everything is read from the milestone the
- * page loaded and the task list's rows; nothing is invented.
+ *   Features               the roadmap tree, including directly scheduled epics.
  */
+import { HorizonPlanTree } from "../../PlanActions";
+import { ShowOnRoadmap } from "../../MilestoneParts";
+import { horizonPlanOf } from "../../plan-record";
 import { CheckpointMarker, Tile } from "./MilestoneMarkers";
 import { behindOf, UsedBy } from "./UsedBy";
 import { labEnabled } from "@/lib/labs";
@@ -29,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useFieldText } from "@/lib/unified-workflow";
 import { action, getMilestone } from "@/lib/api";
+import { MilestoneFeatures } from "@/views/milestones/MilestoneFeatures";
 import { viewRunTarget } from "@/lib/run-link";
 import { useResource } from "@/lib/useStaple";
 import { formatEffort } from "@/lib/forecast-text";
@@ -82,6 +85,21 @@ function useMilestoneFacts(detail: TabProps["detail"]): { view: MilestoneView; d
 const TAP = "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
 const ROW_BUTTON = "focus-ring-inset flex w-full min-w-0 items-center gap-2.5 px-3 text-left hover:bg-surface-hover";
+
+/** Issue detail carries the idea tree. Only the open Features tab needs the plan's plain epics too. */
+export function MilestoneFeaturesTab({ detail, workspace, onAuthError }: TabProps) {
+  const roadmap = horizonPlanOf(detail);
+  if (!roadmap) return null;
+  const { horizon } = roadmap;
+  return (
+    <section className="space-y-3">
+      <SectionHeading action={<ShowOnRoadmap detail={detail} />}>Features</SectionHeading>
+      <MilestoneFeatures workspace={workspace} id={horizon.id} name={horizon.name} onAuthError={onAuthError}>
+        {roadmap.ideas.length > 0 ? <HorizonPlanTree workspace={workspace} {...roadmap} risk className="overflow-hidden rounded-lg border" /> : null}
+      </MilestoneFeatures>
+    </section>
+  );
+}
 
 // ---------------------------------------------------------------- Overview
 
@@ -374,6 +392,9 @@ export function MilestoneWorkTab({ detail, workspace, onAuthError }: TabProps) {
   const finished = detail.milestonePlan ? ["done", "cancelled"].includes(detail.milestonePlan.milestone.state) : false;
   const work = useMilestoneWork(workspace, detail.issue.identifier, onAuthError, { showAll: finished || !!facts?.disclosure.shows.streams, milestoneId: detail.issue.id });
   if (!work.view) return <p className="m-0 text-label text-text-tertiary">{work.error ? work.error.message : "Loading…"}</p>;
+  const roadmap = horizonPlanOf(detail);
+  const direct = roadmap ? work.view.members.filter(member => member.origin === "manual").length : 0;
+  const fromFeatures = work.view.members.filter(member => member.origin === "plan").length;
   const streams = facts?.disclosure.shows.streams ? facts.disclosure.streams : null;
   const references = (stream?: string) => work.view?.references?.filter(r => !stream || r.streamKey === stream).map(r => (
     <div key={r.repositoryId + r.issueId} data-milestone-reference={r.identifier} className="flex items-center gap-2 border-t px-3 py-2 text-label first:border-t-0">
@@ -400,6 +421,13 @@ export function MilestoneWorkTab({ detail, workspace, onAuthError }: TabProps) {
   return (
     // The work list's own width rules (`@container/ms`), as on Milestones.
     <div className="@container/ms flex flex-col gap-4" data-milestone-work-tab={streams ? "streams" : "order"}>
+      {direct > 0 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-text-secondary" data-work-provenance="">
+          <span>{direct} added directly · {fromFeatures} from features</span>
+          <button type="button" className="focus-ring min-h-7 rounded-sm underline underline-offset-2 hover:text-foreground"
+            onClick={() => openDetailTab("features")}>View features</button>
+        </div>
+      )}
       {finished ? null : (
         <AddWorkForm layout="inline" busy={work.busy} ready={work.view !== null} exampleRef={work.exampleRef} failure={work.failure} onAdd={work.onAdd} />
       )}
@@ -414,14 +442,14 @@ export function MilestoneWorkTab({ detail, workspace, onAuthError }: TabProps) {
                 <span className="text-caption text-text-tertiary">{stream.from}</span>
               </header>
               {/* A stream's part of the work list: moves act on the milestone's order, so a row keeps its place within its stream. */}
-              {members.length > 0 && <WorkTree work={{ ...work, members, hiddenDone: 0 }} items={members.length} />}
+              {members.length > 0 && <WorkTree work={{ ...work, members, hiddenDone: 0, showDirect: !!roadmap }} items={members.length} />}
               {references(stream.id)}
             </section>
           );
         })
       ) : (
         <div className="overflow-hidden rounded-lg border">
-          {(!work.view.references?.length || work.view.members.length > 0) && <WorkTree work={work} />}
+          {(!work.view.references?.length || work.view.members.length > 0) && <WorkTree work={{ ...work, showDirect: !!roadmap }} />}
           {references()}
         </div>
       )}

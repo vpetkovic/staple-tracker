@@ -7,8 +7,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { openSqlitePeek } from "./sqlite.js";
-import { StatementCache, openDb, openReadOnlyDb, tx } from "./db.js";
-import { migrateHub } from "./schema.js";
+import { StatementCache, openReadOnlyDb, tx } from "./db.js";
+import { openHubDb } from "./schema.js";
 import { derivePrefixBase, parseIdentifier, prefixSuffixForAttempt, ticketPrefix } from "./ids.js";
 import { formatIdeaNumber, parseIdeaNumber } from "./idea-numbers.js";
 import { openWorkspace } from "./open.js";
@@ -428,17 +428,13 @@ export class Hub {
 
   static open(): Hub {
     const path = Hub.hubPath();
-    const db = openDb(path);
-    migrateHub(db);
-    return new Hub(db, path);
+    return new Hub(openHubDb(path), path);
   }
 
   /** The hub of a staple home named explicitly — for code handed a home, like sync. */
   static openAt(home: string): Hub {
     const path = join(home, "hub.db");
-    const db = openDb(path);
-    migrateHub(db);
-    return new Hub(db, path);
+    return new Hub(openHubDb(path), path);
   }
 
   /**
