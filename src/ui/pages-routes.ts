@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
 
@@ -56,4 +57,62 @@ export function readPages(url: URL, resolve: (ws?: string) => { store: Workspace
     };
   }
   throw new StapleError("not_found", "Unknown Pages route.");
+}
+
+// The collection accepts GET and POST. All other mutations are POST-only.
+export const PAGE_ACTIONS = new Set([
+  "/api/pages/details", "/api/pages/archive", "/api/pages/unarchive", "/api/pages/revert",
+  "/api/pages/retract", "/api/pages/restore", "/api/pages/link", "/api/pages/unlink", "/api/pages/promote",
+]);
+
+const ref = z.string().min(1);
+const revisionRef = z.union([z.number().int().positive().safe(), ref]);
+const target = z.object({ ws: ref.optional(), name: ref, actor: z.string().optional() });
+const details = z.object({ title: ref.optional(), projectId: ref.nullish(), tags: z.array(ref).optional() });
+const takeBack = z.object({ reason: z.string().optional(), baseRevision: revisionRef });
+
+function parse<T>(schema: z.ZodType<T>, body: unknown): T {
+  const result = schema.safeParse(body);
+  if (!result.success) {
+    const issue = result.error.issues[0]!;
+    throw new StapleError("validation", [issue.path.join("."), issue.message].filter(Boolean).join(": "));
+  }
+  return result.data;
+}
+
+/** Called only after the UI's token, method, Origin and Labs checks. */
+export function writePages(path: string, body: Record<string, unknown>, resolve: (ws?: string) => { store: WorkspaceStore }, author: string) {
+  const { name, ws } = parse(target, body);
+  const pages = resolve(ws).store.pages();
+  const decision = { author, person: { via: "ui" } };
+  switch (path) {
+    case "/api/pages": {
+      const input = parse(details.extend({
+        body: z.string(), baseRevision: revisionRef.or(z.literal(0)).optional(), changeSummary: z.string().nullish(),
+      }), body);
+      return pages.putPage(name, input.body, { ...input, author });
+    }
+    case "/api/pages/details":
+      parse(target.merge(details).strict(), body);
+      return pages.updateDetails(name, parse(details, body));
+    case "/api/pages/archive": return pages.archivePage(name, decision);
+    case "/api/pages/unarchive": return pages.unarchivePage(name, decision);
+    case "/api/pages/revert": {
+      const { revision, ...options } = parse(takeBack.extend({ revision: revisionRef }), body);
+      return pages.revertPage(name, revision, { ...decision, ...options });
+    }
+    case "/api/pages/retract": return pages.retractPage(name, { ...decision, ...parse(takeBack, body) });
+    case "/api/pages/restore": return pages.restorePage(name, { ...decision, ...parse(takeBack, body) });
+    case "/api/pages/link": {
+      const link = parse(z.object({ ref, mode: z.enum(["live", "pinned"]).optional(), revision: revisionRef.optional() }), body);
+      return pages.linkPage(name, link.ref, { mode: link.mode, revision: link.revision, author });
+    }
+    case "/api/pages/unlink": return { removed: pages.unlinkPage(name, parse(z.object({ ref }), body).ref) };
+    case "/api/pages/promote": {
+      const input = parse(details.extend({ ref, key: ref }), body);
+      const { ref: issue, key, ...metadata } = input;
+      return pages.promoteDocumentToPage(issue, key, { ...metadata, name, author });
+    }
+    default: throw new StapleError("not_found", "Unknown Pages route.");
+  }
 }

@@ -41,6 +41,7 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
     }
     const other = initWorkspace({ global: true, slug: "other" }).store;
     try {
+      other.createIssue({ title: "Other workspace work" });
       other.pages().putPage("notes", "Unfiled", { tags: ["internal"] });
       other.pages().putPage("retired", "Older guidance");
       other.pages().putPage("retired", "Final guidance", { baseRevision: 1 });
@@ -83,6 +84,10 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
     await visit("view=tasks", async page => {
       await page.locator("[data-nav-item]").first().waitFor();
       expect(await page.locator('[data-nav-item="view:pages"]').count()).toBe(0);
+      await page.locator("[data-create-menu-trigger]").click();
+      await page.locator("[data-create-item=task]").waitFor();
+      expect(await page.locator("[data-create-item=page]").count()).toBe(0);
+      await page.keyboard.press("Escape");
       await page.keyboard.press("g");
       await page.keyboard.press("p");
       await page.keyboard.press("Control+k");
@@ -149,7 +154,7 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
       await page.locator("[data-diff-word]").first().waitFor();
       await expect.poll(() => new URL(page.url()).searchParams.get("from")).toBe("1");
       await page.keyboard.press("1");
-      await page.locator(`[data-linked="${ref}"] button`).click();
+      await page.locator(`[data-linked="${ref}"] button:first-child`).click();
       await page.locator("[data-detail-overlay]").waitFor();
     }, flags);
   });
@@ -188,7 +193,7 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
     const full = kind !== "drawer";
     const phone = kind === "phone record";
     await visit(`view=pages&open=guide&open-ws=acme${full ? `&issue=${epic}&page=full&tab=overview` : ""}`, async page => {
-      if (!full) await page.locator(`[data-linked="${ref}"] button`).click();
+      if (!full) await page.locator(`[data-linked="${ref}"] button:first-child`).click();
       await page.locator(full ? "[data-record-page]" : "[data-detail-overlay]").waitFor();
       await page.keyboard.press("Control+k");
       await page.locator("[cmdk-input]").fill("handbook");
@@ -259,6 +264,11 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
   it("keeps the index, reader and older revision notice inside a 390px phone", async () => {
     await visit("view=pages", async page => {
       const search = page.locator("[data-pages-search]");
+      await page.locator("[data-bar-new-task]").waitFor();
+      await page.locator("[data-pages-index] [data-new-page]").tap();
+      await page.locator("#page-title").waitFor();
+      expect(await page.getByRole("dialog").evaluate(el => [el.clientWidth, el.scrollWidth])).toEqual([390, 390]);
+      await button(page, "Cancel").tap();
       expect(await search.evaluate(el => getComputedStyle(el).fontSize)).toBe("16px");
       for (const label of ["Project", "Tag"]) {
         const trigger = page.locator(`[data-pages-filter="${label}"]`);
@@ -288,5 +298,459 @@ describe.skipIf(!!reason)("Pages in the built app", () => {
       await page.getByRole("button", { name: "Back to Pages" }).tap();
       await search.waitFor();
     }, "pages", true);
+  });
+
+  const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+  async function write(page: Page, path: string, data: object) {
+    const response = await page.request.post(new URL("/api/pages" + path, page.url()).href, {
+      headers: { "x-staple-token": ui.token },
+      data: { ws: "acme", ...data },
+    });
+    expect(response.status()).toBe(200);
+  }
+  async function put(page: Page, name: string, body: string, baseRevision?: number) {
+    await write(page, "", { name, body, baseRevision, actor: "Sam", changeSummary: "Adjusted the price" });
+  }
+  async function edit(page: Page, name: string, body = "Original") {
+    await put(page, name, body);
+    await page.locator(`[data-page-row="${name}"]`).click();
+    await page.locator(`[data-page="${name}"] [data-page-edit]`).click();
+    return page.locator("[data-page-text]");
+  }
+  async function menu(page: Page, name: string) {
+    await page.locator("[data-page-menu]").click();
+    await page.getByRole("menuitem", { name }).click();
+  }
+
+  it.each(["pages,unifiedWorkflow=off", "pages,unifiedWorkflow"])("opens New page from the New task menu with %s", async flags => {
+    await visit("view=pages&open=guide", async page => {
+      await page.locator("[data-top-new-task]").click();
+      await page.locator("[data-create-dialog]").waitFor();
+      await page.keyboard.press("Escape");
+      await button(page, "More to create").click();
+      await page.locator("[data-create-item=page]").getByText("New page").click();
+      await page.locator("#page-title").waitFor();
+    }, flags);
+  });
+
+  it("keeps C for tasks, opens New page from the index and palette and imports the original Markdown", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await page.locator("[data-page-edit]").waitFor();
+      expect(await page.locator("[data-top-new-task]").count()).toBe(1);
+      await page.keyboard.press("c");
+      await page.locator("[data-create-dialog]").waitFor();
+      await page.keyboard.press("Escape");
+      await button(page, "New page").click();
+      await page.locator("#page-title").fill("Guide");
+      await page.getByText(/already has a page called guide \(active\)/).waitFor();
+      await page.locator("#page-name").fill("link");
+      await page.getByText(/reserved for a command/).waitFor();
+      await button(page, "Cancel").click();
+      await page.keyboard.press("Control+k");
+      await page.locator("[cmdk-input]").fill("new page");
+      await page.getByRole("option", { name: "New page", exact: true }).click();
+      const body = "Introduction\r\n\r\n# Release Checklist\r\n\r\nKeep **everything**.\r\n";
+      const picker = page.locator('[role=dialog] input[type=file]');
+      await picker.setInputFiles({ name: "Team Handbook.md", mimeType: "text/markdown", buffer: Buffer.from("No title") });
+      await expect.poll(() => page.locator("#page-name").inputValue()).toBe("team-handbook");
+      await picker.setInputFiles({ name: "import.md", mimeType: "text/markdown", buffer: Buffer.from(body) });
+      await expect.poll(() => page.locator("#page-name").inputValue()).toBe("release-checklist");
+      await button(page, "Create page").click();
+      await page.locator('[data-page="release-checklist"] .staple-page-prose strong').waitFor();
+      const response = await page.request.get(new URL("/api/pages/get?ws=acme&name=release-checklist", page.url()).href, { headers: { "x-staple-token": ui.token } });
+      expect((await response.json()).body).toBe(body);
+    });
+  });
+
+  async function choose(page: Page, id: string, name: string) {
+    await page.locator(`#${id}[data-slot=select-trigger]`).click();
+    await page.getByRole("option", { name, exact: true }).click();
+  }
+
+  it("creates with N, previews and saves, edits details and links a pinned task", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await page.locator("[data-page-edit]").waitFor();
+      await page.keyboard.press("n");
+      await page.locator("#page-title").fill("Billing policy");
+      await choose(page, "page-project", "Sales");
+      await page.locator("#page-tags[data-searchable-select]").click();
+      await page.locator("[data-select-option=sales]").click();
+      await page.keyboard.press("Escape");
+      await button(page, "Remove sales").waitFor();
+      await button(page, "Create and write").click();
+      const text = page.locator("[data-page-text]");
+      expect(await text.inputValue()).toBe("# Billing policy\n\n");
+      await text.fill("## Terms\n\nDue **today**");
+      await button(page, "Preview").click();
+      await page.locator("[data-page-editor] strong").waitFor();
+      await button(page, "Write").click();
+      await page.getByLabel("What changed", { exact: true }).fill("Clarify payment terms");
+      await page.keyboard.press("Control+Enter");
+      await page.locator('[data-page-row="billing-policy"]').getByText("Clarify payment terms").waitFor();
+      await menu(page, "Edit details");
+      expect(await page.locator("#page-name").isEditable()).toBe(false);
+      await page.locator("#page-title").fill("Billing terms");
+      await choose(page, "page-project", "No project");
+      await button(page, "Remove sales").click();
+      await page.locator("#page-tags").click();
+      await page.locator("[data-select-option=sales]").waitFor();
+      await page.locator("[data-select-search]").fill("policy, terms");
+      await page.locator("[data-select-create]").click();
+      await page.keyboard.press("Escape");
+      await button(page, "Remove policy").waitFor();
+      await button(page, "Remove terms").waitFor();
+      await button(page, "Save").click();
+      await page.locator("[data-page-head]").getByText("Billing terms").waitFor();
+      await page.locator("aside").getByText("policy, terms").waitFor();
+      await button(page, "Link").click();
+      await page.locator("#page-work").click();
+      await page.getByPlaceholder("Search tasks…").fill("Paid plans");
+      await page.locator(`[data-select-option="${ref}"]`).click();
+      await page.keyboard.press("Escape");
+      await page.getByRole("radio", { name: /Pinned to revision 2/ }).check();
+      await page.getByRole("dialog").getByRole("button", { name: "Link", exact: true }).click();
+      await page.locator("[data-linked-work]").getByText(/Pinned to r2/).waitFor();
+      await button(page, `Unlink ${ref}`).click();
+      await page.getByText("Nothing links here yet.").waitFor();
+    });
+  });
+
+  it("loads work on direct Pages entry, links multiple tasks and omits linked and foreign work", async () => {
+    await visit("view=pages&open=handbook&open-ws=acme", async page => {
+      await page.locator("[data-page=handbook]").waitFor();
+      const fetched = page.waitForResponse(response => new URL(response.url()).pathname === "/api/issues");
+      await button(page, "Link").click();
+      expect((await fetched).ok()).toBe(true);
+      await page.locator("#page-work").click();
+      await page.locator(`[data-select-option="${ref}"]`).getByText("Paid plans").click();
+      expect(await page.getByText("Other workspace work").count()).toBe(0);
+      await page.locator(`[data-select-option="${epic}"]`).click();
+      await page.keyboard.press("Escape");
+      for (const id of [ref, epic]) {
+        const chip = page.locator(`[data-select-chip="${id}"]`);
+        await chip.locator(".font-mono").getByText(id).waitFor();
+        await chip.locator(":scope > svg").waitFor();
+        await button(page, `Remove ${id}`).waitFor();
+      }
+      await page.getByRole("dialog").getByRole("button", { name: "Link", exact: true }).click();
+      for (const id of [ref, epic]) await page.locator(`[data-linked="${id}"]`).getByText(/Live/).waitFor();
+      await button(page, "Link").click();
+      await page.locator("#page-work").click();
+      await page.getByText("no task matches").waitFor();
+    }, "pages", false, hub);
+  });
+
+  it("accepts pasted refs and retries only the links that have not been saved", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await put(page, "link-retry", "Project plan");
+      await page.locator('[data-page-row="link-retry"]').click();
+      await page.locator("[data-page=link-retry]").waitFor();
+      await button(page, "Link").click();
+      await page.locator("#page-work").click();
+      await page.locator(`[data-select-option="${ref}"]`).waitFor();
+      await page.getByPlaceholder("Search tasks…").evaluate((field, text) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", text);
+        field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+      }, `${ref}, ${epic}`);
+      await page.keyboard.press("Escape");
+      const writes: string[] = [];
+      await page.route("**/api/pages/link", route => {
+        writes.push(route.request().postDataJSON().ref);
+        return writes.length === 2 ? route.fulfill({ status: 503, json: { message: "Offline" } }) : route.continue();
+      });
+      const submit = page.getByRole("dialog").getByRole("button", { name: "Link", exact: true });
+      await submit.click();
+      await page.getByRole("alert").filter({ hasText: "Offline" }).waitFor();
+      expect(await button(page, `Remove ${ref}`).count()).toBe(0);
+      await button(page, `Remove ${epic}`).waitFor();
+      await submit.click();
+      await page.locator(`[data-linked="${epic}"]`).waitFor();
+      expect(writes).toEqual([ref, epic, epic]);
+    });
+  });
+
+  it("detects another writer on poll and combines disjoint edits before saving", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await put(page, "pricing", "Price: 20\n\nAnnual billing");
+      await page.locator('[data-page-row="pricing"]').click();
+      await page.locator("[data-page-edit]").click();
+      const text = page.locator("[data-page-text]");
+      await text.fill("Price: 20\n\nMonthly billing");
+      await put(page, "pricing", "Price: 25\n\nAnnual billing", 1);
+      const banner = page.locator("[data-page-conflict][role=alert]");
+      expect(await banner.innerText()).toContain("Sam saved revision 2");
+      expect(await banner.innerText()).toContain("Adjusted the price");
+      expect(await page.locator("[data-page-save]").isDisabled()).toBe(true);
+      await button(page, "Show their changes").click();
+      await page.locator("[data-diff-word]").first().waitFor();
+      await button(page, "Combine both").click();
+      expect(await text.inputValue()).toBe("Price: 25\n\nMonthly billing");
+      await page.keyboard.press("Control+s");
+      await page.locator("[data-page-head]").getByText("revision 3").waitFor();
+      expect(await page.locator(".staple-page-prose").innerText()).toMatch(/Price: 25\s+Monthly billing/);
+    });
+  });
+
+  it("preserves the draft on a save-time conflict and requires a choice on overlapping lines", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await put(page, "overlap", "First");
+      await page.locator('[data-page-row="overlap"]').click();
+      await page.locator("[data-page-edit]").click();
+      const text = page.locator("[data-page-text]");
+      await text.fill("My decision");
+      await page.route("**/api/pages", async route => {
+        await put(page, "overlap", "Another decision", 1);
+        await route.continue();
+      }, { times: 1 });
+      const refused = page.waitForResponse(r => r.url().endsWith("/api/pages") && r.status() === 409);
+      await page.locator("[data-page-save]").click();
+      await refused;
+      await button(page, "Keep mine").waitFor();
+      expect(await button(page, "Combine both").count()).toBe(0);
+      expect(await text.inputValue()).toBe("My decision");
+      await button(page, "Keep mine").click();
+      await page.getByText(/Your text leaves out what Sam changed/).waitFor();
+      await page.locator("[data-page-save]").click();
+      await page.locator(".staple-page-prose").getByText("My decision").waitFor();
+    });
+  });
+
+  it("guards Cancel, browser Back, another view and a page change while allowing index search", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await page.locator("[data-page-edit]").click();
+      const text = page.locator("[data-page-text]");
+      await text.fill("Unsaved change");
+      await page.getByText(/1 live link will read revision 3; 1 pinned link stays where it is/).waitFor();
+      await page.locator("[data-pages-search]").fill("Staff");
+      await page.locator('[data-page-row="handbook"]').waitFor();
+      expect(await page.getByRole("dialog").count()).toBe(0);
+      for (const leave of [() => button(page, "Cancel").click(), () => page.goBack(), () => page.locator('[data-nav-item="view:tree"]').click()]) {
+        await leave();
+        await button(page, "Keep editing").click();
+        expect(await text.inputValue()).toBe("Unsaved change");
+      }
+      await page.locator('[data-page-row="handbook"]').click();
+      await button(page, "Discard").click();
+      await page.locator('[data-page="handbook"]').waitFor();
+      await expect.poll(() => new URL(page.url()).searchParams.get("open")).toBe("handbook");
+    });
+  });
+
+  it("archives, undoes, unarchives, reverts forward, retracts and restores", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await put(page, "decisions", "Original");
+      await put(page, "decisions", "Revised", 1);
+      await page.locator('[data-page-row="decisions"]').click();
+      await page.locator('[data-page="decisions"]').waitFor();
+      await menu(page, "Archive");
+      await button(page, "Move back to the list").waitFor();
+      await button(page, "Undo").click();
+      await button(page, "Move back to the list").waitFor({ state: "hidden" });
+      await menu(page, "Archive");
+      await button(page, "Move back to the list").click();
+      await button(page, "Move back to the list").waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: /History/ }).first().click();
+      await button(page, "Revert").click();
+      await page.getByLabel("Reason", { exact: true }).fill("Original was correct");
+      await page.getByRole("dialog").getByRole("button", { name: "Revert" }).click();
+      await page.locator('[data-document-revision="3"]').waitFor();
+      await button(page, "Read").click();
+      await page.locator(".staple-page-prose").getByText("Original").waitFor();
+      await menu(page, "Retract");
+      await page.locator("#page-reason").fill("Wrong audience");
+      await button(page, "Retract").click();
+      await page.locator("[data-detail-notice]").getByText("Wrong audience").waitFor();
+      expect(await page.locator("[data-page-edit]").count()).toBe(0);
+      await button(page, "Restore…").click();
+      await button(page, "Restore").click();
+      await page.locator("[data-page-edit]").waitFor();
+      await page.locator("[data-page-head]").getByText("revision 5").waitFor();
+      expect(await page.locator(".staple-page-prose").innerText()).toBe("Original");
+    });
+  });
+
+  it("creates from another view in the chosen workspace and warns about retracted names", async () => {
+    await visit("view=tasks", async page => {
+      await page.keyboard.press("Control+k");
+      await page.locator("[cmdk-input]").fill("new page");
+      await page.getByRole("option", { name: "New page", exact: true }).click();
+      await choose(page, "page-workspace", "other");
+      await page.locator("#page-title").fill("Retired");
+      await page.getByText(/already has a page called retired \(retracted\)/).waitFor();
+      await page.locator("#page-title").fill("Team reminders");
+      await button(page, "Create and write").click();
+      await page.locator('[data-page="team-reminders"] [data-page-text]').waitFor();
+      await expect.poll(() => new URL(page.url()).searchParams.get("open-ws")).toBe("other");
+    }, "pages", false, hub);
+  });
+
+  it("holds a revert to the head that the person saw and keeps their reason on a conflict", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await put(page, "prior", "Original");
+      await put(page, "prior", "Current", 1);
+      await page.locator('[data-page-row="prior"]').click();
+      await page.locator('[data-page="prior"]').getByRole("button", { name: /History/ }).click();
+      await button(page, "Revert").click();
+      await page.locator("#page-reason").fill("Check the rate");
+      await put(page, "prior", "Latest", 2);
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: "Revert" }).click();
+      expect(await dialog.getByRole("alert").innerText()).toContain("at revision 3");
+      expect(await page.locator("#page-reason").inputValue()).toBe("Check the rate");
+      expect(await dialog.getByRole("button", { name: "Revert" }).isDisabled()).toBe(true);
+      await button(page, "Cancel").click();
+      await page.locator('[data-document-revision="3"]').waitFor();
+    });
+  });
+  it("keeps the draft through a failed refresh and locks it on a subsequent retraction", async () => {
+    await visit("view=pages&open=guide", async page => {
+      const text = await edit(page, "withheld");
+      await text.fill("Unpublished correction");
+      await page.route("**/api/pages/get?**", route => route.fulfill({ status: 503, json: { message: "Offline" } }), { times: 1 });
+      const failed = page.waitForResponse(r => r.url().includes("/api/pages/get?") && r.status() === 503);
+      await put(page, "withheld", "Updated", 1);
+      await failed;
+      await page.locator('[data-page-row="withheld"]').getByText("Adjusted the price").waitFor();
+      expect(await text.inputValue()).toBe("Unpublished correction");
+      await write(page, "/retract", { name: "withheld", baseRevision: 2, reason: "Wrong audience" });
+      await page.getByText("This page was retracted while you were editing.").waitFor();
+      expect(await text.inputValue()).toBe("Unpublished correction");
+      expect(await text.isEditable()).toBe(false);
+      expect(await page.locator("[data-page-save]").isDisabled()).toBe(true);
+      expect(await page.locator("[data-page-conflict]").count()).toBe(0);
+    });
+  });
+
+  it("warns before unload only while dirty and discards to the newest revision", async () => {
+    await visit("view=pages&open=guide", async page => {
+      const text = await edit(page, "line-endings", "One\r\nTwo\r\n");
+      const warned = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+      await text.fill("One\nTwo!\n");
+      expect(await warned()).toBe(true);
+      await text.fill("One\nTwo\n");
+      expect(await warned()).toBe(false);
+      expect(await page.locator("[data-page-save]").isDisabled()).toBe(true);
+      await text.fill("Draft");
+      await write(page, "", { name: "line-endings", body: "Final wording", baseRevision: 1 });
+      expect(await page.locator("[data-page-conflict]").innerText()).toContain("Someone in the web app saved revision 2");
+      await button(page, "Discard mine").click();
+      await page.locator(".staple-page-prose").getByText("Final wording").waitFor();
+      expect(await warned()).toBe(false);
+    });
+  });
+
+  it("adopts a newer revision when untouched and recognizes identical edits", async () => {
+    await visit("view=pages&open=guide", async page => {
+      const text = await edit(page, "converge");
+      await put(page, "converge", "New text", 1);
+      await page.getByText("Editing revision 2").waitFor();
+      expect(await text.inputValue()).toBe("New text");
+      await text.fill("Same decision");
+      await put(page, "converge", "Same decision", 2);
+      await page.getByText("Editing revision 3").waitFor();
+      await page.getByText(/matches your text/).waitFor();
+      expect(await page.locator("[data-page-conflict]").count()).toBe(0);
+      await button(page, "Cancel").click();
+      await page.locator("[data-page-edit]").waitFor();
+    });
+  });
+
+  it("uses the browser identity and ignores its own poll update while a Caps Lock save is pending", async () => {
+    await visit("view=pages&open=guide", async page => {
+      const text = await edit(page, "latency");
+      await page.evaluate(() => localStorage.setItem("staple:me", "Riley"));
+      await text.fill("A slow save");
+      let release!: () => void;
+      const paused = new Promise<void>(resolve => { release = resolve; });
+      await page.route("**/api/pages", async route => {
+        const response = await route.fetch();
+        await paused;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      try {
+        await text.dispatchEvent("keydown", { key: "S", ctrlKey: true });
+        await page.locator("[data-page-head]").getByText("revision 2").waitFor();
+        expect(await page.locator("[data-page-head]").innerText()).toContain("Riley");
+        expect(await page.locator("[data-page-editor] [data-detail-notice]").count()).toBe(0);
+        expect(await text.isEditable()).toBe(false);
+      } finally { release(); }
+      await page.locator(".staple-page-prose").getByText("A slow save").waitFor();
+    });
+  });
+
+  it("recovers from an invalid file, allows removing a valid file, and creates a blank page", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await button(page, "New page").click();
+      const picker = page.locator('[role=dialog] input[type=file]');
+      await picker.setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Notes\nFile content") });
+      await button(page, "Remove file").click();
+      await picker.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Wrong type") });
+      await page.getByText(/Choose a Markdown file/).waitFor();
+      await page.locator("#page-title").fill("Meeting notes");
+      expect(await page.getByText(/Choose a Markdown file/).count()).toBe(0);
+      await button(page, "Create and write").click();
+      expect(await page.locator("[data-page-text]").inputValue()).toBe("# Meeting notes\n\n");
+    });
+  });
+
+  it("sends only changed metadata and preserves concurrent tags", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await put(page, "metadata", "Guide");
+      await page.locator('[data-page-row="metadata"]').click();
+      await menu(page, "Edit details");
+      await page.locator("#page-title").fill("Team reference");
+      await write(page, "/details", { name: "metadata", tags: ["concurrent"] });
+      const request = page.waitForRequest(r => r.url().endsWith("/api/pages/details"));
+      await button(page, "Save").click();
+      expect((await request).postDataJSON()).toEqual({ ws: "acme", name: "metadata", title: "Team reference" });
+      await page.locator("[data-page-head]").getByText("Team reference").waitFor();
+      await page.locator("aside").getByText("concurrent").waitFor();
+    });
+  });
+
+  it("copies a reference and keeps the download URL alive until the browser accepts it", async () => {
+    await visit("view=pages&open=guide", async page => {
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+      await menu(page, "Copy reference");
+      await page.getByText("Copied acme:guide").waitFor();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("acme:guide");
+      await page.clock.install();
+      await page.evaluate(() => {
+        const revoke = URL.revokeObjectURL;
+        URL.revokeObjectURL = url => { document.body.dataset.revoked = url; revoke(url); };
+      });
+      const downloaded = page.waitForEvent("download");
+      await menu(page, "Download Markdown");
+      const file = await downloaded;
+      expect(file.suggestedFilename()).toBe("guide.md");
+      expect(await file.failure()).toBeNull();
+      expect(await page.locator("body").getAttribute("data-revoked")).toBeNull();
+      await page.clock.fastForward(10_000);
+      expect(await page.locator("body").getAttribute("data-revoked")).toMatch(/^blob:/);
+    });
+  });
+
+  it("offers no New page command or shortcut in an empty hub on desktop or phone", async () => {
+    vi.stubEnv("STAPLE_HOME", join(home, "empty"));
+    const empty = startUiServer({ port: 0, hub: true });
+    try {
+      await once(empty.server, "listening");
+      for (const phone of [false, true]) {
+        await visit("view=pages", async page => {
+          await page.locator("[data-pages-search]").waitFor();
+          expect(await page.locator("[data-new-page]").count()).toBe(0);
+          await page.keyboard.press("n");
+          await page.keyboard.press("Control+k");
+          await page.locator("[cmdk-input]").fill("new page");
+          await page.getByText("Search pages for", { exact: false }).waitFor();
+          expect(await page.getByRole("option", { name: "New page", exact: true }).count()).toBe(0);
+          expect(await page.locator("#page-title").count()).toBe(0);
+        }, "pages", phone, empty);
+      }
+    } finally {
+      empty.close();
+      vi.stubEnv("STAPLE_HOME", home);
+    }
   });
 });

@@ -288,6 +288,13 @@ describe("New task with the unified workflow on", () => {
     expect(markup.indexOf("data-top-new-task")).toBeLessThan(markup.indexOf("data-create-menu-trigger"));
   });
 
+  it.each([false, true])("keeps New task primary on Pages with unified workflow %s", unifiedWorkflow => {
+    const markup = right({ view: "pages", labs: { computer: { unifiedWorkflow, pages: true }, workspaces: {} } });
+    expect(markup).toContain("data-top-new-task");
+    expect(markup).toContain("data-create-menu-trigger");
+    expect(markup).not.toContain("data-new-page");
+  });
+
   it("is the plain New task button with the experiment off", () => {
     const markup = right({ labs: OFF });
     expect(markup).toContain("data-top-new-task");

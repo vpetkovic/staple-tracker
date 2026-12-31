@@ -1,15 +1,10 @@
-/**
- * WHAT A PERSON CAN START — the create menu's four items (unified workflow), in order, each with
- * the line that says when to use it and its key. Read by the top bar's split button
- * (`components/nav/CreateMenu.tsx`) and the palette's Create commands, so the two never disagree.
- */
 import { MILESTONE_KIND } from "../detail/plain-actions";
 import type { CreateIssueRequest } from "./shell-events";
 
-export type CreateItemId = "task" | "epic" | "idea" | "milestone";
+export type CreateItemId = "task" | "epic" | "idea" | "milestone" | "page";
 
-export interface CreateItem {
-  id: CreateItemId;
+interface IssueCreateItem {
+  id: Exclude<CreateItemId, "page">;
   label: string;
   hint: string;
   /** The key that does the same from anywhere but a field, or null. */
@@ -17,18 +12,27 @@ export interface CreateItem {
   request: CreateIssueRequest;
 }
 
-/** The menu's four items, in order, and what each asks the create mount for. */
-export const CREATE_ITEMS: readonly CreateItem[] = [
+/** Shared by the create menu and the command palette. Pages has its own palette group. */
+export const CREATE_ITEMS: readonly IssueCreateItem[] = [
   { id: "task", label: "New task", hint: "One piece of work", key: "C", request: {} },
   { id: "epic", label: "New epic", hint: "A feature you start now. No plan needed", key: "E", request: { kind: "epic" } },
   { id: "idea", label: "New idea", hint: "A feature to think through first", key: "I", request: { idea: true } },
   { id: "milestone", label: "New milestone", hint: "A date, work from anywhere, and what must be true", key: null, request: { kind: MILESTONE_KIND } },
 ];
 
-/**
- * The items this page offers: every one, except New idea where the page's one workspace has
- * planning off (its plan tools refuse an idea). All workspaces offers it, and the capture asks where.
- */
-export function createItemsFor(scope: { ideas: boolean }): readonly CreateItem[] {
-  return scope.ideas ? CREATE_ITEMS : CREATE_ITEMS.filter((item) => item.id !== "idea");
+const PAGE_ITEM = { id: "page", label: "New page", hint: "A living document for this workspace", key: null } as const;
+
+export function issueItemsFor(ideas: boolean) {
+  return ideas ? CREATE_ITEMS : CREATE_ITEMS.filter(item => item.id !== "idea");
+}
+
+export interface CreateScope {
+  ideas: boolean;
+  pages: boolean;
+  unified: boolean;
+}
+
+export function createItemsFor({ ideas, pages, unified }: CreateScope) {
+  const items = unified ? issueItemsFor(ideas) : CREATE_ITEMS.filter(item => item.id === "task");
+  return pages ? [...items, PAGE_ITEM] : items;
 }

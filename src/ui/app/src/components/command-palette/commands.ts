@@ -11,7 +11,7 @@
  * root, so the app's `@` alias — which lives in src/ui/app/vite.config.ts — does not
  * exist at test time.
  */
-import { createItemsFor } from "../../lib/create-items";
+import { issueItemsFor } from "../../lib/create-items";
 import type { CreateIssueRequest } from "../../lib/shell-events";
 import { planActionItems, type OfferedPlanAction } from "../../detail/plain-actions";
 import { HANDOFF_RISKS, handoffRiskOf, type HandoffRisk } from "../../lib/filters";
@@ -600,7 +600,7 @@ function pushFeatureLenses(commands: PaletteCommand[]): void {
 function pushCreateCommands(commands: PaletteCommand[], context: PaletteContext): void {
   if (context.hub && context.workspaces.length === 0) return;
   const ideas = (context.hub && context.ws === "") || context.planningEnabled === true;
-  for (const item of createItemsFor({ ideas })) {
+  for (const item of issueItemsFor(ideas)) {
     commands.push({
       id: `create:${item.id}`,
       group: "actions",

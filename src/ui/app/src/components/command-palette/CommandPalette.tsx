@@ -700,7 +700,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 ) : null}
 
                 {groups.workspacesFirst ? null : workspaceGroup}
-                {open && !hiddenViews.has("pages") && query.trim() ? (
+                {open && !hiddenViews.has("pages") ? (
                   <PagesInPalette query={query.trim()} onDone={close} />
                 ) : null}
 

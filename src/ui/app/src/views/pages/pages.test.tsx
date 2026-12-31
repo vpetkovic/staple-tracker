@@ -11,7 +11,7 @@ import { fakeSession } from "@/views/fake-session";
 import { PageDiff } from "./PageHistory";
 import { Reader } from "./PageReader";
 import { Row, TicketMatches } from "./PagesView";
-import type { PageDetail } from "./data";
+import { pageDetails, type PageDetail } from "./data";
 
 it("renders real Markdown headings for a document outline", () => {
   const html = renderToStaticMarkup(<Markdown text={"# One\n## Two\n### Three"} />);
@@ -19,12 +19,12 @@ it("renders real Markdown headings for a document outline", () => {
 });
 
 const page: PageDetail = {
-  id: "id", name: "guide", title: "Guide", updatedAt: "2026-01-01", revisionAt: "2026-01-01",
+  headRevisionId: "r6", id: "id", name: "guide", title: "Guide", updatedAt: "2026-01-01", revisionAt: "2026-01-01",
   project: "Sales", projectId: "p", state: "active", retractedReason: null, author: "Sam", tags: [],
   changeSummary: "Changed price", currentRevision: 6, revision: 6, body: "# Guide\r\n\r\n## Price", tokens: 20,
   links: [{ identifier: "EX-2", issueTitle: "Paid plans", status: "todo", kind: "task", mode: "pinned", revision: 2, behind: 4 }],
   revisions: Array.from({ length: 6 }, (_, i) => ({
-    revision: 6 - i, revisionAt: "2026-01-01", author: "Sam", changeSummary: null,
+    revisionId: `r${6 - i}`, revision: 6 - i, revisionAt: "2026-01-01", author: "Sam", changeSummary: null,
     retracted: false, pinnedBy: i === 4 ? [{ identifier: "EX-2" }] : [],
   })),
 };
@@ -116,4 +116,31 @@ it("round-trips a record origin across history, asks before leaving and reopens 
   expect(takePendingDocumentKey("EX-2")).toBe("page:id");
   const next = withShellState(url, { ws: "", view: "tree", filters: emptyFilters(), focus: null, run: null });
   expect(new URL(next).search).toBe("?view=tasks");
+});
+
+it("guards leaving the editor for Read or History without blocking search", () => {
+  setPagesPlace({ open: { ws: "acme", name: page.name }, mode: "edit" });
+  const ask = vi.fn();
+  const release = holdLeaving(ask);
+  try {
+    goPage({ query: "New text" });
+    expect(ask).not.toHaveBeenCalled();
+    goPage({ mode: "history" });
+    goPage({ mode: "read" });
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(reader()).toContain("Editing revision 6");
+  } finally { release(); }
+});
+
+it.each([null, "", "  "])("identifies later revisions with an empty summary (%j)", changeSummary => {
+  const html = render(<Row ws="acme" page={{ ...page, changeSummary }} />);
+  expect(html).toContain("Revision 6");
+  expect(html).not.toContain("First revision");
+});
+
+it("leaves untouched metadata out of an edit even after reselecting the same tags", () => {
+  const snapshot = { ...page, tags: ["team", "sales"] };
+  expect(pageDetails(snapshot, "New title", "p", ["team", "sales"])).toEqual({ title: "New title" });
+  expect(pageDetails(snapshot, "Guide", "", [])).toEqual({ projectId: null, tags: [] });
+  expect(pageDetails(snapshot, "Guide", "p", ["team", "pricing"])).toEqual({ tags: ["team", "pricing"] });
 });

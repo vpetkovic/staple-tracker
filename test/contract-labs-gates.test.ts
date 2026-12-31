@@ -265,7 +265,7 @@ describe("every gate names a real tool, command and route", () => {
     // An alias the gate does not read as its command would leave a spelling ungated.
     expect(commands.has("start") && commands.has("checkout") && commands.has("ui") && commands.has("open")).toBe(true);
 
-    const serverSource = readFileSync(join(REPO_ROOT, "src/ui/server.ts"), "utf8");
+    const serverSource = ["server.ts", "pages-routes.ts"].map(file => readFileSync(join(REPO_ROOT, "src/ui", file), "utf8")).join("\n");
     const routes = new Set([...serverSource.matchAll(/(?:url\.pathname === |case )"(\/api\/[a-z/-]+)"|"(\/api\/[a-z/-]+)": "/g)].map((m) => (m[1] ?? m[2])!));
     for (const name of Object.keys(gates.http)) expect(routes.has(name), `http ${name}`).toBe(true);
   });

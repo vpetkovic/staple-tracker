@@ -1,4 +1,4 @@
-import { Archive, Check, ChevronDown, ChevronRight, FileX2, Search, SearchX, X } from "lucide-react";
+import { Archive, Check, ChevronDown, ChevronRight, FileX2, Plus, Search, SearchX, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
@@ -9,12 +9,13 @@ import { apiRequest, queryString } from "@/lib/api";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { goPage, usePagesPlace, type PageRef } from "@/lib/pages-place";
 import { recordPageState } from "@/lib/record-page";
-import { currentWorkspace, isAllWorkspaces, useSession } from "@/lib/session";
+import { canCreateTask, currentWorkspace, isAllWorkspaces, useSession } from "@/lib/session";
 import { useIsDesk } from "@/lib/use-media";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { usePageIndex, type AuthHandler, type Matches, type PageIndex, type PageSummary } from "./data";
+import { newPage } from "./dialog";
 import { PageReader } from "./PageReader";
 import "./pages.css";
 
@@ -24,6 +25,7 @@ type Result = Matches & { ws: string };
 export function PagesView({ onAuthError }: { onAuthError: AuthHandler }) {
   const session = useSession();
   const desk = useIsDesk();
+  const canCreate = canCreateTask(session);
   const place = usePagesPlace();
   const index = usePageIndex(onAuthError);
   const here = currentWorkspace(session);
@@ -39,6 +41,10 @@ export function PagesView({ onAuthError }: { onAuthError: AuthHandler }) {
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target) || floatingSurfaceIsOpen() || recordPageState()) return;
+      if (canCreate && event.key === "n") {
+        event.preventDefault();
+        newPage();
+      }
       if (event.key === "/") {
         event.preventDefault();
         if (!desk && open) goPage({ open: undefined }, false);
@@ -51,7 +57,7 @@ export function PagesView({ onAuthError }: { onAuthError: AuthHandler }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [desk, open]);
+  }, [canCreate, desk, open]);
 
   return (
     <div ref={root} className="flex h-full min-h-0" data-pages="" data-touch-reach="">
@@ -69,6 +75,7 @@ export function PagesView({ onAuthError }: { onAuthError: AuthHandler }) {
 function Index({ sections, open, onAuthError }: { sections: Section[]; open?: PageRef; onAuthError: AuthHandler }) {
   const session = useSession();
   const all = isAllWorkspaces(session);
+  const canCreate = canCreateTask(session);
   const query = usePagesPlace().query ?? "";
   const setPagesQuery = (query: string) => goPage({ query });
   const [project, setProject] = useState<string | null>(null);
@@ -135,11 +142,19 @@ function Index({ sections, open, onAuthError }: { sections: Section[]; open?: Pa
             <button type="button" aria-label="Clear search" onClick={() => setPagesQuery("")} className="absolute top-1/2 right-1 flex size-6 min-h-0 -translate-y-1/2 items-center justify-center rounded-md text-text-tertiary hover:text-foreground focus-ring-inset"><X aria-hidden className="size-3.5" /></button>
           ) : null}
         </div>
-        {projects.length > 0 || tags.length > 0 ? (
+        {canCreate || projects.length > 0 || tags.length > 0 ? (
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {projects.length > 0 ? <Pill label="Project" value={project} options={projects} onChange={setProject} /> : null}
             {tags.length > 0 ? <Pill label="Tag" value={tag} options={tags} onChange={setTag} /> : null}
-            <span role="status" className="ml-auto text-label text-text-tertiary tabular-nums">{searching ? `${count} ${count === 1 ? "match" : "matches"}` : count}</span>
+            <div className="ml-auto flex items-center gap-2">
+              <span role="status" className="text-label text-text-tertiary tabular-nums">{searching ? `${count} ${count === 1 ? "match" : "matches"}` : count}</span>
+              {canCreate ? (
+                <button type="button" data-new-page="" onClick={newPage} aria-keyshortcuts="N" title="Write or import a page (N)"
+                  className="inline-flex h-7 min-h-0 items-center gap-1 rounded-md px-1.5 text-label font-medium text-text-secondary focus-ring hover:bg-surface-hover hover:text-foreground">
+                  <Plus aria-hidden className="size-3.5" />New page
+                </button>
+              ) : null}
+            </div>
           </div>
         ) : null}
       </div>
@@ -209,7 +224,7 @@ export function Row({ ws, page, open }: { ws: string; page: PageSummary; open?: 
           <span className="mt-0.5 line-clamp-2 text-label text-text-secondary">{page.snippet.map((span, i) => span.match
             ? <mark key={i} className="rounded-[2px] bg-[color-mix(in_oklab,var(--status-task-todo)_24%,transparent)] text-foreground">{span.text}</mark>
             : span.text)}</span>
-        ) : <span className="mt-0.5 truncate text-label text-text-secondary">{page.retractedReason ?? page.changeSummary ?? "First revision"}</span>}
+        ) : <span className="mt-0.5 truncate text-label text-text-secondary">{page.retractedReason || page.changeSummary?.trim() || (page.currentRevision > 1 ? `Revision ${page.currentRevision}` : "First revision")}</span>}
       </button>
     </li>
   );
